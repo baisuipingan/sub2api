@@ -10,6 +10,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -166,7 +168,7 @@ func (s *privateS3Store) VerifyPrivateRead(ctx context.Context, key, signedURL s
 		return errors.New("storage object is readable without authorization")
 	}
 	var status *smithyhttp.ResponseError
-	if !errors.As(err, &status) || (status.HTTPStatusCode() != http.StatusForbidden && status.HTTPStatusCode() != http.StatusNotFound && status.HTTPStatusCode() != http.StatusUnauthorized) {
+	if !errors.As(err, &status) || !privateReadDenied(status.HTTPStatusCode(), s.client.Options().BaseEndpoint, err) {
 		return fmt.Errorf("anonymous storage read could not be verified: %w", err)
 	}
 
@@ -193,6 +195,40 @@ func (s *privateS3Store) VerifyPrivateRead(ctx context.Context, key, signedURL s
 		return errors.New("storage signed URL returned unexpected content")
 	}
 	return nil
+}
+
+func privateReadDenied(status int, endpoint *string, err error) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	case http.StatusBadRequest:
+		// R2 rejects requests without an Authorization header with this S3 error.
+		var api smithy.APIError
+		return endpoint != nil && isR2S3Endpoint(*endpoint) && errors.As(err, &api) &&
+			api.ErrorCode() == "InvalidArgument" && api.ErrorMessage() == "Authorization"
+	default:
+		return false
+	}
+}
+
+func isR2S3Endpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	account, ok := strings.CutSuffix(strings.ToLower(u.Hostname()), ".r2.cloudflarestorage.com")
+	if !ok {
+		return false
+	}
+	if id, jurisdiction, hasJurisdiction := strings.Cut(account, "."); hasJurisdiction {
+		switch jurisdiction {
+		case "eu", "us", "fedramp":
+			account = id
+		default:
+			return false
+		}
+	}
+	return len(account) == 32 && strings.Trim(account, "0123456789abcdef") == ""
 }
 
 func (s *privateS3Store) PresignOfficePut(ctx context.Context, key, mime string, size int64, checksum string, createOnly bool, expiry time.Duration) (string, http.Header, error) {
