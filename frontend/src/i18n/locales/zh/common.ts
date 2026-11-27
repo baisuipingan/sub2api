@@ -163,6 +163,20 @@ export default {
 
   // Navigation
   nav: {
+    tickets: '我的工单',
+    ticketManagement: '工单管理',
+    console: '控制台',
+    workbench: '工作台',
+    switchArea: '切换工作区（{area}）',
+    switchAreaLabel: '工作区',
+    workbenchChat: '对话助手',
+    workbenchFiles: '我的文件',
+    workbenchOverview: '工作台概览',
+    workbenchManagement: '工作台管理',
+    workbenchChatRuns: '对话记录',
+    workbenchOfficeNodes: '办公节点',
+    workbenchSettings: '设置',
+    workbenchAdminFiles: '用户文件',
     dashboard: '仪表盘',
     announcements: '公告',
     apiKeys: 'API 密钥',

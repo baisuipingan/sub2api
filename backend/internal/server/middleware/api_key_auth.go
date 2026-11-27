@@ -125,6 +125,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
 		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
 		SetOpsFallbackAPIKey(c, apiKey)
+		if groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64); ok &&
+			(apiKey.GroupID == nil || *apiKey.GroupID != groupID) {
+			AbortWithError(c, http.StatusConflict, "MODEL_ROUTE_CHANGED", "工作台分组已变化，请重新发送消息")
+			return
+		}
 
 		// ── 3. 基础鉴权（始终执行） ─────────────────────────────────
 
@@ -179,7 +184,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		searchRequest := isHaHaSearchRequest(c.Request.Method, c.Request.URL.Path)
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || searchRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -204,7 +210,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest {
+		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !searchRequest {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
@@ -341,6 +347,11 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 		}
 	}
 	return false
+}
+
+func isHaHaSearchRequest(method, path string) bool {
+	return (method == http.MethodPost && path == "/v1/hahacode/search") ||
+		(method == http.MethodGet && strings.HasPrefix(path, "/v1/hahacode/search/"))
 }
 
 func isAsyncImageTaskRead(method, path string) bool {

@@ -27,7 +27,7 @@ func RegisterGatewayRoutes(
 	settingService *service.SettingService,
 	compositeResolver *service.CompositeRouteResolver,
 	cfg *config.Config,
-) {
+) *pkghttputil.BodyMemoryBudget {
 	bodyMemoryBudget := pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	bodyLimit := middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize, bodyMemoryBudget)
 	textBodyLimit := middleware.RequestBodyLimit(cfg.Gateway.TextMaxBodySize, bodyMemoryBudget)
@@ -36,6 +36,7 @@ func RegisterGatewayRoutes(
 	textBodyRoutes := map[string]bool{
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
+		"/v1/hahacode/search":             true,
 		"/v1/embeddings":                  true,
 		"/backend-api/codex/alpha/search": true,
 	}
@@ -203,6 +204,10 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	if h.HaHaSearch != nil {
+		gateway.POST("/hahacode/search", h.HaHaSearch.GatewaySearch)
+		gateway.GET("/hahacode/search/:id", h.HaHaSearch.GatewayGet)
+	}
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
@@ -545,6 +550,7 @@ func RegisterGatewayRoutes(
 		antigravityV1Beta.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
 	}
 
+	return bodyMemoryBudget
 }
 
 func dispatchCodexModelsGateway(c *gin.Context, openAIHandler, generatedHandler gin.HandlerFunc) {

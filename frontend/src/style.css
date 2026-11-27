@@ -69,6 +69,329 @@
 }
 
 @layer components {
+  /* ════════ 用户仪表盘：余额主卡 + 统计格 ════════ */
+
+  /*
+   * 余额卡是整页唯一的饱和色块。用户打开页面第一眼看到的是钱，
+   * 其余统计一律中性，避免 8 个彩色卡互相抢注意力。
+   */
+  .balance-hero {
+    @apply relative flex flex-col justify-between overflow-hidden;
+    @apply rounded-[11px] p-4;
+    background-color: theme('colors.primary.600');
+    color: #fff;
+    min-height: 112px;
+  }
+
+  /* 右上角的装饰圆，给平面色块一点纵深，不用渐变 */
+  .balance-hero::after {
+    content: '';
+    @apply pointer-events-none absolute rounded-full;
+    right: -32px;
+    bottom: -48px;
+    width: 132px;
+    height: 132px;
+    background-color: rgb(255 255 255 / 0.10);
+  }
+
+  .balance-hero-label {
+    @apply text-[11.5px] font-medium;
+    opacity: 0.82;
+  }
+
+  .balance-hero-value {
+    @apply mt-2 leading-none;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .balance-hero-actions {
+    @apply relative z-10 mt-3 flex items-center gap-1.5;
+  }
+
+  .balance-hero-btn {
+    @apply rounded-md px-2.5 py-1 text-[11.5px] font-medium;
+    @apply transition-colors duration-150;
+    border: 1px solid rgb(255 255 255 / 0.30);
+    background-color: rgb(255 255 255 / 0.16);
+    color: #fff;
+    cursor: pointer;
+  }
+
+  .balance-hero-btn:hover {
+    background-color: rgb(255 255 255 / 0.26);
+  }
+
+  .balance-hero-btn-solid {
+    border-color: #fff;
+    background-color: #fff;
+    color: theme('colors.primary.600');
+    font-weight: 600;
+  }
+
+  .balance-hero-btn-solid:hover {
+    background-color: theme('colors.primary.50');
+  }
+
+  /* ════════ 快捷操作格 ════════ */
+
+  /*
+   * 图标块统一中性灰，不用彩色。原来的 4 个按钮分别用了
+   * primary/emerald/sky/amber 四色，属于被淘汰的彩色图标网格模式。
+   */
+  .qa-tile {
+    @apply flex w-full items-center gap-2.5 rounded-[9px] p-2.5 text-left;
+    @apply border border-gray-200/70 bg-white;
+    @apply transition-colors duration-150;
+    @apply hover:border-gray-300 hover:bg-gray-50/60;
+    @apply dark:border-dark-700/60 dark:bg-dark-800/40;
+    @apply dark:hover:border-dark-600 dark:hover:bg-dark-800;
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .qa-tile-icon {
+    @apply flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-[7px];
+    @apply bg-gray-100 text-gray-500;
+    @apply dark:bg-dark-700 dark:text-dark-300;
+  }
+
+  .qa-tile-body {
+    @apply flex min-w-0 flex-1 flex-col gap-px;
+  }
+
+  .qa-tile-title {
+    @apply truncate text-[11.5px] font-medium;
+    color: theme('colors.gray.900');
+  }
+
+  .dark .qa-tile-title {
+    color: #fff;
+  }
+
+  .qa-tile-desc {
+    @apply truncate text-[10px];
+    color: theme('colors.gray.400');
+  }
+
+  .dark .qa-tile-desc {
+    color: theme('colors.dark.500');
+  }
+
+  .qa-tile-arrow {
+    @apply h-3 w-3 flex-shrink-0;
+    color: theme('colors.gray.300');
+    transition: color 0.15s;
+  }
+
+  .qa-tile:hover .qa-tile-arrow {
+    color: theme('colors.gray.500');
+  }
+
+  .dark .qa-tile-arrow {
+    color: theme('colors.dark.600');
+  }
+
+  /* ════════ 分布横条面板 ════════ */
+
+  /*
+   * 使用记录页的三个分布（模型/分组/端点）合并成一个面板，Tab 切换。
+   * 原因：三者纵向堆叠需要 900px+，装不进一屏。
+   * 容器高度固定 242px（= 11 行 × 22px），三个 Tab 共用，
+   * 切换时高度不变、布局不跳。
+   */
+  .dist-panel {
+    @apply flex h-full flex-col;
+  }
+
+  .dist-panel-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+    @apply border-b border-gray-200/70 px-4 py-2.5;
+    @apply dark:border-dark-700/60;
+  }
+
+  .dist-panel-meta {
+    @apply flex items-center gap-2;
+  }
+
+  .dist-count {
+    @apply text-[10.5px] tabular-nums;
+    color: theme('colors.gray.400');
+  }
+
+  .dist-tabs {
+    @apply flex items-center gap-px rounded-md p-0.5;
+    background-color: theme('colors.gray.100');
+  }
+
+  .dark .dist-tabs {
+    background-color: theme('colors.dark.800');
+  }
+
+  .dist-tab {
+    @apply rounded px-2.5 py-1 text-[11px] font-medium;
+    @apply transition-colors duration-100;
+    color: theme('colors.gray.500');
+    background-color: transparent;
+    border: 0;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .dist-tab:hover {
+    color: theme('colors.gray.900');
+  }
+
+  .dist-tab-on {
+    @apply bg-white font-semibold;
+    color: theme('colors.gray.900');
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.07);
+  }
+
+  .dark .dist-tab {
+    color: theme('colors.dark.400');
+  }
+
+  .dark .dist-tab-on {
+    background-color: theme('colors.dark.700');
+    color: #fff;
+  }
+
+  .dist-metric-row {
+    @apply flex items-center px-4 pt-2;
+  }
+
+  .seg {
+    @apply inline-flex items-center gap-px rounded-md p-0.5;
+    background-color: theme('colors.gray.100');
+  }
+
+  .dark .seg {
+    background-color: theme('colors.dark.800');
+  }
+
+  .seg-btn {
+    @apply rounded px-2 py-0.5 text-[10.5px] font-medium;
+    @apply transition-colors duration-100;
+    color: theme('colors.gray.500');
+    background-color: transparent;
+    border: 0;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .seg-btn:hover {
+    color: theme('colors.gray.900');
+  }
+
+  .seg-btn-on {
+    @apply bg-white;
+    color: theme('colors.gray.900');
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.07);
+  }
+
+  .dark .seg-btn-on {
+    background-color: theme('colors.dark.700');
+    color: #fff;
+  }
+
+  /*
+   * 内滚容器：固定 242px = 11 行 × 22px。
+   * 不能用 flex-1 —— 那会让它被父容器撑高（实测被拉到 548px），
+   * 导致右侧面板比左侧趋势卡还高、且失去内部滚动。
+   */
+  .dist-scroll {
+    @apply overflow-y-auto overflow-x-hidden px-4 pb-3 pt-2;
+    height: 242px;
+    flex: 0 0 242px;
+    max-height: 242px;
+  }
+
+  .dist-scroll::-webkit-scrollbar {
+    width: 5px;
+  }
+
+  .dist-scroll::-webkit-scrollbar-thumb {
+    background-color: theme('colors.gray.200');
+    border-radius: 3px;
+  }
+
+  .dist-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: theme('colors.gray.300');
+  }
+
+  .dark .dist-scroll::-webkit-scrollbar-thumb {
+    background-color: theme('colors.dark.700');
+  }
+
+  .dist-empty {
+    @apply flex h-full items-center justify-center text-[11.5px];
+    color: theme('colors.gray.400');
+  }
+
+  /* 单行横条：22px 高 */
+  .cbar {
+    @apply grid items-center;
+    grid-template-columns: minmax(64px, 1fr) minmax(0, 1.5fr) auto;
+    gap: 8px;
+    height: 22px;
+  }
+
+  .cbar-name {
+    @apply min-w-0 text-[11px] leading-5;
+    color: theme('colors.gray.700');
+  }
+
+  .dark .cbar-name {
+    color: theme('colors.dark.200');
+  }
+
+  .cbar-track {
+    @apply overflow-hidden rounded-[3px];
+    height: 5px;
+    background-color: theme('colors.gray.100');
+  }
+
+  .dark .cbar-track {
+    background-color: theme('colors.dark.800');
+  }
+
+  .cbar-fill {
+    @apply h-full rounded-[3px];
+    background-color: theme('colors.primary.300');
+    transition: width 0.2s ease-out;
+  }
+
+  .dark .cbar-fill {
+    background-color: theme('colors.primary.700');
+  }
+
+  /* 第一名用实色，其余用浅色，视觉重心落在头部 */
+  .cbar-top .cbar-fill {
+    background-color: theme('colors.primary.600');
+  }
+
+  .dark .cbar-top .cbar-fill {
+    background-color: theme('colors.primary.500');
+  }
+
+  .cbar-top .cbar-name {
+    @apply font-medium;
+    color: theme('colors.gray.900');
+  }
+
+  .dark .cbar-top .cbar-name {
+    color: #fff;
+  }
+
+  .cbar-val {
+    @apply text-right text-[10px] tabular-nums leading-none;
+    color: theme('colors.gray.400');
+    min-width: 46px;
+  }
+
   /* ============ 按钮样式 ============ */
   .btn {
     @apply inline-flex items-center justify-center gap-2;
@@ -560,7 +883,7 @@
   }
 
   .sidebar-link {
-    @apply flex items-center gap-3 rounded-xl py-2.5;
+    @apply relative flex items-center gap-3 rounded-xl py-2.5;
     @apply overflow-hidden;
     @apply text-sm font-medium;
     @apply text-gray-600 dark:text-dark-300;
@@ -775,4 +1098,12 @@
   .safe-bottom {
     padding-bottom: env(safe-area-inset-bottom);
   }
+}
+
+/* 侧栏收起时，未读红点浮在图标右上角；展开时靠右显示 */
+.sidebar-badge-collapsed {
+  box-shadow: 0 0 0 2px white;
+}
+.dark .sidebar-badge-collapsed {
+  box-shadow: 0 0 0 2px rgb(17 24 39);
 }

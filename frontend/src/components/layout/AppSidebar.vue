@@ -29,10 +29,32 @@
       </div>
     </div>
 
-    <!-- Navigation -->
+    <UserAreaSwitcher
+      v-if="showWorkspaceSwitcher"
+      :area="workspace.area"
+      :collapsed="sidebarCollapsed"
+      :console-to="consoleDestination"
+      :workbench-to="workbenchDestination"
+      @navigate="handleMenuItemClick"
+    />
     <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
+      <div v-if="workspace.area === 'workbench'" class="sidebar-section">
+        <router-link
+          v-for="item in workbenchItems"
+          :key="item.path"
+          :to="item.path"
+          class="sidebar-link mb-1"
+          :class="{ 'sidebar-link-active': item.active, 'sidebar-link-collapsed': sidebarCollapsed }"
+          :aria-label="sidebarCollapsed ? item.label : undefined"
+          :title="sidebarCollapsed ? item.label : undefined"
+          @click="handleMenuItemClick(item.path)"
+        >
+          <Icon :name="item.icon" size="md" aria-hidden="true" />
+          <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+        </router-link>
+      </div>
       <!-- Admin View: Admin menu first, then personal menu -->
-      <template v-if="isAdmin">
+      <template v-else-if="isAdmin">
         <!-- Admin Section -->
         <div class="sidebar-section">
           <template v-for="item in adminNavItems" :key="item.path">
@@ -97,6 +119,7 @@
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
             </router-link>
           </template>
         </div>
@@ -122,6 +145,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
           </router-link>
         </div>
       </template>
@@ -142,6 +166,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+            <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
           </router-link>
         </div>
       </template>
@@ -191,7 +216,11 @@
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
+import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useTicketStore } from '@/stores'
+import { workbenchChatApi } from '@/api/workbenchChat'
+import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
+import { workspaceDefault, workspaceKey, workspaceLocation } from '@/router/workspace'
+import UserAreaSwitcher from './UserAreaSwitcher.vue'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
@@ -205,6 +234,7 @@ interface NavItem {
   label: string
   icon: unknown
   iconSvg?: string
+  badge?: () => number
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -242,6 +272,8 @@ const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const ticketStore = useTicketStore()
+const workspaceNavigation = useWorkspaceNavigationStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
@@ -251,8 +283,104 @@ const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
 const isDark = ref(document.documentElement.classList.contains('dark'))
+const workbenchStatus = ref<{ enabled: boolean; files_enabled: boolean } | null>(null)
+const badgeClass = computed(() => [
+  'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
+  sidebarCollapsed.value && 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0',
+])
 
-const homePath = computed(() => (isAdmin.value ? '/admin/dashboard' : '/dashboard'))
+function formatBadge(count: number): string {
+  return count > 99 ? '99+' : String(count)
+}
+
+const TicketSupportIcon = { render: () => h(Icon, { name: 'chat' }) }
+
+const workspace = computed(() => workspaceLocation(route, adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => String(item.id))))
+const scrollKey = computed(() => workspaceKey(workspace.value.area, workspace.value.context))
+let sidebarOwner = { userId: authStore.user?.id ?? null, key: scrollKey.value }
+let restoringSidebar = false
+
+function saveSidebarScroll() {
+  if (!sidebarNavRef.value || restoringSidebar || sidebarOwner.userId !== (authStore.user?.id ?? null)) return
+  workspaceNavigation.saveScroll(sidebarOwner.key, sidebarNavRef.value.scrollTop)
+}
+
+async function restoreSidebarScroll(key: string) {
+  restoringSidebar = true
+  await nextTick()
+  if (sidebarOwner.key === key && sidebarNavRef.value) {
+    sidebarNavRef.value.scrollTop = workspaceNavigation.scrollPositions[key] ?? 0
+  }
+  restoringSidebar = false
+}
+const personalWorkbenchPaths = computed(() => [
+  ...(workbenchStatus.value?.enabled ? ['/workbench/chat'] : []),
+  ...(workbenchStatus.value?.files_enabled ? ['/workbench/files'] : []),
+])
+const adminWorkbenchPaths = ['/admin/workbench', '/admin/workbench/chat', '/admin/workbench/files', '/admin/workbench/office-nodes', '/admin/workbench/settings']
+const workbenchItems = computed(() => {
+  const items = workspace.value.context === 'admin' ? [
+    { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: 'grid' },
+    { path: '/admin/workbench/chat', label: t('nav.workbenchChatRuns'), icon: 'chat' },
+    { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: 'document' },
+    { path: '/admin/workbench/office-nodes', label: t('nav.workbenchOfficeNodes'), icon: 'server' },
+    { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: 'cog' },
+  ] as const : [
+    ...(workbenchStatus.value?.enabled ? [{ path: '/workbench/chat', label: t('nav.workbenchChat'), icon: 'chat' as const }] : []),
+    ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: 'document' as const }] : []),
+  ] as const
+  return items.map(item => ({
+    ...item,
+    active: item.path === '/admin/workbench' ? route.path === item.path : isActive(item.path),
+  }))
+})
+const showWorkspaceSwitcher = computed(() => {
+  return (workspace.value.context === 'admin' && isAdmin.value && router.hasRoute('AdminWorkbench'))
+    || (!appStore.backendModeEnabled && personalWorkbenchPaths.value.length > 0)
+})
+const workbenchDestination = computed(() => workspaceNavigation.destination(router, 'workbench', workspace.value.context, {
+  isAdmin: isAdmin.value,
+  backendModeEnabled: appStore.backendModeEnabled,
+  isSimpleMode: authStore.isSimpleMode,
+  visiblePaths: workspace.value.context === 'admin' ? adminWorkbenchPaths : personalWorkbenchPaths.value,
+}))
+const consoleDestination = computed(() => {
+  const items = workspace.value.context === 'admin' ? adminNavItems.value : userNavItems.value
+  return workspaceNavigation.destination(router, 'console', workspace.value.context, {
+    isAdmin: isAdmin.value,
+    backendModeEnabled: appStore.backendModeEnabled,
+    isSimpleMode: authStore.isSimpleMode,
+    visiblePaths: items.flatMap(item => [item.path, ...(item.children?.map(child => child.path) ?? [])]),
+  })
+})
+
+watch(() => [authStore.user?.id, route.fullPath] as const, ([userId]) => {
+  workspaceNavigation.syncUser(userId ?? null)
+  workspaceNavigation.remember(route, adminSettingsStore.customMenuItems
+    .filter(item => item.visibility === 'admin').map(item => String(item.id)))
+}, { immediate: true })
+
+watch(() => [authStore.user?.id ?? null, scrollKey.value] as const, ([userId, key]) => {
+  saveSidebarScroll()
+  sidebarOwner = { userId, key }
+  void restoreSidebarScroll(key)
+})
+
+watch(() => authStore.user?.id, async userId => {
+  workbenchStatus.value = null
+  if (!userId || !router.hasRoute('WorkbenchChat')) return
+  try {
+    const status = await workbenchChatApi.status()
+    if (userId === authStore.user?.id) workbenchStatus.value = {
+      enabled: status.enabled,
+      files_enabled: !!status.files_enabled,
+    }
+  } catch {
+    // Workspace availability is refreshed the next time a sidebar is mounted.
+  }
+}, { immediate: true })
+
+const homePath = computed(() => workspaceDefault(workspace.value.area, workspace.value.context, isAdmin.value))
 
 // Per-group expand/collapse overrides. A group with no entry follows the
 // automatic behavior (expanded while the active route is one of its children);
@@ -729,6 +857,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   }
   items.push(
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
+    { path: '/tickets', label: t('nav.tickets'), icon: TicketSupportIcon, badge: () => ticketStore.userUnreadCount },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
     { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
@@ -842,6 +971,7 @@ const adminNavItems = computed((): NavItem[] => {
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
+    { path: '/admin/tickets', label: t('nav.ticketManagement'), icon: TicketSupportIcon, badge: () => ticketStore.adminUnreadCount },
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
   ]
 
@@ -965,21 +1095,10 @@ onMounted(() => {
   if (isAdmin.value) {
     adminSettingsStore.fetch()
   }
-  // Restore sidebar scroll position after route change re-mounts the component
-  if (appStore.sidebarScrollTop > 0 && sidebarNavRef.value) {
-    void nextTick(() => {
-      if (sidebarNavRef.value) {
-        sidebarNavRef.value.scrollTop = appStore.sidebarScrollTop
-      }
-    })
-  }
+  void restoreSidebarScroll(scrollKey.value)
 })
 
-onBeforeUnmount(() => {
-  if (sidebarNavRef.value) {
-    appStore.sidebarScrollTop = sidebarNavRef.value.scrollTop
-  }
-})
+onBeforeUnmount(saveSidebarScroll)
 </script>
 
 <style scoped>

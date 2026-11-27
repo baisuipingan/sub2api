@@ -27,11 +27,14 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 	return windowStart == nil || time.Since(*windowStart) >= duration
 }
 
+const APIKeyPurposeWorkbench = "workbench"
+
 type APIKey struct {
 	ID          int64
 	UserID      int64
 	Key         string
 	Name        string
+	Purpose     string
 	GroupID     *int64
 	Status      string
 	IPWhitelist []string

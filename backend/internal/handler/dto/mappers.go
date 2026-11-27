@@ -84,7 +84,8 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	out := &APIKey{
 		ID:                 k.ID,
 		UserID:             k.UserID,
-		Key:                k.Key,
+		Key:                exposedAPIKey(k),
+		Managed:            k.Purpose == service.APIKeyPurposeWorkbench,
 		Name:               k.Name,
 		GroupID:            k.GroupID,
 		Status:             k.Status,
@@ -123,6 +124,13 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		out.Reset7dAt = &t
 	}
 	return out
+}
+
+func exposedAPIKey(key *service.APIKey) string {
+	if key.Purpose == service.APIKeyPurposeWorkbench {
+		return ""
+	}
+	return key.Key
 }
 
 func GroupFromServiceShallow(g *service.Group) *Group {
@@ -697,6 +705,7 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		UserID:                    l.UserID,
 		APIKeyID:                  l.APIKeyID,
 		AccountID:                 l.AccountID,
+		SearchProvider:            l.SearchProvider,
 		RequestID:                 l.RequestID,
 		Model:                     requestedModel,
 		ServiceTier:               l.ServiceTier,

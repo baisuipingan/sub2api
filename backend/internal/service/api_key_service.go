@@ -805,6 +805,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
 	}
+	if apiKey.Purpose == APIKeyPurposeWorkbench {
+		return nil, ErrInsufficientPerms
+	}
 
 	// 验证 IP 白名单格式
 	if req.IPWhitelist != nil && len(*req.IPWhitelist) > 0 {
@@ -954,6 +957,13 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 
 	// 验证当前用户是否为该 API Key 的所有者
 	if ownerID != userID {
+		return ErrInsufficientPerms
+	}
+	existingKey, err := s.apiKeyRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if existingKey.Purpose == APIKeyPurposeWorkbench {
 		return ErrInsufficientPerms
 	}
 

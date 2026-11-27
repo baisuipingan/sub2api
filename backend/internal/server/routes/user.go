@@ -80,6 +80,15 @@ func RegisterUserRoutes(
 		}
 
 		// API Key管理
+		if h.HaHaSearch != nil {
+			search := authenticated.Group("/hahacode/search")
+			search.GET("/settings", h.HaHaSearch.Status)
+			search.POST("", panelRateLimiter.Heavy(), h.HaHaSearch.Search)
+			search.GET("/:id", h.HaHaSearch.Get)
+		}
+		registerOfficeChatRoutes(authenticated, h)
+
+		// API Key管理
 		keys := authenticated.Group("/keys")
 		{
 			keys.GET("", h.APIKey.List)
@@ -123,7 +132,23 @@ func RegisterUserRoutes(
 		announcements := authenticated.Group("/announcements")
 		{
 			announcements.GET("", h.Announcement.List)
+			announcements.GET("/summary", h.Announcement.Summary)
+			announcements.GET("/center", h.Announcement.Center)
+			announcements.POST("/read-all", h.Announcement.MarkAllRead)
+			announcements.GET("/:id", h.Announcement.Get)
 			announcements.POST("/:id/read", h.Announcement.MarkRead)
+		}
+
+		tickets := authenticated.Group("/tickets")
+		{
+			tickets.GET("", h.Ticket.List)
+			tickets.POST("", h.Ticket.Create)
+			tickets.GET("/unread-count", h.Ticket.UnreadCount)
+			tickets.GET("/attachments/status", h.Ticket.AttachmentStatus)
+			tickets.GET("/:id/attachments/:attachment_id/url", h.Ticket.AttachmentURL)
+			tickets.GET("/:id", h.Ticket.Get)
+			tickets.POST("/:id/messages", h.Ticket.Reply)
+			tickets.DELETE("/:id", h.Ticket.Delete)
 		}
 
 		// 卡密兑换

@@ -54,6 +54,8 @@ const messages: Record<string, string> = {
   'usage.userBilled': 'User billed',
   'usage.accountBilled': 'Account billed',
   'usage.imageUnit': ' images',
+  'usage.webSearch': 'Web Search',
+  'usage.oneWebSearch': '1 search',
   'usage.imageCount': 'Image count',
   'usage.imageBillingSize': 'Billing size',
   'usage.imageInputSize': 'Input size',
@@ -145,6 +147,25 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
+  it('shows a separately billed search with its real provider and no account cost', () => {
+    const row = {
+      ...baseImageRow, model: 'workbench-web-search', search_provider: 'exa', image_count: 0,
+      billing_mode: 'per_request', account_id: 0, actual_cost: 0.00000113, duration_ms: 200,
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row as any], columns: [], showAccountBilling: true },
+      global: { stubs: { DataTable: DataTableStub } },
+    })
+    const text = wrapper.text()
+    expect(text).toContain('Web Search')
+    expect(text).toContain('Exa')
+    expect(text).toContain('1 search')
+    expect(text).toContain('0.00000113')
+    expect(text).not.toContain('workbench-web-search')
+    expect(text).not.toContain('A $')
+    wrapper.unmount()
+  })
+
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {
     const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', cache_creation_tokens: 2399, cache_creation_30m_tokens: 9, cache_creation_12h_tokens: 2390 }
     const wrapper = mount(UsageTable, {

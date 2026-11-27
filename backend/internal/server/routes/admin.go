@@ -50,6 +50,14 @@ func RegisterAdminRoutes(
 
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
+		registerTicketRoutes(admin, h)
+		registerWorkbenchAdminRoutes(admin, h, stepUpAuth, panelRateLimiter)
+		if h.HaHaSearch != nil {
+			search := admin.Group("/hahacode/search")
+			search.GET("/settings", h.HaHaSearch.AdminGet)
+			search.PUT("/settings", gin.HandlerFunc(stepUpAuth), h.HaHaSearch.AdminUpdate)
+			search.POST("/test", panelRateLimiter.Heavy(), h.HaHaSearch.AdminTest)
+		}
 
 		// OpenAI OAuth
 		registerOpenAIOAuthRoutes(admin, h)
@@ -442,6 +450,18 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/cookie-auth", h.Admin.OAuth.CookieAuth)
 		accounts.POST("/setup-token-cookie-auth", h.Admin.OAuth.SetupTokenCookieAuth)
 	}
+}
+
+func registerTicketRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	tickets := admin.Group("/tickets")
+	tickets.GET("", h.Admin.Ticket.List)
+	tickets.GET("/unread-count", h.Admin.Ticket.UnreadCount)
+	tickets.GET("/attachments/status", h.Admin.Ticket.AttachmentStatus)
+	tickets.GET("/:id/attachments/:attachment_id/url", h.Admin.Ticket.AttachmentURL)
+	tickets.GET("/:id", h.Admin.Ticket.Get)
+	tickets.POST("/:id/messages", h.Admin.Ticket.Reply)
+	tickets.PUT("/:id", h.Admin.Ticket.Update)
+	tickets.DELETE("/:id", h.Admin.Ticket.Delete)
 }
 
 func registerAnnouncementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

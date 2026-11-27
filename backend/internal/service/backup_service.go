@@ -164,6 +164,7 @@ type BackupService struct {
 	// mode (#4524).
 	encryptionKeyConfigured bool
 	storeFactory            BackupObjectStoreFactory
+	privateFileStorage      *PrivateFileStorageService
 	dumper                  DBDumper
 
 	opMu      sync.Mutex // 保护 backingUp/restoring 标志
@@ -399,6 +400,14 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 		if old != nil {
 			cfg.SecretAccessKey = old.SecretAccessKey
 		}
+	}
+
+	if s.privateFileStorage != nil {
+		unlock, err := s.privateFileStorage.lockBackupChange(ctx, &cfg)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
 
 	// 加密 SecretAccessKey。这一步不能只在“调用方填了新 secret”时做：表单保存成功

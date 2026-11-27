@@ -31,13 +31,13 @@ describe('AppSidebar scroll position persistence', () => {
 
   it('saves scroll position on beforeUnmount', () => {
     expect(componentSource).toContain('onBeforeUnmount')
-    expect(componentSource).toContain('appStore.sidebarScrollTop')
+    expect(componentSource).toContain('workspaceNavigation.saveScroll')
     expect(componentSource).toContain('sidebarNavRef.value.scrollTop')
   })
 
   it('restores scroll position on mount', () => {
     expect(componentSource).toContain('onMounted')
-    expect(componentSource).toContain('appStore.sidebarScrollTop')
+    expect(componentSource).toContain('workspaceNavigation.scrollPositions')
     expect(componentSource).toContain('nextTick')
   })
 })

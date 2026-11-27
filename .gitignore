@@ -119,6 +119,10 @@ backend/.installed
 tests
 !deploy/tests/
 !deploy/tests/**
+!services/workbench-office-tools/tests/
+!services/workbench-office-tools/tests/test_worker.py
+__pycache__/
+*.pyc
 CLAUDE.md
 .claude
 scripts

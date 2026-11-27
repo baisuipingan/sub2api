@@ -1,6 +1,15 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
+      <div class="flex flex-wrap gap-2 border-b border-gray-200 dark:border-dark-700">
+        <button type="button" class="tab" :class="{ 'tab-active': activeTab === 'usage' }" :aria-pressed="activeTab === 'usage'" @click="switchToUsage">
+          {{ t('usage.tabs.usage') }}
+        </button>
+        <button v-if="errorViewEnabled" type="button" class="tab" :class="{ 'tab-active': activeTab === 'errors' }" :aria-pressed="activeTab === 'errors'" @click="switchToErrors">
+          {{ t('usage.tabs.errors') }}
+        </button>
+      </div>
+
       <UsageStatsCards :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
 
       <div class="space-y-4">
@@ -23,47 +32,32 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <ModelDistributionChart
-            v-model:metric="modelDistributionMetric"
-            :model-stats="requestedModelStats"
-            :loading="modelStatsLoading"
-            :show-source-toggle="false"
-            :show-metric-toggle="true"
-            :enable-breakdown="false"
-            :show-account-cost="false"
-            :start-date="startDate"
-            :end-date="endDate"
-          />
-          <GroupDistributionChart
-            v-model:metric="groupDistributionMetric"
-            :group-stats="groupStats"
-            :loading="chartsLoading"
-            :show-metric-toggle="true"
-            :enable-breakdown="false"
-            :show-account-cost="false"
-            :start-date="startDate"
-            :end-date="endDate"
-          />
-        </div>
+        <!-- C 方案布局：趋势占主位，三个分布合并为 Tab 横条 -->
+        <div class="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-[1.45fr_1fr]">
+          <div class="card flex flex-col overflow-hidden">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 px-4 py-2.5 dark:border-dark-700/60">
+              <h3 class="text-[13px] font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.dashboard.tokenUsageTrend') }}
+              </h3>
+              <span class="text-[10.5px] text-gray-400">
+                {{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}
+              </span>
+            </div>
+            <div class="flex-1 p-4">
+              <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
+            </div>
+          </div>
 
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <EndpointDistributionChart
-            v-model:source="endpointDistributionSource"
-            v-model:metric="endpointDistributionMetric"
-            :endpoint-stats="inboundEndpointStats"
-            :upstream-endpoint-stats="upstreamEndpointStats"
-            :endpoint-path-stats="endpointPathStats"
-            :loading="endpointStatsLoading"
-            :show-source-toggle="false"
-            :show-metric-toggle="true"
-            :enable-breakdown="false"
-            :show-account-cost="false"
-            :title="t('usage.endpointDistribution')"
-            :start-date="startDate"
-            :end-date="endDate"
-          />
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+          <div class="card overflow-hidden">
+            <DistributionBars
+              v-model:metric="distributionMetric"
+              :model-stats="requestedModelStats"
+              :group-stats="groupStats"
+              :endpoint-stats="inboundEndpointStats"
+              :loading="chartsLoading || modelStatsLoading || endpointStatsLoading"
+              default-tab="model"
+            />
+          </div>
         </div>
       </div>
 
@@ -168,15 +162,6 @@
         </div>
       </div>
 
-      <div v-if="errorViewEnabled" class="flex gap-2 border-b border-gray-200 dark:border-dark-700">
-        <button class="tab" :class="{ 'tab-active': activeTab === 'usage' }" @click="activeTab = 'usage'">
-          {{ t('usage.tabs.usage') }}
-        </button>
-        <button class="tab" :class="{ 'tab-active': activeTab === 'errors' }" @click="switchToErrors">
-          {{ t('usage.tabs.errors') }}
-        </button>
-      </div>
-
       <template v-if="activeTab === 'usage'">
         <UsageTable
           :data="usageLogs"
@@ -202,7 +187,7 @@
       </template>
 
       <UserErrorRequestsTable
-        v-else-if="errorViewEnabled"
+        v-else-if="activeTab === 'errors' && errorViewEnabled"
         :rows="errorRows"
         :total="errorTotal"
         :loading="errorLoading"
@@ -231,16 +216,15 @@ import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
-import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
-import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
-import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import DistributionBars from '@/components/charts/DistributionBars.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import { usageModelLabel, usageSearchProvider } from '@/utils/usageSearch'
 import type {
   ApiKey,
   EndpointStat,
@@ -259,7 +243,6 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 const { t } = useI18n()
 const appStore = useAppStore()
 
-type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 const usageStats = ref<UsageStatsResponse | null>(null)
@@ -352,9 +335,22 @@ const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
 const granularity = ref<'day' | 'hour'>(getGranularityForRange(startDate.value, endDate.value))
 
-const modelDistributionMetric = ref<DistributionMetric>('tokens')
-const groupDistributionMetric = ref<DistributionMetric>('tokens')
-const endpointDistributionMetric = ref<DistributionMetric>('tokens')
+const distributionMetric = ref<'tokens' | 'actual_cost'>('tokens')
+
+/** 趋势图头部显示的总 Token */
+const totalTokens = computed(() =>
+  (trendData.value || []).reduce(
+    (sum, p: any) => sum + (p.input_tokens || 0) + (p.output_tokens || 0),
+    0,
+  ),
+)
+
+const formatTokens = (value: number): string => {
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(2)}K`
+  return value.toLocaleString()
+}
 const endpointDistributionSource = ref<EndpointSource>('inbound')
 const activeTab = ref<'usage' | 'errors'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
@@ -422,7 +418,7 @@ const groupOptions = computed<SelectOption[]>(() => [
 ])
 const modelOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allModels') },
-  ...modelOptionValues.value.map((model) => ({ value: model, label: model })),
+  ...modelOptionValues.value.map((model) => ({ value: model, label: usageModelLabel(model, t) })),
 ])
 
 const normalizedFilters = computed<UsageQueryParams>(() => {
@@ -695,7 +691,7 @@ const exportToCSV = async () => {
     const rows = allLogs.map((log) => [
       log.created_at,
       log.api_key?.name || '',
-      log.model,
+      log.search_provider ? `${usageModelLabel(log.model, t)} (${usageSearchProvider(log)})` : log.model,
       formatReasoningEffort(log.reasoning_effort),
       log.inbound_endpoint || '',
       log.ip_address || '',
@@ -706,8 +702,8 @@ const exportToCSV = async () => {
       log.cache_read_tokens,
       log.cache_creation_tokens,
       log.rate_multiplier,
-      log.actual_cost.toFixed(8),
-      log.total_cost.toFixed(8),
+      (log.actual_cost ?? 0).toFixed(8),
+      (log.total_cost ?? 0).toFixed(8),
       log.first_token_ms ?? '',
       log.duration_ms ?? '',
     ].map(escapeCSVValue))
@@ -732,7 +728,17 @@ const exportToCSV = async () => {
 }
 
 const ALWAYS_VISIBLE = ['created_at']
-const DEFAULT_HIDDEN_COLUMNS = ['user_agent']
+// 默认只显示最常用的 7 列，其余通过「列设置」按需打开。
+// 原先只隐藏 user_agent，11 列挤在一起，表头和内容都读不清。
+const DEFAULT_HIDDEN_COLUMNS = [
+  'user_agent',
+  'reasoning_effort',
+  'endpoint',
+  'group',
+  'stream',
+  'billing_mode',
+  'ip_address',
+]
 const HIDDEN_COLUMNS_KEY = 'user-usage-hidden-columns'
 
 const allColumns = computed<Column[]>(() => [
@@ -762,10 +768,26 @@ const toggleColumn = (key: string) => {
   else hiddenColumns.add(key)
   localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hiddenColumns]))
 }
+/**
+ * 列配置版本号。
+ * 当默认隐藏列发生变化时递增，旧版本的本地配置会被丢弃并回退到新默认值
+ * ——否则老用户永远看不到新的精简默认列。
+ */
+const COLUMNS_VERSION_KEY = 'user-usage-columns-version'
+const COLUMNS_VERSION = '2'
+
 const loadSavedColumns = () => {
   try {
+    const savedVersion = localStorage.getItem(COLUMNS_VERSION_KEY)
+    // 版本不匹配：丢弃旧配置，用新默认值
+    if (savedVersion !== COLUMNS_VERSION) {
+      localStorage.removeItem(HIDDEN_COLUMNS_KEY)
+      localStorage.setItem(COLUMNS_VERSION_KEY, COLUMNS_VERSION)
+      DEFAULT_HIDDEN_COLUMNS.forEach((key) => hiddenColumns.add(key))
+      return
+    }
     const saved = localStorage.getItem(HIDDEN_COLUMNS_KEY)
-    const values = saved ? JSON.parse(saved) as string[] : DEFAULT_HIDDEN_COLUMNS
+    const values = saved ? (JSON.parse(saved) as string[]) : DEFAULT_HIDDEN_COLUMNS
     values.forEach((key) => hiddenColumns.add(key))
   } catch {
     DEFAULT_HIDDEN_COLUMNS.forEach((key) => hiddenColumns.add(key))
@@ -774,7 +796,7 @@ const loadSavedColumns = () => {
 
 // 错误请求 tab 独立列设置(机制同用量列设置,存储互不影响)
 const ERR_ALWAYS_VISIBLE = ['status', 'created_at']
-const ERR_DEFAULT_HIDDEN_COLUMNS = ['user_agent']
+const ERR_DEFAULT_HIDDEN_COLUMNS = ['user_agent', 'reasoning_effort', 'group', 'stream']
 const ERR_HIDDEN_COLUMNS_KEY = 'user-usage-error-hidden-columns'
 
 // key 须与 UserErrorRequestsTable 的 allColumns 一致
@@ -917,6 +939,10 @@ const onErrorPageSize = (pageSize: number) => {
 const switchToErrors = () => {
   activeTab.value = 'errors'
   if (errorRows.value.length === 0) void loadErrors()
+}
+
+function switchToUsage() {
+  activeTab.value = 'usage'
 }
 
 onMounted(() => {

@@ -331,6 +331,27 @@ export default {
 
   // Usage
   usage: {
+    webSearch: 'Web Search',
+    oneWebSearch: '1 search',
+    distribution: {
+      itemCount: '{count} items',
+      emptyRange: 'No usage in this date range',
+      modelTab: 'Model',
+      groupTab: 'Group',
+      endpointTab: 'Endpoint',
+      byTokens: 'Tokens',
+      byCost: 'Cost',
+      srcRequested: 'Requested',
+      srcUpstream: 'Upstream',
+      srcMapping: 'Mapping',
+      srcInbound: 'Inbound',
+      srcPath: 'Path',
+      user: 'User',
+      userBreakdown: 'User usage for {name}',
+      topUsers: 'User usage · Top {limit} users',
+      breakdownFailed: 'Failed to load user usage. Please retry.',
+      retry: 'Retry',
+    },
     title: 'Usage Records',
     description: 'View and analyze your API usage history',
     costDetails: 'Cost Breakdown',

@@ -163,6 +163,20 @@ export default {
 
   // Navigation
   nav: {
+    tickets: 'Tickets',
+    ticketManagement: 'Support Tickets',
+    console: 'Console',
+    workbench: 'Workbench',
+    switchArea: 'Change workspace ({area})',
+    switchAreaLabel: 'Workspace',
+    workbenchChat: 'Chat Assistant',
+    workbenchFiles: 'My Files',
+    workbenchOverview: 'Overview',
+    workbenchManagement: 'Workbench Management',
+    workbenchChatRuns: 'Conversations',
+    workbenchOfficeNodes: 'Office Nodes',
+    workbenchSettings: 'Settings',
+    workbenchAdminFiles: 'User Files',
     dashboard: 'Dashboard',
     announcements: 'Announcements',
     apiKeys: 'API Keys',

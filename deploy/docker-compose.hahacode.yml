@@ -1,0 +1,5 @@
+services:
+  sub2api:
+    image: ${HAHACODE_IMAGE:?HAHACODE_IMAGE must point to an immutable image}
+    environment:
+      OFFICE_AGENT_ENABLED: ${OFFICE_AGENT_ENABLED:-false}

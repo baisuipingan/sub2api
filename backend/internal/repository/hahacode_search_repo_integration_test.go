@@ -1,0 +1,163 @@
+//go:build integration
+
+package repository
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+func TestHaHaSearchReservationCaptureAndReplay(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 1})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "Workbench"})
+	repo := NewHaHaSearchRepository(integrationDB)
+	input := service.HaHaSearchInput{UserID: user.ID, APIKeyID: key.ID, OperationID: uuid.NewString(), Query: "test", Limit: 5, Provider: "brave"}
+	const workers = 10
+	type reserveResult struct {
+		op       *service.HaHaSearchOperation
+		reserved bool
+		err      error
+	}
+	var wg sync.WaitGroup
+	responses := make(chan reserveResult, workers)
+	for i := 0; i < workers; i++ {
+		wg.Go(func() {
+			op, reserved, err := repo.Reserve(ctx, input, 0.12, time.Now().Add(time.Minute))
+			responses <- reserveResult{op, reserved, err}
+		})
+	}
+	wg.Wait()
+	close(responses)
+	claims := 0
+	for response := range responses {
+		require.NoError(t, response.err)
+		require.Equal(t, input.OperationID, response.op.OperationID)
+		if response.reserved {
+			claims++
+		}
+	}
+	require.Equal(t, 1, claims)
+	assertHaHaSearchBalance(t, user.ID, 0.88, 0.12)
+	_, err := repo.Get(ctx, user.ID+10_000_000, input.OperationID)
+	require.ErrorIs(t, err, service.ErrHaHaSearchNotFound)
+
+	results := []websearch.SearchResult{{URL: "https://example.com", Title: "Example"}}
+	for i := 0; i < 2; i++ {
+		op, err := repo.Finish(ctx, user.ID, input.OperationID, results, "")
+		require.NoError(t, err)
+		require.Equal(t, service.HaHaSearchSucceeded, op.Status)
+		require.Equal(t, results, op.Results)
+	}
+	assertHaHaSearchBalance(t, user.ID, 0.88, 0)
+	usage, _, err := NewUsageLogRepository(client, integrationDB).ListByUser(ctx, user.ID, pagination.PaginationParams{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Len(t, usage, 1)
+	require.Zero(t, usage[0].AccountID)
+	require.NotNil(t, usage[0].SearchProvider)
+	require.Equal(t, "brave", *usage[0].SearchProvider)
+	require.Equal(t, "workbench-web-search", usage[0].Model)
+	require.InDelta(t, .12, usage[0].ActualCost, 1e-9)
+}
+
+func TestHaHaSearchFailureAndExpiryRelease(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 1})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "Workbench"})
+	repo := NewHaHaSearchRepository(integrationDB)
+	input := service.HaHaSearchInput{UserID: user.ID, APIKeyID: key.ID, OperationID: uuid.NewString(), Query: "test", Limit: 5, Provider: "deepseek"}
+	_, reserved, err := repo.Reserve(ctx, input, 1.01, time.Now().Add(time.Minute))
+	require.ErrorIs(t, err, service.ErrHaHaSearchInsufficient)
+	require.False(t, reserved)
+	_, err = repo.Get(ctx, user.ID, input.OperationID)
+	require.ErrorIs(t, err, service.ErrHaHaSearchNotFound)
+
+	_, reserved, err = repo.Reserve(ctx, input, 0.05, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, reserved)
+	op, err := repo.Finish(ctx, user.ID, input.OperationID, nil, "SEARCH_NO_RESULTS")
+	require.NoError(t, err)
+	require.Equal(t, service.HaHaSearchFailed, op.Status)
+	assertHaHaSearchBalance(t, user.ID, 1, 0)
+
+	input.OperationID = uuid.NewString()
+	_, reserved, err = repo.Reserve(ctx, input, 0.05, time.Now().Add(-time.Second))
+	require.NoError(t, err)
+	require.True(t, reserved)
+	users, err := repo.Expire(ctx, 100)
+	require.NoError(t, err)
+	require.Contains(t, users, user.ID)
+	op, err = repo.Finish(ctx, user.ID, input.OperationID, []websearch.SearchResult{{URL: "https://example.org"}}, "")
+	require.NoError(t, err)
+	require.Equal(t, service.HaHaSearchExpired, op.Status)
+	require.Empty(t, op.Results)
+	assertHaHaSearchBalance(t, user.ID, 1, 0)
+	logs, _, err := NewUsageLogRepository(client, integrationDB).ListByUser(ctx, user.ID, pagination.PaginationParams{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Empty(t, logs)
+}
+
+func TestHaHaSearchRespectsKeyLimitsAndSettlesAtomically(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 1})
+	key := mustCreateApiKey(t, client, &service.APIKey{
+		UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "Workbench", Quota: 0.1, RateLimit5h: 0.12,
+	})
+	repo := NewHaHaSearchRepository(integrationDB)
+	input := service.HaHaSearchInput{UserID: user.ID, APIKeyID: key.ID, OperationID: uuid.NewString(), Query: "test", Limit: 5, Provider: "exa"}
+	_, reserved, err := repo.Reserve(ctx, input, 0.06, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, reserved)
+	other := input
+	other.OperationID = uuid.NewString()
+	_, reserved, err = repo.Reserve(ctx, other, 0.05, time.Now().Add(time.Minute))
+	require.ErrorIs(t, err, service.ErrHaHaSearchKeyLimit)
+	require.False(t, reserved)
+	assertHaHaSearchBalance(t, user.ID, .94, .06)
+
+	// A deliberately conflicting usage row forces log insertion to fail. The
+	// transaction must roll back both the capture and API key counters.
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO usage_logs (user_id, api_key_id, request_id, model, search_provider)
+		VALUES ($1, $2, $3, 'duplicate', 'exa')`, user.ID, key.ID, "hahacode-search:"+input.OperationID)
+	require.NoError(t, err)
+	results := []websearch.SearchResult{{URL: "https://example.com", Title: "Example"}}
+	_, err = repo.Finish(ctx, user.ID, input.OperationID, results, "")
+	require.Error(t, err)
+	assertHaHaSearchBalance(t, user.ID, .94, .06)
+	op, err := repo.Get(ctx, user.ID, input.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, service.HaHaSearchRunning, op.Status)
+	var quotaUsed, usage5h float64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT quota_used, usage_5h FROM api_keys WHERE id=$1`, key.ID).Scan(&quotaUsed, &usage5h))
+	require.Zero(t, quotaUsed)
+	require.Zero(t, usage5h)
+
+	_, err = integrationDB.ExecContext(ctx, `DELETE FROM usage_logs WHERE api_key_id=$1 AND model='duplicate'`, key.ID)
+	require.NoError(t, err)
+	op, err = repo.Finish(ctx, user.ID, input.OperationID, results, "")
+	require.NoError(t, err)
+	require.Equal(t, service.HaHaSearchSucceeded, op.Status)
+	assertHaHaSearchBalance(t, user.ID, .94, 0)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT quota_used, usage_5h FROM api_keys WHERE id=$1`, key.ID).Scan(&quotaUsed, &usage5h))
+	require.InDelta(t, .06, quotaUsed, 1e-9)
+	require.InDelta(t, .06, usage5h, 1e-9)
+}
+
+func assertHaHaSearchBalance(t *testing.T, userID int64, balance, frozen float64) {
+	t.Helper()
+	var actualBalance, actualFrozen float64
+	require.NoError(t, integrationDB.QueryRowContext(context.Background(), "SELECT balance, frozen_balance FROM users WHERE id=$1", userID).Scan(&actualBalance, &actualFrozen))
+	require.InDelta(t, balance, actualBalance, 1e-9)
+	require.InDelta(t, frozen, actualFrozen, 1e-9)
+}

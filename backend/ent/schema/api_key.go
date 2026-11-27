@@ -41,6 +41,9 @@ func (APIKey) Fields() []ent.Field {
 		field.String("name").
 			MaxLen(100).
 			NotEmpty(),
+		field.String("purpose").
+			MaxLen(32).
+			Default(""),
 		field.Int64("group_id").
 			Optional().
 			Nillable(),

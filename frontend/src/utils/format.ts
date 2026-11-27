@@ -353,6 +353,23 @@ export function formatCostFixed(amount: number, fractionDigits: number = 4): str
   return amount.toFixed(fractionDigits)
 }
 
+export function formatUSD(amount: number, fractionDigits = 2): string {
+  return new Intl.NumberFormat(getLocale(), {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  }).format(amount)
+}
+
+export function formatCompactUSD(amount: number): string {
+  const absolute = Math.abs(amount)
+  if (absolute >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}M`
+  if (absolute >= 1_000) return `$${(amount / 1_000).toFixed(2)}K`
+  return formatUSD(amount, absolute >= 1 ? 2 : absolute >= 0.01 ? 3 : 4)
+}
+
 /**
  * 格式化 token 数量（>=1M 显示为 M，>=1K 显示为 K，保留 1 位小数）
  * @param tokens token 数量

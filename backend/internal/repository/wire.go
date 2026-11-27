@@ -79,6 +79,11 @@ var ProviderSet = wire.NewSet(
 	NewRedeemCodeRepository,
 	NewPromoCodeRepository,
 	NewAnnouncementRepository,
+	NewTicketRepository,
+	NewTicketAttachmentRepository,
+	NewHaHaSearchRepository,
+	NewOfficeAgentRepository,
+	NewOfficeResourcesRepository,
 	NewAnnouncementReadRepository,
 	NewUsageLogRepository,
 	NewUsageBillingRepository,
@@ -153,6 +158,8 @@ var ProviderSet = wire.NewSet(
 
 	// Image storage (async image task result offload)
 	ProvideImageStorageFactory,
+	NewPrivateObjectStoreFactory,
+	NewPrivateStorageTargetLocker,
 
 	// HTTP service ports (DI Strategy A: return interface directly)
 	NewTurnstileVerifier,

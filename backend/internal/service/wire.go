@@ -696,6 +696,25 @@ func ProvideAPIKeyAuthCacheInvalidator(apiKeyService *APIKeyService) APIKeyAuthC
 //
 // config.yaml 里的 image_storage 作为回落：后台从未保存过设置时沿用它，
 // 使升级前已通过配置文件开启该功能的部署不被打断。
+func ProvideAnnouncementService(repo AnnouncementRepository, reads AnnouncementReadRepository, users UserRepository, subscriptions UserSubscriptionRepository, cfg *config.Config) *AnnouncementService {
+	svc := NewAnnouncementService(repo, reads, users, subscriptions)
+	svc.SetSnapshotKey(cfg.JWT.Secret)
+	return svc
+}
+
+func ProvideTicketAttachmentService(repo TicketAttachmentRepository, settings *PrivateFileStorageService, factory PrivateObjectStoreFactory) *TicketAttachmentService {
+	settings.SetTicketStorageUsage(repo.HasAttachments)
+	svc := NewTicketAttachmentService(repo, settings.AcquireTicketStorage, factory)
+	svc.StartCleaner()
+	return svc
+}
+
+func ProvideTicketService(repo TicketRepository, attachments *TicketAttachmentService) *TicketService {
+	svc := NewTicketService(repo)
+	svc.SetAttachmentService(attachments)
+	return svc
+}
+
 func ProvideImageStorageSettingService(
 	settingRepo SettingRepository,
 	encryptor SecretEncryptor,
@@ -880,7 +899,14 @@ var ProviderSet = wire.NewSet(
 	ProvidePricingService,
 	NewBillingService,
 	ProvideBillingCacheService,
-	NewAnnouncementService,
+	ProvideAnnouncementService,
+	ProvideTicketService,
+	ProvideHaHaSearchService,
+	ProvideOfficeAgentService,
+	ProvideOfficeResourcesService,
+	NewWorkbenchAdminService,
+	ProvideTicketAttachmentService,
+	NewPrivateFileStorageService,
 	NewAdminService,
 	NewGatewayService,
 	NewOpenAIGatewayService,

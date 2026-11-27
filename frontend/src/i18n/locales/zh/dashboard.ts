@@ -336,6 +336,27 @@ export default {
 
   // Usage
   usage: {
+    webSearch: '联网搜索',
+    oneWebSearch: '1 次搜索',
+    distribution: {
+      itemCount: '{count} 项',
+      emptyRange: '所选时间范围内暂无用量',
+      modelTab: '模型',
+      groupTab: '分组',
+      endpointTab: '端点',
+      byTokens: 'Token',
+      byCost: '消费',
+      srcRequested: '请求',
+      srcUpstream: '上游',
+      srcMapping: '映射',
+      srcInbound: '入站',
+      srcPath: '路径',
+      user: '用户',
+      userBreakdown: '{name} 的用户用量',
+      topUsers: '用户用量 · 最多显示前 {limit} 位',
+      breakdownFailed: '用户用量加载失败，请重试',
+      retry: '重试',
+    },
     title: '使用记录',
     description: '查看和分析您的 API 使用历史',
     costDetails: '费用明细',
