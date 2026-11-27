@@ -56,7 +56,7 @@ let desktop = true
 
 async function setup(path = '/workbench/chat') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/workbench/chat', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
+    { path: '/workbench/chat/:conversationId?', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
     ...['/dashboard', '/keys', '/profile', '/tickets', '/admin/workbench'].map(path => ({ path, component: AppLayout, meta: { requiresAuth: true } })),
     { path: '/login', component: { template: '<div />' }, meta: { requiresAuth: false } },
   ] })
@@ -64,7 +64,15 @@ async function setup(path = '/workbench/chat') {
   const pinia = createPinia()
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: {
     common: { availableBalance: 'Available balance', userMenu: 'User menu' },
-    nav: { console: 'Console', workbenchOverview: 'Workbench overview', tickets: 'Tickets', profile: 'Profile', logout: 'Log out' },
+    nav: {
+      console: 'Console',
+      workbench: 'Workbench',
+      workbenchManagement: 'Workbench Management',
+      switchAreaLabel: 'Workspace',
+      tickets: 'Tickets',
+      profile: 'Profile',
+      logout: 'Log out',
+    },
     tickets: { unreadCount: '{count} unread tickets' },
   } } })
   mounted = mount(App, {
@@ -142,6 +150,21 @@ describe('workbench ticket account menu', () => {
     await flushPromises()
     expect(wrapper.get('.chat-account-trigger').attributes('aria-label')).toBe('User menu, 4 unread tickets')
     expect(getUnreadCount).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses the shared switcher without clearing the open conversation', async () => {
+    auth.user = { id: 8, role: 'admin', balance: 25 }
+    const { wrapper, router } = await setup('/workbench/chat/existing')
+    const switcher = wrapper.get('nav[aria-label="Workspace"]')
+    const workbench = switcher.get('a[href="/workbench/chat/existing"]')
+    expect(workbench.attributes('aria-current')).toBe('true')
+    await workbench.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workbench/chat/existing')
+    expect(wrapper.get('a[href="/admin/workbench"]').text()).toBe('Workbench Management')
+    await switcher.get('a[href="/keys"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/keys')
   })
 
   it('logs out from the mobile menu and clears the old identity and its pending unread response', async () => {

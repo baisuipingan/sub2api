@@ -22,16 +22,22 @@
         <button v-else-if="!collapsed" type="button" class="chat-nav-icon" aria-label="收起侧栏" @click="appStore.toggleSidebar()"><Icon name="chevronLeft" size="sm" /></button>
       </div>
 
-      <RouterLink :to="consoleDestination" class="chat-nav-link" @click="closeMobile(false)">
-        <Icon name="grid" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.console') }}</span>
-      </RouterLink>
+      <UserAreaSwitcher
+        v-if="authStore.isAdmin || !appStore.backendModeEnabled"
+        class="chat-area-switcher"
+        area="workbench"
+        :collapsed="collapsed"
+        :console-to="consoleDestination"
+        :workbench-to="route.fullPath"
+        @navigate="closeMobile(false)"
+      />
 
       <nav class="chat-module-nav" aria-label="工作台功能">
         <button v-if="chatStore.status?.enabled" type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
           <Icon name="edit" size="sm" /><span v-if="!collapsed">新建对话</span><span v-else class="sr-only">新建对话</span>
         </button>
         <RouterLink v-if="chatStore.status?.files_enabled" to="/workbench/files" class="chat-nav-link" :title="collapsed ? '我的文件' : undefined" @click="closeMobile(false)">
-          <Icon name="inbox" size="sm" /><span v-if="!collapsed">我的文件</span><span v-else class="sr-only">我的文件</span>
+          <Icon name="inbox" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchFiles') }}</span>
         </RouterLink>
       </nav>
 
@@ -39,8 +45,8 @@
       <div v-else class="chat-history-spacer" />
 
       <footer class="chat-sidebar-footer">
-        <RouterLink v-if="authStore.isAdmin" to="/admin/workbench" class="chat-nav-link chat-admin-entry" :title="collapsed ? t('nav.workbenchOverview') : undefined" @click="closeMobile(false)">
-          <Icon name="cog" size="sm" /><span v-if="!collapsed">{{ t('nav.workbenchOverview') }}</span><span v-else class="sr-only">{{ t('nav.workbenchOverview') }}</span>
+        <RouterLink v-if="authStore.isAdmin" to="/admin/workbench" class="chat-nav-link chat-admin-entry" :title="collapsed ? t('nav.workbenchManagement') : undefined" @click="closeMobile(false)">
+          <Icon name="cog" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchManagement') }}</span>
         </RouterLink>
         <dl v-if="!collapsed && authStore.user" class="chat-balance rounded-xl bg-gray-50 text-center dark:bg-dark-800">
           <dt class="text-xs font-medium text-gray-500 dark:text-dark-300">{{ t('common.availableBalance') }}</dt>
@@ -112,6 +118,7 @@ import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency } from '@/utils/format'
 import { sanitizeUrl } from '@/utils/url'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
+import UserAreaSwitcher from './UserAreaSwitcher.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import ConversationList from '@/components/workbench/chat/ConversationList.vue'

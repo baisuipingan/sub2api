@@ -54,12 +54,21 @@ describe('Native workbench composer document', () => {
 })
 
 describe('Workbench composer controls', () => {
-  it('shows the configured model name alongside the ID used for requests', () => {
+  it('shows the alias when configured and emits the model ID for requests', () => {
     const id = 'deepseek-v4.1-flash'
-    const wrapper = composer({ model: id, models: [{ id, display_name: 'DeepSeek Flash' }] })
+    const fallbackId = 'no-configured-alias'
+    const wrapper = composer({
+      model: id,
+      models: [{ id, display_name: 'DeepSeek Flash' }, { id: fallbackId }],
+    })
     const select = wrapper.findComponent({ name: 'Select' })
     expect(select.props('modelValue')).toBe(id)
-    expect(select.props('options')).toEqual([{ value: id, label: `DeepSeek Flash · ${id}` }])
+    expect(select.props('options')).toEqual([
+      { value: id, label: 'DeepSeek Flash', description: id },
+      { value: fallbackId, label: fallbackId, description: fallbackId },
+    ])
+    select.vm.$emit('update:modelValue', fallbackId)
+    expect(wrapper.emitted('update:model')).toEqual([[fallbackId]])
   })
 
   it('shows the paid search price only while search is selected and available', async () => {

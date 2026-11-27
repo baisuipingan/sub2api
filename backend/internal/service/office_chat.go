@@ -108,49 +108,25 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 	if len(cfg.Models) == 0 {
 		return result, nil
 	}
-	routes := map[string]workbenchModelRoute{}
-	if catalog, ok := s.catalog.(*workbenchChatModelCatalog); ok {
-		routes, e = catalog.modelRoutes(ctx, g)
-	} else {
-		var ids []string
-		ids, e = s.catalog.ModelsForGroup(ctx, g)
-		for _, id := range ids {
-			routes[id] = workbenchModelRoute{}
-		}
-	}
-	if e != nil {
-		return nil, e
+	routes, err := s.workbenchChatRoutes(ctx, g)
+	if err != nil {
+		return nil, err
 	}
 	profiles := workbenchBuiltinProfiles()
 	for _, agentModel := range cfg.Models {
 		id := agentModel.ID
 		route, routable := routes[id]
-		if !routable || isOpenAIImageGenerationModel(id) || isGeminiCompatibleImageModel(id) {
+		if !routable || !isWorkbenchChatModelID(id) {
 			continue
 		}
-		m := WorkbenchChatModel{ID: id, Protocol: route.protocol, DisplayName: id, ReasoningEfforts: []string{}, nativeResponses: route.nativeResponses}
-		p := workbenchModelProfile(id, profiles)
-		if p == nil && route.upstreamModel != "" {
-			p = workbenchModelProfile(route.upstreamModel, profiles)
-		}
-		if p != nil {
-			m.DisplayName = p.DisplayName
-			m.profileModel = p.ID
-			m.ContextWindow = p.OfficialContextWindow
-			m.MaxInputTokens = p.MaxInputTokens
-			m.MaxOutputTokens = p.OfficialMaxOutputTokens
-			m.ReasoningEfforts = workbenchReasoningEfforts(m.Protocol, p)
-			if slices.Contains(m.ReasoningEfforts, agentModel.DefaultReasoning) {
-				m.DefaultReasoningEffort = agentModel.DefaultReasoning
-			} else if m.Protocol == workbenchProtocolGemini {
-				effort := workbenchGeminiDefaultReasoningEffort(m.profileModel)
-				if effort != "" && slices.Contains(m.ReasoningEfforts, effort) {
-					m.DefaultReasoningEffort = effort
-				}
+		m := workbenchChatModelInfo(id, route, profiles)
+		if slices.Contains(m.ReasoningEfforts, agentModel.DefaultReasoning) {
+			m.DefaultReasoningEffort = agentModel.DefaultReasoning
+		} else if m.Protocol == workbenchProtocolGemini {
+			effort := workbenchGeminiDefaultReasoningEffort(m.profileModel)
+			if effort != "" && slices.Contains(m.ReasoningEfforts, effort) {
+				m.DefaultReasoningEffort = effort
 			}
-			m.SupportsTools = p.Model.SupportsToolCall != nil && *p.Model.SupportsToolCall
-			m.SupportsVision = p.Model.Input != nil && p.Model.Input.Image != nil && *p.Model.Input.Image
-			m.replayToolReasoning = p.Source == "official_deepseek"
 		}
 		if agentModel.DisplayName != "" && validWorkbenchLabel(agentModel.DisplayName, 128) {
 			m.DisplayName = agentModel.DisplayName
@@ -165,6 +141,80 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 		}
 	}
 	return result, nil
+}
+
+func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID int64) ([]WorkbenchChatModel, error) {
+	if groupID <= 0 {
+		return nil, ErrWorkbenchInvalid
+	}
+	if s.groups == nil || s.catalog == nil {
+		return nil, ErrOfficeDisabled
+	}
+	group, err := s.groups.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if !managedAgentGroupEligible(group, groupID) {
+		return nil, ErrWorkbenchInvalid
+	}
+	routes, err := s.workbenchChatRoutes(ctx, group)
+	if err != nil {
+		return nil, err
+	}
+	profiles := workbenchBuiltinProfiles()
+	ids := make([]string, 0, len(routes))
+	for id := range routes {
+		if isWorkbenchChatModelID(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	models := make([]WorkbenchChatModel, 0, len(ids))
+	for _, id := range ids {
+		model := workbenchChatModelInfo(id, routes[id], profiles)
+		model.DefaultMaxOutputTokens = s.workbenchTurnLimits(model.MaxOutputTokens).MaxOutputTokens
+		models = append(models, model)
+	}
+	return models, nil
+}
+
+func (s *OfficeAgentService) workbenchChatRoutes(ctx context.Context, group *Group) (map[string]workbenchModelRoute, error) {
+	if catalog, ok := s.catalog.(*workbenchChatModelCatalog); ok {
+		return catalog.modelRoutes(ctx, group)
+	}
+	ids, err := s.catalog.ModelsForGroup(ctx, group)
+	if err != nil {
+		return nil, err
+	}
+	routes := make(map[string]workbenchModelRoute, len(ids))
+	for _, id := range ids {
+		routes[id] = workbenchModelRoute{}
+	}
+	return routes, nil
+}
+
+func isWorkbenchChatModelID(id string) bool {
+	return !isOpenAIImageGenerationModel(id) && !isGeminiCompatibleImageModel(id)
+}
+
+func workbenchChatModelInfo(id string, route workbenchModelRoute, profiles []WorkbenchModelProfile) WorkbenchChatModel {
+	model := WorkbenchChatModel{ID: id, Protocol: route.protocol, DisplayName: id, ReasoningEfforts: []string{}, nativeResponses: route.nativeResponses}
+	profile := workbenchModelProfile(id, profiles)
+	if profile == nil && route.upstreamModel != "" {
+		profile = workbenchModelProfile(route.upstreamModel, profiles)
+	}
+	if profile != nil {
+		model.DisplayName = profile.DisplayName
+		model.profileModel = profile.ID
+		model.ContextWindow = profile.OfficialContextWindow
+		model.MaxInputTokens = profile.MaxInputTokens
+		model.MaxOutputTokens = profile.OfficialMaxOutputTokens
+		model.ReasoningEfforts = workbenchReasoningEfforts(model.Protocol, profile)
+		model.SupportsTools = profile.Model.SupportsToolCall != nil && *profile.Model.SupportsToolCall
+		model.SupportsVision = profile.Model.Input != nil && profile.Model.Input.Image != nil && *profile.Model.Input.Image
+		model.replayToolReasoning = profile.Source == "official_deepseek"
+	}
+	return model
 }
 
 func (s *OfficeAgentService) loadWorkbenchAgentGroup(ctx context.Context) (*WorkbenchConfig, *Group, error) {

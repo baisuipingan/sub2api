@@ -1,5 +1,5 @@
 <template>
-  <div class="user-area-switcher px-3 pt-3" :class="{ 'px-2': collapsed }">
+  <div class="user-area-switcher shrink-0 pt-3" :class="collapsed ? 'px-2' : 'px-3'">
     <Select
       v-if="collapsed"
       :model-value="area"

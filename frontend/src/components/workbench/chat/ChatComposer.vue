@@ -72,9 +72,8 @@ const placeholder = computed(() => {
 })
 const modelOptions = computed(() => props.models.map(model => ({
   value: model.id,
-  label: model.display_name && model.display_name !== model.id
-    ? `${model.display_name} · ${model.id}`
-    : model.id,
+  label: model.display_name?.trim() || model.id,
+  description: model.id,
 })))
 const labels: Record<string, string> = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高', none: '关闭', auto: '默认' }
 const effortOptions = computed(() => {

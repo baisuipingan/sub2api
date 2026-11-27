@@ -20,17 +20,16 @@
           v-model="priceInput"
           type="number"
           min="0"
-
           step="any"
           :label="t('admin.workbenchSettings.searchProviders.price')"
           :hint="t('admin.workbenchSettings.searchProviders.priceHint')"
           :error="priceInput && price === undefined ? t('admin.workbenchSettings.searchProviders.invalidPrice') : undefined"
         />
       </div>
-      <label class="flex items-center gap-2 text-sm">
-        <input v-model="enabled" type="checkbox" :disabled="!provider" />
-        {{ t('admin.workbenchSettings.searchProviders.enabled') }}
-      </label>
+      <div class="flex items-center gap-3">
+        <Toggle id="workbench-search-enabled" v-model="enabled" :disabled="!provider" :aria-label="t('admin.workbenchSettings.searchProviders.enabled')" />
+        <label for="workbench-search-enabled" class="text-sm">{{ t('admin.workbenchSettings.searchProviders.enabled') }}</label>
+      </div>
       <button type="button" class="btn btn-primary btn-sm" :disabled="!canSave" @click="save">{{ t('common.save') }}</button>
       <div v-if="saved?.api_key_configured && !dirty" class="border-t border-gray-100 pt-4 dark:border-dark-700">
         <div class="flex max-w-3xl flex-wrap items-end gap-3">
@@ -63,8 +62,10 @@ import { sanitizeUrl } from '@/utils/url'
 import { useAppStore } from '@/stores'
 import Input from '@/components/common/Input.vue'
 import Select from '@/components/common/Select.vue'
+import Toggle from '@/components/common/Toggle.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 
+const emit = defineEmits<{ configured: [configured: boolean | undefined] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const stepUp = useStepUp()
@@ -87,9 +88,20 @@ const busy = ref(false)
 let disposed = false
 
 const keyCanBeKept = computed(() => saved.value?.api_key_configured && provider.value === saved.value.provider)
+
+// Shift the decimal exponent through the form boundary without multiplying a binary float.
+function shiftPrice(amount: number, places: number) {
+  const [mantissa, exponent] = amount.toExponential().split('e')
+  return Number(`${mantissa}e${Number(exponent) + places}`)
+}
+
 const price = computed(() => {
-  const input = Number(priceInput.value)
-  return priceInput.value.trim() && Number.isFinite(input) && input >= 0 ? input : undefined
+  if (!priceInput.value.trim()) return undefined
+  const perThousand = Number(priceInput.value)
+  if (!Number.isFinite(perThousand) || perThousand < 0) return undefined
+  const stored = saved.value?.price_usd ?? 0
+  if (perThousand === shiftPrice(stored, 3)) return stored
+  return shiftPrice(perThousand, -3)
 })
 const dirty = computed(() =>
   enabled.value !== saved.value?.enabled || provider.value !== saved.value?.provider ||
@@ -116,8 +128,9 @@ function apply(config: WorkbenchSearchConfig) {
   provider.value = config.provider
   enabled.value = config.enabled
   apiKey.value = ''
-  priceInput.value = String(config.price_usd ?? 0)
+  priceInput.value = String(shiftPrice(config.price_usd ?? 0, 3))
   result.value = undefined
+  emit('configured', Boolean(config.enabled && config.provider && config.api_key_configured))
 }
 
 function reportError(cause: unknown) {
@@ -139,6 +152,7 @@ async function load() {
   } catch (cause) {
     if (!disposed) {
       saved.value = undefined
+      emit('configured', undefined)
       reportError(cause)
     }
   } finally { busy.value = false }

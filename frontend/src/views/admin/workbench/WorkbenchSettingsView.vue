@@ -1,106 +1,277 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-5xl space-y-5">
-      <h1 class="text-xl font-semibold">{{ t(prefix + 'title') }}</h1>
-      <form class="divide-y divide-gray-200 dark:divide-dark-700" @submit.prevent="save">
-        <fieldset class="space-y-4 pb-5" :disabled="!config || busy" :aria-busy="busy">
-          <legend class="pb-3 font-semibold">{{ t(prefix + 'accessTitle') }}</legend>
-          <div v-if="config" class="grid gap-3 sm:grid-cols-2">
-            <div v-for="feature in features" :key="feature.key" class="flex items-center gap-3">
-              <Toggle :id="feature.key" v-model="config[feature.key]" :aria-label="t(prefix + feature.label)" />
-              <label :for="feature.key">{{ t(prefix + feature.label) }}</label>
+    <div class="space-y-6">
+      <form class="space-y-6" @submit.prevent="save">
+        <section class="card p-5 sm:p-6" data-testid="workbench-access-settings" :aria-busy="busy">
+          <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'accessTitle') }}</h2>
+              <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'accessHint') }}</p>
             </div>
+            <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="load">{{ t('common.refresh') }}</button>
           </div>
-        </fieldset>
-        <fieldset v-if="config" class="space-y-4 py-5" :disabled="busy">
-          <div class="grid gap-4 sm:grid-cols-2">
-            <label class="block">
-              <span class="input-label">{{ t(prefix + 'agentGroup') }}</span>
-              <select v-model.number="config.agent_group_id" class="input">
-                <option :value="0">{{ t(prefix + 'agentGroupUnconfigured') }}</option>
-                <option v-if="config.agent_group_id && !selectedGroup" :value="config.agent_group_id" disabled>
-                  {{ t(prefix + 'agentGroupUnavailable', { id: config.agent_group_id }) }}
-                </option>
-                <option v-for="group in eligibleGroups" :key="group.id" :value="group.id">{{ group.name }}</option>
-              </select>
-            </label>
-            <label class="block">
-              <span class="input-label">{{ t(prefix + 'defaultModel') }}</span>
-              <select v-model="config.default_model_id" class="input">
-                <option value="">{{ t(prefix + 'selectDefaultModel') }}</option>
-                <option v-for="(model, index) in config.models" :key="index" :value="model.id.trim()" :disabled="!model.id.trim()">
-                  {{ model.display_name || model.id }}
-                </option>
-              </select>
-            </label>
-          </div>
-          <div v-for="(model, index) in config.models" :key="index" class="grid items-end gap-3 sm:grid-cols-[1fr_1fr_1fr_1fr_auto]">
-            <Input v-model="model.id" :label="t(prefix + 'modelId')" required />
-            <Input v-model="model.display_name" :label="t(prefix + 'modelName')" />
-            <Input v-model="model.default_reasoning" :label="t(prefix + 'reasoning')" placeholder="medium" />
-            <label class="block">
-              <span class="input-label">{{ t(prefix + 'outputTokens') }}</span>
-              <input v-model.number="model.default_max_output_tokens" type="number" min="1" step="1" class="input" />
-            </label>
-            <button type="button" class="btn btn-secondary" :aria-label="t(prefix + 'removeModel', { id: model.id })" @click="removeModel(index)">
-              <Icon name="trash" size="sm" />
+          <p v-if="!config && busy" role="status" class="text-sm text-gray-500 dark:text-dark-400">{{ t('common.loading') }}</p>
+          <p v-if="!config && error" role="alert" class="break-words text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+          <fieldset v-if="config" class="min-w-0 space-y-5" :disabled="busy">
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div
+                v-for="feature in features"
+                :key="feature.key"
+                class="flex items-start justify-between gap-3 rounded-xl border border-gray-200 p-4 dark:border-dark-700"
+              >
+                <div>
+                  <label :for="feature.key" class="text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + feature.label) }}</label>
+                  <p :id="feature.key + '-hint'" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + feature.hint) }}</p>
+                  <div v-if="feature.key === 'search_enabled'" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    <span
+                      v-if="searchConfigured !== undefined"
+                      class="font-medium"
+                      :class="searchConfigured ? 'text-green-700 dark:text-green-400' : 'text-amber-700 dark:text-amber-300'"
+                      role="status"
+                    >{{ t(prefix + (searchConfigured ? 'searchProviders.configured' : 'searchProviders.unconfigured')) }}</span>
+                    <a href="#workbench-search" class="font-medium text-primary-600 hover:underline dark:text-primary-400">{{ t(prefix + 'searchProviders.configure') }}</a>
+                  </div>
+                </div>
+                <Toggle
+                  :id="feature.key"
+                  :model-value="config[feature.key]"
+                  :aria-label="t(prefix + feature.label)"
+                  :aria-describedby="feature.key + '-hint'"
+                  @update:model-value="setFeature(feature.key, $event)"
+                />
+              </div>
+            </div>
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="min-w-0">
+                <label for="workbench-agent-group" class="input-label">{{ t(prefix + 'agentGroup') }}</label>
+                <Select
+                  id="workbench-agent-group"
+                  :model-value="config.agent_group_id"
+                  :options="groupOptions"
+                  :searchable="groupOptions.length > 6"
+                  :aria-label="t(prefix + 'agentGroup')"
+                  aria-describedby="workbench-agent-group-hint"
+                  :disabled="busy"
+                  @update:model-value="config.agent_group_id = Number($event) || 0"
+                />
+                <p id="workbench-agent-group-hint" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'agentGroupHint') }}</p>
+              </div>
+              <div class="min-w-0">
+                <label for="workbench-default-model" class="input-label">{{ t(prefix + 'defaultModel') }}</label>
+                <Select
+                  id="workbench-default-model"
+                  :model-value="config.default_model_id"
+                  :options="modelOptions"
+                  :aria-label="t(prefix + 'defaultModel')"
+                  :placeholder="t(prefix + 'selectDefaultModel')"
+                  :disabled="busy || (modelOptions.length === 1 && !config.default_model_id)"
+                  @update:model-value="config.default_model_id = String($event ?? '')"
+                />
+              </div>
+            </div>
+          </fieldset>
+        </section>
+
+        <section v-if="config" class="card" aria-labelledby="workbench-models-title">
+          <fieldset class="min-w-0" :disabled="busy">
+            <div class="space-y-4 p-5 sm:p-6">
+              <div>
+                <h2 id="workbench-models-title" class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'modelsTitle') }}</h2>
+                <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelsHint') }}</p>
+              </div>
+              <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+                <div class="min-w-0 flex-1">
+                  <label for="workbench-model-picker" class="input-label">{{ t(prefix + 'modelPicker') }}</label>
+                  <Select
+                    id="workbench-model-picker"
+                    :model-value="modelToAdd"
+                    :options="catalogOptions"
+                    :placeholder="t(prefix + 'modelPickerPlaceholder')"
+                    :aria-label="t(prefix + 'modelPicker')"
+                    :searchable="true"
+                    :loading="catalogStatus === 'loading'"
+                    :disabled="busy || !catalogOptions.length || config.models.length >= maxModels"
+                    @update:model-value="modelToAdd = typeof $event === 'string' ? $event : ''"
+                  />
+                </div>
+                <button type="button" class="btn btn-secondary shrink-0" :disabled="!canAddModel" @click="addModel">
+                  {{ t(prefix + 'addModel') }}
+                </button>
+                <button type="button" class="btn btn-secondary shrink-0" :disabled="!selectedGroup || catalogStatus === 'loading'" @click="loadModelCatalog()">
+                  {{ t(prefix + 'refreshModels') }}
+                </button>
+              </div>
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <p v-if="catalogMessage" class="text-xs leading-5 text-gray-500 dark:text-dark-400" role="status">{{ catalogMessage }}</p>
+                <button type="button" class="text-xs font-medium text-primary-600 hover:underline disabled:text-gray-400 dark:text-primary-400" :disabled="config.models.length >= maxModels" @click="config.models.push({ id: '' })">
+                  {{ t(prefix + 'addModelManually') }}
+                </button>
+              </div>
+            </div>
+            <p v-if="!config.models.length" class="px-5 pb-5 text-sm text-gray-500 dark:text-dark-400 sm:px-6 sm:pb-6">{{ t(prefix + 'noModels') }}</p>
+            <div class="divide-y divide-gray-100 dark:divide-dark-700">
+              <div
+                v-for="(model, index) in config.models"
+                :key="index"
+                class="grid min-w-0 items-end gap-4 border-gray-100 p-5 first:border-t sm:grid-cols-2 sm:p-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_auto] dark:border-dark-700"
+              >
+                <Input :id="'workbench-model-id-' + index" v-model="model.id" :label="t(prefix + 'modelId')" required />
+                <Input :id="'workbench-model-name-' + index" v-model="model.display_name" :label="t(prefix + 'modelName')" />
+                <div class="min-w-0">
+                  <label :for="'workbench-reasoning-' + index" class="input-label">{{ t(prefix + 'reasoning') }}</label>
+                  <Select
+                    :id="'workbench-reasoning-' + index"
+                    :model-value="model.default_reasoning ?? ''"
+                    :options="reasoningOptions(model)"
+                    :aria-label="t(prefix + 'reasoning')"
+                    :disabled="busy"
+                    :searchable="false"
+                    @update:model-value="model.default_reasoning = String($event ?? '')"
+                  />
+                </div>
+                <div class="min-w-0">
+                  <label :for="'workbench-output-tokens-' + index" class="input-label">{{ t(prefix + 'outputTokens') }}</label>
+                  <input
+                    :id="'workbench-output-tokens-' + index"
+                    v-model.number="model.default_max_output_tokens"
+                    type="number"
+                    min="0"
+                    :max="maxOutputTokens"
+                    step="1"
+                    class="input"
+                    :placeholder="outputTokensPlaceholder(model.id)"
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-secondary justify-self-start text-red-600 dark:text-red-400"
+                  :aria-label="t(prefix + 'removeModel', { id: model.display_name?.trim() || model.id.trim() || index + 1 })"
+                  @click="removeModel(index)"
+                >
+                  <Icon name="trash" size="sm" />
+                </button>
+                <p v-if="modelCapabilities(model.id)" class="text-xs leading-5 text-gray-500 sm:col-span-full dark:text-dark-400">
+                  {{ modelCapabilities(model.id) }}
+                </p>
+                <p
+                  v-else-if="catalogStatus === 'ready' && model.id.trim() && !catalogById.has(model.id.trim())"
+                  class="text-xs leading-5 text-amber-700 sm:col-span-full dark:text-amber-300"
+                >{{ t(prefix + 'modelUnavailable') }}</p>
+              </div>
+            </div>
+          </fieldset>
+          <div class="space-y-3 border-t border-gray-100 p-5 dark:border-dark-700 sm:p-6">
+            <p v-if="error || validation" class="break-words text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : 'status'">{{ error || validation }}</p>
+            <button type="submit" data-testid="workbench-access-save" class="btn btn-primary btn-sm" :disabled="busy || !!validation">
+              {{ busy ? t('common.saving') : t('common.save') }}
             </button>
           </div>
-          <button type="button" class="btn btn-secondary" @click="config.models.push({ id: '' })">
-            <Icon name="plus" size="sm" class="mr-1.5" />{{ t(prefix + 'addModel') }}
-          </button>
-        </fieldset>
-        <div class="space-y-3 pt-4">
-          <p v-if="error || validation" class="text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : undefined">{{ error || validation }}</p>
-          <div class="flex gap-2">
-            <button type="submit" class="btn btn-primary" :disabled="!config || busy || !!validation">{{ t('common.save') }}</button>
-            <button type="button" class="btn btn-secondary" :disabled="busy" @click="load">{{ t('common.refresh') }}</button>
-          </div>
-        </div>
+        </section>
       </form>
-      <WorkbenchSearchSettings />
+
+      <WorkbenchSearchSettings @configured="searchConfigured = $event" />
       <OfficeStorageSettings />
+
+      <section class="rounded-xl border border-gray-200 p-5 dark:border-dark-700">
+        <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'routingTitle') }}</h2>
+        <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'routingHint') }}</p>
+        <div class="mt-3 flex flex-wrap gap-3">
+          <router-link to="/admin/groups" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageGroups') }}</router-link>
+          <router-link to="/admin/accounts" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageAccounts') }}</router-link>
+          <router-link to="/admin/channels" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageChannels') }}</router-link>
+        </div>
+      </section>
       <TotpStepUpDialog :controller="stepUp" />
     </div>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
-import { getWorkbenchConfig, updateWorkbenchConfig, type WorkbenchConfig, type WorkbenchModelConfig } from '@/api/admin/workbench'
+import { getWorkbenchConfig, getWorkbenchModelOptions, updateWorkbenchConfig, type WorkbenchConfig, type WorkbenchModelConfig, type WorkbenchModelOption } from '@/api/admin/workbench'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import OfficeStorageSettings from '@/components/admin/workbench/OfficeStorageSettings.vue'
 import WorkbenchSearchSettings from '@/components/admin/workbench/WorkbenchSearchSettings.vue'
 import Input from '@/components/common/Input.vue'
+import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores'
 import type { AdminGroup } from '@/types'
+import { reasoningEffortSourceOptionsForPlatform } from '@/views/admin/groupsReasoningEffort'
 
 const prefix = 'admin.workbenchSettings.'
+const maxModels = 128
+const maxOutputTokens = 2_000_000
 const features = [
-  { key: 'chat_enabled', label: 'chatEnabled' },
-  { key: 'files_enabled', label: 'filesEnabled' },
-  { key: 'office_enabled', label: 'officeEnabled' },
-  { key: 'search_enabled', label: 'searchEnabled' },
+  { key: 'chat_enabled', label: 'chatEnabled', hint: 'chatHint' },
+  { key: 'search_enabled', label: 'searchEnabled', hint: 'searchHint' },
+  { key: 'files_enabled', label: 'filesEnabled', hint: 'filesHint' },
+  { key: 'office_enabled', label: 'officeEnabled', hint: 'officeHint' },
 ] as const
-const { t } = useI18n()
+type FeatureKey = typeof features[number]['key']
+
+const { t, n } = useI18n()
 const app = useAppStore()
 const stepUp = useStepUp()
 const config = ref<WorkbenchConfig>()
 const groups = ref<AdminGroup[]>([])
 const busy = ref(false)
 const error = ref('')
+const searchConfigured = ref<boolean>()
+const modelCatalog = ref<WorkbenchModelOption[]>([])
+const catalogStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+const modelToAdd = ref('')
+let catalogRequest: AbortController | undefined
+let disposed = false
+
+// The editable workbench uses the same reasoning levels as the OpenAI-compatible group policy.
+const supportedReasoning = reasoningEffortSourceOptionsForPlatform('openai')
 const eligibleGroups = computed(() => groups.value.filter(group =>
   group.status === 'active' &&
   group.subscription_type === 'standard' &&
   (group.platform === 'openai' || group.platform === 'composite'),
 ))
 const selectedGroup = computed(() => eligibleGroups.value.find(group => group.id === config.value?.agent_group_id))
+const groupOptions = computed(() => {
+  const id = config.value?.agent_group_id ?? 0
+  return [
+    { value: 0, label: t(prefix + 'agentGroupUnconfigured') },
+    ...(id > 0 && !selectedGroup.value
+      ? [{ value: id, label: t(prefix + 'agentGroupUnavailable', { id }), disabled: true }]
+      : []),
+    ...eligibleGroups.value.map(group => ({ value: group.id, label: group.name })),
+  ]
+})
+const modelOptions = computed(() => {
+  const names = new Map<string, string>()
+  for (const model of config.value?.models ?? []) {
+    const id = model.id.trim()
+    if (id && !names.has(id)) names.set(id, model.display_name?.trim() || id)
+  }
+  return [
+    { value: '', label: t(prefix + 'selectDefaultModel') },
+    ...Array.from(names, ([value, label]) => ({ value, label })),
+  ]
+})
+const catalogById = computed(() => new Map(modelCatalog.value.map(model => [model.id, model])))
+const catalogOptions = computed(() => {
+  const ids = new Set(config.value?.models.map(model => model.id.trim()))
+  return modelCatalog.value.filter(model => !ids.has(model.id)).map(model => ({ value: model.id, label: model.id }))
+})
+const canAddModel = computed(() => Boolean(config.value && config.value.models.length < maxModels &&
+  catalogOptions.value.some(option => option.value === modelToAdd.value)))
+const catalogMessage = computed(() => {
+  if (catalogStatus.value === 'idle') return t(prefix + 'catalogChooseGroup')
+  if (catalogStatus.value === 'loading') return t(prefix + 'catalogLoading')
+  if (catalogStatus.value === 'failed') return t(prefix + 'catalogFailed')
+  if (!catalogOptions.value.length) return t(prefix + 'catalogEmpty')
+  return ''
+})
 const validation = computed(() => {
   const value = config.value
   if (!value) return ''
@@ -109,14 +280,89 @@ const validation = computed(() => {
   const ids = value.models.map(model => model.id.trim())
   if (ids.some(id => !id) || new Set(ids).size !== ids.length) return t(prefix + 'uniqueModels')
   if (value.chat_enabled && !selectedGroup.value) return t(prefix + 'agentGroupRequired')
-  if (value.chat_enabled && !ids.includes(value.default_model_id)) return t(prefix + 'defaultRequired')
+  if ((value.chat_enabled || value.default_model_id) && !ids.includes(value.default_model_id)) return t(prefix + 'defaultRequired')
+  if (value.models.some(model => {
+    const output = Number(model.default_max_output_tokens ?? 0)
+    return !Number.isInteger(output) || output < 0 || output > maxOutputTokens
+  })) return t(prefix + 'outputTokensInvalid', { max: maxOutputTokens })
   return ''
 })
 
+function setFeature(key: FeatureKey, enabled: boolean) {
+  const value = config.value
+  if (!value) return
+  value[key] = enabled
+  if (key === 'chat_enabled' && !enabled) {
+    value.search_enabled = false
+    value.office_enabled = false
+  }
+  if (key === 'files_enabled' && !enabled) value.office_enabled = false
+  if ((key === 'search_enabled' || key === 'office_enabled') && enabled) value.chat_enabled = true
+  if (key === 'office_enabled' && enabled) value.files_enabled = true
+}
+
+function reasoningOptions(model: WorkbenchModelConfig) {
+  const saved = model.default_reasoning
+  const offered = catalogById.value.get(model.id.trim())?.reasoning_efforts
+  const levels = offered ?? supportedReasoning.map(option => option.value)
+  return [
+    { value: '', label: t(prefix + 'reasoningDefault') },
+    ...levels.map(value => ({ value, label: value === 'none' ? t(prefix + 'reasoningNone') : value })),
+    ...(saved && !levels.includes(saved) ? [{ value: saved, label: saved }] : []),
+  ]
+}
+
+function modelCapabilities(id: string) {
+  const model = catalogById.value.get(id.trim())
+  if (!model) return ''
+  const context = model.context_window
+    ? t(prefix + 'modelContext', { count: n(model.context_window) })
+    : (model.max_input_tokens && t(prefix + 'modelInputLimit', { count: n(model.max_input_tokens) }))
+  const output = model.max_output_tokens && t(prefix + 'modelOutputLimit', { count: n(model.max_output_tokens) })
+  return [
+    context, output,
+    model.supports_tools && t(prefix + 'modelSupportsTools'),
+    model.supports_vision && t(prefix + 'modelSupportsVision'),
+  ].filter(Boolean).join(' · ')
+}
+
+function outputTokensPlaceholder(id: string) {
+  const defaultLimit = catalogById.value.get(id.trim())?.default_max_output_tokens
+  return defaultLimit ? n(defaultLimit) : t(prefix + 'outputTokensPlaceholder')
+}
+
+async function loadModelCatalog(groupId = selectedGroup.value?.id) {
+  catalogRequest?.abort()
+  modelCatalog.value = []
+  modelToAdd.value = ''
+  if (!groupId) {
+    catalogStatus.value = 'idle'
+    return
+  }
+  catalogStatus.value = 'loading'
+  const request = new AbortController()
+  catalogRequest = request
+  try {
+    const models = await getWorkbenchModelOptions(groupId, request.signal)
+    if (request.signal.aborted) return
+    modelCatalog.value = models
+    catalogStatus.value = 'ready'
+  } catch {
+    if (!request.signal.aborted) catalogStatus.value = 'failed'
+  }
+}
+
+function addModel() {
+  if (!config.value || !canAddModel.value) return
+  config.value.models.push({ id: modelToAdd.value })
+  modelToAdd.value = ''
+}
+
 function showError(cause: unknown) {
+  if (disposed || isStepUpCancelled(cause)) return
   if (isStepUpBlocked(cause)) {
     error.value = t(stepUpBlockReason(cause) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? 'stepUp.adminApiKeyForbidden' : 'stepUp.notEnabled')
-  } else if (!isStepUpCancelled(cause)) {
+  } else {
     error.value = (cause as { message?: string })?.message || t('errors.networkError')
   }
 }
@@ -133,13 +379,16 @@ function removeModel(index: number) {
 }
 
 async function load() {
+  if (busy.value || disposed) return
   busy.value = true
   error.value = ''
   try {
     const [current, availableGroups] = await Promise.all([getWorkbenchConfig(), adminAPI.groups.getAll()])
+    if (disposed) return
     groups.value = availableGroups
     apply(current)
   } catch (cause) {
+    config.value = undefined
     showError(cause)
   } finally {
     busy.value = false
@@ -161,13 +410,22 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
-    apply(await stepUp.run(() => updateWorkbenchConfig(payload)))
+    const saved = await stepUp.run(() => updateWorkbenchConfig(payload))
+    if (disposed) return
+    apply(saved)
     app.showSuccess(t(prefix + 'saved'))
+    await app.fetchPublicSettings(true)
   } catch (cause) {
     showError(cause)
   } finally {
     busy.value = false
   }
 }
+
 onMounted(load)
+watch(() => selectedGroup.value?.id, groupId => { void loadModelCatalog(groupId) })
+onBeforeUnmount(() => {
+  disposed = true
+  catalogRequest?.abort()
+})
 </script>

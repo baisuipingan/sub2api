@@ -1,8 +1,9 @@
 <template>
   <aside
     class="sidebar"
+    :inert="!desktopViewport && !mobileOpen"
     :class="[
-      sidebarCollapsed ? 'w-[72px]' : 'w-64',
+      sidebarCollapsed ? 'w-[58px]' : 'w-[220px]',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
     ]"
   >
@@ -16,7 +17,7 @@
       >
         <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
       </router-link>
-      <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
+      <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :inert="sidebarCollapsed">
         <router-link
           :to="homePath"
           class="sidebar-brand-title text-lg font-bold text-gray-900 transition-colors hover:text-primary-600 dark:text-white dark:hover:text-primary-400"
@@ -38,25 +39,15 @@
       @navigate="handleMenuItemClick"
     />
     <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
-      <div v-if="workspace.area === 'workbench'" class="sidebar-section">
-        <router-link
-          v-for="item in workbenchItems"
-          :key="item.path"
-          :to="item.path"
-          class="sidebar-link mb-1"
-          :class="{ 'sidebar-link-active': item.active, 'sidebar-link-collapsed': sidebarCollapsed }"
-          :aria-label="sidebarCollapsed ? item.label : undefined"
-          :title="sidebarCollapsed ? item.label : undefined"
-          @click="handleMenuItemClick(item.path)"
-        >
-          <Icon :name="item.icon" size="md" aria-hidden="true" />
-          <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-        </router-link>
-      </div>
       <!-- Admin View: Admin menu first, then personal menu -->
-      <template v-else-if="isAdmin">
+      <template v-if="isAdmin">
         <!-- Admin Section -->
         <div class="sidebar-section">
+          <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed">
+            <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
+              {{ t(workspace.area === 'workbench' ? 'nav.workbenchManagement' : 'nav.platformManagement') }}
+            </span>
+          </div>
           <template v-for="item in adminNavItems" :key="item.path">
             <!-- Collapsible group (has children) -->
             <template v-if="item.children?.length">
@@ -67,6 +58,7 @@
                   'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
                   'sidebar-link-collapsed': sidebarCollapsed
                 }"
+                :aria-label="sidebarCollapsed ? item.label : undefined"
                 :title="sidebarCollapsed ? item.label : undefined"
                 @click="handleGroupClick(item)"
               >
@@ -104,6 +96,7 @@
               :to="item.path"
               class="sidebar-link mb-1"
               :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+              :aria-label="sidebarCollapsed ? item.label : undefined"
               :title="sidebarCollapsed ? item.label : undefined"
               :id="
                 item.path === '/admin/accounts'
@@ -124,11 +117,11 @@
           </template>
         </div>
 
-        <!-- Personal Section for Admin (hidden in simple mode) -->
-        <div v-if="!authStore.isSimpleMode" class="sidebar-section">
+        <!-- Personal links for the selected workspace -->
+        <div v-if="personalNavItems.length && (workspace.area === 'workbench' || !authStore.isSimpleMode)" class="sidebar-section">
           <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
             <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
-              {{ t('nav.myAccount') }}
+              {{ t(workspace.area === 'workbench' ? 'nav.myCreations' : 'nav.myAccount') }}
             </span>
           </div>
 
@@ -138,6 +131,7 @@
             :to="item.path"
             class="sidebar-link mb-1"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
@@ -159,6 +153,7 @@
             :to="item.path"
             class="sidebar-link mb-1"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
@@ -173,12 +168,13 @@
     </nav>
 
     <!-- Bottom Section -->
-    <div class="mt-auto border-t border-gray-100 p-3 dark:border-dark-800">
+    <div class="mt-auto border-t border-gray-100 p-2.5 dark:border-dark-800">
       <!-- Theme Toggle -->
       <button
         @click="toggleTheme"
-        class="sidebar-link mb-2 w-full"
+        class="sidebar-link mb-1.5 w-full"
         :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
+        :aria-label="sidebarCollapsed ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
         :title="sidebarCollapsed ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
       >
         <SunIcon v-if="isDark" class="h-5 w-5 flex-shrink-0 text-amber-500" />
@@ -190,13 +186,16 @@
 
       <!-- Collapse Button -->
       <button
+        v-if="desktopViewport"
         @click="toggleSidebar"
-        class="sidebar-link w-full"
+        class="sidebar-link w-full py-2 text-gray-500 dark:text-dark-400"
         :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
         :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+        :aria-label="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+        :aria-expanded="!sidebarCollapsed"
       >
-        <ChevronDoubleLeftIcon v-if="!sidebarCollapsed" class="h-5 w-5 flex-shrink-0" />
-        <ChevronDoubleRightIcon v-else class="h-5 w-5 flex-shrink-0" />
+        <ChevronDoubleLeftIcon v-if="!sidebarCollapsed" class="h-[18px] w-[18px] flex-shrink-0" />
+        <ChevronDoubleRightIcon v-else class="h-[18px] w-[18px] flex-shrink-0" />
         <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ t('nav.collapse') }}</span>
       </button>
     </div>
@@ -219,7 +218,7 @@ import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useTicketStore } from '@/stores'
 import { workbenchChatApi } from '@/api/workbenchChat'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
-import { workspaceDefault, workspaceKey, workspaceLocation } from '@/router/workspace'
+import { workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea } from '@/router/workspace'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -278,7 +277,9 @@ const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 
-const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const desktopQuery = window.matchMedia('(min-width: 1024px)')
+const desktopViewport = ref(desktopQuery.matches)
+const sidebarCollapsed = computed(() => desktopViewport.value && appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
@@ -295,7 +296,10 @@ function formatBadge(count: number): string {
 
 const TicketSupportIcon = { render: () => h(Icon, { name: 'chat' }) }
 
-const workspace = computed(() => workspaceLocation(route, adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => String(item.id))))
+const adminCustomIds = computed(() => isAdmin.value
+  ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => String(item.id))
+  : [])
+const workspace = computed(() => workspaceLocation(route, adminCustomIds.value))
 const scrollKey = computed(() => workspaceKey(workspace.value.area, workspace.value.context))
 let sidebarOwner = { userId: authStore.user?.id ?? null, key: scrollKey.value }
 let restoringSidebar = false
@@ -313,51 +317,19 @@ async function restoreSidebarScroll(key: string) {
   }
   restoringSidebar = false
 }
-const personalWorkbenchPaths = computed(() => [
-  ...(workbenchStatus.value?.enabled ? ['/workbench/chat'] : []),
-  ...(workbenchStatus.value?.files_enabled ? ['/workbench/files'] : []),
-])
-const adminWorkbenchPaths = ['/admin/workbench', '/admin/workbench/chat', '/admin/workbench/files', '/admin/workbench/office-nodes', '/admin/workbench/settings']
-const workbenchItems = computed(() => {
-  const items = workspace.value.context === 'admin' ? [
-    { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: 'grid' },
-    { path: '/admin/workbench/chat', label: t('nav.workbenchChatRuns'), icon: 'chat' },
-    { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: 'document' },
-    { path: '/admin/workbench/office-nodes', label: t('nav.workbenchOfficeNodes'), icon: 'server' },
-    { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: 'cog' },
-  ] as const : [
-    ...(workbenchStatus.value?.enabled ? [{ path: '/workbench/chat', label: t('nav.workbenchChat'), icon: 'chat' as const }] : []),
-    ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: 'document' as const }] : []),
-  ] as const
-  return items.map(item => ({
-    ...item,
-    active: item.path === '/admin/workbench' ? route.path === item.path : isActive(item.path),
-  }))
-})
+const canManageWorkbench = computed(() => isAdmin.value && router.hasRoute('AdminWorkbench'))
+const canUsePersonalWorkbench = computed(() =>
+  (isAdmin.value || !appStore.backendModeEnabled) && Boolean(workbenchStatus.value?.enabled || workbenchStatus.value?.files_enabled)
+)
 const showWorkspaceSwitcher = computed(() => {
-  return (workspace.value.context === 'admin' && isAdmin.value && router.hasRoute('AdminWorkbench'))
-    || (!appStore.backendModeEnabled && personalWorkbenchPaths.value.length > 0)
+  return canManageWorkbench.value || canUsePersonalWorkbench.value
 })
-const workbenchDestination = computed(() => workspaceNavigation.destination(router, 'workbench', workspace.value.context, {
-  isAdmin: isAdmin.value,
-  backendModeEnabled: appStore.backendModeEnabled,
-  isSimpleMode: authStore.isSimpleMode,
-  visiblePaths: workspace.value.context === 'admin' ? adminWorkbenchPaths : personalWorkbenchPaths.value,
-}))
-const consoleDestination = computed(() => {
-  const items = workspace.value.context === 'admin' ? adminNavItems.value : userNavItems.value
-  return workspaceNavigation.destination(router, 'console', workspace.value.context, {
-    isAdmin: isAdmin.value,
-    backendModeEnabled: appStore.backendModeEnabled,
-    isSimpleMode: authStore.isSimpleMode,
-    visiblePaths: items.flatMap(item => [item.path, ...(item.children?.map(child => child.path) ?? [])]),
-  })
-})
+const workbenchDestination = computed(() => areaDestination('workbench'))
+const consoleDestination = computed(() => areaDestination('console'))
 
-watch(() => [authStore.user?.id, route.fullPath] as const, ([userId]) => {
-  workspaceNavigation.syncUser(userId ?? null)
-  workspaceNavigation.remember(route, adminSettingsStore.customMenuItems
-    .filter(item => item.visibility === 'admin').map(item => String(item.id)))
+watch(() => authStore.user?.id ?? null, userId => workspaceNavigation.syncUser(userId), { immediate: true, flush: 'sync' })
+watch(() => [route.fullPath, adminCustomIds.value.join(',')], () => {
+  workspaceNavigation.remember(route, adminCustomIds.value)
 }, { immediate: true })
 
 watch(() => [authStore.user?.id ?? null, scrollKey.value] as const, ([userId, key]) => {
@@ -366,17 +338,19 @@ watch(() => [authStore.user?.id ?? null, scrollKey.value] as const, ([userId, ke
   void restoreSidebarScroll(key)
 })
 
-watch(() => authStore.user?.id, async userId => {
-  workbenchStatus.value = null
+watch([() => authStore.user?.id, () => appStore.cachedPublicSettings], async ([userId], [previousUserId], onCleanup) => {
+  if (userId !== previousUserId) workbenchStatus.value = null
   if (!userId || !router.hasRoute('WorkbenchChat')) return
+  let stale = false
+  onCleanup(() => { stale = true })
   try {
     const status = await workbenchChatApi.status()
-    if (userId === authStore.user?.id) workbenchStatus.value = {
+    if (!stale && userId === authStore.user?.id) workbenchStatus.value = {
       enabled: status.enabled,
       files_enabled: !!status.files_enabled,
     }
   } catch {
-    // Workspace availability is refreshed the next time a sidebar is mounted.
+    // Keep the last known availability during a transient refresh failure.
   }
 }, { immediate: true })
 
@@ -850,7 +824,13 @@ const flagBatchImageAccess = () => canUseBatchImage.value
 //
 // 条目顺序：密钥 → 用量 → 可用渠道 → 渠道状态 → 订阅/支付 → 兑换/资料。
 // 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
-function buildSelfNavItems(withDashboard: boolean): NavItem[] {
+function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem[] {
+  if (area === 'workbench') {
+    return [
+      ...(workbenchStatus.value?.enabled ? [{ path: '/workbench/chat', label: t('nav.workbenchChat'), icon: TicketSupportIcon }] : []),
+      ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
+    ]
+  }
   const items: NavItem[] = []
   if (withDashboard) {
     items.push({ path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon })
@@ -886,12 +866,12 @@ function finalizeNav(items: NavItem[]): NavItem[] {
 }
 
 // User navigation items (for regular users)
-const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true)))
+const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true, workspace.value.area)))
 
 // Personal navigation items (for admin's "My Account" section, without Dashboard).
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
-const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false)))
+const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false, workspace.value.area)))
 
 // Custom menu items filtered by visibility
 const customMenuItemsForUser = computed(() => {
@@ -908,7 +888,18 @@ const customMenuItemsForAdmin = computed(() => {
 })
 
 // Admin navigation items
-const adminNavItems = computed((): NavItem[] => {
+const adminNavItems = computed(() => buildAdminNavItems(workspace.value.area))
+
+function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
+  if (area === 'workbench') {
+    return [
+      { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
+      { path: '/admin/workbench/chat', label: t('nav.workbenchChatRuns'), icon: TicketSupportIcon },
+      { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: FolderIcon },
+      { path: '/admin/workbench/office-nodes', label: t('nav.workbenchOfficeNodes'), icon: ServerIcon },
+      { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
+    ]
+  }
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
@@ -994,7 +985,23 @@ const adminNavItems = computed((): NavItem[] => {
     visible.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
   }
   return visible
-})
+}
+
+function areaDestination(area: WorkspaceArea) {
+  const adminContext = workspace.value.context === 'admin'
+    || (area === 'workbench' && canManageWorkbench.value && !canUsePersonalWorkbench.value)
+  const context = isAdmin.value && adminContext ? 'admin' : 'personal'
+  const items = context === 'admin'
+    ? buildAdminNavItems(area)
+    : finalizeNav(buildSelfNavItems(!isAdmin.value, area))
+  return workspaceNavigation.destination(router, area, context, {
+    isAdmin: isAdmin.value,
+    backendModeEnabled: appStore.backendModeEnabled,
+    isSimpleMode: authStore.isSimpleMode,
+    visiblePaths: items.flatMap(item => [item.path, ...(item.children?.map(child => child.path) ?? [])]),
+    adminCustomIds: adminCustomIds.value,
+  })
+}
 
 function toggleSidebar() {
   appStore.toggleSidebar()
@@ -1031,6 +1038,7 @@ function handleMenuItemClick(itemPath: string) {
 }
 
 function isActive(path: string): boolean {
+  if (path === '/admin/workbench') return route.path === path
   return route.path === path || route.path.startsWith(path + '/')
 }
 
@@ -1091,6 +1099,7 @@ watch(
 )
 
 onMounted(() => {
+  desktopQuery.addEventListener('change', onDesktopViewportChange)
   void refreshBatchImageAccess()
   if (isAdmin.value) {
     adminSettingsStore.fetch()
@@ -1098,7 +1107,14 @@ onMounted(() => {
   void restoreSidebarScroll(scrollKey.value)
 })
 
-onBeforeUnmount(saveSidebarScroll)
+onBeforeUnmount(() => {
+  desktopQuery.removeEventListener('change', onDesktopViewportChange)
+  saveSidebarScroll()
+})
+
+function onDesktopViewportChange(event: MediaQueryListEvent) {
+  desktopViewport.value = event.matches
+}
 </script>
 
 <style scoped>
@@ -1108,9 +1124,9 @@ onBeforeUnmount(saveSidebarScroll)
 }
 
 .sidebar-header-collapsed {
+  justify-content: center;
   gap: 0;
-  padding-left: 1.125rem;
-  padding-right: 1.125rem;
+  padding-inline: 0;
 }
 
 .sidebar-brand {
@@ -1140,9 +1156,9 @@ onBeforeUnmount(saveSidebarScroll)
 }
 
 .sidebar-link-collapsed {
+  justify-content: center;
   gap: 0;
-  padding-left: 0.875rem;
-  padding-right: 0.875rem;
+  padding-inline: 0;
 }
 
 .sidebar-section-title {
@@ -1186,7 +1202,14 @@ onBeforeUnmount(saveSidebarScroll)
   transform: translateX(-4px);
 }
 
+.sidebar-section-title-collapsed {
+  min-height: 1px;
+  max-height: 1px;
+  padding-inline: 0;
+}
+
 .sidebar-section-title-collapsed::after {
+  inset-inline: 0;
   opacity: 1;
   transition-delay: 0.08s;
 }

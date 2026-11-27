@@ -1,14 +1,15 @@
 package handler
 
 import (
+	"net/http"
+	"strconv"
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"net/http"
-	"strconv"
-	"strings"
 )
 
 func officeFullAdmin(c *gin.Context) bool {
@@ -19,6 +20,23 @@ func officeFullAdmin(c *gin.Context) bool {
 	c.Header("Cache-Control", "no-store")
 	return true
 }
+func (h *OfficeAgentHandler) AdminChatModelOptions(c *gin.Context) {
+	if !officeFullAdmin(c) {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.ErrorFrom(c, service.ErrWorkbenchInvalid)
+		return
+	}
+	models, err := h.service.AdminChatModelOptions(c.Request.Context(), groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"models": models})
+}
+
 func officeAdminFilter(c *gin.Context) (service.OfficeAdminFilter, error) {
 	f := service.OfficeAdminFilter{Page: 1, PageSize: 20, Mode: c.Query("mode"), Status: c.Query("status"), Model: c.Query("model"), Execution: c.Query("execution")}
 	for name, ptr := range map[string]*int{"page": &f.Page, "page_size": &f.PageSize, "days": &f.Days} {

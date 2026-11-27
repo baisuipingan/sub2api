@@ -84,6 +84,33 @@ func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {
 	}
 }
 
+func TestWorkbenchAdminModelOptionsUseGroupRoutesBeforeEnablingChat(t *testing.T) {
+	ctx := context.Background()
+	group := &Group{ID: 12, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard}
+	svc := &OfficeAgentService{
+		groups: NewGroupService(&workbenchGroupStub{group: group}, nil),
+		catalog: NewWorkbenchChatModelCatalog(&workbenchFixtureModelAccounts{accounts: []Account{
+			workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{
+				"my-chat-alias": "gpt-6.1-sol", "gpt-image-2": "gpt-image-2", "another-model": "another-model",
+			}),
+		}}, nil, nil),
+	}
+	models, err := svc.AdminChatModelOptions(ctx, group.ID)
+	require.NoError(t, err)
+	require.Len(t, models, 2)
+	require.Equal(t, "another-model", models[0].ID)
+	require.Equal(t, "my-chat-alias", models[1].ID)
+	require.Equal(t, "gpt-6.1-sol", models[1].profileModel)
+	require.Contains(t, models[1].ReasoningEfforts, "high")
+	require.True(t, models[1].SupportsTools)
+
+	_, err = svc.AdminChatModelOptions(ctx, group.ID+1)
+	require.ErrorIs(t, err, ErrWorkbenchInvalid)
+	group.SubscriptionType = SubscriptionTypeSubscription
+	_, err = svc.AdminChatModelOptions(ctx, group.ID)
+	require.ErrorIs(t, err, ErrWorkbenchInvalid)
+}
+
 func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {
 	const carbon = "gemini-4-carbon"
 	const carbonAlias = "carbon-office"

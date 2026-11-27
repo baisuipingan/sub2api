@@ -12,10 +12,13 @@
         </button>
 
         <div class="hidden lg:block">
+          <p v-if="route.meta.workspaceArea === 'workbench'" class="text-xs text-gray-500 dark:text-dark-400">
+            {{ t(route.meta.requiresAdmin ? 'nav.workbenchManagement' : 'nav.workbench') }}
+          </p>
           <h1 class="text-lg font-semibold text-gray-900 dark:text-white">
             {{ pageTitle }}
           </h1>
-          <p v-if="pageDescription" class="text-xs text-gray-500 dark:text-dark-400">
+          <p v-if="pageDescription && route.meta.workspaceArea !== 'workbench'" class="text-xs text-gray-500 dark:text-dark-400">
             {{ pageDescription }}
           </p>
         </div>

@@ -28,6 +28,25 @@ export async function updateWorkbenchConfig(config: WorkbenchConfig) {
   return (await apiClient.put<WorkbenchConfig>('/admin/workbench/config', config)).data
 }
 
+export interface WorkbenchModelOption {
+  id: string
+  reasoning_efforts: string[]
+  context_window?: number
+  max_input_tokens?: number
+  max_output_tokens?: number
+  default_max_output_tokens?: number
+  supports_tools: boolean
+  supports_vision: boolean
+}
+
+export async function getWorkbenchModelOptions(groupId: number, signal?: AbortSignal): Promise<WorkbenchModelOption[]> {
+  const { data } = await apiClient.get<{ models: WorkbenchModelOption[] }>('/admin/workbench/models', {
+    params: { group_id: groupId },
+    signal,
+  })
+  return data.models
+}
+
 export type WorkbenchSearchProvider = '' | 'brave' | 'tavily' | 'exa' | 'deepseek' | 'exa'
 export interface WorkbenchSearchConfig {
   enabled: boolean
