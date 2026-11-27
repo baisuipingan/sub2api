@@ -106,7 +106,6 @@ function selectProvider(value: unknown) {
     provider.value = value
     if (!value) enabled.value = false
     apiKey.value = ''
-    priceInput.value = String(value === saved.value?.provider ? saved.value.price_usd ?? 0 : 0)
     result.value = undefined
     error.value = ''
   }
@@ -154,7 +153,7 @@ async function save() {
     provider: provider.value,
     ...(provider.value && key ? { api_key: key } : {}),
     enabled: enabled.value,
-    price_usd: provider.value ? price.value ?? 0 : 0,
+    price_usd: price.value ?? saved.value?.price_usd ?? 0,
   }
   try {
     const config = await stepUp.run(() => updateWorkbenchSearchConfig(payload))
