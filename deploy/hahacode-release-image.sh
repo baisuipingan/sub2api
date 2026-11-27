@@ -14,7 +14,7 @@ sequence="$2"
 cd "$(dirname "$0")/.."
 [[ -z "$(git status --porcelain)" ]] || { echo "Commit all release changes before building" >&2; exit 1; }
 
-read -r upstream epoch policy < <(python3 - <<'PY'
+release_fields="$(python3 - <<'PY'
 import json
 import re
 with open(".hahacode-release.json", encoding="utf-8") as source:
@@ -27,7 +27,8 @@ assert type(epoch) is int and epoch > 0
 assert policy in {"image-only", "backup-required"}
 print(version, epoch, policy)
 PY
-)
+)"
+read -r upstream epoch policy <<< "$release_fields"
 [[ "$(tr -d '[:space:]' < backend/cmd/server/VERSION)" == "$upstream" ]]
 upstream_commit="$(git rev-parse "v${upstream}^{commit}")"
 git merge-base --is-ancestor "$upstream_commit" HEAD
