@@ -147,7 +147,9 @@ backup_database() {
     rm -f -- "$temporary"
     die 'PostgreSQL backup failed'
   fi
-  if ! gzip -t "$temporary" || ! gzip -dc "$temporary" | docker exec -i "$database" pg_restore --list >/dev/null; then
+  # pg_restore --list reads only the TOC. Drain the rest after a successful
+  # listing so gzip can verify its trailer under pipefail.
+  if ! gzip -t "$temporary" || ! gzip -dc "$temporary" | docker exec -i "$database" sh -ec 'pg_restore --list; cat >/dev/null' >/dev/null; then
     rm -f -- "$temporary"
     die 'PostgreSQL archive verification failed'
   fi

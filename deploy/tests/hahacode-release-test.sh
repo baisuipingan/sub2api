@@ -31,7 +31,7 @@ docker() {
       [[ "$CASE" != dump_failure ]] || return 2
       printf 'verified dump fixture'
       ;;
-    'exec -i test-postgres pg_restore --list')
+    'exec -i test-postgres sh -ec pg_restore --list; cat >/dev/null')
       cat >/dev/null
       [[ "$CASE" != verification_failure ]]
       ;;
