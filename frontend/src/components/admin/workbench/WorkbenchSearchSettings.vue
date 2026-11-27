@@ -74,7 +74,6 @@ const providers = computed(() => [
   { value: 'brave', label: 'Brave' },
   { value: 'tavily', label: 'Tavily' },
   { value: 'exa', label: 'Exa' },
-  { value: 'exa', label: 'Exa' },
 ])
 const saved = ref<WorkbenchSearchConfig>()
 const provider = ref<WorkbenchSearchProvider>('')

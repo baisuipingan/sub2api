@@ -22,7 +22,7 @@ const (
 	haHaSearchSettingKey    = "hahacode_workbench_search"
 	haHaSearchTimeout       = 18 * time.Second
 	haHaSearchExpiry        = 60 * time.Second
-	HaHaSearchMaxQueryBytes = 2000
+	haHaSearchMaxQueryBytes = 2000
 	HaHaSearchRunning       = "running"
 	HaHaSearchSucceeded     = "succeeded"
 	HaHaSearchFailed        = "failed"
@@ -42,6 +42,11 @@ var (
 	ErrHaHaSearchUpstream        = infraerrors.ServiceUnavailable("SEARCH_UPSTREAM_ERROR", "The web search provider could not complete the request")
 	ErrHaHaSearchEncryption      = infraerrors.BadRequest("SECRET_ENCRYPTION_KEY_NOT_CONFIGURED", "Configure a persistent TOTP_ENCRYPTION_KEY before saving search provider credentials")
 )
+
+type haHaSearchAuditError struct{ err error }
+
+func (e *haHaSearchAuditError) Error() string { return e.err.Error() }
+func (e *haHaSearchAuditError) Unwrap() error { return e.err }
 
 type HaHaSearchConfig struct {
 	Enabled          bool    `json:"enabled"`
@@ -109,6 +114,12 @@ type HaHaSearchService struct {
 	client                  *http.Client
 	cancelCleanup           context.CancelFunc
 	cleanupDone             chan struct{}
+	auditQuery              func(context.Context, *APIKey, string) error
+}
+
+// BindQueryAudit connects both production search callers to the official prompt audit before serving traffic.
+func (s *HaHaSearchService) BindQueryAudit(audit func(context.Context, *APIKey, string) error) {
+	s.auditQuery = audit
 }
 
 func NewHaHaSearchService(repo HaHaSearchRepository, settings SettingRepository, encryptor SecretEncryptor, billing *BillingCacheService, keys *APIKeyService) *HaHaSearchService {
@@ -293,7 +304,7 @@ func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (
 	if err != nil {
 		return nil, err
 	}
-	if s.keys != nil && s.billing != nil {
+	if s.keys != nil {
 		key, err := s.keys.GetByID(ctx, input.APIKeyID)
 		if errors.Is(err, ErrAPIKeyNotFound) || (err == nil && (key == nil || key.UserID != input.UserID)) {
 			return nil, ErrHaHaSearchKey
@@ -301,8 +312,15 @@ func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (
 		if err != nil {
 			return nil, err
 		}
-		if err := s.billing.checkRPM(ctx, key.User, key.Group); err != nil {
-			return nil, err
+		if s.billing != nil {
+			if err := s.billing.checkRPM(ctx, key.User, key.Group); err != nil {
+				return nil, err
+			}
+		}
+		if s.auditQuery != nil {
+			if err := s.auditQuery(ctx, key, input.Query); err != nil {
+				return nil, &haHaSearchAuditError{err: err}
+			}
 		}
 	}
 	operation, reserved, err := s.repo.Reserve(ctx, input, cfg.PriceUSD, time.Now().Add(haHaSearchExpiry))
@@ -404,7 +422,7 @@ func normalizeHaHaSearch(query string, limit int, provider string) (string, int,
 	if limit == 0 {
 		limit = 5
 	}
-	if query == "" || len(query) > HaHaSearchMaxQueryBytes || !utf8.ValidString(query) || limit < 1 || limit > 20 ||
+	if query == "" || len(query) > haHaSearchMaxQueryBytes || !utf8.ValidString(query) || limit < 1 || limit > 20 ||
 		(provider == websearch.ProviderTypeDeepSeek && utf8.RuneCountInString(query) > websearch.DeepSeekMaxQueryLength) {
 		return "", 0, ErrHaHaSearchInvalid
 	}

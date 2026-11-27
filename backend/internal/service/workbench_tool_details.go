@@ -292,6 +292,13 @@ func workbenchToolErrorMessage(name string, result OfficeOperationResult, state 
 		return "工作台联网搜索暂不可用"
 	case "SEARCH_QUERY_INVALID":
 		return "搜索关键词无效或过长"
+	case "content_policy_violation", "prompt_guard_blocked", "prompt_guard_unavailable", "prompt_guard_invalid_response":
+		if name == "web_search" {
+			if message := toolSummaryText(result.ErrorMessage, 300); message != "" {
+				return message
+			}
+			return "搜索请求未通过内容检查"
+		}
 	case "SEARCH_INSUFFICIENT_BALANCE":
 		return "余额不足，未发起联网搜索"
 	case "SEARCH_PRICE_CHANGED":

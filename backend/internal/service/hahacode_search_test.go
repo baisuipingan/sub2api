@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,55 @@ func (f haHaSearchTestProvider) Search(ctx context.Context, req websearch.Search
 }
 
 func (haHaSearchTestProvider) Name() string { return "brave" }
+
+type haHaSearchTestKeys struct {
+	APIKeyRepository
+	key *APIKey
+}
+
+func (r haHaSearchTestKeys) GetByID(context.Context, int64) (*APIKey, error) {
+	return r.key, nil
+}
+
+func TestHaHaSearchAuditsBothCallersBeforeReservation(t *testing.T) {
+	repo := &haHaSearchTestRepository{}
+	keys := &APIKeyService{apiKeyRepo: haHaSearchTestKeys{key: &APIKey{ID: 2, UserID: 1}}}
+	svc := NewHaHaSearchService(repo, &haHaSearchTestSettings{}, haHaSearchTestEncryptor{}, nil, keys)
+	_, err := svc.UpdateConfig(t.Context(), HaHaSearchConfigUpdate{Enabled: true, Provider: "brave", PriceUSD: .03, APIKey: "secret"})
+	require.NoError(t, err)
+	svc.provider = func(_, _ string, _ *http.Client) websearch.Provider {
+		return haHaSearchTestProvider(func(context.Context, websearch.SearchRequest) (*websearch.SearchResponse, error) {
+			t.Fatal("blocked search reached the provider")
+			return nil, nil
+		})
+	}
+	blocked := infraerrors.Forbidden("prompt_guard_blocked", "Search blocked by prompt audit")
+	checks := 0
+	svc.BindQueryAudit(func(_ context.Context, key *APIKey, query string) error {
+		checks++
+		require.EqualValues(t, 2, key.ID)
+		require.Equal(t, "query", query)
+		return blocked
+	})
+	input := HaHaSearchInput{UserID: 1, APIKeyID: 2, OperationID: uuid.NewString(), Query: " query "}
+	_, err = svc.Search(t.Context(), input)
+	require.ErrorIs(t, err, blocked)
+	input.WorkbenchRunID, input.WorkbenchOperationID = uuid.NewString(), "search-1"
+	input.OperationID = workbenchSearchOperationID(input.WorkbenchRunID, input.WorkbenchOperationID)
+	_, err = svc.Search(t.Context(), input)
+	require.ErrorIs(t, err, blocked)
+	receipt, err := officeNetworkReceipt("web_search", nil, err, nil)
+	require.NoError(t, err)
+	require.Equal(t, "prompt_guard_blocked", receipt.ErrorCode)
+	require.Equal(t, "Search blocked by prompt audit", receipt.ErrorMessage)
+	projection := BuildWorkbenchToolProjection(OfficeOperation{
+		Kind: OfficeOperationTool, State: OfficeOperationCompleted,
+		Input: []byte(`{"tool":"web_search","query":"query"}`), Result: &receipt,
+	})
+	require.Equal(t, "Search blocked by prompt audit", projection.Detail.ErrorMessage)
+	require.Equal(t, 2, checks)
+	require.Nil(t, repo.op)
+}
 
 func TestHaHaSearchReplayPreservesQuoteAndFiltersLinks(t *testing.T) {
 	settings := &haHaSearchTestSettings{}

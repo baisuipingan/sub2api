@@ -1,24 +1,26 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
-	"strings"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 type HaHaSearchHandler struct {
-	search  *service.HaHaSearchService
-	keys    *service.APIKeyService
-	gateway *GatewayHandler
+	search *service.HaHaSearchService
 }
 
-func NewHaHaSearchHandler(search *service.HaHaSearchService, keys *service.APIKeyService, gateway *GatewayHandler) *HaHaSearchHandler {
-	return &HaHaSearchHandler{search: search, keys: keys, gateway: gateway}
+func NewHaHaSearchHandler(search *service.HaHaSearchService, coordinator *securityaudit.Coordinator) *HaHaSearchHandler {
+	search.BindQueryAudit(func(ctx context.Context, key *service.APIKey, query string) error {
+		return checkSecurityAuditHaHaSearch(ctx, coordinator, key, query)
+	})
+	return &HaHaSearchHandler{search: search}
 }
 
 type haHaSearchRequest struct {
@@ -30,67 +32,23 @@ type haHaSearchRequest struct {
 	ExpectedPriceUSD *float64 `json:"expected_price_usd"`
 }
 
-func (h *HaHaSearchHandler) Search(c *gin.Context) {
-	subject, ok := middleware.GetAuthSubjectFromContext(c)
-	if !ok {
-		response.Unauthorized(c, "Authentication required")
-		return
-	}
-	h.submit(c, subject, nil)
-}
-
 func (h *HaHaSearchHandler) GatewaySearch(c *gin.Context) {
 	key, ok := middleware.GetAPIKeyFromContext(c)
-	subject, subjectOK := middleware.GetAuthSubjectFromContext(c)
-	if !ok || key == nil || !subjectOK {
+	if !ok || key == nil {
 		response.Unauthorized(c, "API key required")
 		return
 	}
-	h.submit(c, subject, key)
-}
-
-func (h *HaHaSearchHandler) submit(c *gin.Context, subject middleware.AuthSubject, key *service.APIKey) {
 	var req haHaSearchRequest
 	if c.ShouldBindJSON(&req) != nil {
 		response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
 		return
 	}
-	if key != nil {
-		if req.APIKeyID != 0 && req.APIKeyID != key.ID {
-			response.ErrorFrom(c, service.ErrHaHaSearchKey)
-			return
-		}
-		req.APIKeyID = key.ID
-	} else {
-		if req.APIKeyID <= 0 {
-			response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
-			return
-		}
-		var err error
-		key, err = h.keys.GetByID(c.Request.Context(), req.APIKeyID)
-		if errors.Is(err, service.ErrAPIKeyNotFound) || (err == nil && (key == nil || key.UserID != subject.UserID)) {
-			err = service.ErrHaHaSearchKey
-		}
-		if response.ErrorFrom(c, err) {
-			return
-		}
-	}
-	req.Query = strings.TrimSpace(req.Query)
-	if req.Query == "" || len(req.Query) > service.HaHaSearchMaxQueryBytes {
-		response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
-		return
-	}
-	auditBody, _ := json.Marshal(map[string]any{
-		"messages": []map[string]string{{"role": "user", "content": req.Query}},
-	})
-	reqLog := requestLogger(c, "handler.hahacode_search")
-	decision := h.gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIChat, "workbench-web-search", auditBody)
-	if decision != nil && !decision.AllowNextStage {
-		response.ErrorWithDetails(c, securityAuditStatus(decision), securityAuditMessage(decision), securityAuditErrorCode(decision), nil)
+	if req.APIKeyID != 0 && req.APIKeyID != key.ID {
+		response.ErrorFrom(c, service.ErrHaHaSearchKey)
 		return
 	}
 	op, err := h.search.Search(c.Request.Context(), service.HaHaSearchInput{
-		UserID: subject.UserID, APIKeyID: req.APIKeyID, OperationID: req.OperationID, Query: req.Query,
+		UserID: key.UserID, APIKeyID: key.ID, OperationID: req.OperationID, Query: req.Query,
 		Limit: req.Limit, Provider: req.Provider, ExpectedPriceUSD: req.ExpectedPriceUSD,
 	})
 	if response.ErrorFrom(c, err) {
@@ -103,13 +61,27 @@ func (h *HaHaSearchHandler) submit(c *gin.Context, subject middleware.AuthSubjec
 	response.Success(c, op)
 }
 
-func (h *HaHaSearchHandler) Get(c *gin.Context) {
-	subject, ok := middleware.GetAuthSubjectFromContext(c)
-	if !ok {
-		response.Unauthorized(c, "Authentication required")
-		return
+func checkSecurityAuditHaHaSearch(ctx context.Context, coordinator *securityaudit.Coordinator, key *service.APIKey, query string) error {
+	body, _ := json.Marshal(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": query}},
+	})
+	request := securityaudit.Request{
+		RequestID: contentModerationRequestID(ctx), UserID: key.UserID,
+		APIKeyID: key.ID, APIKeyName: key.Name, GroupID: cloneSecurityAuditGroupID(key.GroupID),
+		Provider: contentModerationProvider(key), Endpoint: "/v1/hahacode/search",
+		Protocol: service.ContentModerationProtocolOpenAIChat, Model: "workbench-web-search", Body: body, Stage: "http",
 	}
-	h.get(c, subject.UserID, 0)
+	if key.User != nil {
+		request.UserEmail, request.Username = key.User.Email, key.User.Username
+	}
+	if key.Group != nil {
+		request.GroupName = key.Group.Name
+	}
+	decision := coordinator.Check(ctx, request)
+	if !decision.AllowNextStage {
+		return infraerrors.New(securityAuditStatus(&decision), securityAuditErrorCode(&decision), securityAuditMessage(&decision))
+	}
+	return nil
 }
 
 func (h *HaHaSearchHandler) GatewayGet(c *gin.Context) {
@@ -118,12 +90,8 @@ func (h *HaHaSearchHandler) GatewayGet(c *gin.Context) {
 		response.Unauthorized(c, "API key required")
 		return
 	}
-	h.get(c, key.UserID, key.ID)
-}
-
-func (h *HaHaSearchHandler) get(c *gin.Context, userID, authKeyID int64) {
-	op, err := h.search.Get(c.Request.Context(), userID, c.Param("id"))
-	if err == nil && authKeyID != 0 && authKeyID != op.APIKeyID {
+	op, err := h.search.Get(c.Request.Context(), key.UserID, c.Param("id"))
+	if err == nil && key.ID != op.APIKeyID {
 		err = service.ErrHaHaSearchNotFound
 	}
 	if !response.ErrorFrom(c, err) {
@@ -132,6 +100,7 @@ func (h *HaHaSearchHandler) get(c *gin.Context, userID, authKeyID int64) {
 }
 
 func (h *HaHaSearchHandler) Status(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	status, err := h.search.Status(c.Request.Context())
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, status)

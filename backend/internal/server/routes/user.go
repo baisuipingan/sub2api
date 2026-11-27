@@ -79,12 +79,8 @@ func RegisterUserRoutes(
 			}
 		}
 
-		// API Key管理
 		if h.HaHaSearch != nil {
-			search := authenticated.Group("/hahacode/search")
-			search.GET("/settings", h.HaHaSearch.Status)
-			search.POST("", panelRateLimiter.Heavy(), h.HaHaSearch.Search)
-			search.GET("/:id", h.HaHaSearch.Get)
+			authenticated.GET("/hahacode/search/settings", h.HaHaSearch.Status)
 		}
 		registerOfficeChatRoutes(authenticated, h)
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
 	"golang.org/x/net/html"
 )
@@ -186,6 +187,10 @@ func officeNetworkReceipt(tool string, result any, err, contextErr error) (Offic
 	receipt := OfficeOperationResult{}
 	if err != nil {
 		receipt.ErrorCode, receipt.ToolStatus = workbenchNetworkOutcome(tool, err, contextErr)
+		var audit *haHaSearchAuditError
+		if errors.As(err, &audit) {
+			receipt.ErrorMessage = infraerrors.Message(audit)
+		}
 		receipt.ErrorMessage = workbenchToolErrorMessage(tool, receipt, receipt.ToolStatus)
 		failure := map[string]string{"error": receipt.ErrorCode, "message": receipt.ErrorMessage}
 		if search, ok := result.(*HaHaSearchOperation); ok && search != nil && haHaSearchProviderSupported(search.Provider) {
@@ -240,6 +245,10 @@ func workbenchNetworkOutcome(tool string, err, contextErr error) (code, status s
 		return "SEARCH_INSUFFICIENT_BALANCE", "failed"
 	case errors.Is(err, ErrHaHaSearchPriceChanged):
 		return "SEARCH_PRICE_CHANGED", "failed"
+	}
+	var audit *haHaSearchAuditError
+	if errors.As(err, &audit) {
+		return infraerrors.Reason(audit), "failed"
 	}
 	var failure *workbenchSearchFailure
 	if errors.As(err, &failure) && officeIdentifier(failure.code, 64) {

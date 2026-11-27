@@ -217,8 +217,15 @@ jobs:
           docker pull --platform linux/amd64 "$image"
           [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")" == "$VERSION" ]]
           [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$SOURCE_COMMIT" ]]
-          docker run --rm --network none --entrypoint python "$image" -c 'import os, sys; import workbench_office_tools.server; assert os.environ["OFFICE_TOOLS_VERSION"] == sys.argv[1]' "$VERSION"
+          [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]]
+          docker run --rm -i --pull never --platform linux/amd64 --network none \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --cpus 1 --memory 640m --pids-limit 64 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
+            --entrypoint python "$image" - "$VERSION" \
+            < services/workbench-office-tools/tests/image_acceptance.py
           {
             printf '## HaHaCode office tools %s\n\n' "$VERSION"
             printf 'Verified deployment image \x60%s\x60\n' "$image"
+            printf 'Verified Word PDF preview and Excel formula recalculation on native Linux AMD64.\n'
           } >> "$GITHUB_STEP_SUMMARY"

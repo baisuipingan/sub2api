@@ -4,9 +4,9 @@
 
 ## 启动第一台或新增节点
 
-1. 将此目录和同一版本的 `services/workbench-office-tools` 带到算力机，保留仓库中的目录结构。在此目录创建 `.env`，以 `openssl rand -hex 32` 生成节点自己的 `OFFICE_TOOLS_TOKEN`，然后设置 `OFFICE_TOOLS_STORAGE_ORIGINS`。
+1. 将此目录中的 `compose.yml` 放到 Linux AMD64 算力机。打开同版本的 GitHub Actions **HaHaCode Release**，在办公工具作业成功后，将摘要中的完整 `ghcr.io/baisuipingan/hahacode-office-tools@sha256:…` 引用填入节点 `.env` 的 `OFFICE_TOOLS_IMAGE`。以 `openssl rand -hex 32` 生成节点自己的 `OFFICE_TOOLS_TOKEN`，然后设置 `OFFICE_TOOLS_STORAGE_ORIGINS`。
 2. 存在多个签名域名时用逗号分隔。如果 S3 使用路径寻址，R2 的常见值是 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`。若实际签名使用带桶名的主机名，填实际来源。从不同存储桶读取引用素材时，也加入其实际签名来源。
-3. 执行 `docker compose up -d --build`。同版本多台机器也可以部署相同镜像。
+3. 使用有读取权限的凭据登录 GHCR，执行 `docker compose pull office-tools`，再执行 `docker compose up -d --no-build --pull never office-tools`。同版本的多个节点可以使用同一个镜像摘要。
 4. 在 Sub2API 的「工作台管理 → 算力节点」登记地址和令牌，测试连接后启用。内网可用 HTTP。跨供应商机器可登记公网 HTTPS 域名，或登记使用受信证书且证书覆盖该地址的 HTTPS IP。
 5. 在「工作台设置 → 办公文件存储」选用私有桶并测试。生产使用新桶，预览 CORS 放行工作台实际来源的 GET。用一份测试文档验证上传、编辑、预览和下载后开放使用。
 
@@ -30,6 +30,6 @@ location / {
 
 在管理端编辑节点的「并发上限」。Sub2API 保存并下发到节点，节点在线应用设置。调低时已开始的任务继续完成，新任务按新的上限派发。连接恢复后，Sub2API 会自动同步已保存的设置。
 
-容器 CPU、内存和临时空间仍由部署配置管理，可结合实际文档的处理负载调整。升级早期版本时先更新办公节点镜像，再通过管理端调整并发。同一台服务重建容器时复用原有 `state` 卷，以保留节点身份和可恢复的结果。
+容器 CPU、内存和临时空间仍由部署配置管理，可结合实际文档的处理负载调整。升级时在 `.env` 中填入新版本验收通过的镜像摘要，拉取并重建节点，再通过管理端调整并发。同一台服务重建容器时复用原有 `state` 卷，以保留节点身份和可恢复的结果。
 
 维护时在管理端停止接单，等状态显示已排空，再重建或关停容器。使用全新卷替换机器时，登记为新节点。新增节点使用一份独立持久卷和新令牌。

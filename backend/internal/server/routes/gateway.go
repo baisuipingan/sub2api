@@ -205,6 +205,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	if h.HaHaSearch != nil {
+		gateway.GET("/hahacode/search/settings", h.HaHaSearch.Status)
 		gateway.POST("/hahacode/search", h.HaHaSearch.GatewaySearch)
 		gateway.GET("/hahacode/search/:id", h.HaHaSearch.GatewayGet)
 	}
