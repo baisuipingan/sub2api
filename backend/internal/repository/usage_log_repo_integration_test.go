@@ -776,8 +776,7 @@ func (s *UsageLogRepoSuite) TestDashboardStats_TodayTotalsAndPerformance() {
 
 	s.Require().Equal(baseStats.TotalUsers+2, stats.TotalUsers, "TotalUsers mismatch")
 	s.Require().Equal(baseStats.TodayNewUsers+1, stats.TodayNewUsers, "TodayNewUsers mismatch")
-	// Other integration packages may append usage logs between these reads.
-	s.Require().GreaterOrEqual(stats.ActiveUsers, baseStats.ActiveUsers+1, "ActiveUsers mismatch")
+	s.Require().Equal(baseStats.ActiveUsers+1, stats.ActiveUsers, "ActiveUsers mismatch")
 	s.Require().Equal(baseStats.TotalAPIKeys+2, stats.TotalAPIKeys, "TotalAPIKeys mismatch")
 	s.Require().Equal(baseStats.ActiveAPIKeys+1, stats.ActiveAPIKeys, "ActiveAPIKeys mismatch")
 	s.Require().Equal(baseStats.TotalAccounts+4, stats.TotalAccounts, "TotalAccounts mismatch")
@@ -806,8 +805,7 @@ func (s *UsageLogRepoSuite) TestDashboardStats_TodayTotalsAndPerformance() {
 }
 
 func (s *UsageLogRepoSuite) TestDashboardStatsWithRange_Fallback() {
-	// Use an isolated historical window because other integration packages write
-	// usage rows concurrently into the same test database.
+	// Keep the range clear of other fixtures that use the current time.
 	rangeStart := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 	rangeEnd := rangeStart.Add(24 * time.Hour)
 

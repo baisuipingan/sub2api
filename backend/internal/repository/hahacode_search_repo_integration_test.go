@@ -19,6 +19,7 @@ func TestHaHaSearchReservationCaptureAndReplay(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
 	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 1})
+	cleanupHaHaSearchUsage(t, user.ID)
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "Workbench"})
 	repo := NewHaHaSearchRepository(integrationDB)
 	input := service.HaHaSearchInput{UserID: user.ID, APIKeyID: key.ID, OperationID: uuid.NewString(), Query: "test", Limit: 5, Provider: "brave"}
@@ -111,6 +112,7 @@ func TestHaHaSearchRespectsKeyLimitsAndSettlesAtomically(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
 	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 1})
+	cleanupHaHaSearchUsage(t, user.ID)
 	key := mustCreateApiKey(t, client, &service.APIKey{
 		UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "Workbench", Quota: 0.1, RateLimit5h: 0.12,
 	})
@@ -152,6 +154,16 @@ func TestHaHaSearchRespectsKeyLimitsAndSettlesAtomically(t *testing.T) {
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT quota_used, usage_5h FROM api_keys WHERE id=$1`, key.ID).Scan(&quotaUsed, &usage5h))
 	require.InDelta(t, .06, quotaUsed, 1e-9)
 	require.InDelta(t, .06, usage5h, 1e-9)
+}
+
+func cleanupHaHaSearchUsage(t *testing.T, userID int64) {
+	t.Helper()
+	// Search settlement commits its own transaction. Remove its usage rows before
+	// the dashboard suite reads totals across every user in the shared test DB.
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(context.Background(), "DELETE FROM usage_logs WHERE user_id=$1", userID)
+		require.NoError(t, err)
+	})
 }
 
 func assertHaHaSearchBalance(t *testing.T, userID int64, balance, frozen float64) {
