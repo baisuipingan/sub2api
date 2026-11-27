@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { announcementsAPI } from '@/api'
+import { extractApiErrorCode } from '@/utils/apiError'
 import type { UserAnnouncement } from '@/types'
 import type { AnnouncementCenterTab } from '@/api/announcements'
 
@@ -197,10 +198,15 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     }
   }
 
-  async function dismissPopup() {
+  async function dismissPopup(markRead = true) {
     const item = currentPopup.value
     if (!item) return false
-    return markAsRead(item.id)
+    // Capture the unread state before removing the popup from the known items.
+    const confirmed = markRead ? markAsRead(item.id) : true
+    shownPopupIds.add(item.id)
+    currentPopup.value = null
+    showNextPopup()
+    return confirmed
   }
 
   async function markAllAsRead() {
@@ -220,7 +226,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       updatePopupQueue(result.summary.popup_candidates)
       showNextPopup()
     } catch (error) {
-      if (currentSession === session && (error as { response?: { data?: { reason?: string } } })?.response?.data?.reason === 'ANNOUNCEMENT_SNAPSHOT_INVALID') {
+      if (currentSession === session && extractApiErrorCode(error) === 'ANNOUNCEMENT_SNAPSHOT_INVALID') {
         // Refresh the token, but never re-submit a wider snapshot on behalf of
         // the user. A second explicit confirmation is required.
         await fetchAnnouncements(true)

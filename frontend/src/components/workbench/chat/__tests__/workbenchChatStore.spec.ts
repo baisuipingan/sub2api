@@ -49,13 +49,28 @@ describe('workbench account isolation and durable submissions', () => {
     expect(store.activeConversationId).toBe('')
     expect(store.submitting).toBe(false)
   })
-  it('does not load model access or conversations when chat is disabled', async () => {
+  it('does not load model access or history when a disabled workbench has no conversations', async () => {
     api.status.mockResolvedValueOnce({ enabled: false })
     const store = useWorkbenchChatStore()
     await store.initialize()
     expect(api.models).not.toHaveBeenCalled()
     expect(api.conversations).not.toHaveBeenCalled()
     expect(store.models).toEqual([])
+  })
+  it('loads old conversations without model access when new chats are disabled', async () => {
+    api.status.mockResolvedValueOnce({ enabled: false, history_available: true })
+    api.conversations.mockResolvedValueOnce({ items: [{ id: 'conversation', title: '旧对话' }] })
+    api.history.mockResolvedValueOnce({
+      messages: [message('old', 1)],
+      runs: [{ id: 'run', browser_driven: true, status: 'queued', created_at: '' }],
+    })
+    const store = useWorkbenchChatStore()
+    await store.initialize()
+    await store.selectConversation('conversation')
+    expect(store.conversations).toMatchObject([{ id: 'conversation' }])
+    expect(store.history.messages).toEqual([message('old', 1)])
+    expect(api.models).not.toHaveBeenCalled()
+    expect(api.advance).not.toHaveBeenCalled()
   })
   it('reads current provider readiness when the user returns to chat', async () => {
     api.status.mockResolvedValueOnce({ enabled: true, search_allowed: true, search_enabled: false })

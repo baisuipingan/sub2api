@@ -174,10 +174,11 @@ import Textarea from '@/components/common/TextArea.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import TicketScreenshotPicker from '@/components/tickets/TicketScreenshotPicker.vue'
 import TicketMessageAttachments from '@/components/tickets/TicketMessageAttachments.vue'
-import { createTicketOperation } from '@/lib/ticketAttachments'
+import { clearTicketAttachmentCache, createTicketOperation } from '@/lib/ticketAttachments'
 import { ticketErrorKey } from '@/lib/ticketErrors'
 import StatusBadge from '@/components/tickets/TicketStatusBadge.vue'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useTicketStore } from '@/stores/tickets'
 import {
   createTicket,
@@ -192,6 +193,7 @@ import {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const ticketStore = useTicketStore()
 
 const tickets = ref<Ticket[]>([])
@@ -343,12 +345,15 @@ function closeDetail() {
 
 /** 删除当前工单。软删除，管理端仍可追溯。 */
 async function removeTicket() {
-  const id = detail.value?.ticket.id
-  if (!id || deleting.value || replying.value || replyPreparing.value) return
+  const currentDetail = detail.value
+  if (!currentDetail || deleting.value || replying.value || replyPreparing.value) return
   if (typeof window !== 'undefined' && !window.confirm(t('tickets.deleteConfirm'))) return
+  const id = currentDetail.ticket.id
+  const viewerId = authStore.user?.id
   deleting.value = true
   try {
     await deleteTicket(id)
+    if (viewerId) void clearTicketAttachmentCache(viewerId, currentDetail)
     replyDrafts.delete(id); activeTicketId = null; detailRequest++
     detailOpen.value = false; detail.value = null
     appStore.showSuccess(t('tickets.deleteSuccess'))

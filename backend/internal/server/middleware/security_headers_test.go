@@ -419,6 +419,15 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Contains(t, enhanced, "frame-src 'self'")
 	})
 
+	t.Run("allows_workbench_pdf_blobs_with_preserved_embedding_policy", func(t *testing.T) {
+		policy := "default-src 'self'; frame-src 'self'; frame-ancestors https://embed.example.test"
+		enhanced := enhanceCSPPolicy(policy)
+		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", "blob:"))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "script-src", "blob:"))
+		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-ancestors", "https://embed.example.test"))
+		assert.Equal(t, 1, countDirectiveValue(enhanceCSPPolicy(enhanced), "frame-src", "blob:"))
+	})
+
 	t.Run("does_not_duplicate_airwallex_domains", func(t *testing.T) {
 		policy := "default-src 'self'; script-src 'self' https://static.airwallex.com https://static-demo.airwallex.com; frame-src https://checkout.airwallex.com https://checkout-demo.airwallex.com"
 		enhanced := enhanceCSPPolicy(policy)

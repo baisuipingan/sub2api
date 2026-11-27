@@ -23,6 +23,7 @@ describe('Workbench navigation', () => {
 
   it.each([
     [{ enabled: true, files_enabled: true }, '/workbench/chat'],
+    [{ enabled: false, history_available: true, files_enabled: false }, '/workbench/chat'],
     [{ enabled: false, files_enabled: true }, '/workbench/files'],
     [{ enabled: false, files_enabled: false }, '/dashboard'],
   ])('opens the allowed section with the requested query and hash', async (flags, path) => {

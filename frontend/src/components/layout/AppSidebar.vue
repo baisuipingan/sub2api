@@ -284,7 +284,7 @@ const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
 const isDark = ref(document.documentElement.classList.contains('dark'))
-const workbenchStatus = ref<{ enabled: boolean; files_enabled: boolean } | null>(null)
+const workbenchStatus = ref<{ enabled: boolean; history_available: boolean; files_enabled: boolean } | null>(null)
 const badgeClass = computed(() => [
   'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
   sidebarCollapsed.value && 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0',
@@ -318,8 +318,9 @@ async function restoreSidebarScroll(key: string) {
   restoringSidebar = false
 }
 const canManageWorkbench = computed(() => isAdmin.value && router.hasRoute('AdminWorkbench'))
+const canOpenWorkbenchChat = computed(() => workbenchStatus.value?.enabled || workbenchStatus.value?.history_available)
 const canUsePersonalWorkbench = computed(() =>
-  (isAdmin.value || !appStore.backendModeEnabled) && Boolean(workbenchStatus.value?.enabled || workbenchStatus.value?.files_enabled)
+  (isAdmin.value || !appStore.backendModeEnabled) && Boolean(canOpenWorkbenchChat.value || workbenchStatus.value?.files_enabled)
 )
 const showWorkspaceSwitcher = computed(() => {
   return canManageWorkbench.value || canUsePersonalWorkbench.value
@@ -347,6 +348,7 @@ watch([() => authStore.user?.id, () => appStore.cachedPublicSettings], async ([u
     const status = await workbenchChatApi.status()
     if (!stale && userId === authStore.user?.id) workbenchStatus.value = {
       enabled: status.enabled,
+      history_available: !!status.history_available,
       files_enabled: !!status.files_enabled,
     }
   } catch {
@@ -827,7 +829,7 @@ const flagBatchImageAccess = () => canUseBatchImage.value
 function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem[] {
   if (area === 'workbench') {
     return [
-      ...(workbenchStatus.value?.enabled ? [{ path: '/workbench/chat', label: t('nav.workbenchChat'), icon: TicketSupportIcon }] : []),
+      ...(canOpenWorkbenchChat.value ? [{ path: '/workbench/chat', label: t('nav.workbenchChat'), icon: TicketSupportIcon }] : []),
       ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
     ]
   }

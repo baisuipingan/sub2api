@@ -25,6 +25,7 @@ export default {
     catalogFailed: '分组模型加载失败，可以刷新后重试。',
     catalogEmpty: '当前分组没有可添加的对话模型。',
     modelUnavailable: '当前分组未找到这个模型。请检查账号、渠道或模型路由。',
+    saveModelUnavailable: '当前分组无法使用所选的模型或推理强度。请刷新模型目录并检查配置后再保存。',
     modelContext: '上下文 {count} token',
     modelInputLimit: '最大输入 {count} token',
     modelOutputLimit: '最大输出 {count} token',

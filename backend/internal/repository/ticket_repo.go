@@ -248,17 +248,17 @@ func (r *ticketRepository) UpdateStatus(ctx context.Context, ticketID int64, sta
 	return tx.Commit()
 }
 
-// MarkRead 把某角色对该工单的已读时间推到最新消息时间。
+// MarkRead 把某角色对该工单的已读时间推到调用方已经读取的消息时间。
 //
 // 使用 GREATEST 保证时间只前进不后退：并发下先读后写的旧请求不会把已读时间打回去。
-func (r *ticketRepository) MarkRead(ctx context.Context, ticketID int64, role string) error {
+func (r *ticketRepository) MarkRead(ctx context.Context, ticketID int64, role string, through time.Time) error {
 	readCol := "user_read_at"
 	if role == service.TicketSenderRoleAdmin {
 		readCol = "admin_read_at"
 	}
 	_, err := r.db.ExecContext(ctx, fmt.Sprintf(`
-		UPDATE tickets SET %s = GREATEST(COALESCE(%s, created_at), last_message_at)
-		WHERE id = $1`, readCol, readCol), ticketID)
+		UPDATE tickets SET %s = GREATEST(%s, LEAST($2, last_message_at))
+		WHERE id = $1 AND deleted_at IS NULL`, readCol, readCol), ticketID, through)
 	if err != nil {
 		return fmt.Errorf("mark ticket read: %w", err)
 	}
@@ -276,7 +276,7 @@ func (r *ticketRepository) CountUnread(ctx context.Context, userID int64, role s
 	}
 
 	args := []any{role}
-	where := "t.status <> 'closed' AND t.deleted_at IS NULL"
+	where := "t.deleted_at IS NULL"
 	if userID > 0 {
 		args = append(args, userID)
 		where += " AND t.user_id = $2"

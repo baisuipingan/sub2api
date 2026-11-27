@@ -51,7 +51,8 @@ import { chatError } from '@/stores/workbenchChat'
 import { useAuthStore } from '@/stores/auth'
 import { isChatDocx, type ChatArtifact, type ChatResourceAccess } from '@/types/workbenchChat'
 const DrawioPreview = defineAsyncComponent(() => import('./DrawioPreview.vue'))
-const props = defineProps<{ files: ChatArtifact[]; file: ChatArtifact | null; filesLoading?: boolean; filesLoadFailed?: boolean; fullscreen?: boolean; hideFullscreen?: boolean; readOnly?: boolean; docxOnly?: boolean; editableExtensions?: string[]; loadAccess?: (versionId: string) => Promise<ChatResourceAccess> }>()
+type AccessVariant = 'preview' | 'original'
+const props = defineProps<{ files: ChatArtifact[]; file: ChatArtifact | null; filesLoading?: boolean; filesLoadFailed?: boolean; fullscreen?: boolean; hideFullscreen?: boolean; readOnly?: boolean; docxOnly?: boolean; editableExtensions?: string[]; loadAccess?: (versionId: string, variant: AccessVariant, signal: AbortSignal) => Promise<ChatResourceAccess> }>()
 const emit = defineEmits<{ preview: [file: ChatArtifact | null]; close: []; fullscreen: []; edit: [file: ChatArtifact]; error: [message: string] }>()
 const loading = ref(false), downloading = ref(false), error = ref(''), previewURL = ref(''), text = ref(''), kind = ref('unsupported')
 const docxMarkup = ref('')
@@ -79,20 +80,22 @@ function cachePreview(id: string, value: LoadedPreview) {
 }
 function showPreview(value: LoadedPreview) { kind.value = value.kind; previewURL.value = value.url; text.value = value.text; docxMarkup.value = value.docx?.markup || '' }
 function validURL(value: string): string { const url = new URL(value, window.location.origin); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('文件链接无效'); return url.href }
-async function getAccess(file: ChatArtifact, force = false) {
-  const cached = accessCache.get(file.version_id)
+async function getAccess(file: ChatArtifact, signal: AbortSignal, force = false, variant: AccessVariant = 'preview') {
+  const key = props.loadAccess && variant === 'original' ? `original:${file.version_id}` : file.version_id
+  const cached = accessCache.get(key)
   if (!force && cached?.expires_at && Date.parse(cached.expires_at) > Date.now() + 60000) return cached
   const owner = ownerEpoch
-  const access = await (props.loadAccess ? props.loadAccess(file.version_id) : workbenchChatApi.access(file.version_id))
+  const access = await (props.loadAccess ? props.loadAccess(file.version_id, variant, signal) : workbenchChatApi.access(file.version_id))
+  signal.throwIfAborted()
   if (owner !== ownerEpoch) throw new Error('登录账号已变更')
-  accessCache.delete(file.version_id); accessCache.set(file.version_id, access)
+  accessCache.delete(key); accessCache.set(key, access)
   while (accessCache.size > maxAccessEntries) accessCache.delete(accessCache.keys().next().value!)
   return access
 }
 async function previewResponse(file: ChatArtifact, access: ChatResourceAccess, controller: AbortController, original = false) {
   const request = (value: ChatResourceAccess) => fetch(validURL((!original && value.preview_url) || value.url), { signal: controller.signal, referrerPolicy: 'no-referrer' })
   let response = await request(access)
-  if (response.status === 403 && !controller.signal.aborted) response = await request(await getAccess(file, true))
+  if (response.status === 403 && !controller.signal.aborted) response = await request(await getAccess(file, controller.signal, true))
   if (!response.ok) throw new Error('文件预览加载失败，请重试')
   return response
 }
@@ -230,7 +233,7 @@ async function loadPreview(force = false) {
   if (force) discardPreview(file.version_id)
   loading.value = true
   try {
-    const access = await getAccess(file, force)
+    const access = await getAccess(file, controller.signal, force)
     if (ownEpoch !== epoch) return
     canPrintPreview.value = printPreviewAllowed(file, access)
     kind.value = previewKind(file, access)
@@ -268,14 +271,14 @@ async function download(file: ChatArtifact) {
   const owner = ownerEpoch, controller = new AbortController(); downloadController = controller
   downloading.value = true; error.value = ''
   try {
-    let access = await getAccess(file)
+    let access = await getAccess(file, controller.signal, false, 'original')
     const original = previewCache.get(file.version_id)?.docx?.original
     if (original) {
       if (owner === ownerEpoch) saveAs(original, file.name)
       return
     }
     let response = await fetch(validURL(access.url), { signal: controller.signal, referrerPolicy: 'no-referrer' })
-    if (response.status === 403) { access = await getAccess(file, true); response = await fetch(validURL(access.url), { signal: controller.signal, referrerPolicy: 'no-referrer' }) }
+    if (response.status === 403) { access = await getAccess(file, controller.signal, true, 'original'); response = await fetch(validURL(access.url), { signal: controller.signal, referrerPolicy: 'no-referrer' }) }
     if (!response.ok) throw new Error('文件下载失败，请稍后重试')
     const blob = await response.blob()
     if (owner === ownerEpoch) saveAs(blob, file.name)

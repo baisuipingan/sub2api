@@ -3,7 +3,7 @@
     <div ref="surface" class="bs-chat bs-chat-surface" :class="{ 'has-workspace': panelOpen, 'preview-fullscreen': fullscreen, 'is-resizing': resize.dragging.value, 'is-selecting': selectionActive }">
       <div class="bs-chat-column">
         <template v-if="initializing"><div class="bs-chat-startup" role="status"><Icon name="refresh" class="bs-chat-spin" size="md" />正在打开工作台…</div></template>
-        <div v-else-if="startupError || !store.status?.enabled" class="bs-chat-startup"><Icon name="chat" size="lg" /><p role="alert">{{ startupError || '对话助手尚未启用' }}</p><button v-if="startupError" type="button" class="bs-chat-text-button" @click="initialize">重新加载</button></div>
+        <div v-else-if="startupError || (!store.status?.enabled && !store.status?.history_available && !conversationId)" class="bs-chat-startup"><Icon name="chat" size="lg" /><p role="alert">{{ startupError || '对话助手尚未启用' }}</p><button v-if="startupError" type="button" class="bs-chat-text-button" @click="initialize">重新加载</button></div>
         <template v-else>
           <header v-if="!landing" class="bs-chat-header"><h1 :title="store.currentConversation?.title">{{ store.currentConversation?.title || '对话助手' }}</h1><button v-if="store.history.messages.length" type="button" class="bs-chat-icon" :title="store.hasMoreHistory ? '导出已加载的消息' : '导出对话'" aria-label="导出对话" @click="openExport()"><Icon name="download" size="sm" /></button><button v-if="allFiles.length" type="button" class="bs-chat-text-button" :aria-pressed="panelOpen && !referenceRunId" @click="toggleWorkspace"><Icon name="document" size="sm" />对话文件<span class="bs-chat-file-count">{{ allFiles.length }}</span></button></header>
           <div v-if="store.loading" class="bs-chat-startup" role="status"><Icon name="refresh" class="bs-chat-spin" size="md" />正在加载会话…</div>
@@ -17,6 +17,7 @@
                     <TaskProgress :run="turn.run" :events="eventsFor(turn.run.id)" :progress="turn.progress"
                       :reasoning-summary="turn.reasoningSummary" :awaiting-final-answer="turn.awaitingFinalAnswer"
                       :connection-interrupted="store.activeRun?.id === turn.run.id && !!store.connectionError"
+                      :read-only="!store.status?.enabled"
                       @stop="store.cancelRun" @preview="openFile" @updated="refreshCurrent">
                       <template #streaming-answer>
                         <ChatMarkdown v-if="turn.streamingText" :content="turn.streamingText" :files="turn.files" @preview="openFile" @reference="openReferences(turn.run.id, $event.id)" />
@@ -24,7 +25,7 @@
                       <ResultSection v-if="(turn.text && !turn.streamingText) || turn.files.length" :text="turn.streamingText ? '' : turn.text" :files="turn.files" :citations="turn.citations" @preview="openFile" @download="download" @reference="openReferences(turn.run.id, $event.id)" />
                     </TaskProgress>
 
-                    <div v-if="!isWorking(turn.run) && turn.run.status !== 'waiting_user'" class="bs-chat-message-actions"><button v-if="turn.text" type="button" class="bs-chat-icon" :aria-label="copied === turn.run.id ? '已复制' : '复制回答'" :title="copied === turn.run.id ? '已复制' : '复制回答'" @click="copy(turn.run.id, turn.text)"><Icon :name="copied === turn.run.id ? 'check' : 'copy'" size="sm" /></button><button v-if="turn.users.length && !store.activeRun" type="button" class="bs-chat-icon" :aria-label="['failed', 'cancelled'].includes(turn.run.status) ? '重试任务' : '重新生成'" :title="['failed', 'cancelled'].includes(turn.run.status) ? '重试任务' : '重新生成'" :disabled="store.submitting || !selectedModel" @click="regenerate(turn.run, turn.users[0])"><Icon name="refresh" size="sm" /></button><span v-if="turn.versions.length > 1" class="bs-chat-answer-versions"><button type="button" class="bs-chat-icon" aria-label="上一个回答" :disabled="selectionActive || turn.versionIndex === 0" @click="showVersion(turn.root, turn.versions[turn.versionIndex - 1]!.run.id)"><Icon name="chevronLeft" size="sm" /></button>{{ turn.versionIndex + 1 }}/{{ turn.versions.length }}<button type="button" class="bs-chat-icon" aria-label="下一个回答" :disabled="selectionActive || turn.versionIndex === turn.versions.length - 1" @click="showVersion(turn.root, turn.versions[turn.versionIndex + 1]!.run.id)"><Icon name="chevronRight" size="sm" /></button></span><button v-if="turn.versions.length > 1 && !turn.run.selected && ['completed', 'partially_completed'].includes(turn.run.status)" type="button" class="bs-chat-text-button" :disabled="!!store.activeRun" @click="useAnswer(turn.run.id)">使用此回答继续</button><button v-if="turn.text" type="button" class="bs-chat-icon" aria-label="导出回答" title="导出" @click="openExport(turn.run.id)"><Icon name="download" size="sm" /></button><button v-if="turn.citations.length" type="button" class="bs-chat-reference-entry" @click="openReferences(turn.run.id)"><Icon name="globe" size="sm" />参考资料 <span>{{ turn.citations.length }}</span><Icon name="chevronRight" size="sm" /></button><time>{{ formatTime(turn.run.finished_at || turn.run.created_at) }}</time></div>
+                    <div v-if="!isWorking(turn.run) && turn.run.status !== 'waiting_user'" class="bs-chat-message-actions"><button v-if="turn.text" type="button" class="bs-chat-icon" :aria-label="copied === turn.run.id ? '已复制' : '复制回答'" :title="copied === turn.run.id ? '已复制' : '复制回答'" @click="copy(turn.run.id, turn.text)"><Icon :name="copied === turn.run.id ? 'check' : 'copy'" size="sm" /></button><button v-if="store.status?.enabled && turn.users.length && !store.activeRun" type="button" class="bs-chat-icon" :aria-label="['failed', 'cancelled'].includes(turn.run.status) ? '重试任务' : '重新生成'" :title="['failed', 'cancelled'].includes(turn.run.status) ? '重试任务' : '重新生成'" :disabled="store.submitting || !selectedModel" @click="regenerate(turn.run, turn.users[0])"><Icon name="refresh" size="sm" /></button><span v-if="turn.versions.length > 1" class="bs-chat-answer-versions"><button type="button" class="bs-chat-icon" aria-label="上一个回答" :disabled="selectionActive || turn.versionIndex === 0" @click="showVersion(turn.root, turn.versions[turn.versionIndex - 1]!.run.id)"><Icon name="chevronLeft" size="sm" /></button>{{ turn.versionIndex + 1 }}/{{ turn.versions.length }}<button type="button" class="bs-chat-icon" aria-label="下一个回答" :disabled="selectionActive || turn.versionIndex === turn.versions.length - 1" @click="showVersion(turn.root, turn.versions[turn.versionIndex + 1]!.run.id)"><Icon name="chevronRight" size="sm" /></button></span><button v-if="store.status?.enabled && turn.versions.length > 1 && !turn.run.selected && ['completed', 'partially_completed'].includes(turn.run.status)" type="button" class="bs-chat-text-button" :disabled="!!store.activeRun" @click="useAnswer(turn.run.id)">使用此回答继续</button><button v-if="turn.text" type="button" class="bs-chat-icon" aria-label="导出回答" title="导出" @click="openExport(turn.run.id)"><Icon name="download" size="sm" /></button><button v-if="turn.citations.length" type="button" class="bs-chat-reference-entry" @click="openReferences(turn.run.id)"><Icon name="globe" size="sm" />参考资料 <span>{{ turn.citations.length }}</span><Icon name="chevronRight" size="sm" /></button><time>{{ formatTime(turn.run.finished_at || turn.run.created_at) }}</time></div>
                   </article>
                 </section>
                 <div v-if="!turns.length && !store.error" class="bs-chat-empty-conversation">这段对话还没有消息</div>
@@ -32,7 +33,7 @@
             </div>
           </template>
           <div v-if="selectionActive" class="bs-chat-composer-seat"><ChatExportToolbar :messages="selectedExportMessages" :title="store.currentConversation?.title" :all-selected="selectedExportMessages.length === exportMessages.length && !!exportMessages.length" @toggle-all="toggleAllExportMessages" @close="closeExportSelection" @exported="closeExportSelection" /><p v-if="store.hasMoreHistory" class="bs-chat-export-history-note">当前选择包含已加载消息；可向上加载更早消息后继续选择。</p></div>
-          <div v-else class="bs-chat-composer-seat" :class="{ 'is-landing': landing }">
+          <div v-else-if="store.status?.enabled" class="bs-chat-composer-seat" :class="{ 'is-landing': landing }">
             <div v-if="landing" class="bs-chat-welcome">
               <img :src="app.siteLogo || '/logo.svg'" alt="" class="bs-chat-hero-mark" />
               <h1>今天想做什么？</h1>
@@ -69,8 +70,9 @@
               @clear-edit="editTarget = null"
             />
           </div>
+          <p v-else class="bs-chat-page-error" role="status">对话助手已停用。你仍然可以查看和导出历史对话。</p>
           <div v-if="store.error || store.connectionError || actionError" class="bs-chat-page-error" role="alert">{{ actionError || store.error || store.connectionError }}<button v-if="(store.error || store.connectionError) && !store.submitting" type="button" class="bs-chat-text-button" @click="refreshCurrent">同步会话</button></div>
-          <div v-if="!store.models.length" class="bs-chat-page-error"><span role="status">对话助手暂无可用模型，请联系管理员检查工作台设置。</span><button type="button" class="bs-chat-text-button" :disabled="refreshingModels" @click="reloadModels()">{{ refreshingModels ? '正在刷新…' : '刷新模型列表' }}</button></div>
+          <div v-if="store.status?.enabled && !store.models.length" class="bs-chat-page-error"><span role="status">对话助手暂无可用模型，请联系管理员检查工作台设置。</span><button type="button" class="bs-chat-text-button" :disabled="refreshingModels" @click="reloadModels()">{{ refreshingModels ? '正在刷新…' : '刷新模型列表' }}</button></div>
         </template>
       </div>
       <div class="bs-chat-preview-dock" :class="{ open: panelOpen && !previewIsOverlay }" :style="panelOpen && !previewIsOverlay ? resize.panelStyle.value : undefined">
@@ -281,7 +283,7 @@ async function reloadModels(afterRefresh = '') {
 }
 function readEditTarget() {
   const version = route.query.edit_version, name = route.query.edit_name
-  if (typeof version !== 'string' || !/^[a-f0-9-]{36}$/i.test(version)) return
+  if (!store.status?.enabled || typeof version !== 'string' || !/^[a-f0-9-]{36}$/i.test(version)) return
   const target = { version_id: version, name: typeof name === 'string' ? name.slice(0, 240) : '选中的文件' }
   if (nativeChat.value && !acceptsChatAttachment(target, officeExtensions.value)) uploadError.value = '当前文档工具不支持修改这个文件格式'
   else editTarget.value = target
@@ -338,6 +340,7 @@ watch(previewIsOverlay, async value => {
 watch([() => store.history.messages.length, () => eventsFor(store.activeRun?.id || '').at(-1)?.sequence],
   () => nextTick(() => scrollBottom()))
 async function submit(input: Omit<ChatSubmit, 'run_id'>, fromComposer = false) {
+  if (!store.status?.enabled) return
   actionError.value = ''
   const owner = auth.user?.id
   const epoch = pageEpoch

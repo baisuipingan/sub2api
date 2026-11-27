@@ -20,6 +20,7 @@ type workbenchSettingsStub struct {
 	values   map[string]string
 	written  map[string]string
 	writeErr error
+	groupID  int64
 }
 
 func (r *workbenchSettingsStub) GetValue(_ context.Context, key string) (string, error) {
@@ -59,17 +60,27 @@ func (r *workbenchSettingsStub) Set(_ context.Context, key, value string) error 
 	return r.SetMultiple(context.Background(), map[string]string{key: value})
 }
 
+func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) ([]string, error) {
+	r.groupID = groupID
+	return nil, r.Set(ctx, SettingKeyWorkbenchConfig, value)
+}
+
 func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 	ctx := context.Background()
 	repo := &workbenchSettingsStub{values: map[string]string{"site_name": "keep"}}
 	groups := &workbenchGroupStub{group: &Group{ID: 7, Platform: PlatformComposite, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}}
-	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), groups)
+	agent := &OfficeAgentService{
+		groups:  NewGroupService(groups, nil),
+		catalog: &workbenchCatalogStub{models: []string{"gpt-6.2-sol"}},
+	}
+	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), agent, nil)
 	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol", Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
 	_, err := svc.UpdateConfig(ctx, cfg)
 	require.NoError(t, err)
 	saved, err := svc.GetConfig(ctx)
 	require.NoError(t, err)
 	require.True(t, saved.ChatEnabled)
+	require.Equal(t, int64(7), repo.groupID)
 	require.Equal(t, cfg.Models, saved.Models)
 	require.NotEmpty(t, saved.revision)
 	require.Equal(t, "keep", repo.values["site_name"])
@@ -79,6 +90,13 @@ func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 	cfg.DefaultModelID = "missing"
 	_, err = svc.UpdateConfig(ctx, cfg)
 	require.ErrorIs(t, err, ErrWorkbenchInvalid)
+
+	cfg.Models[0].ID = "missing"
+	_, err = svc.UpdateConfig(ctx, cfg)
+	require.ErrorIs(t, err, ErrWorkbenchModelUnavailable)
+	saved, err = svc.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-6.2-sol", saved.Models[0].ID)
 }
 
 func workbenchPrivateStorageFixture(storageConfig OfficeStorageSettings) *PrivateFileStorageService {

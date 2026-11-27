@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 func (r *officeAgentRepository) WorkerSeen(ctx context.Context, id, preset string, ready *bool) error {
@@ -156,6 +157,9 @@ func (r *officeAgentRepository) AdminRun(ctx context.Context, id string) (*servi
 	if err != nil {
 		return nil, err
 	}
+	if err := r.loadAdminRunUpstreams(ctx, d.Run, d.Operations); err != nil {
+		return nil, err
+	}
 	tools, err := r.WorkbenchToolOperations(ctx, d.Run.UserID, d.Run.ID)
 	if err != nil {
 		return nil, err
@@ -250,6 +254,62 @@ func (r *officeAgentRepository) runUsage(ctx context.Context, run service.Office
 		result = append(result, op)
 	}
 	return result, rows.Err()
+}
+
+func (r *officeAgentRepository) loadAdminRunUpstreams(ctx context.Context, run service.OfficeRun, operations []service.OfficeCallDetail) error {
+	index := make(map[string]int, len(operations))
+	requestIDs := make([]string, 0, len(operations))
+	for position, op := range operations {
+		if op.Kind == "model" && op.RequestID != "" {
+			index[op.RequestID] = position
+			requestIDs = append(requestIDs, op.RequestID)
+		}
+	}
+	if len(requestIDs) == 0 {
+		return nil
+	}
+	// Match official telemetry to the request, owner and key. The user-facing
+	// usage path never loads account names or upstream failure metadata.
+	rows, err := r.db.QueryContext(ctx, `WITH selected_ops AS (
+ SELECT unnest($3::text[]) AS request_id
+), observed_failures AS (
+ SELECT op.request_id,
+ COALESCE(CASE WHEN ev.value->>'account_id' ~ '^[1-9][0-9]{0,17}$' THEN (ev.value->>'account_id')::bigint END,e.account_id) AS account_id,
+ NULLIF(ev.value->>'account_name','') AS account_name,
+ NULLIF(COALESCE(ev.value->>'upstream_model',e.upstream_model),'') AS upstream_model,
+ NULLIF(COALESCE(CASE WHEN ev.value->>'upstream_status_code' ~ '^[1-5][0-9]{2}$' THEN (ev.value->>'upstream_status_code')::int END,e.upstream_status_code),0) AS status_code,
+ e.created_at AS recorded_at
+ FROM selected_ops op JOIN ops_error_logs e ON e.client_request_id=op.request_id AND e.user_id=$1 AND e.api_key_id=$2
+ LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.upstream_errors)='array' THEN e.upstream_errors ELSE '[{}]'::jsonb END) ev(value) ON TRUE
+ WHERE COALESCE(ev.value->>'stage','') NOT IN ('account_auth','auth','routing')
+), observations AS (
+ SELECT DISTINCT request_id,account_id,account_name,upstream_model,status_code,recorded_at,'failed'::text AS outcome
+ FROM observed_failures WHERE account_id>0
+ UNION ALL
+ SELECT op.request_id,u.account_id,NULL,NULLIF(u.upstream_model,''),NULL,u.created_at,'usage'
+ FROM selected_ops op JOIN usage_logs u ON u.request_id='client:'||op.request_id AND u.user_id=$1 AND u.api_key_id=$2
+ WHERE u.account_id IS NOT NULL
+), ranked AS (
+ SELECT *,ROW_NUMBER() OVER(PARTITION BY request_id ORDER BY recorded_at,account_id,outcome,upstream_model,status_code) AS ordinal FROM observations
+)
+ SELECT ranked.request_id,ranked.account_id,COALESCE(ranked.account_name,a.name,''),ranked.upstream_model,ranked.status_code,ranked.recorded_at,ranked.outcome
+ FROM ranked LEFT JOIN accounts a ON a.id=ranked.account_id WHERE ordinal<=30 ORDER BY ranked.request_id,ordinal`,
+		run.UserID, run.APIKeyID, pq.Array(requestIDs))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var requestID string
+		var upstream service.OfficeCallUpstream
+		if err := rows.Scan(&requestID, &upstream.AccountID, &upstream.AccountName, &upstream.UpstreamModel, &upstream.StatusCode, &upstream.RecordedAt, &upstream.Outcome); err != nil {
+			return err
+		}
+		if position, ok := index[requestID]; ok {
+			operations[position].Upstreams = append(operations[position].Upstreams, upstream)
+		}
+	}
+	return rows.Err()
 }
 
 func (r *officeAgentRepository) AdminResources(ctx context.Context, f service.OfficeAdminFilter) (*service.OfficeAdminResourcePage, error) {

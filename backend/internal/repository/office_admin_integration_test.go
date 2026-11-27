@@ -237,6 +237,15 @@ func TestOfficeAdminPageAndUsageReadOriginalLedgerWithExactUserAndKey(t *testing
 	insertUsage(input.UserID, input.APIKeyID, op.RequestID, 11)
 	insertUsage(input.UserID, wrongKey, op.RequestID, 999)
 	insertUsage(other.UserID, input.APIKeyID, unsettled.RequestID, 777)
+	_, err := integrationDB.ExecContext(ctx, `INSERT INTO ops_error_logs(client_request_id,user_id,api_key_id,account_id,error_phase,error_type,upstream_status_code,upstream_model)
+		VALUES($1,$2,$3,$4,'upstream','upstream_error',503,'failed-model'),
+		      ($5,$2,$6,$4,'upstream','upstream_error',500,'wrong-key'),
+		      ($5,$7,$3,$4,'upstream','upstream_error',500,'wrong-owner')`, op.RequestID, input.UserID, input.APIKeyID, account, unsettled.RequestID, wrongKey, other.UserID)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM ops_error_logs WHERE client_request_id IN ($1,$2)`, op.RequestID, unsettled.RequestID)
+		require.NoError(t, err)
+	})
 	page, err := admin.AdminRuns(ctx, service.OfficeAdminFilter{Page: 1, PageSize: 20, UserID: input.UserID})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, page.Total)
@@ -265,12 +274,21 @@ func TestOfficeAdminPageAndUsageReadOriginalLedgerWithExactUserAndKey(t *testing
 	require.EqualValues(t, 3, byID[op.ID].Usage.CacheReadTokens)
 	require.InDelta(t, 0.123, byID[op.ID].Usage.ActualCost, 1e-9)
 	require.False(t, byID[unsettled.ID].Usage.Settled, "same request under a different owner cannot settle this operation")
+	require.Empty(t, byID[unsettled.ID].Upstreams, "telemetry from a different owner or key must not be shown")
+	upstreams := byID[op.ID].Upstreams
+	require.Len(t, upstreams, 2)
+	require.Equal(t, "observed-upstream", upstreams[0].AccountName)
+	require.Equal(t, "usage", upstreams[0].Outcome)
+	require.Equal(t, "observed-model", *upstreams[0].UpstreamModel)
+	require.Equal(t, "failed", upstreams[1].Outcome)
+	require.Equal(t, 503, *upstreams[1].StatusCode)
 	public, err := admin.RunUsage(ctx, input.UserID, input.RunID)
 	require.NoError(t, err)
 	encoded, err := json.Marshal(public)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "observed-upstream")
 	require.NotContains(t, string(encoded), "observed-model")
+	require.NotContains(t, string(encoded), "failed-model")
 	_, err = admin.RunUsage(ctx, other.UserID, input.RunID)
 	require.ErrorIs(t, err, service.ErrOfficeNotFound)
 	var usageCount int

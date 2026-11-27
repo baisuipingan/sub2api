@@ -39,9 +39,9 @@ func TestWorkbenchSubmitUsesDeploymentLimitsInsteadOfLegacyTaskBudgets(t *testin
 	}}, &config.Config{OfficeAgent: d})
 	repo := &workbenchRunAdmissionRecorder{}
 	svc := &OfficeAgentService{cfg: d, repo: repo, settings: settings,
-		groups:  NewGroupService(&workbenchGroupStub{group: &Group{ID: 7, Status: StatusActive, Platform: PlatformComposite, SubscriptionType: SubscriptionTypeStandard}}, nil),
-		catalog: &workbenchCatalogStub{models: []string{"gpt-6.1-sol", "gpt-6-sol"}},
-		resolve: func(context.Context, int64, string) (int64, int64, error) { return 5, 7, nil }}
+		groups:       NewGroupService(&workbenchGroupStub{group: &Group{ID: 7, Status: StatusActive, Platform: PlatformComposite, SubscriptionType: SubscriptionTypeStandard}}, nil),
+		catalog:      &workbenchCatalogStub{models: []string{"gpt-6.1-sol", "gpt-6-sol"}},
+		workbenchKey: func(context.Context, int64, *Group) (int64, error) { return 5, nil }}
 	svc.BindGatewayRouter(http.NotFoundHandler())
 
 	for _, legacyTaskMode := range []bool{false, true} {
@@ -74,7 +74,7 @@ func TestWorkbenchSubmitUsesDeploymentLimitsInsteadOfLegacyTaskBudgets(t *testin
 	require.ErrorIs(t, err, ErrOfficeRouteChanged)
 
 	repo.admission = OfficeRunAdmission{}
-	svc.resolve = func(context.Context, int64, string) (int64, int64, error) { return 6, 8, nil }
+	svc.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 0, ErrOfficeRouteChanged }
 	_, err = svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
 		RunID: uuid.NewString(), Model: "gpt-6.1-sol", Content: "Group changed",
 	})
@@ -104,7 +104,7 @@ func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 		ID: 7, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard,
 	}}, nil)
 	svc.catalog = &workbenchCatalogStub{models: []string{"gpt-6.2-sol"}}
-	svc.resolve = func(context.Context, int64, string) (int64, int64, error) { return 5, 7, nil }
+	svc.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
 	for _, tc := range []struct {
 		name           string
 		deployed, want int

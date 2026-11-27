@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,52 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestHaHaSearchWorkbenchReservationRespectsCurrentGrant(t *testing.T) {
+	ctx := context.Background()
+	_, run := officeTestAdmission(t)
+	preserveWorkbenchSetting(t)
+	settings := NewSettingRepository(testEntClient(t))
+	cfg, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, SearchEnabled: true, AgentGroupID: run.GroupID})
+	require.NoError(t, err)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyWorkbenchConfig, string(cfg)))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET platform='openai', is_exclusive=TRUE WHERE id=$1`, run.GroupID)
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET balance=1 WHERE id=$1`, run.UserID)
+	require.NoError(t, err)
+
+	search := NewHaHaSearchRepository(integrationDB)
+	input := service.HaHaSearchInput{UserID: run.UserID, APIKeyID: run.APIKeyID, OperationID: uuid.NewString(),
+		Query: "test", Limit: 5, Provider: "brave", WorkbenchGroupID: run.GroupID,
+		WorkbenchRunID: run.RunID, WorkbenchOperationID: "browser:tool:0:0"}
+	expires := time.Now().Add(time.Minute)
+	_, reserved, err := search.Reserve(ctx, input, 0.12, expires)
+	require.ErrorIs(t, err, service.ErrGroupNotAllowed)
+	require.False(t, reserved)
+	assertHaHaSearchBalance(t, run.UserID, 1, 0)
+	_, err = search.Get(ctx, run.UserID, input.OperationID)
+	require.ErrorIs(t, err, service.ErrHaHaSearchNotFound)
+
+	require.NoError(t, testEntClient(t).UserAllowedGroup.Create().SetUserID(run.UserID).SetGroupID(run.GroupID).Exec(ctx))
+	_, reserved, err = search.Reserve(ctx, input, 0.12, expires)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	assertHaHaSearchBalance(t, run.UserID, 0.88, 0.12)
+
+	require.NoError(t, NewUserRepository(testEntClient(t), integrationDB).RemoveGroupFromUserAllowedGroups(ctx, run.UserID, run.GroupID))
+	_, reserved, err = search.Reserve(ctx, input, 0.12, expires)
+	require.NoError(t, err)
+	require.False(t, reserved, "an existing operation can be read without authorizing a new provider call")
+	original := input.OperationID
+	input.OperationID, input.WorkbenchOperationID = uuid.NewString(), "browser:tool:0:1"
+	_, reserved, err = search.Reserve(ctx, input, 0.12, expires)
+	require.ErrorIs(t, err, service.ErrGroupNotAllowed)
+	require.False(t, reserved)
+	assertHaHaSearchBalance(t, run.UserID, 0.88, 0.12)
+	_, err = search.Finish(ctx, run.UserID, original, nil, "SEARCH_CANCELLED")
+	require.NoError(t, err)
+	assertHaHaSearchBalance(t, run.UserID, 1, 0)
+}
 
 func TestHaHaSearchReservationCaptureAndReplay(t *testing.T) {
 	ctx := context.Background()
@@ -68,6 +115,35 @@ func TestHaHaSearchReservationCaptureAndReplay(t *testing.T) {
 	require.Equal(t, "brave", *usage[0].SearchProvider)
 	require.Equal(t, "workbench-web-search", usage[0].Model)
 	require.InDelta(t, .12, usage[0].ActualCost, 1e-9)
+}
+
+func TestHaHaSearchPayloadRetentionKeepsReceiptAndPreventsNewReservation(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", Balance: 1})
+	cleanupHaHaSearchUsage(t, user.ID)
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "sk-" + uuid.NewString(), Name: "Search"})
+	repo := NewHaHaSearchRepository(integrationDB)
+	input := service.HaHaSearchInput{UserID: user.ID, APIKeyID: key.ID, OperationID: uuid.NewString(), Query: "search text", Limit: 5, Provider: "brave"}
+	_, reserved, err := repo.Reserve(ctx, input, 0.005, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, reserved)
+	_, err = repo.Finish(ctx, user.ID, input.OperationID, []websearch.SearchResult{{URL: "https://example.com", Title: "Example"}}, "")
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE hahacode_search_operations
+		SET expires_at=NOW()-INTERVAL '32 days' WHERE user_id=$1 AND operation_id=$2`, user.ID, input.OperationID)
+	require.NoError(t, err)
+	require.NoError(t, repo.PurgePayloads(ctx, time.Now().Add(-30*24*time.Hour), 500))
+	purged, err := repo.Get(ctx, user.ID, input.OperationID)
+	require.NoError(t, err)
+	require.True(t, purged.PayloadPurged)
+	require.Equal(t, service.HaHaSearchSucceeded, purged.Status)
+	require.Empty(t, purged.Query)
+	require.Empty(t, purged.Results)
+	_, reserved, err = repo.Reserve(ctx, input, 0.005, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.False(t, reserved)
+	assertHaHaSearchBalance(t, user.ID, 0.995, 0)
 }
 
 func TestHaHaSearchFailureAndExpiryRelease(t *testing.T) {

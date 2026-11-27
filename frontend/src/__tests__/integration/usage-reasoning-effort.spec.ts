@@ -246,17 +246,32 @@ describe('usage reasoning effort page display', () => {
     localStorage.clear()
   })
 
-  it('user usage page only shows the requested reasoning effort', async () => {
+  it('user usage page only shows the requested reasoning effort when the column is enabled', async () => {
     const wrapper = mount(UserUsageView, {
       global: { stubs: sharedPageStubs },
     })
     await flushPromises()
+
+    expect(wrapper.find('[data-testid="reasoning-effort-cell"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="usage-column-settings"]').trigger('click')
+    await wrapper.get('[data-testid="usage-column-toggle-reasoning_effort"]').trigger('click')
 
     const cell = reasoningCellText(wrapper)
     expect(cell).toContain('Max')
     expect(cell).not.toContain('XHigh')
     expect(cell).not.toContain('↳')
     expect(wrapper.text()).not.toContain('XHigh')
+  })
+
+  it('honors column preferences saved before the compact defaults were introduced', async () => {
+    localStorage.setItem('user-usage-hidden-columns', JSON.stringify(['user_agent']))
+    const wrapper = mount(UserUsageView, {
+      global: { stubs: sharedPageStubs },
+    })
+    await flushPromises()
+
+    expect(reasoningCellText(wrapper)).toContain('Max')
+    expect(localStorage.getItem('user-usage-hidden-columns')).toBe('["user_agent"]')
   })
 
   it('admin usage page shows requested and mapped effort after the column is enabled', async () => {

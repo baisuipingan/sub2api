@@ -130,21 +130,23 @@ describe('DistributionBars user breakdown', () => {
     expect(value).not.toContain('90')
   })
 
-  it('keeps the endpoint model and billing scope without narrowing the other distribution tabs', async () => {
+  it('keeps the requested model and billing scope for the endpoint and upstream model dimensions', async () => {
     const wrapper = render({ enableBreakdown: true, defaultTab: 'endpoint',
       endpointStats: [{ ...modelStats[0], endpoint: '/v1/images/generations' }],
-      filters: { user_id: 7 }, endpointFilters: { model: 'image-model', billing_mode: 'image' },
+      modelSource: 'upstream', showSourceToggle: true, upstreamModelStats: modelStats,
+      filters: { user_id: 7, requested_model: 'image-model', billing_mode: 'image' },
     })
     await wrapper.find('button.cbar').trigger('click')
     expect(getUserBreakdown).toHaveBeenLastCalledWith(expect.objectContaining({
       user_id: 7, endpoint: '/v1/images/generations', endpoint_type: 'inbound',
-      model: 'image-model', billing_mode: 'image',
+      requested_model: 'image-model', billing_mode: 'image',
     }), expect.anything())
     await wrapper.findAll('[role="tab"]')[0].trigger('click')
     await wrapper.find('button.cbar').trigger('click')
     const modelParams = getUserBreakdown.mock.lastCall![0]
-    expect(modelParams).toMatchObject({ user_id: 7, model: 'model-a', model_source: 'requested' })
-    expect(modelParams).not.toHaveProperty('billing_mode')
+    expect(modelParams).toMatchObject({
+      user_id: 7, requested_model: 'image-model', billing_mode: 'image', model: 'model-a', model_source: 'upstream',
+    })
   })
 
   it('ignores a late response and rejection from an earlier row', async () => {
@@ -167,7 +169,7 @@ describe('DistributionBars user breakdown', () => {
   it.each([
     { modelSource: 'upstream' }, { startDate: '2026-11-01' }, { endDate: '2026-11-02' },
     { filters: { account_id: 17 } }, { breakdownRefreshKey: 1 }, { metric: 'actual_cost' }, { loading: true },
-    { endpointFilters: { model: 'new-model' } },
+    { filters: { requested_model: 'new-model' } },
     { enableBreakdown: false },
   ])('invalidates an in-flight breakdown when its context changes: %j', async props => {
     const pending = deferred<{ users: UserBreakdownItem[] }>()

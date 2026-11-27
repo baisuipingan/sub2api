@@ -120,6 +120,10 @@ func (s *OfficeResourcesService) storage(ctx context.Context, endpoint, region, 
 }
 
 func (s *OfficeResourcesService) Access(ctx context.Context, userID int64, id string) (*OfficeResourceAccess, error) {
+	return s.access(ctx, userID, id, "")
+}
+
+func (s *OfficeResourcesService) access(ctx context.Context, userID int64, id, variant string) (*OfficeResourceAccess, error) {
 	v, err := s.repo.GetResourceVersion(ctx, userID, id, true)
 	if err != nil {
 		return nil, err
@@ -130,17 +134,20 @@ func (s *OfficeResourcesService) Access(ctx context.Context, userID int64, id st
 	if err != nil {
 		return nil, err
 	}
-	u, err := store.PresignGet(ctx, v.ObjectKey, 10*time.Minute)
-	if err != nil {
-		return nil, err
+	hasPreview := v.PreviewKey != "" && v.PreviewKey != workbenchPrintKey(v.ObjectKey)
+	result := &OfficeResourceAccess{ExpiresAt: time.Now().Add(10 * time.Minute), PreviewKind: v.PreviewKind}
+	if variant != "preview" || !hasPreview {
+		result.URL, err = store.PresignGet(ctx, v.ObjectKey, 10*time.Minute)
+		if err != nil {
+			return nil, err
+		}
 	}
-	result := &OfficeResourceAccess{URL: u, ExpiresAt: time.Now().Add(10 * time.Minute), PreviewKind: v.PreviewKind}
 	if v.PreviewKey == workbenchPrintKey(v.ObjectKey) {
 		result.PreviewKind = "unsupported"
 	}
 	result.CanRenderPrintPreview = strings.EqualFold(path.Ext(v.Name), ".docx") &&
 		(v.PreviewKey == "" || v.PreviewKey == workbenchPrintKey(v.ObjectKey))
-	if v.PreviewKey != "" && v.PreviewKey != workbenchPrintKey(v.ObjectKey) {
+	if variant != "original" && hasPreview {
 		result.PreviewURL, err = store.PresignGet(ctx, v.PreviewKey, 10*time.Minute)
 		if err != nil {
 			return nil, err

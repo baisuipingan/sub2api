@@ -57,6 +57,7 @@ export interface TrendParams {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
+  billing_mode?: string
 	upstream_model_mismatch?: boolean
 }
 
@@ -90,6 +91,7 @@ export interface ModelStatsParams {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
+  billing_mode?: string
 	upstream_model_mismatch?: boolean
 }
 
@@ -114,12 +116,14 @@ export interface GroupStatsParams {
   end_date?: string
   user_id?: number
   api_key_id?: number
+  model?: string
   account_id?: number
   group_id?: number
   request_type?: UsageRequestType
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
+  billing_mode?: string
 	upstream_model_mismatch?: boolean
 }
 
@@ -170,6 +174,7 @@ export interface UserBreakdownParams {
   group_id?: number
   model?: string
   model_source?: 'requested' | 'upstream' | 'mapping'
+  requested_model?: string
   endpoint?: string
   endpoint_type?: 'inbound' | 'upstream' | 'path'
   limit?: number

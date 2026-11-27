@@ -180,6 +180,7 @@ func TestWorkbenchModelRetryRequiresRecognizableStreamBeforeMissingFinish(t *tes
 func TestWorkbenchModelRetryRecognizesGatewayStreamErrors(t *testing.T) {
 	const chatError = "event: error\ndata: {\"error\":{\"type\":\"upstream_error\",\"code\":\"upstream_http2_stream_error\"}}\n\n"
 	const responsesError = "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"output\":[],\"error\":{\"code\":\"upstream_stream_truncated\"}}}\n\n"
+	const responsesOverloaded = "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\"}}}\n\n"
 	for _, tc := range []struct {
 		name, endpoint, response, code string
 		protocol                       workbenchProtocol
@@ -193,6 +194,19 @@ func TestWorkbenchModelRetryRecognizesGatewayStreamErrors(t *testing.T) {
 		{
 			name: "responses stream interruption before output", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
 			response: responsesError, code: "UPSTREAM_STREAM_TRUNCATED", retry: true,
+		},
+		{
+			name: "responses transient supplier error before output", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: responsesOverloaded, code: "MODEL_UPSTREAM_UNAVAILABLE", retry: true,
+		},
+		{
+			name: "responses transient supplier error after visible output", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial output\"}\n\n" + responsesOverloaded,
+			code:     "MODEL_UPSTREAM_UNAVAILABLE",
+		},
+		{
+			name: "chat stream supplier rate limit without code", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,
+			response: "data: {\"error\":{\"type\":\"rate_limit_error\"}}\n\n", code: "MODEL_UPSTREAM_RATE_LIMITED", retry: true,
 		},
 		{
 			name: "chat stream interruption after partial text", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,

@@ -12,7 +12,7 @@ const Table = defineComponent({ props: ['data', 'columns'], setup(props, { slots
 const Select = defineComponent({ props: ['modelValue', 'options'], emits: ['update:modelValue'], setup(props, { attrs, emit }) { return () => h('select', { ...attrs, value: props.modelValue, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, props.options.map((option: { value: string; label: string }) => h('option', { value: option.value }, option.label))) } })
 const User = defineComponent({ props: ['modelValue'], emits: ['update:modelValue', 'change'], setup(_, { emit, expose }) { expose({ hasUnselectedQuery: () => false, clear: () => {} }); return () => h('button', { type: 'button', 'data-user': '', onClick: () => { emit('update:modelValue', 9); emit('change', { id: 9 }) } }, '选择用户') } })
 const wrappers: ReturnType<typeof mount>[] = []
-function render(component: typeof WorkbenchChatRunsView | typeof WorkbenchResourcesView) { const wrapper = mount(component, { global: { plugins: [createPinia(), createI18n({ legacy: false, locale: 'zh', messages: { zh } })], stubs: { AppLayout: { template: '<div><slot /></div>' }, TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' }, DataTable: Table, Select, UserSearchSelect: User, Pagination: true, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' }, ResourcePreview: true } } }); wrappers.push(wrapper); return wrapper }
+function render(component: typeof WorkbenchChatRunsView | typeof WorkbenchResourcesView) { const wrapper = mount(component, { global: { plugins: [createPinia(), createI18n({ legacy: false, locale: 'zh', messages: { zh } })], stubs: { AppLayout: { template: '<div><slot /></div>' }, TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' }, DataTable: Table, Select, UserSearchSelect: User, Pagination: true, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /></div>' }, ResourcePreview: true, TotpStepUpDialog: true, Teleport: true } } }); wrappers.push(wrapper); return wrapper }
 const run = { id: 'run', conversation_id: 'c', user_id: 9, user_email: 'user@example.test', user_name: '昵称', model: 'text-model', mode: 'office', status: 'failed', model_calls: 2, tool_calls: 1, input_tokens: 12, output_tokens: 20, cost_usd: 0.12, created_at: '2026-11-19T00:00:00Z', error_message: '上游请求失败' }
 const file = { id: 'resource', version_id: 'v1', name: '测试.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', source: 'generated', bytes: 100, user_id: 9, user_name: '昵称', user_email: 'user@example.test', created_at: '2026-11-19T00:00:00Z' }
 describe('workbench conversation administrator views', () => {
@@ -83,5 +83,37 @@ describe('workbench conversation administrator views', () => {
     expect(wrapper.text()).not.toContain(file.mime)
     await filename.trigger('click')
     expect(wrapper.findComponent({ name: 'ResourcePreview' }).exists()).toBe(true)
+  })
+  it.each([WorkbenchResourcesView, WorkbenchChatRunsView])('requests verification before granting file access', async view => {
+    mocks.messages.mockResolvedValue({
+      conversation_title: '项目会话',
+      messages: [{ id: 'question', run_id: 'run', role: 'user', sequence: 1, content: { text: '文件', artifacts: [file] }, created_at: run.created_at }],
+      runs: [run],
+      has_more: false,
+    })
+    mocks.access.mockRejectedValueOnce({ reason: 'STEP_UP_REQUIRED' })
+      .mockResolvedValueOnce({ url: 'https://files.example.test/original' })
+    const wrapper = render(view)
+    await flushPromises()
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    if (view === WorkbenchChatRunsView) {
+      await click('查看会话')
+      await flushPromises()
+      await click(file.name)
+    } else {
+      await click('查看文件')
+    }
+    const signal = new AbortController().signal
+    const loadAccess = wrapper.findComponent({ name: 'ResourcePreview' }).props('loadAccess')
+    const pending = loadAccess(file.version_id, 'original', signal)
+    await flushPromises()
+    const controller = wrapper.findComponent({ name: 'TotpStepUpDialog' }).props('controller')
+    expect(controller.visible.value).toBe(true)
+    controller.onVerified()
+    await expect(pending).resolves.toEqual({ url: 'https://files.example.test/original' })
+    expect(mocks.access.mock.calls).toEqual([
+      [file.version_id, 'original', signal],
+      [file.version_id, 'original', signal],
+    ])
   })
 })

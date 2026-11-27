@@ -129,6 +129,25 @@ type OfficeRun struct {
 	FinishedAt   *time.Time        `json:"finished_at,omitempty"`
 }
 
+// ForUser projects a run for the browser without the upstream model used
+// internally to resolve capabilities. Keep the stored run intact for replay.
+func (r *OfficeRun) ForUser() *OfficeRun {
+	if r == nil {
+		return nil
+	}
+	result := *r
+	var parameters map[string]json.RawMessage
+	if err := json.Unmarshal(r.Parameters, &parameters); err != nil {
+		result.Parameters = nil
+		return &result
+	}
+	if _, exists := parameters["profile_model"]; exists {
+		delete(parameters, "profile_model")
+		result.Parameters, _ = json.Marshal(parameters)
+	}
+	return &result
+}
+
 type OfficeRunLease struct {
 	Run   OfficeRun `json:"run"`
 	Owner string    `json:"-"`
@@ -206,9 +225,16 @@ type OfficeAgentRepository interface {
 	ListEvents(context.Context, int64, string, int64, int) ([]OfficeRunEvent, error)
 }
 
+// OfficeEventSnapshotRepository returns a run's state and next event page
+// from the same database snapshot.
+type OfficeEventSnapshotRepository interface {
+	EventSnapshot(context.Context, int64, string, int64, int) (string, []OfficeRunEvent, error)
+}
+
 // OfficeChatRepository groups conversation/recovery capabilities separately from
 // the original run/operation journal and its focused test fixtures.
 type OfficeChatRepository interface {
+	HasConversations(context.Context, int64) (bool, error)
 	MessagePage(context.Context, int64, string, int64) ([]OfficeMessage, []OfficeRun, bool, int64, error)
 	ListConversationPage(context.Context, int64, string, int) ([]OfficeConversation, string, error)
 	RenameConversation(context.Context, int64, string, string) (*OfficeConversation, error)

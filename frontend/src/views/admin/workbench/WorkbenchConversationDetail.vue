@@ -1,8 +1,6 @@
 <template>
   <div v-if="previewFile" class="bs-chat h-[68dvh] overflow-hidden">
-    <ResourcePreview :key="previewFile.version_id" :file="previewFile" :files="[previewFile]"
-      :load-access="getWorkbenchChatResourceAccess" read-only hide-fullscreen @close="previewFile = null"
-      @preview="file => { if (!file) previewFile = null }" />
+    <WorkbenchAdminResourcePreview :key="previewFile.version_id" :file="previewFile" @close="previewFile = null" />
   </div>
   <div v-show="!previewFile" class="min-w-0">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-3 dark:border-dark-700">
@@ -81,6 +79,10 @@
                 </summary>
                 <div class="mt-1.5 space-y-1 pl-4">
                   <p class="break-all font-mono text-gray-500">{{ operation.id }} · {{ officeTime(operation.dispatched_at || operation.created_at) }}</p>
+                  <p v-for="(upstream, index) in operation.upstreams" :key="index" class="break-words">
+                    {{ upstream.account_name || '#' + upstream.account_id }}<template v-if="upstream.upstream_model"> · {{ upstream.upstream_model }}</template>
+                    <span v-if="upstream.outcome === 'failed'" class="text-red-600 dark:text-red-400"> · 调用失败 {{ upstream.status_code || '' }}</span>
+                  </p>
                   <p v-if="operation.usage?.settled" class="text-gray-600 dark:text-gray-400">
                     输入 {{ officeNumber(operation.usage.input_tokens) }} · 输出 {{ officeNumber(operation.usage.output_tokens) }} · 缓存命中 {{ officeNumber(operation.usage.cache_read_tokens) }}
                   </p>
@@ -98,14 +100,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  getWorkbenchChatResourceAccess, getWorkbenchChatRun, getWorkbenchChatToolDetail, getWorkbenchConversationPage,
+  getWorkbenchChatRun, getWorkbenchChatToolDetail, getWorkbenchConversationPage,
   type WorkbenchChatOperation, type WorkbenchChatRunDetail,
 } from '@/api/admin/workbench'
 import Icon from '@/components/icons/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
-import ResourcePreview from '@/components/workbench/chat/ResourcePreview.vue'
+import WorkbenchAdminResourcePreview from '@/components/admin/workbench/WorkbenchAdminResourcePreview.vue'
 import ToolOperationDetails from '@/components/workbench/chat/ToolOperationDetails.vue'
 import { runErrorMessage } from '@/components/workbench/chat/chatPresentation'
 import { chatError } from '@/stores/workbenchChat'

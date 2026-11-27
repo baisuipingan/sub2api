@@ -176,7 +176,8 @@ func (r *ticketRepository) SubmitTicket(ctx context.Context, input service.Ticke
 		return r.withSubmissionAttachments(ctx, previous)
 	}
 	var ticket *service.Ticket
-	if input.TicketID == 0 {
+	creating := input.TicketID == 0
+	if creating {
 		if input.Role != service.TicketSenderRoleUser || input.OwnerID != input.SenderID {
 			return nil, infraerrors.Forbidden("TICKET_FORBIDDEN", "invalid ticket owner")
 		}
@@ -206,7 +207,7 @@ func (r *ticketRepository) SubmitTicket(ctx context.Context, input service.Ticke
 	if err = ticketSubmissionRate(ctx, tx, input); err != nil {
 		return nil, err
 	}
-	if input.TicketID == 0 {
+	if creating {
 		ticket, err = scanTicketRow(tx.QueryRowContext(ctx, `INSERT INTO tickets(user_id,title,status,priority,last_message_at,last_message_role) VALUES($1,$2,'pending',$3,NOW(),'user') RETURNING id,user_id,title,status,priority,last_message_at,last_message_role,created_at,updated_at`, input.OwnerID, input.Title, input.Priority))
 		if err != nil {
 			return nil, err
@@ -214,7 +215,15 @@ func (r *ticketRepository) SubmitTicket(ctx context.Context, input service.Ticke
 		input.TicketID = ticket.ID
 	}
 	var msg service.TicketMessage
-	err = tx.QueryRowContext(ctx, `INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,content,operation_id,operation_digest) VALUES($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,'')) RETURNING id,ticket_id,sender_id,sender_role,content,created_at`, input.TicketID, input.SenderID, input.Role, input.Content, input.OperationID, input.Digest).Scan(&msg.ID, &msg.TicketID, &msg.SenderID, &msg.SenderRole, &msg.Content, &msg.CreatedAt)
+	// Assign reply timestamps after obtaining the ticket lock and keep them
+	// strictly increasing, including concurrent replies and wall-clock changes.
+	err = tx.QueryRowContext(ctx, `INSERT INTO ticket_messages(ticket_id,sender_id,sender_role,content,operation_id,operation_digest,created_at)
+		SELECT id,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),CASE WHEN $7 THEN last_message_at
+			ELSE GREATEST(clock_timestamp(),last_message_at+INTERVAL '1 microsecond') END
+		FROM tickets WHERE id=$1
+		RETURNING id,ticket_id,sender_id,sender_role,content,created_at`,
+		input.TicketID, input.SenderID, input.Role, input.Content, input.OperationID, input.Digest, creating,
+	).Scan(&msg.ID, &msg.TicketID, &msg.SenderID, &msg.SenderRole, &msg.Content, &msg.CreatedAt)
 	if err != nil {
 		return nil, err
 	}

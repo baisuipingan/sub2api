@@ -24,7 +24,10 @@ configure() {
   repo="$HAHACODE_IMAGE_REPOSITORY"
   health_timeout="${HAHACODE_HEALTH_TIMEOUT:-120}"
   min_free_kb="${HAHACODE_MIN_FREE_KIB:-5242880}"
+  keep_backups="${HAHACODE_KEEP_RELEASE_BACKUPS:-7}"
+  backup_grace_days="${HAHACODE_RELEASE_BACKUP_GRACE_DAYS:-14}"
   [[ "$health_timeout" =~ ^[1-9][0-9]*$ && "$min_free_kb" =~ ^[1-9][0-9]*$ ]] || die 'invalid health timeout or minimum free space'
+  [[ "$keep_backups" =~ ^[1-9][0-9]*$ && "$backup_grace_days" =~ ^[1-9][0-9]*$ ]] || die 'invalid release backup retention'
   [[ "$repo" =~ ^[a-z0-9][a-z0-9._:-]*/[a-z0-9][a-z0-9._/-]*$ ]] || die 'invalid HaHaCode image repository'
   [[ -d "$HAHACODE_DEPLOY_DIR" && -f "$base" && -f "$overlay" && -f "$env_file" ]] || die 'existing deployment directory, Compose files and env file are required'
 }
@@ -156,6 +159,44 @@ backup_database() {
   mv -- "$temporary" "$destination"
 }
 
+rotate_release_backups() {
+  python3 - "$state" "${keep_backups:-7}" "${backup_grace_days:-14}" <<'PY'
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+keep = int(sys.argv[2])
+cutoff = time.time() - int(sys.argv[3]) * 86400
+protected = set()
+for name in ("current.json", "previous.json", "pending.json"):
+    record = root / name
+    if record.exists():
+        data = json.loads(record.read_text())
+        for key in ("backup", "env_backup"):
+            if data.get(key):
+                protected.add(Path(data[key]).resolve())
+
+backups = sorted(
+    (path for path in (root / "backups").glob("hahacode-*.dump.gz")
+     if path.is_file() and not path.is_symlink()
+     and re.fullmatch(r"hahacode-\d{8}T\d{6}Z-\d+\.dump\.gz", path.name)),
+    key=lambda path: (path.stat().st_mtime, path.name),
+    reverse=True,
+)
+for backup in backups[keep:]:
+    env = root / "env" / backup.name.replace(".dump.gz", ".env")
+    if backup in protected or env in protected or backup.stat().st_mtime >= cutoff:
+        continue
+    backup.unlink()
+    if env.is_file() and not env.is_symlink():
+        env.unlink()
+    print(f"[hahacode-release] rotated backup {backup.name}", file=sys.stderr)
+PY
+}
+
 select_image() {
   local image="$1" tmp
   tmp="$(mktemp "$env_file.release.XXXXXXXX")" || return 1
@@ -208,6 +249,7 @@ change_image() {
   cp -- "$pending" "$state/records/$version-$stamp.json"
   mv -- "$pending" "$current"
   log "running HaHaCode $version. Backup: $file"
+  rotate_release_backups || log 'release is healthy; automatic backup rotation failed'
 }
 
 deploy_image() {

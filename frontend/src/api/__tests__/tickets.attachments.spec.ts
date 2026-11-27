@@ -20,20 +20,13 @@ describe('ticket attachment requests', () => {
     expect(config.headers['Content-Type']).toBeUndefined()
   })
 
-  it('sends plain text as multipart for both user and administrator replies', async () => {
+  it('sends plain ticket text as JSON with stable operation keys', async () => {
+    await createTicket({ title: 'Issue', content: 'Details' }, { idempotencyKey: 'create-user' })
     await replyTicket(3, 'User reply', { idempotencyKey: 'reply-user' })
     await adminReplyTicket(3, 'Admin reply', { idempotencyKey: 'reply-admin' })
-    for (const [index, path, text, key] of [
-      [0, '/tickets/3/messages', 'User reply', 'reply-user'],
-      [1, '/admin/tickets/3/messages', 'Admin reply', 'reply-admin'],
-    ] as const) {
-      const [endpoint, body, config] = post.mock.calls[index]!
-      expect(endpoint).toBe(path)
-      expect(body).toBeInstanceOf(FormData)
-      expect(body.get('content')).toBe(text)
-      expect(body.getAll('images')).toHaveLength(0)
-      expect(config.headers['Idempotency-Key']).toBe(key)
-    }
+    expect(post).toHaveBeenNthCalledWith(1, '/tickets', { title: 'Issue', content: 'Details' }, { headers: { 'Idempotency-Key': 'create-user' } })
+    expect(post).toHaveBeenNthCalledWith(2, '/tickets/3/messages', { content: 'User reply' }, { headers: { 'Idempotency-Key': 'reply-user' } })
+    expect(post).toHaveBeenNthCalledWith(3, '/admin/tickets/3/messages', { content: 'Admin reply' }, { headers: { 'Idempotency-Key': 'reply-admin' } })
   })
 
   it('uses the authenticated user/admin routes for status and private image authorization', async () => {

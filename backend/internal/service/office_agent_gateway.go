@@ -268,8 +268,8 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		complete = true
 	}
 	settlementStatus := reply.Status
-	if isWorkbenchModelStreamReadError(reply.ErrorCode) && writer.status == http.StatusOK {
-		// The gateway can record partial usage after reporting an SSE error.
+	if stream != nil && reply.ErrorCode != "" && writer.status == http.StatusOK {
+		// Preserve the gateway status for SSE failures, which may have usage.
 		settlementStatus = writer.status
 	}
 	if writer.err != nil || !complete {

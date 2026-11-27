@@ -47,8 +47,36 @@ func TestTicketInitialMessageIsUnreadForAdminUntilOpened(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, count)
 
-	require.NoError(t, repo.MarkRead(ctx, ticket.ID, service.TicketSenderRoleAdmin))
+	require.NoError(t, repo.MarkRead(ctx, ticket.ID, service.TicketSenderRoleAdmin, ticket.LastMessageAt))
 	count, err = repo.CountUnread(ctx, userID, service.TicketSenderRoleAdmin)
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
+func TestTicketMarkReadStopsAtReturnedMessagesEvenAfterClosure(t *testing.T) {
+	ctx := context.Background()
+	userID := ticketTestUser(t)
+	adminID := ticketTestUser(t)
+	repo := &ticketRepository{db: integrationDB}
+	ticket, err := repo.Create(ctx, userID, "new ticket", "normal", "Initial question")
+	require.NoError(t, err)
+	messages, err := repo.ListMessages(ctx, ticket.ID)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+
+	reply, err := repo.AddMessage(ctx, ticket.ID, adminID, service.TicketSenderRoleAdmin, "Final reply", service.TicketStatusReplied)
+	require.NoError(t, err)
+	require.True(t, reply.CreatedAt.After(messages[0].CreatedAt))
+	require.NoError(t, repo.UpdateStatus(ctx, ticket.ID, service.TicketStatusClosed))
+	require.NoError(t, repo.MarkRead(ctx, ticket.ID, service.TicketSenderRoleUser, messages[0].CreatedAt))
+	count, err := repo.CountUnread(ctx, userID, service.TicketSenderRoleUser)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
+
+	require.NoError(t, repo.MarkRead(ctx, ticket.ID, service.TicketSenderRoleUser, reply.CreatedAt))
+	// A late commit from an earlier read can't undo a newer acknowledgement.
+	require.NoError(t, repo.MarkRead(ctx, ticket.ID, service.TicketSenderRoleUser, messages[0].CreatedAt))
+	count, err = repo.CountUnread(ctx, userID, service.TicketSenderRoleUser)
 	require.NoError(t, err)
 	require.Zero(t, count)
 }

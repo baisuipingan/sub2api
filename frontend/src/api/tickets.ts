@@ -147,12 +147,13 @@ export async function adminUpdateTicket(id: number, status: TicketStatus): Promi
   return data
 }
 
-/** Use multipart for private ticket text as well as files. */
+/** Let the browser encode the multipart boundary when screenshots are attached. */
 function ticketRequest(payload: Record<string, string | undefined>, options: TicketSubmissionOptions) {
   const key = options.idempotencyKey || crypto.randomUUID()
+  if (!options.images?.length) return { body: payload, config: { headers: { 'Idempotency-Key': key } } }
   const body = new FormData()
   for (const [name, value] of Object.entries(payload)) if (value !== undefined) body.append(name, value)
-  for (const image of options.images ?? []) body.append('images', image, image.name)
+  for (const image of options.images) body.append('images', image, image.name)
   return { body, config: { timeout: 90_000, headers: { 'Idempotency-Key': key, 'Content-Type': undefined } } }
 }
 

@@ -56,7 +56,6 @@
               :start-date="filters.start_date || startDate"
               :end-date="filters.end_date || endDate"
               :filters="breakdownFilters"
-              :endpoint-filters="endpointBreakdownFilters"
               :breakdown-refresh-key="breakdownRefreshKey"
               default-tab="model"
             />
@@ -259,23 +258,20 @@ const breakdownFilters = computed(() => {
   if (filters.value.api_key_id) f.api_key_id = filters.value.api_key_id
   if (filters.value.account_id) f.account_id = filters.value.account_id
   if (filters.value.group_id) f.group_id = filters.value.group_id
+  if (filters.value.model) f.requested_model = filters.value.model
   if (filters.value.request_type != null) f.request_type = filters.value.request_type
   const stream = filters.value.request_type ? requestTypeToLegacyStream(filters.value.request_type) : filters.value.stream
   if (stream != null) f.stream = stream
   if (filters.value.native_compaction_v2 != null) f.native_compaction_v2 = filters.value.native_compaction_v2
   if (filters.value.billing_type != null) f.billing_type = filters.value.billing_type
+  if (filters.value.billing_mode) f.billing_mode = filters.value.billing_mode
   if (filters.value.upstream_model_mismatch != null) f.upstream_model_mismatch = filters.value.upstream_model_mismatch
   return f
 })
 
-// 端点来自 getStats，保留其模型和计费模式范围；模型/分组图沿用各自原有范围。
-const endpointBreakdownFilters = computed(() => ({
-  model: filters.value.model || undefined,
-  billing_mode: filters.value.billing_mode || undefined,
-}))
-
+const availableModelNames = ref<string[]>([])
 const modelNameOptions = computed(() =>
-  Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
+  Array.from(new Set([...availableModelNames.value, filters.value.model].filter((model): model is string => Boolean(model)))).sort()
 )
 
 const handleUserClick = async (userId: number) => {
@@ -477,7 +473,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      billing_mode: filters.value.billing_mode || undefined,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
     }
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
@@ -487,6 +484,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     const models = response.models || []
     if (source === 'requested') {
       requestedModelStats.value = models
+      if (!baseParams.model) availableModelNames.value = models.map(model => model.model).filter(Boolean)
     } else if (source === 'upstream') {
       upstreamModelStats.value = models
     } else {
@@ -528,7 +526,8 @@ const loadChartData = async () => {
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      billing_mode: filters.value.billing_mode || undefined,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
       include_stats: false,
       include_trend: true,
       include_model_stats: false,

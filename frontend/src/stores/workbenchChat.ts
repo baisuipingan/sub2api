@@ -157,7 +157,7 @@ export const useWorkbenchChatStore = defineStore('workbenchChat', () => {
     finally { if (epoch === selectionEpoch) loadingEarlier.value = false }
   }
   function watchRun(run: ChatRun, id: string, epoch: number) {
-    if (epoch !== selectionEpoch || id !== activeConversationId.value) return
+    if (status.value?.enabled === false || epoch !== selectionEpoch || id !== activeConversationId.value) return
     controller?.abort()
     const own = new AbortController()
     controller = own
@@ -242,17 +242,21 @@ export const useWorkbenchChatStore = defineStore('workbenchChat', () => {
   }
   async function initialize(refreshModels = false) {
     const owner = authEpoch
-    const wasEnabled = status.value?.enabled
+    const previous = status.value
     const flags = await workbenchChatApi.status()
     if (owner !== authEpoch) return
     status.value = flags
-    if (initialized.value && wasEnabled === flags.enabled && !refreshModels) return
+    const availabilityChanged = previous?.enabled !== flags.enabled || previous?.history_available !== flags.history_available
+    if (initialized.value && !availabilityChanged && !refreshModels) return
     if (flags.enabled) {
       const catalog = await workbenchChatApi.models()
       if (owner !== authEpoch) return
       modelCatalog.value = catalog
-      if (!initialized.value || wasEnabled !== flags.enabled) await loadConversations()
+    } else {
+      modelCatalog.value = { models: [] }
+      if (previous?.enabled) stopWatching()
     }
+    if ((flags.enabled || flags.history_available) && (!initialized.value || availabilityChanged)) await loadConversations()
     if (owner === authEpoch) initialized.value = true
   }
   async function selectConversation(id: string, refresh = false) {

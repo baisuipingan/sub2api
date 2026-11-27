@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 
 import AnnouncementPopup from '../AnnouncementPopup.vue'
 import { useAnnouncementStore } from '@/stores/announcements'
+import { useAppStore } from '@/stores/app'
 
 const announcementMarkdownStyles = readFileSync(
   resolve(process.cwd(), 'src/styles/announcement-markdown.css'),
@@ -143,16 +144,32 @@ describe('AnnouncementPopup', () => {
     wrapper.unmount()
   })
 
-  it('keeps a failed popup read visible so the user can retry', async () => {
+  it('closes on Escape without confirming that the popup was read', async () => {
     const store = useAnnouncementStore()
     store.currentPopup = announcement
-    const dismiss = vi.spyOn(store, 'dismissPopup').mockResolvedValue(false)
-    const wrapper = mount(AnnouncementPopup)
+    const dismiss = vi.spyOn(store, 'dismissPopup')
+    const wrapper = mount(AnnouncementPopup, { global: { stubs: { Transition: true } } })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(dismiss).toHaveBeenCalledWith(false)
+    expect(document.body.textContent).not.toContain('Preview announcement')
+    wrapper.unmount()
+  })
+
+  it('reports a failed read without trapping the user in the popup', async () => {
+    const store = useAnnouncementStore()
+    store.currentPopup = announcement
+    const showError = vi.spyOn(useAppStore(), 'showError')
+    const dismiss = vi.spyOn(store, 'dismissPopup').mockImplementation(async () => {
+      store.currentPopup = null
+      return false
+    })
+    const wrapper = mount(AnnouncementPopup, { global: { stubs: { Transition: true } } })
     document.body.querySelector<HTMLButtonElement>('[data-testid="announcement-popup-dismiss"]')?.click()
     await flushPromises()
     expect(dismiss).toHaveBeenCalledOnce()
-    expect(document.body.textContent).toContain('Preview announcement')
-    expect(document.body.textContent).toContain('announcements.readFailed')
+    expect(document.body.textContent).not.toContain('Preview announcement')
+    expect(showError).toHaveBeenCalledWith('announcements.readFailed')
     wrapper.unmount()
   })
 

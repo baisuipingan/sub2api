@@ -3,8 +3,10 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -151,6 +153,53 @@ func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *test
 	require.Equal(t, service.AuditActionLogin, auditActionOverrides[route])
 	require.Contains(t, auditBodyOmittedRoutes, route)
 }
+
+func TestPrivateContentAuditSkipsRequestReadAndRecordsAdminTarget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repository := &auditCaptureRepository{}
+	auditService := service.NewAuditLogService(repository, nil)
+	auditService.Start()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 77})
+		c.Set(string(ContextKeyUserRole), service.RoleAdmin)
+		c.Next()
+	})
+	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(auditService)))
+	const body = `{"content":"private content"}`
+	for route := range auditPrivateBodyRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		router.Handle(method, path, func(c *gin.Context) {
+			_, untouched := c.Request.Body.(*privateAuditRequestBody)
+			require.True(t, untouched)
+			actual, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			require.Equal(t, body, string(actual))
+			c.Status(http.StatusNoContent)
+		})
+		concrete := strings.NewReplacer(":id", "17", ":conversation", "example").Replace(path)
+		request := httptest.NewRequest(method, concrete, &privateAuditRequestBody{strings.NewReader(body)})
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	router.GET("/api/v1/admin/workbench/chat/runs/:id/messages", func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/admin/workbench/chat/runs/example/messages", nil))
+	auditService.Stop()
+	require.Len(t, repository.logs, len(auditPrivateBodyRoutes)+1)
+	for _, entry := range repository.logs {
+		if entry.Method == http.MethodGet {
+			require.Equal(t, "admin.workbench.chat.messages.read", entry.Action)
+			require.NotContains(t, entry.RequestBody, "private content")
+			require.Empty(t, entry.RequestBody)
+		} else {
+			require.Equal(t, "<private request body omitted>", entry.RequestBody)
+		}
+	}
+}
+
+type privateAuditRequestBody struct{ *strings.Reader }
+
+func (*privateAuditRequestBody) Close() error { return nil }
 
 // Ollama 会话保存的请求体整体就是浏览器 Cookie 明文，键级脱敏清单曾漏掉裸键
 // "session"，必须走整体不入库路径，防止会话凭证长期留存在 audit_logs。

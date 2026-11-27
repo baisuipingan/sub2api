@@ -830,7 +830,7 @@ func (s *workbenchNativeStream) readResponsesFrame(payload []byte) (workbenchNat
 		}
 	case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
 		s.finalOutput = frame.Response.Output
-		s.errorCode = workbenchStreamReadErrorCode(payload, "response.error.code")
+		s.errorCode = workbenchStreamErrorCode(payload, "response.error.code", "response.error.type")
 		s.finish = frame.Response.Status
 		if s.finish == "" {
 			s.finish = strings.TrimPrefix(frame.Type, "response.")
@@ -844,7 +844,7 @@ func (s *workbenchNativeStream) readResponsesFrame(payload []byte) (workbenchNat
 		s.completed = s.completed || s.finish == "completed"
 	case "error":
 		s.finish = "upstream_error"
-		s.errorCode = workbenchStreamReadErrorCode(payload, "code", "error.code")
+		s.errorCode = workbenchStreamErrorCode(payload, "code", "error.code", "error.type")
 	}
 	return delta, nil
 }
@@ -936,7 +936,7 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 	s.sawEvent = s.sawEvent || len(frame.Choices) > 0 || workbenchJSONObject(frame.Usage)
 	if len(frame.Error) > 0 && string(frame.Error) != "null" {
 		s.finish = "upstream_error"
-		s.errorCode = workbenchStreamReadErrorCode(payload, "error.code")
+		s.errorCode = workbenchStreamErrorCode(payload, "error.code", "error.type")
 	}
 	for _, choice := range frame.Choices {
 		if choice.Index != 0 {
@@ -970,11 +970,17 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 	return delta, nil
 }
 
-func workbenchStreamReadErrorCode(payload []byte, paths ...string) string {
+func workbenchStreamErrorCode(payload []byte, paths ...string) string {
 	for _, path := range paths {
 		code := gjson.GetBytes(payload, path).String()
 		if isWorkbenchModelStreamReadError(code) {
 			return strings.ToUpper(code)
+		}
+		switch strings.ToLower(code) {
+		case "rate_limit", "rate_limit_error", "rate_limit_exceeded":
+			return "MODEL_UPSTREAM_RATE_LIMITED"
+		case "server_error", "overloaded", "overloaded_error", "temporarily_unavailable", "service_unavailable":
+			return "MODEL_UPSTREAM_UNAVAILABLE"
 		}
 	}
 	return ""

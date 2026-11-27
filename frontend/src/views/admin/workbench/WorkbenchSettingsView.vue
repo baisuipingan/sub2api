@@ -363,7 +363,10 @@ function showError(cause: unknown) {
   if (isStepUpBlocked(cause)) {
     error.value = t(stepUpBlockReason(cause) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? 'stepUp.adminApiKeyForbidden' : 'stepUp.notEnabled')
   } else {
-    error.value = (cause as { message?: string })?.message || t('errors.networkError')
+    const failure = cause as { reason?: string; code?: string | number; message?: string } | undefined
+    error.value = failure?.reason === 'WORKBENCH_MODEL_UNAVAILABLE' || failure?.code === 'WORKBENCH_MODEL_UNAVAILABLE'
+      ? t(prefix + 'saveModelUnavailable')
+      : failure?.message || t('errors.networkError')
   }
 }
 

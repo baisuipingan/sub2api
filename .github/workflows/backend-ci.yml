@@ -67,17 +67,7 @@ jobs:
         if: github.repository == 'baisuipingan/hahacode-sub2api'
         working-directory: frontend
         run: |
-          pnpm exec vitest run \
-            src/components/workbench src/components/tickets src/api/__tests__/tickets.attachments.spec.ts \
-            src/components/admin/workbench src/views/admin/workbench \
-            src/views/user/__tests__/TicketsView.attachments.spec.ts \
-            src/components/common/__tests__/Announcement src/stores/__tests__/announcements \
-            src/components/admin/announcements src/views/admin/__tests__/AnnouncementsView.displayMode.spec.ts \
-            src/views/admin/__tests__/DashboardView.spec.ts src/views/admin/__tests__/UsageView.spec.ts \
-            src/components/admin/usage src/components/user/dashboard/__tests__/UserDashboardStats.spec.ts \
-            src/components/charts/__tests__/DistributionBars.spec.ts src/components/charts/__tests__/TokenUsageTrend.spec.ts \
-            src/router/__tests__/workbenchRoutes.spec.ts \
-            src/components/layout/__tests__/AppSidebar.spec.ts src/components/layout/__tests__/WorkbenchChatLayout.spec.ts
+          pnpm exec vitest run
 
   golangci-lint:
     runs-on: ubuntu-latest

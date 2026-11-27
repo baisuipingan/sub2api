@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -80,6 +81,65 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		OnConflictColumns(setting.FieldKey).
 		UpdateNewValues().
 		Exec(ctx)
+}
+
+func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) ([]string, error) {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Key issuance locks the same setting before reading the group or key.
+	now := time.Now()
+	if err := tx.Setting.Create().SetKey(service.SettingKeyWorkbenchConfig).SetValue(value).
+		SetUpdatedAt(now).OnConflictColumns(setting.FieldKey).UpdateNewValues().Exec(ctx); err != nil {
+		return nil, err
+	}
+	var cacheKeys []string
+	if groupID > 0 {
+		cacheKeys, err = rebindWorkbenchKeys(ctx, tx, groupID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return cacheKeys, tx.Commit()
+}
+
+func rebindWorkbenchKeys(ctx context.Context, tx *ent.Tx, groupID int64) ([]string, error) {
+	var targetID int64
+	err := scanSingleRow(ctx, tx, `SELECT id FROM groups
+		WHERE id=$1 AND deleted_at IS NULL AND status='active'
+		AND subscription_type='standard' AND platform IN ('openai','composite') FOR SHARE`, []any{groupID}, &targetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrWorkbenchInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Binding records the configured group. Individual group permission is
+	// checked when issuing a key or authorizing its use.
+	rows, err := tx.QueryContext(ctx, `WITH moved_keys AS (
+		SELECT id FROM api_keys
+		WHERE purpose=$2 AND deleted_at IS NULL AND group_id IS DISTINCT FROM $1
+		ORDER BY id FOR UPDATE
+	)
+	UPDATE api_keys k SET group_id=$1,updated_at=NOW()
+	FROM moved_keys WHERE moved_keys.id=k.id
+	RETURNING encode(sha256(convert_to(k.key,'UTF8')),'hex')`, targetID, service.APIKeyPurposeWorkbench)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var cacheKeys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		cacheKeys = append(cacheKeys, key)
+	}
+	return cacheKeys, rows.Err()
 }
 
 // ReplaceExistingAdminAPIKey 原子轮换仍存在的旧版管理员密钥。

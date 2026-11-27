@@ -51,6 +51,7 @@ type OfficeAgentService struct {
 	modelRequestBodyLimit int64
 	modelSlots            chan struct{}
 	officeNodeEncryptor   SecretEncryptor
+	workbenchKey          func(context.Context, int64, *Group) (int64, error)
 	resolve               func(context.Context, int64, string) (int64, int64, error)
 	authorize             func(context.Context, OfficeRun) (string, error)
 }
@@ -87,23 +88,30 @@ func NewOfficeAgentService(repo OfficeAgentRepository, cfg *config.Config, setti
 		}
 		return group, nil
 	}
+	s.workbenchKey = func(ctx context.Context, userID int64, group *Group) (int64, error) {
+		if keys == nil {
+			return 0, ErrOfficeDisabled
+		}
+		key, err := keys.GetWorkbenchKey(ctx, userID, group.ID)
+		if err != nil {
+			return 0, err
+		}
+		key, err = keys.GetByID(ctx, key.ID)
+		if err != nil {
+			return 0, err
+		}
+		if err := checkOfficeAgentKey(key, userID, group); err != nil {
+			return 0, err
+		}
+		return key.ID, nil
+	}
 	s.resolve = func(ctx context.Context, userID int64, model string) (int64, int64, error) {
 		group, err := currentGroup(ctx, model)
 		if err != nil {
 			return 0, 0, err
 		}
-		key, err := keys.GetWorkbenchKey(ctx, userID, group.ID)
-		if err != nil {
-			return 0, 0, err
-		}
-		key, err = keys.GetByID(ctx, key.ID)
-		if err != nil {
-			return 0, 0, err
-		}
-		if err := checkOfficeAgentKey(key, userID, group); err != nil {
-			return 0, 0, err
-		}
-		return key.ID, group.ID, nil
+		keyID, err := s.workbenchKey(ctx, userID, group)
+		return keyID, group.ID, err
 	}
 	s.authorize = func(ctx context.Context, run OfficeRun) (string, error) {
 		var group *Group

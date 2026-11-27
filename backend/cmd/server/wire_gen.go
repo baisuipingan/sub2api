@@ -250,7 +250,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	accountHandler := admin.ProvideAccountHandler(configConfig, adminService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, rateLimitService, accountUsageService, accountTestService, concurrencyService, crsSyncService, sessionLimitCache, rpmCache, compositeTokenCacheInvalidator, grokQuotaService)
 	adminAnnouncementHandler := admin.NewAnnouncementHandler(announcementService)
 	adminTicketHandler := admin.NewTicketHandler(ticketService, ticketAttachmentService)
-	workbenchAdminService := service.NewWorkbenchAdminService(settingService, groupRepository)
+	workbenchAdminService := service.NewWorkbenchAdminService(settingService, officeAgentService, apiKeyService)
 	workbenchHandler := admin.NewWorkbenchHandler(workbenchAdminService, privateFileStorageService)
 	dataManagementService := service.NewDataManagementService()
 	dataManagementHandler := admin.NewDataManagementHandler(dataManagementService)

@@ -30,8 +30,12 @@ export HAHACODE_IMAGE_REPOSITORY=ghcr.io/your-org/hahacode
 
 如部署使用不同的基础文件、覆盖文件或环境文件，设置 `HAHACODE_BASE_COMPOSE`、`HAHACODE_RELEASE_COMPOSE`、`HAHACODE_ENV_FILE`。主应用的聊天和办公服务启动开关是 `OFFICE_AGENT_ENABLED`。它默认关闭，开启后还需在后台配置工作台功能、所在模型分组和私有存储。
 
+同机反代部署应将 `BIND_HOST` 设为 `127.0.0.1`。在兼容转发 IP 开关关闭时，用 `SERVER_TRUSTED_PROXIES` 指定应用实际看到的反代地址，并让代理覆盖客户端传入的转发 IP 头。私有 R2 存储还需在 Cloudflare 确认已关闭开发 URL 和任何公开自定义域名。后台连接测试只验证配置的 S3 入口。
+
 独立联网搜索可在后台配置供应商与美元单价。调用和结算规则见 [HaHaCode 联网搜索 API](../docs/HAHACODE_SEARCH_API.md)。
 
 发布会备份当前 PostgreSQL 和环境文件，校验 gzip 和 PostgreSQL 归档目录，记录待发布信息后只重建应用容器。健康检查会验证实际运行的镜像 ID、应用版本及健康端点。通过后在 `hahacode-releases/` 留存当前、上一版及历史记录。备份和环境文件包含敏感数据，保存时保留文件权限。
+
+每次发布或回滚成功后，本机发布备份保留至少最近 7 份、最近 14 天内的全部备份，以及当前、上一版或待处理发布引用的备份。`HAHACODE_KEEP_RELEASE_BACKUPS` 和 `HAHACODE_RELEASE_BACKUP_GRACE_DAYS` 可按容量调整。应用后台的独立备份使用自己的保留设置。
 
 同一 schema epoch 的 `image-only` 版本可执行 `./hahacode-release.sh rollback`。跨 epoch 或标记为 `backup-required` 的发布失败时，先停止业务写入，读取 `pending.json`、`current.json` 和备份记录，在独立数据库验证恢复。复核备份之后收到的充值和用量，以及外部文件变更，再决定恢复窗口。验证可用后按照复核结果切镜像或恢复数据库。确认运行的镜像、数据和发布记录一致后，归档 `pending.json`。

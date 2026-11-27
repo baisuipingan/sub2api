@@ -41,16 +41,29 @@ func (s *SettingService) GetWorkbenchConfig(ctx context.Context) (*WorkbenchConf
 	return &cfg, nil
 }
 
-func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig) error {
+type workbenchConfigRepository interface {
+	SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) ([]string, error)
+}
+
+func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig) ([]string, error) {
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := s.settingRepo.Set(ctx, SettingKeyWorkbenchConfig, string(encoded)); err != nil {
-		return err
+	repo, ok := s.settingRepo.(workbenchConfigRepository)
+	if !ok {
+		return nil, errors.New("workbench configuration repository is not configured")
+	}
+	groupID := cfg.AgentGroupID
+	if !cfg.ChatEnabled {
+		groupID = 0
+	}
+	cacheKeys, err := repo.SaveWorkbenchConfig(ctx, string(encoded), groupID)
+	if err != nil {
+		return nil, err
 	}
 	if s.onUpdate != nil {
 		s.onUpdate()
 	}
-	return nil
+	return cacheKeys, nil
 }

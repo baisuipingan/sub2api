@@ -44,16 +44,32 @@ describe('announcement read confirmations', () => {
     expect(await store.markAsRead(2)).toBe(true)
     expect(store.announcements.map(item => item.id)).toEqual([2, 1]); expect(store.announcements[0].read_at).toBeTruthy(); expect(store.unreadCount).toBe(1)
   })
-  it('keeps an unconfirmed popup visible on failure and removes it from later queues after a read', async () => {
+  it('dismisses immediately and keeps an unconfirmed popup unread for a retry in the center', async () => {
     const store = useAnnouncementStore(); const popup = { ...announcement(1), notify_mode: 'popup' as const }
     summary.mockResolvedValue({ ...state(1), popup_candidates: [popup] }); await store.fetchAnnouncements()
-    markRead.mockRejectedValueOnce(new Error('offline')); expect(await store.dismissPopup()).toBe(false); expect(store.currentPopup?.id).toBe(1)
-    markRead.mockResolvedValueOnce(undefined); expect(await store.dismissPopup()).toBe(true); expect(store.currentPopup).toBeNull()
+    store.announcements = [popup]
+    markRead.mockRejectedValueOnce(new Error('offline'))
+    const dismissal = store.dismissPopup()
+    expect(store.currentPopup).toBeNull()
+    expect(await dismissal).toBe(false)
+    expect(store.announcements[0].read_at).toBeFalsy()
+    expect(store.unreadCount).toBe(1)
+    await store.fetchAnnouncements(true); expect(store.currentPopup).toBeNull()
+    markRead.mockResolvedValueOnce(undefined); expect(await store.markAsRead(1)).toBe(true)
+    expect(store.announcements[0].read_at).toBeTruthy()
+  })
+  it('can close a popup without confirming it as read', async () => {
+    const store = useAnnouncementStore(); const popup = { ...announcement(1), notify_mode: 'popup' as const }
+    summary.mockResolvedValue({ ...state(1), popup_candidates: [popup] }); await store.fetchAnnouncements()
+    expect(await store.dismissPopup(false)).toBe(true)
+    expect(store.currentPopup).toBeNull()
+    expect(store.unreadCount).toBe(1)
+    expect(markRead).not.toHaveBeenCalled()
     await store.fetchAnnouncements(true); expect(store.currentPopup).toBeNull()
   })
   it('refreshes an expired snapshot but waits for a second explicit confirmation before marking anything', async () => {
     const store = useAnnouncementStore(); await store.fetchAnnouncements(); store.announcements = [announcement(1)]
-    const error = { response: { data: { reason: 'ANNOUNCEMENT_SNAPSHOT_INVALID' } } }
+    const error = { status: 409, reason: 'ANNOUNCEMENT_SNAPSHOT_INVALID' }
     markAllRead.mockRejectedValueOnce(error)
     summary.mockResolvedValueOnce(state(3, 'refreshed-snapshot'))
     await expect(store.markAllAsRead()).rejects.toBe(error)

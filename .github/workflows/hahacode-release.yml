@@ -205,6 +205,18 @@ jobs:
             org.opencontainers.image.revision=${{ needs.metadata.outputs.source_commit }}
           cache-from: type=gha,scope=hahacode-office-tools
           cache-to: type=gha,scope=hahacode-office-tools,mode=min
+      - name: Scan office tools Python and operating system dependencies
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.OFFICE_IMAGE }}@${{ steps.build.outputs.digest }}
+          scanners: vuln
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: '0'
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify published office tools image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

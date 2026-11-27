@@ -25,6 +25,7 @@ export default {
     catalogFailed: 'Couldn’t load group models. Refresh to try again.',
     catalogEmpty: 'This group has no more chat models to add.',
     modelUnavailable: 'This model was not found in the current group. Check the accounts, channels, or model routes.',
+    saveModelUnavailable: 'A model or reasoning level is unavailable in this group. Refresh the model catalog and check the configuration before saving.',
     modelContext: '{count} token context',
     modelInputLimit: '{count} token input limit',
     modelOutputLimit: '{count} token output limit',

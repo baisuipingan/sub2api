@@ -408,3 +408,27 @@ func (r *officeAgentRepository) ListEvents(ctx context.Context, userID int64, ru
 	}
 	return events, rows.Err()
 }
+
+func (r *officeAgentRepository) EventSnapshot(ctx context.Context, userID int64, runID string, after int64, limit int) (string, []service.OfficeRunEvent, error) {
+	if !officeUUID(runID) {
+		return "", nil, service.ErrOfficeNotFound
+	}
+	var status string
+	var payload []byte
+	err := r.db.QueryRowContext(ctx, `SELECT run.status, COALESCE((
+		SELECT json_agg(to_jsonb(events) ORDER BY events.sequence)
+		FROM (
+			SELECT event_id AS id, run_id, sequence, event_type AS type, payload, created_at
+			FROM office_agent_run_events
+			WHERE user_id=run.user_id AND run_id=run.id AND sequence>$3
+			ORDER BY sequence LIMIT $4
+		) events
+	), '[]'::json)
+	FROM office_agent_runs run WHERE run.user_id=$1 AND run.id=$2`, userID, runID, after, officeLimit(limit)).Scan(&status, &payload)
+	if err != nil {
+		return "", nil, officeDBError(err)
+	}
+	var events []service.OfficeRunEvent
+	err = json.Unmarshal(payload, &events)
+	return status, events, err
+}

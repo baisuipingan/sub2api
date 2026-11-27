@@ -94,6 +94,9 @@ func (h *HaHaSearchHandler) GatewayGet(c *gin.Context) {
 	if err == nil && key.ID != op.APIKeyID {
 		err = service.ErrHaHaSearchNotFound
 	}
+	if err == nil && op.PayloadPurged {
+		err = service.ErrHaHaSearchPayloadExpired
+	}
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, op)
 	}

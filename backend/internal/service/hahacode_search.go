@@ -22,6 +22,7 @@ const (
 	haHaSearchSettingKey    = "hahacode_workbench_search"
 	haHaSearchTimeout       = 18 * time.Second
 	haHaSearchExpiry        = 60 * time.Second
+	haHaSearchRetention     = 30 * 24 * time.Hour
 	haHaSearchMaxQueryBytes = 2000
 	HaHaSearchRunning       = "running"
 	HaHaSearchSucceeded     = "succeeded"
@@ -32,6 +33,7 @@ const (
 var (
 	ErrHaHaSearchInvalid         = infraerrors.BadRequest("SEARCH_INVALID", "Invalid search request")
 	ErrHaHaSearchNotFound        = infraerrors.NotFound("SEARCH_NOT_FOUND", "Search operation not found")
+	ErrHaHaSearchPayloadExpired  = infraerrors.New(http.StatusGone, "SEARCH_PAYLOAD_EXPIRED", "Search results are no longer retained. This operation will not be charged again")
 	ErrHaHaSearchConflict        = infraerrors.Conflict("SEARCH_OPERATION_CONFLICT", "This operation ID already belongs to another search request")
 	ErrHaHaSearchUnavailable     = infraerrors.ServiceUnavailable("SEARCH_UNAVAILABLE", "Web search is not configured or is disabled")
 	ErrHaHaSearchProviderChanged = infraerrors.Conflict("SEARCH_PROVIDER_CHANGED", "The configured search provider changed")
@@ -77,11 +79,13 @@ type HaHaSearchInput struct {
 	Limit                int
 	Provider             string
 	ExpectedPriceUSD     *float64
+	WorkbenchGroupID     int64
 	WorkbenchRunID       string
 	WorkbenchOperationID string
 }
 
 type HaHaSearchOperation struct {
+	PayloadPurged        bool                     `json:"-"`
 	WorkbenchRunID       string                   `json:"-"`
 	WorkbenchOperationID string                   `json:"-"`
 	UserID               int64                    `json:"-"`
@@ -101,6 +105,7 @@ type HaHaSearchRepository interface {
 	Reserve(ctx context.Context, input HaHaSearchInput, price float64, expiresAt time.Time) (*HaHaSearchOperation, bool, error)
 	Finish(ctx context.Context, userID int64, operationID string, results []websearch.SearchResult, failure string) (*HaHaSearchOperation, error)
 	Expire(ctx context.Context, limit int) ([]int64, error)
+	PurgePayloads(ctx context.Context, olderThan time.Time, limit int) error
 }
 
 type HaHaSearchService struct {
@@ -148,15 +153,27 @@ func (s *HaHaSearchService) Start() {
 		defer close(s.cleanupDone)
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		retention := time.NewTicker(time.Hour)
+		defer retention.Stop()
 		for {
 			s.expireOperations(ctx)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			case <-retention.C:
+				s.purgePayloads(ctx)
 			}
 		}
 	}()
+}
+
+func (s *HaHaSearchService) purgePayloads(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := s.repo.PurgePayloads(ctx, time.Now().Add(-haHaSearchRetention), 500); err != nil && ctx.Err() == nil {
+		slog.Error("search payload cleanup failed", "error", err)
+	}
 }
 
 func (s *HaHaSearchService) Stop() {
@@ -257,9 +274,9 @@ func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (
 		return nil, ErrHaHaSearchInvalid
 	}
 	input.OperationID = id.String()
-	if input.WorkbenchRunID != "" || input.WorkbenchOperationID != "" {
+	if input.WorkbenchRunID != "" || input.WorkbenchOperationID != "" || input.WorkbenchGroupID != 0 {
 		runID, err := uuid.Parse(input.WorkbenchRunID)
-		if err != nil || runID == uuid.Nil || !officeIdentifier(input.WorkbenchOperationID, 128) ||
+		if err != nil || runID == uuid.Nil || input.WorkbenchGroupID <= 0 || !officeIdentifier(input.WorkbenchOperationID, 128) ||
 			input.OperationID != workbenchSearchOperationID(runID.String(), input.WorkbenchOperationID) {
 			return nil, ErrHaHaSearchInvalid
 		}
@@ -430,10 +447,16 @@ func normalizeHaHaSearch(query string, limit int, provider string) (string, int,
 }
 
 func checkHaHaSearchReplay(input HaHaSearchInput, existing *HaHaSearchOperation) (*HaHaSearchOperation, error) {
-	if existing.APIKeyID != input.APIKeyID || existing.Query != input.Query || existing.Limit != input.Limit ||
+	if existing.APIKeyID != input.APIKeyID || existing.Limit != input.Limit ||
 		existing.WorkbenchRunID != input.WorkbenchRunID || existing.WorkbenchOperationID != input.WorkbenchOperationID ||
 		(input.Provider != "" && existing.Provider != input.Provider) ||
 		(input.ExpectedPriceUSD != nil && existing.PriceUSD != *input.ExpectedPriceUSD) {
+		return nil, ErrHaHaSearchConflict
+	}
+	if existing.PayloadPurged {
+		return nil, ErrHaHaSearchPayloadExpired
+	}
+	if existing.Query != input.Query {
 		return nil, ErrHaHaSearchConflict
 	}
 	return existing, nil

@@ -22,21 +22,8 @@ import (
 func TestOfficeAgentAdmissionRejectsStaleAgentCatalog(t *testing.T) {
 	ctx := context.Background()
 	repo, input := officeTestAdmission(t)
-	// Settings are global to the isolated integration database.
+	preserveWorkbenchSetting(t)
 	key := service.SettingKeyWorkbenchConfig
-	var previous string
-	if err := integrationDB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&previous); err == nil {
-		t.Cleanup(func() {
-			_, err := integrationDB.ExecContext(context.Background(), `UPDATE settings SET value=$2 WHERE key=$1`, key, previous)
-			require.NoError(t, err)
-		})
-	} else {
-		require.ErrorIs(t, err, sql.ErrNoRows)
-		t.Cleanup(func() {
-			_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM settings WHERE key=$1`, key)
-			require.NoError(t, err)
-		})
-	}
 	save := func(model string) string {
 		t.Helper()
 		raw := fmt.Sprintf(`{"enabled":true,"group_id":%d,"models":[{"id":%q}]}`, input.GroupID, model)
@@ -67,6 +54,60 @@ func TestOfficeAgentAdmissionRejectsStaleAgentCatalog(t *testing.T) {
 	_, created, err = repo.AdmitRun(ctx, input)
 	require.NoError(t, err)
 	require.True(t, created)
+}
+
+func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
+	ctx := context.Background()
+	_, run := officeTestAdmission(t)
+	preserveWorkbenchSetting(t)
+	client := testEntClient(t)
+	ordinary := mustCreateApiKey(t, client, &service.APIKey{UserID: run.UserID, GroupID: &run.GroupID})
+	target := mustCreateGroup(t, client, &service.Group{Name: "workbench-target-" + uuid.NewString(), Platform: service.PlatformOpenAI})
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM api_keys WHERE user_id=$1`, run.UserID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, target.ID)
+		require.NoError(t, err)
+	})
+	settings := NewSettingRepository(client).(*settingRepository)
+	raw, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: target.ID})
+	require.NoError(t, err)
+	hashes, err := settings.SaveWorkbenchConfig(ctx, string(raw), target.ID)
+	require.NoError(t, err)
+	var groupID int64
+	var keyHash string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id,encode(sha256(convert_to(key,'UTF8')),'hex') FROM api_keys WHERE id=$1`, run.APIKeyID).Scan(&groupID, &keyHash))
+	require.Equal(t, target.ID, groupID)
+	require.Contains(t, hashes, keyHash)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id FROM api_keys WHERE id=$1`, ordinary.ID).Scan(&groupID))
+	require.Equal(t, run.GroupID, groupID)
+	invalid, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: run.GroupID})
+	require.NoError(t, err)
+	_, err = settings.SaveWorkbenchConfig(ctx, string(invalid), run.GroupID)
+	require.ErrorIs(t, err, service.ErrWorkbenchInvalid)
+	saved, err := settings.GetValue(ctx, service.SettingKeyWorkbenchConfig)
+	require.NoError(t, err)
+	require.JSONEq(t, string(raw), saved)
+}
+
+func preserveWorkbenchSetting(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	// Settings are global to the isolated integration database.
+	key := service.SettingKeyWorkbenchConfig
+	var previous string
+	if err := integrationDB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&previous); err == nil {
+		t.Cleanup(func() {
+			_, err := integrationDB.ExecContext(context.Background(), `UPDATE settings SET value=$2 WHERE key=$1`, key, previous)
+			require.NoError(t, err)
+		})
+	} else {
+		require.ErrorIs(t, err, sql.ErrNoRows)
+		t.Cleanup(func() {
+			_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM settings WHERE key=$1`, key)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func officeTestAdmission(t *testing.T) (service.OfficeAgentRepository, service.OfficeRunAdmission) {
@@ -437,6 +478,31 @@ func TestOfficeAgentEventDedupSequenceAndReservedSystemIDs(t *testing.T) {
 	require.NoError(t, err)
 	_, err = repo.AppendEvent(ctx, *lease, "after-cancel", "message.delta", json.RawMessage(`{}`))
 	require.ErrorIs(t, err, service.ErrOfficeLeaseLost)
+}
+
+func TestOfficeEventSnapshotReadsRunAndEventsByOwner(t *testing.T) {
+	ctx := context.Background()
+	base, input := officeTestAdmission(t)
+	repo := base.(*officeAgentRepository)
+	_, _, err := repo.AdmitRun(ctx, input)
+	require.NoError(t, err)
+	_, _, err = repo.EventSnapshot(ctx, input.UserID+10_000_000, input.RunID, 0, 100)
+	require.ErrorIs(t, err, service.ErrOfficeNotFound)
+	status, queued, err := repo.EventSnapshot(ctx, input.UserID, input.RunID, 0, 1)
+	require.NoError(t, err)
+	require.Equal(t, service.OfficeRunQueued, status)
+	require.Len(t, queued, 1)
+	require.Equal(t, "system:queued", queued[0].ID)
+	require.Equal(t, "run.queued", queued[0].Type)
+	require.Equal(t, input.RunID, queued[0].RunID)
+
+	_, err = repo.CancelRun(ctx, input.UserID, input.RunID)
+	require.NoError(t, err)
+	status, events, err := repo.EventSnapshot(ctx, input.UserID, input.RunID, queued[0].Sequence, 100)
+	require.NoError(t, err)
+	require.Equal(t, service.OfficeRunCancelled, status)
+	require.NotEmpty(t, events)
+	require.Greater(t, events[0].Sequence, queued[0].Sequence)
 }
 
 func TestOfficeAgentConcurrentClaimAndEventBudgetKeepCancellationAvailable(t *testing.T) {

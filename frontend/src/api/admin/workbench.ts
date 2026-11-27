@@ -123,6 +123,7 @@ export interface WorkbenchChatOperation {
   created_at: string; dispatched_at?: string; completed_at?: string
   tool?: ChatToolSummary
   usage?: { settled: boolean; input_tokens: number; output_tokens: number; cache_read_tokens: number; actual_cost: number; duration_ms?: number }
+  upstreams?: { account_id: number; account_name?: string; upstream_model?: string; status_code?: number; recorded_at: string; outcome: 'usage' | 'failed' }[]
 }
 export interface WorkbenchChatRunDetail {
   run: ChatRun & { user_id: number; group_id: number }; user_email: string; user_name: string; operations: WorkbenchChatOperation[]
@@ -158,6 +159,7 @@ export async function getWorkbenchChatToolDetail(id: string, operation: string, 
 export async function listWorkbenchChatResources(params: { page?: number; page_size?: number; user_id?: number }, signal?: AbortSignal): Promise<WorkbenchAdminPage<WorkbenchAdminResource>> {
   const { data } = await apiClient.get<WorkbenchAdminPage<WorkbenchAdminResource>>('/admin/workbench/chat/resources', { params, signal }); return data
 }
-export async function getWorkbenchChatResourceAccess(versionId: string, variant: 'preview' | 'original' = 'preview'): Promise<ChatResourceAccess> {
-  const { data } = await apiClient.post<ChatResourceAccess>(`/admin/workbench/chat/resources/${encodeURIComponent(versionId)}/access`, undefined, { params: { variant } }); return data
+export async function getWorkbenchChatResourceAccess(versionId: string, variant: 'preview' | 'original', signal?: AbortSignal): Promise<ChatResourceAccess> {
+  const { data } = await apiClient.post<ChatResourceAccess>(`/admin/workbench/chat/resources/${encodeURIComponent(versionId)}/access`, undefined, { params: { variant }, signal })
+  return data
 }

@@ -30,7 +30,7 @@
       </DataTable></template>
       <template #pagination><Pagination v-if="total" :total="total" :page="page" :page-size="pageSize" @update:page="setPage" @update:page-size="setPageSize" /></template>
     </TablePageLayout>
-    <BaseDialog :show="!!selected" title="查看用户文件" width="extra-wide" @close="selected = null"><p class="mb-3 text-xs text-gray-500">{{ selected?.user_name || selected?.user_email }} · #{{ selected?.user_id }}</p><div v-if="selected" class="bs-chat h-[70dvh] overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600"><ResourcePreview :key="selected.version_id" :file="selected" :files="[selected]" :load-access="loadAccess" read-only hide-fullscreen @close="selected = null" @preview="value => { if (!value) selected = null }" /></div></BaseDialog>
+    <BaseDialog :show="!!selected" title="查看用户文件" width="extra-wide" @close="selected = null"><p class="mb-3 text-xs text-gray-500">{{ selected?.user_name || selected?.user_email }} · #{{ selected?.user_id }}</p><div v-if="selected" class="bs-chat h-[70dvh] overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600"><WorkbenchAdminResourcePreview :key="selected.version_id" :file="selected" @close="selected = null" /></div></BaseDialog>
   </AppLayout>
 </template>
 <script setup lang="ts">
@@ -43,8 +43,8 @@ import UserSearchSelect from '@/components/admin/UserSearchSelect.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
-import ResourcePreview from '@/components/workbench/chat/ResourcePreview.vue'
-import { getWorkbenchChatResourceAccess, listWorkbenchChatResources, type WorkbenchAdminResource } from '@/api/admin/workbench'
+import WorkbenchAdminResourcePreview from '@/components/admin/workbench/WorkbenchAdminResourcePreview.vue'
+import { listWorkbenchChatResources, type WorkbenchAdminResource } from '@/api/admin/workbench'
 import { formatBytes } from '@/utils/format'
 import { officeTime } from './workbenchChatDisplay'
 import { chatError } from '@/stores/workbenchChat'
@@ -92,7 +92,6 @@ function sourceLabel(value: WorkbenchAdminResource['source']) {
   return resourceSources[value] ?? '—'
 }
 function openPreview(file: WorkbenchAdminResource) { selected.value = file }
-const loadAccess = (version: string) => getWorkbenchChatResourceAccess(version)
 onMounted(() => { void load() })
 onBeforeUnmount(() => { ++sequence; controller?.abort() })
 </script>

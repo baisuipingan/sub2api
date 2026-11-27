@@ -57,7 +57,7 @@ func (s *OfficeAgentService) Search(ctx context.Context, lease OfficeRunLease, i
 			UserID: lease.Run.UserID, APIKeyID: lease.Run.APIKeyID,
 			OperationID: workbenchSearchOperationID(lease.Run.ID, id), Query: query,
 			Limit: maximum, ExpectedPriceUSD: &price,
-			WorkbenchRunID: lease.Run.ID, WorkbenchOperationID: id,
+			WorkbenchGroupID: lease.Run.GroupID, WorkbenchRunID: lease.Run.ID, WorkbenchOperationID: id,
 		})
 		if err != nil {
 			return nil, err
@@ -245,6 +245,10 @@ func workbenchNetworkOutcome(tool string, err, contextErr error) (code, status s
 		return "SEARCH_INSUFFICIENT_BALANCE", "failed"
 	case errors.Is(err, ErrHaHaSearchPriceChanged):
 		return "SEARCH_PRICE_CHANGED", "failed"
+	case errors.Is(err, ErrOfficeRouteChanged):
+		return "MODEL_ROUTE_CHANGED", "failed"
+	case errors.Is(err, ErrGroupNotAllowed), errors.Is(err, ErrHaHaSearchKey):
+		return "GROUP_NOT_ALLOWED", "failed"
 	}
 	var audit *haHaSearchAuditError
 	if errors.As(err, &audit) {

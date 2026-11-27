@@ -41,7 +41,7 @@
         </RouterLink>
       </nav>
 
-      <ConversationList v-if="!collapsed && chatStore.status?.enabled" :show-new-button="false" />
+      <ConversationList v-if="!collapsed && (chatStore.status?.enabled || chatStore.status?.history_available)" :show-new-button="false" />
       <div v-else class="chat-history-spacer" />
 
       <footer class="chat-sidebar-footer">
@@ -78,6 +78,15 @@
             <span v-if="ticketStore.userUnreadCount > 0" class="chat-account-dot" aria-hidden="true" />
           </button>
           <div v-if="accountOpen" :id="accountLinksId" class="dropdown chat-account-links" @keydown="onAccountLinksKeydown">
+            <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="dropdown-item" @click="closeAccountLink">
+              <Icon name="book" size="sm" />{{ t('nav.docs') }}
+            </a>
+            <RouterLink v-if="modelPlazaEnabled" :to="{ path: '/model-plaza', query: { embedded: '1' } }" class="dropdown-item" @click="closeAccountLink">
+              <Icon name="grid" size="sm" />{{ t('nav.modelPlaza') }}
+            </RouterLink>
+            <RouterLink v-if="subscriptionEnabled && collapsed" to="/subscriptions" class="dropdown-item" @click="closeAccountLink">
+              <Icon name="creditCard" size="sm" />{{ t('nav.mySubscriptions') }}
+            </RouterLink>
             <RouterLink to="/tickets" class="dropdown-item" @click="closeAccountLink">
               <Icon name="chatBubble" size="sm" />
               {{ t('nav.tickets') }}
@@ -144,6 +153,8 @@ const sidebarRef = ref<HTMLElement | null>(null), mainRef = ref<HTMLElement | nu
 const closeButtonRef = ref<HTMLButtonElement | null>(null), mobileTriggerRef = ref<HTMLButtonElement | null>(null)
 const isDark = ref(document.documentElement.classList.contains('dark'))
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const docUrl = computed(() => sanitizeUrl(appStore.docUrl || ''))
+const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const subscriptionEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
 const consoleDestination = computed(() => {
   const paths = ['/dashboard', '/keys', '/profile', '/tickets']

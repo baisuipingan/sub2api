@@ -187,11 +187,8 @@ func (s *TicketService) replyWithAttachments(ctx context.Context, ticketID, send
 	if err != nil {
 		return nil, err
 	}
-	if ticket == nil {
+	if ticket == nil || (role == TicketSenderRoleUser && ticket.UserID != senderID) {
 		return nil, NewTicketNotFoundError(ticketID)
-	}
-	if role == TicketSenderRoleUser && ticket.UserID != senderID {
-		return nil, infraerrors.Forbidden("TICKET_FORBIDDEN", "ticket does not belong to current user")
 	}
 	// Persistent operation replay runs before status checks: an accepted reply
 	// remains replayable if an administrator closed the ticket during a retry.

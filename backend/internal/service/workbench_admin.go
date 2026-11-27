@@ -2,22 +2,28 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-var ErrWorkbenchInvalid = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
+var (
+	ErrWorkbenchInvalid          = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
+	ErrWorkbenchModelUnavailable = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
+)
 
 type WorkbenchAdminService struct {
 	settings *SettingService
-	groups   GroupRepository
+	agent    *OfficeAgentService
+	keys     *APIKeyService
 }
 
-func NewWorkbenchAdminService(settings *SettingService, groups GroupRepository) *WorkbenchAdminService {
-	return &WorkbenchAdminService{settings: settings, groups: groups}
+func NewWorkbenchAdminService(settings *SettingService, agent *OfficeAgentService, keys *APIKeyService) *WorkbenchAdminService {
+	return &WorkbenchAdminService{settings: settings, agent: agent, keys: keys}
 }
 
 func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig, error) {
@@ -46,19 +52,34 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 		if cfg.AgentGroupID == 0 || len(cfg.Models) == 0 {
 			return nil, ErrWorkbenchInvalid
 		}
-		group, err := s.groups.GetByID(ctx, cfg.AgentGroupID)
+		options, err := s.agent.AdminChatModelOptions(ctx, cfg.AgentGroupID)
 		if err != nil {
 			return nil, err
 		}
-		if !managedAgentGroupEligible(group, cfg.AgentGroupID) {
-			return nil, ErrWorkbenchInvalid
+		available := make(map[string]WorkbenchChatModel, len(options))
+		for _, model := range options {
+			available[model.ID] = model
+		}
+		for _, model := range cfg.Models {
+			resolved, routable := available[model.ID]
+			if !routable || model.DefaultReasoning != "" && !slices.Contains(resolved.ReasoningEfforts, model.DefaultReasoning) {
+				return nil, ErrWorkbenchModelUnavailable
+			}
 		}
 	}
 	if cfg.Models == nil {
 		cfg.Models = []WorkbenchAgentModel{}
 	}
-	if err := s.settings.UpdateWorkbenchConfig(ctx, cfg); err != nil {
+	cacheKeys, err := s.settings.UpdateWorkbenchConfig(ctx, cfg)
+	if err != nil {
 		return nil, err
+	}
+	if s.keys != nil && len(cacheKeys) > 0 {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for _, key := range cacheKeys {
+			s.keys.deleteAuthCache(ctx, key)
+		}
 	}
 	return &cfg, nil
 }

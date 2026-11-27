@@ -6,12 +6,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/lib/pq"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
+
+func (r *officeAgentRepository) HasConversations(ctx context.Context, user int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM office_agent_conversations WHERE user_id=$1 AND deleted_at IS NULL
+	)`, user).Scan(&exists)
+	return exists, err
+}
 
 func (r *officeAgentRepository) ListConversationPage(ctx context.Context, user int64, cursor string, limit int) ([]service.OfficeConversation, string, error) {
 	limit = max(1, min(limit, 50))

@@ -64,8 +64,8 @@ describe('Workbench composer controls', () => {
     const select = wrapper.findComponent({ name: 'Select' })
     expect(select.props('modelValue')).toBe(id)
     expect(select.props('options')).toEqual([
-      { value: id, label: 'DeepSeek Flash', description: id },
-      { value: fallbackId, label: fallbackId, description: fallbackId },
+      { value: id, label: 'DeepSeek Flash' },
+      { value: fallbackId, label: fallbackId },
     ])
     select.vm.$emit('update:modelValue', fallbackId)
     expect(wrapper.emitted('update:model')).toEqual([[fallbackId]])

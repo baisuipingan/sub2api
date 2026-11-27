@@ -162,8 +162,6 @@ const props = withDefaults(
     startDate?: string
     endDate?: string
     filters?: UserBreakdownParams
-    /** 端点总量来自使用统计接口，另包含页面的模型与计费模式筛选。 */
-    endpointFilters?: UserBreakdownParams
     breakdownRefreshKey?: number
   }>(),
   {
@@ -185,7 +183,6 @@ const props = withDefaults(
     endpointSource: 'inbound',
     enableBreakdown: false,
     filters: () => ({}),
-    endpointFilters: () => ({}),
     breakdownRefreshKey: 0,
   },
 )
@@ -233,7 +230,6 @@ async function loadBreakdown(item: DistItem) {
   breakdownItems.value = []
   const params: UserBreakdownParams = {
     ...props.filters,
-    ...(activeTab.value === 'endpoint' ? props.endpointFilters : {}),
     start_date: props.startDate,
     end_date: props.endDate,
     limit: breakdownLimit,
@@ -271,7 +267,7 @@ function toggleBreakdown(item: DistItem) {
 watch(
   () => JSON.stringify([
     activeTab.value, props.modelSource, props.endpointSource, props.metric,
-    props.startDate, props.endDate, props.filters, props.endpointFilters,
+    props.startDate, props.endDate, props.filters,
     props.breakdownRefreshKey, props.enableBreakdown,
   ]),
   resetBreakdown,

@@ -303,6 +303,10 @@ func workbenchToolErrorMessage(name string, result OfficeOperationResult, state 
 		return "余额不足，未发起联网搜索"
 	case "SEARCH_PRICE_CHANGED":
 		return "联网搜索价格已更新，请刷新工作台后重试"
+	case "MODEL_ROUTE_CHANGED":
+		return "工作台分组已变更，请重新发送消息"
+	case "GROUP_NOT_ALLOWED":
+		return "当前账号已无法使用此工作台分组，未发起联网搜索"
 	case "SEARCH_PROVIDER_AUTH_FAILED":
 		return "搜索供应商拒绝了认证，请联系管理员检查供应商配置"
 	case "SEARCH_PROVIDER_QUOTA_EXCEEDED":

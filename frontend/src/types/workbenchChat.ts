@@ -2,6 +2,7 @@
 export type ChatRunStatus = 'queued' | 'running' | 'waiting_user' | 'recovering' | 'completed' | 'partially_completed' | 'failed' | 'cancelled' | 'needs_confirmation'
 export interface ChatStatus {
   enabled: boolean
+  history_available?: boolean
   browser_driven?: boolean
   office_file_extensions?: string[]
   files_enabled?: boolean

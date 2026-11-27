@@ -14,7 +14,7 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     beforeEnter: async to => {
       const status = await workbenchChatApi.status().catch(() => undefined)
       let path = workspaceDefault('console', 'personal', useAuthStore().isAdmin)
-      if (status?.enabled) path = '/workbench/chat'
+      if (status?.enabled || status?.history_available) path = '/workbench/chat'
       else if (status?.files_enabled) path = '/workbench/files'
       return { path, query: to.query, hash: to.hash, replace: true }
     },

@@ -768,26 +768,13 @@ const toggleColumn = (key: string) => {
   else hiddenColumns.add(key)
   localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hiddenColumns]))
 }
-/**
- * 列配置版本号。
- * 当默认隐藏列发生变化时递增，旧版本的本地配置会被丢弃并回退到新默认值
- * ——否则老用户永远看不到新的精简默认列。
- */
-const COLUMNS_VERSION_KEY = 'user-usage-columns-version'
-const COLUMNS_VERSION = '2'
-
 const loadSavedColumns = () => {
   try {
-    const savedVersion = localStorage.getItem(COLUMNS_VERSION_KEY)
-    // 版本不匹配：丢弃旧配置，用新默认值
-    if (savedVersion !== COLUMNS_VERSION) {
-      localStorage.removeItem(HIDDEN_COLUMNS_KEY)
-      localStorage.setItem(COLUMNS_VERSION_KEY, COLUMNS_VERSION)
-      DEFAULT_HIDDEN_COLUMNS.forEach((key) => hiddenColumns.add(key))
-      return
-    }
     const saved = localStorage.getItem(HIDDEN_COLUMNS_KEY)
-    const values = saved ? (JSON.parse(saved) as string[]) : DEFAULT_HIDDEN_COLUMNS
+    const hiddenKeys: unknown = saved ? JSON.parse(saved) : null
+    const values = Array.isArray(hiddenKeys) && hiddenKeys.every(key => typeof key === 'string')
+      ? hiddenKeys
+      : DEFAULT_HIDDEN_COLUMNS
     values.forEach((key) => hiddenColumns.add(key))
   } catch {
     DEFAULT_HIDDEN_COLUMNS.forEach((key) => hiddenColumns.add(key))

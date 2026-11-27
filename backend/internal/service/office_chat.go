@@ -17,6 +17,7 @@ type WorkbenchChatStatus struct {
 	OfficeFileExtensions  []string `json:"office_file_extensions,omitempty"`
 	BrowserDriven         bool     `json:"browser_driven"`
 	Enabled               bool     `json:"enabled"`
+	HistoryAvailable      bool     `json:"history_available"`
 	OfficeEnabled         bool     `json:"office_enabled"`
 	SearchAllowed         bool     `json:"search_allowed"`
 	SearchEnabled         bool     `json:"search_enabled"`
@@ -46,7 +47,7 @@ type WorkbenchChatModel struct {
 type WorkbenchChatModelCatalog struct {
 	Models              []WorkbenchChatModel `json:"models"`
 	DefaultModel        string               `json:"default_model,omitempty"`
-	agentGroupID        int64
+	agentGroup          *Group
 	agentConfigRevision string
 }
 
@@ -102,7 +103,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 	}
 	result := &WorkbenchChatModelCatalog{
 		Models:              make([]WorkbenchChatModel, 0, len(cfg.Models)),
-		agentGroupID:        g.ID,
+		agentGroup:          g,
 		agentConfigRevision: cfg.revision,
 	}
 	if len(cfg.Models) == 0 {
@@ -288,12 +289,9 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 	if in.ReasoningEffort != "" && !slices.Contains(model.ReasoningEfforts, in.ReasoningEffort) {
 		return nil, ErrOfficeRouteChanged
 	}
-	key, group, e := s.resolve(ctx, user, in.Model)
+	key, e := s.workbenchKey(ctx, user, catalog.agentGroup)
 	if e != nil {
 		return nil, e
-	}
-	if group != catalog.agentGroupID {
-		return nil, ErrOfficeRouteChanged
 	}
 	var boundary int64
 	if in.RegenerateRunID != "" {
@@ -409,7 +407,7 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 	content, _ := json.Marshal(map[string]any{"text": in.Content, "artifacts": artifacts})
 	run, _, e := s.repo.AdmitRun(ctx, OfficeRunAdmission{
 		BrowserDriven: true, UserID: user, ConversationID: conversation, RunID: in.RunID,
-		IdempotencyKey: in.RunID, RequestHash: officeDigest(encoded), APIKeyID: key, GroupID: group,
+		IdempotencyKey: in.RunID, RequestHash: officeDigest(encoded), APIKeyID: key, GroupID: catalog.agentGroup.ID,
 		Model: in.Model, UserContent: content, InputResources: refs, Mode: "chat", SearchEnabled: in.WebSearch,
 		Parameters: params, ContextBoundary: boundary, RegenerationOf: in.RegenerateRunID, Limits: limits,
 		AgentConfigRevision: catalog.agentConfigRevision,
@@ -481,8 +479,16 @@ func (s *OfficeAgentService) PublicCancel(ctx context.Context, user int64, id st
 	}
 	return run, err
 }
-func (s *OfficeAgentService) PublicEvents(ctx context.Context, user int64, id string, after int64) ([]OfficeRunEvent, error) {
-	return s.repo.ListEvents(ctx, user, id, after, 100)
+func (s *OfficeAgentService) PublicEventSnapshot(ctx context.Context, user int64, id string, after int64) (string, []OfficeRunEvent, error) {
+	if repo, ok := s.repo.(OfficeEventSnapshotRepository); ok {
+		return repo.EventSnapshot(ctx, user, id, after, 100)
+	}
+	run, err := s.repo.GetRun(ctx, user, id)
+	if err != nil {
+		return "", nil, err
+	}
+	events, err := s.repo.ListEvents(ctx, user, id, after, 100)
+	return run.Status, events, err
 }
 
 func (s *OfficeAgentService) StructuredProgress(ctx context.Context, lease OfficeRunLease, id, kind string, payload json.RawMessage) (*OfficeRunEvent, error) {

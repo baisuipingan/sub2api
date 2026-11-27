@@ -420,29 +420,37 @@ describe('admin UsageView distribution metric toggles', () => {
     wrapper.unmount()
   })
 
-  it('keeps model and billing mode filters in the endpoint scope without narrowing other distributions', async () => {
+  it('applies model and billing mode to usage rows, all chart queries, and expanded users', async () => {
     const wrapper = mountRouteFilteredUsageView()
     vi.advanceTimersByTime(120)
     await flushPromises()
     ;(wrapper.vm as any).filters.model = 'gpt-image-2'
     ;(wrapper.vm as any).filters.billing_mode = 'image'
     ;(wrapper.vm as any).filters.group_id = 5
+    ;(wrapper.vm as any).applyFilters()
     await flushPromises()
 
     const distribution = wrapper.findComponent(DistributionBars)
-    expect(distribution.props('endpointFilters')).toEqual(expect.objectContaining({
+    const requestedFilters = expect.objectContaining({
       model: 'gpt-image-2',
       billing_mode: 'image',
-    }))
-    expect(distribution.props('filters')).toMatchObject({ group_id: 5 })
-    expect(distribution.props('filters')).not.toHaveProperty('model')
-    expect(distribution.props('filters')).not.toHaveProperty('billing_mode')
+      group_id: 5,
+    })
+    expect(list).toHaveBeenLastCalledWith(requestedFilters, expect.anything())
+    expect(getStats).toHaveBeenLastCalledWith(requestedFilters)
+    expect(getModelStats).toHaveBeenLastCalledWith(requestedFilters)
+    expect(getSnapshotV2).toHaveBeenLastCalledWith(requestedFilters)
+    expect(distribution.props('filters')).toMatchObject({
+      group_id: 5,
+      requested_model: 'gpt-image-2',
+      billing_mode: 'image',
+    })
 
     ;(wrapper.vm as any).filters.model = undefined
     ;(wrapper.vm as any).filters.billing_mode = undefined
     await flushPromises()
-    expect(distribution.props('endpointFilters').model).toBeUndefined()
-    expect(distribution.props('endpointFilters').billing_mode).toBeUndefined()
+    expect(distribution.props('filters')).not.toHaveProperty('requested_model')
+    expect(distribution.props('filters')).not.toHaveProperty('billing_mode')
     wrapper.unmount()
   })
 

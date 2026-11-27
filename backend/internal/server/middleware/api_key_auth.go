@@ -125,8 +125,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
 		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
 		SetOpsFallbackAPIKey(c, apiKey)
-		if groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64); ok &&
-			(apiKey.GroupID == nil || *apiKey.GroupID != groupID) {
+		if workbenchAPIKeyGroupChanged(c, apiKey) {
 			AbortWithError(c, http.StatusConflict, "MODEL_ROUTE_CHANGED", "工作台分组已变化，请重新发送消息")
 			return
 		}
@@ -417,6 +416,11 @@ func setGroupContext(c *gin.Context, group *service.Group) {
 // 否则已配置该值的存量部署升级后，0 < balance < reserve 的用户会在所有端点被静默 403。
 func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 	return balance <= 0
+}
+
+func workbenchAPIKeyGroupChanged(c *gin.Context, apiKey *service.APIKey) bool {
+	groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64)
+	return ok && (apiKey.GroupID == nil || *apiKey.GroupID != groupID)
 }
 
 func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool {

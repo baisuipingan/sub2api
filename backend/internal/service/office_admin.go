@@ -54,10 +54,19 @@ type OfficeCallUsage struct {
 	ActualCost      float64 `json:"actual_cost"`
 	DurationMS      *int64  `json:"duration_ms"`
 }
+type OfficeCallUpstream struct {
+	AccountID     int64     `json:"account_id"`
+	AccountName   string    `json:"account_name,omitempty"`
+	UpstreamModel *string   `json:"upstream_model,omitempty"`
+	StatusCode    *int      `json:"status_code,omitempty"`
+	Outcome       string    `json:"outcome"`
+	RecordedAt    time.Time `json:"recorded_at"`
+}
 type OfficeCallDetail struct {
 	OfficeOperation
-	Usage OfficeCallUsage       `json:"usage"`
-	Tool  *WorkbenchToolSummary `json:"tool,omitempty"`
+	Usage     OfficeCallUsage       `json:"usage"`
+	Tool      *WorkbenchToolSummary `json:"tool,omitempty"`
+	Upstreams []OfficeCallUpstream  `json:"upstreams,omitempty"`
 }
 type OfficeAdminRunDetail struct {
 	Run        OfficeRun          `json:"run"`
@@ -150,5 +159,5 @@ func (s *OfficeAgentService) AdminResourceAccess(ctx context.Context, version, v
 	if s.resources == nil {
 		return nil, ErrOfficeDisabled
 	}
-	return s.resources.Access(ctx, owner, version)
+	return s.resources.access(ctx, owner, version, variant)
 }

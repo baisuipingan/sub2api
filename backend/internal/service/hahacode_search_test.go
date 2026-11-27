@@ -106,6 +106,7 @@ func TestHaHaSearchAuditsBothCallersBeforeReservation(t *testing.T) {
 	_, err = svc.Search(t.Context(), input)
 	require.ErrorIs(t, err, blocked)
 	input.WorkbenchRunID, input.WorkbenchOperationID = uuid.NewString(), "search-1"
+	input.WorkbenchGroupID = 7
 	input.OperationID = workbenchSearchOperationID(input.WorkbenchRunID, input.WorkbenchOperationID)
 	_, err = svc.Search(t.Context(), input)
 	require.ErrorIs(t, err, blocked)

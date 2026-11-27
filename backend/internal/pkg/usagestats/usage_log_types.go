@@ -181,11 +181,12 @@ type UserBreakdownItem struct {
 
 // UserBreakdownDimension specifies the dimension to filter for user breakdown.
 type UserBreakdownDimension struct {
-	GroupID      int64  // filter by group_id (>0 to enable)
-	Model        string // filter by model name (non-empty to enable)
-	ModelType    string // "requested", "upstream", or "mapping"
-	Endpoint     string // filter by endpoint value (non-empty to enable)
-	EndpointType string // "inbound", "upstream", or "path"
+	GroupID        int64  // filter by group_id (>0 to enable)
+	Model          string // filter by model name (non-empty to enable)
+	ModelType      string // "requested", "upstream", or "mapping"
+	RequestedModel string // Optional requested model scope, independent of the dimension.
+	Endpoint       string // filter by endpoint value (non-empty to enable)
+	EndpointType   string // "inbound", "upstream", or "path"
 	// Additional filter conditions
 	UserID                int64  // filter by user_id (>0 to enable)
 	APIKeyID              int64  // filter by api_key_id (>0 to enable)

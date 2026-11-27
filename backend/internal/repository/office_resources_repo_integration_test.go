@@ -3,11 +3,14 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/png"
 	"strings"
 	"sync"
 	"testing"
@@ -154,6 +157,35 @@ func TestOfficeResourcesOwnedImmutableAndDeletedReferences(t *testing.T) {
 	svc.Cleanup(ctx)
 	_, err = repo.GetResourceVersion(ctx, in.UserID, upload.VersionID, true)
 	require.ErrorIs(t, err, service.ErrOfficeNotFound)
+}
+
+func TestOfficeAdminResourceAccessSeparatesDerivativeAndOriginalGrants(t *testing.T) {
+	ctx := context.Background()
+	base, input, _, resources, _ := officeResourceFixture(t)
+	office := service.ProvideOfficeAgentService(base, nil, nil, nil, nil, nil, nil, nil, resources, nil, nil, nil)
+	var data bytes.Buffer
+	require.NoError(t, png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	upload, err := resources.Upload(ctx, input.UserID, "preview.png", data.Bytes(), "admin-image-grant")
+	require.NoError(t, err)
+	preview, err := office.AdminResourceAccess(ctx, upload.VersionID, "preview")
+	require.NoError(t, err)
+	require.Empty(t, preview.URL)
+	require.Contains(t, preview.PreviewURL, "/preview?temporary=1")
+	original, err := office.AdminResourceAccess(ctx, upload.VersionID, "original")
+	require.NoError(t, err)
+	require.NotEmpty(t, original.URL)
+	require.Empty(t, original.PreviewURL)
+	userAccess, err := resources.Access(ctx, input.UserID, upload.VersionID)
+	require.NoError(t, err)
+	require.Equal(t, original.URL, userAccess.URL)
+	require.Equal(t, preview.PreviewURL, userAccess.PreviewURL)
+
+	document, err := resources.Upload(ctx, input.UserID, "sample.txt", []byte("plain text"), "admin-text-grant")
+	require.NoError(t, err)
+	preview, err = office.AdminResourceAccess(ctx, document.VersionID, "preview")
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.URL, "formats without a derivative still support preview")
+	require.Empty(t, preview.PreviewURL)
 }
 
 func TestOfficeResourcesWorkspaceCASRecoveryAndLatePublicationFence(t *testing.T) {

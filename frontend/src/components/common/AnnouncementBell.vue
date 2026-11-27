@@ -23,6 +23,7 @@
       <article v-for="item in notices" :key="item.id" class="rounded-2xl border border-gray-200 p-4 sm:p-5 dark:border-dark-600">
         <h4 class="mb-4 text-base font-semibold text-gray-900 dark:text-white">{{ item.title }}</h4>
         <AnnouncementContent :content="item.content" />
+        <button v-if="item.notify_mode === 'popup' && !item.read_at" type="button" class="btn btn-secondary mt-3 !py-1.5 text-xs" :disabled="markingAll || readingIds.includes(item.id)" @click="markAsRead(item.id)"><LoadingSpinner v-if="readingIds.includes(item.id)" size="sm" />{{ t('announcements.markRead') }}</button>
       </article>
       <p v-if="!noticeLoading && !noticeError && !notices.length" class="py-10 text-center text-sm text-gray-500 dark:text-dark-400">{{ t('announcements.emptyNotices') }}</p>
       <div v-if="noticeError" role="alert" class="flex flex-wrap items-center justify-center gap-3 py-3 text-sm text-gray-500 dark:text-dark-400">
@@ -77,6 +78,7 @@ import AnnouncementContent from './AnnouncementContent.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { useAnnouncementStore } from '@/stores/announcements'
+import { extractApiErrorCode } from '@/utils/apiError'
 import type { AnnouncementCenterTab } from '@/api/announcements'
 
 const { t, locale } = useI18n()
@@ -101,7 +103,7 @@ async function markAsRead(id: number) { if (!await announcementStore.markAsRead(
 async function markAllAsRead() {
   try { await announcementStore.markAllAsRead() }
   catch (error) {
-    const reason = (error as { response?: { data?: { reason?: string } } })?.response?.data?.reason
+    const reason = extractApiErrorCode(error)
     appStore.showError(t(reason === 'ANNOUNCEMENT_SNAPSHOT_INVALID' ? 'announcements.snapshotChanged' : 'announcements.readFailed'))
   }
 }

@@ -60,6 +60,7 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"http_status": {}, "latency_ms": {}, "token_applied": {}, "retryable": {},
 	"event_id": {}, "requested_count": {}, "deleted_events": {}, "deleted_jobs": {},
 	"matched_count": {}, "snapshot_max_id": {}, "filter_hash": {}, "confirm": {},
+	"variant": {},
 }
 
 // SetAuditExtra adds allowlisted, scalar details to the current audit entry.
@@ -111,15 +112,18 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
-	"GET /api/v1/admin/accounts/data":             "admin.accounts.export",
-	"GET /api/v1/admin/proxies/data":              "admin.proxies.export",
-	"GET /api/v1/admin/redeem-codes/export":       "admin.redeem_codes.export",
-	"GET /api/v1/admin/backups/:id/download-url":  "admin.backups.download",
-	"GET /api/v1/admin/settings/admin-api-key":    "admin.admin_api_key.read",
-	"GET /api/v1/admin/users/:id/api-keys":        "admin.users.api_keys.read",
-	"GET /api/v1/admin/groups/:id/api-keys":       "admin.groups.api_keys.read",
-	"GET /api/v1/admin/backups/s3-config":         "admin.backups.s3_config.read",
-	"GET /api/v1/admin/data-management/s3/config": "admin.data_management.s3_config.read",
+	"GET /api/v1/admin/workbench/chat/runs/:id/messages":         "admin.workbench.chat.messages.read",
+	"GET /api/v1/admin/workbench/chat/runs/:id/tools/:operation": "admin.workbench.chat.tool.read",
+	"GET /api/v1/admin/tickets/:id":                              "admin.tickets.detail.read",
+	"GET /api/v1/admin/accounts/data":                            "admin.accounts.export",
+	"GET /api/v1/admin/proxies/data":                             "admin.proxies.export",
+	"GET /api/v1/admin/redeem-codes/export":                      "admin.redeem_codes.export",
+	"GET /api/v1/admin/backups/:id/download-url":                 "admin.backups.download",
+	"GET /api/v1/admin/settings/admin-api-key":                   "admin.admin_api_key.read",
+	"GET /api/v1/admin/users/:id/api-keys":                       "admin.users.api_keys.read",
+	"GET /api/v1/admin/groups/:id/api-keys":                      "admin.groups.api_keys.read",
+	"GET /api/v1/admin/backups/s3-config":                        "admin.backups.s3_config.read",
+	"GET /api/v1/admin/data-management/s3/config":                "admin.data_management.s3_config.read",
 }
 
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
@@ -161,6 +165,23 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter":   {},
 }
 
+// These routes accept private user content or file data. Record the action
+// without reading the body, so uploads reach their own limits and deadlines.
+var auditPrivateBodyRoutes = map[string]struct{}{
+	"POST /api/v1/announcements/read-all":                          {},
+	"POST /api/v1/tickets":                                         {},
+	"POST /api/v1/tickets/:id/messages":                            {},
+	"POST /api/v1/admin/tickets/:id/messages":                      {},
+	"POST /api/v1/workbench/chat/conversations":                    {},
+	"PATCH /api/v1/workbench/chat/conversations/:conversation":     {},
+	"POST /api/v1/workbench/chat/conversations/:conversation/runs": {},
+	"POST /api/v1/workbench/chat/runs/:id/input":                   {},
+	"POST /api/v1/workbench/chat/resources":                        {},
+	"POST /api/v1/admin/workbench/office-nodes":                    {},
+	"PUT /api/v1/admin/workbench/office-nodes/:id":                 {},
+	"POST /api/v1/admin/hahacode/search/test":                      {},
+}
+
 // NewAuditLogMiddleware 创建审计中间件。
 // 记录范围：变更类请求（POST/PUT/PATCH/DELETE）+ 白名单内的敏感 GET 读取 + MCP OAuth 的全部读取。
 // 挂载位置：admin / user / admin-payment 组挂在各自认证中间件之后（只审计已认证请求，
@@ -198,6 +219,8 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 		var bodyRedacted string
 		if _, omit := auditBodyOmittedRoutes[routeKey]; omit {
 			bodyRedacted = "<credential-bearing body omitted>"
+		} else if _, omit := auditPrivateBodyRoutes[routeKey]; omit {
+			bodyRedacted = "<private request body omitted>"
 		} else if c.Request.Body != nil && c.Request.Method != "GET" {
 			orig := c.Request.Body
 			raw, err := io.ReadAll(io.LimitReader(orig, service.AuditRequestBodyCaptureLimit+1))

@@ -180,6 +180,7 @@ func (h *OfficeAgentHandler) AdminResourceAccess(c *gin.Context) {
 		return
 	}
 	middleware.SetAuditAction(c, "workbench.resource.access")
+	middleware.SetAuditExtra(c, map[string]any{"variant": variant})
 	result, e := h.service.AdminResourceAccess(c.Request.Context(), c.Param("version_id"), variant)
 	if officeHandlerError(c, e) {
 		return

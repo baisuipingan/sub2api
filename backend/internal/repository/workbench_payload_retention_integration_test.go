@@ -19,8 +19,14 @@ func TestWorkbenchRetentionPreservesLateSearchSettlementAndPartialAnswer(t *test
 	ctx := context.Background()
 	base, input := officeTestAdmission(t)
 	repo := base.(*officeAgentRepository)
+	preserveWorkbenchSetting(t)
+	config, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, SearchEnabled: true, AgentGroupID: input.GroupID})
+	require.NoError(t, err)
+	require.NoError(t, NewSettingRepository(testEntClient(t)).Set(ctx, service.SettingKeyWorkbenchConfig, string(config)))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET platform='openai' WHERE id=$1`, input.GroupID)
+	require.NoError(t, err)
 	input.BrowserDriven = true
-	_, _, err := repo.AdmitRun(ctx, input)
+	_, _, err = repo.AdmitRun(ctx, input)
 	require.NoError(t, err)
 	claimed, _, err := repo.ClaimBrowserStep(ctx, input.UserID, input.RunID, time.Minute)
 	require.NoError(t, err)
@@ -38,7 +44,8 @@ func TestWorkbenchRetentionPreservesLateSearchSettlementAndPartialAnswer(t *test
 	searchID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("workbench-search:"+input.RunID+":"+op.ID)).String()
 	_, created, err := search.Reserve(ctx, service.HaHaSearchInput{
 		UserID: input.UserID, APIKeyID: input.APIKeyID, OperationID: searchID,
-		Query: "交付", Limit: 5, Provider: "deepseek", WorkbenchRunID: input.RunID, WorkbenchOperationID: op.ID,
+		Query: "交付", Limit: 5, Provider: "deepseek", WorkbenchGroupID: input.GroupID,
+		WorkbenchRunID: input.RunID, WorkbenchOperationID: op.ID,
 	}, 0.00075, time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	require.True(t, created)

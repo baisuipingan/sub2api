@@ -157,6 +157,14 @@ describe('WorkbenchSettingsView', () => {
     expect(mocks.refreshPublicSettings).toHaveBeenCalledWith(true)
   })
 
+  it('explains when the selected group cannot route a configured model', async () => {
+    mocks.updateConfig.mockRejectedValueOnce({ reason: 'WORKBENCH_MODEL_UNAVAILABLE', message: 'model unavailable' })
+    const wrapper = await mountSettings()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.workbenchSettings.saveModelUnavailable')
+  })
+
   it('preserves an unavailable group, requires a replacement to enable chat, and clears a removed default model', async () => {
     mocks.getConfig.mockResolvedValue({ ...structuredClone(base), chat_enabled: true, agent_group_id: 99 })
     const wrapper = await mountSettings()
