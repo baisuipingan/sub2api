@@ -38,17 +38,29 @@ type OfficeGatewayReply struct {
 	RetryAfterMillis int64                 `json:"retry_after_ms,omitempty"`
 }
 
-type workbenchGatewayFailure struct {
-	status int
-	code   string
+type workbenchGatewayOutcome struct {
+	status   int
+	code     string
+	hasUsage bool
 }
 
 // MarkWorkbenchGatewayFailure records a local gateway decision for the browser
 // workbench without changing the public response format for any protocol.
 func MarkWorkbenchGatewayFailure(ctx context.Context, status int, code string) {
-	if failure, ok := ctx.Value(ctxkey.WorkbenchGatewayFailure).(*workbenchGatewayFailure); ok && failure.code == "" && status >= 400 && code != "" {
-		*failure = workbenchGatewayFailure{status: status, code: strings.ToUpper(code)}
+	if outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); ok && outcome.code == "" && status >= 400 && code != "" {
+		outcome.status, outcome.code = status, strings.ToUpper(code)
 	}
+}
+
+// MarkWorkbenchGatewayUsage makes upstream usage available to the retry
+// policy even when a protocol adapter did not send a usage frame.
+func MarkWorkbenchGatewayUsage(ctx context.Context, result *OpenAIForwardResult) {
+	outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	if !ok || result == nil {
+		return
+	}
+	outcome.hasUsage = outcome.hasUsage || result.Usage.billingUsageTokens() != (UsageTokens{}) ||
+		result.ImageCount > 0 || result.VideoCount > 0 || result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil
 }
 
 // InvokeModel uses the ordinary gateway router and persists bounded results
@@ -139,9 +151,9 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	callCtx, cancel := context.WithDeadline(baseCtx, deadline)
 	defer cancel()
 	callCtx = context.WithValue(callCtx, ctxkey.ClientRequestID, requestID)
-	var failure workbenchGatewayFailure
+	var outcome workbenchGatewayOutcome
 	if lease.Run.BrowserDriven {
-		callCtx = context.WithValue(callCtx, ctxkey.WorkbenchGatewayFailure, &failure)
+		callCtx = context.WithValue(callCtx, ctxkey.WorkbenchGatewayOutcome, &outcome)
 	}
 	if lease.Run.GroupID > 0 {
 		callCtx = context.WithValue(callCtx, ctxkey.WorkbenchGroupID, lease.Run.GroupID)
@@ -223,14 +235,20 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	reply := &OfficeGatewayReply{Status: writer.status, ContentType: writer.header.Get("Content-Type"),
 		Body: writer.body.Bytes(), RequestID: requestID}
 	var parseErr error
-	if protocol != "" && failure.code != "" {
+	var stream *workbenchNativeStream
+	if live != nil {
+		stream = live.native
+	}
+	if protocol != "" && outcome.code != "" {
 		// A keepalive may already have committed HTTP 200 before a local failure.
-		reply.Status = failure.status
-		reply.ErrorCode = failure.code
+		reply.Status = outcome.status
+		reply.ErrorCode = outcome.code
 		complete = true
 	} else if protocol != "" && writer.status >= 200 && writer.status < 300 {
+		// Parse the full response, including a final SSE frame without a blank line.
+		stream = &workbenchNativeStream{protocol: protocol}
 		var parsed workbenchNativeReply
-		parsed, parseErr = parseWorkbenchNativeResponse(protocol, writer.body.Bytes())
+		parsed, parseErr = stream.readResponse(writer.body.Bytes())
 		var upstream *workbenchNativeUpstreamError
 		switch {
 		case parseErr == nil:
@@ -238,6 +256,9 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 			complete = true
 		case errors.As(parseErr, &upstream):
 			reply.IncompleteReason = upstream.Reason
+			if upstream.Code != "" {
+				reply.Status, reply.ErrorCode = http.StatusBadGateway, upstream.Code
+			}
 			complete = true
 		default:
 			complete = false
@@ -277,9 +298,8 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		reply.Body = nil
 		if lease.Run.BrowserDriven && ctx.Err() == nil && (callCtx.Err() == nil || reply.ErrorCode == "MODEL_STREAM_TIMEOUT") {
 			reply.RetryAfterMillis = workbenchModelRetryAfter(writer.header.Get("Retry-After"), time.Now())
-			reply.Retryable = isWorkbenchRetryableModelFailure(reply) &&
-				(live == nil || live.native == nil ||
-					(!live.native.done && !live.native.hasUsage && !live.native.hasResponseOutput()))
+			reply.Retryable = !outcome.hasUsage && isWorkbenchRetryableModelFailure(reply) &&
+				(stream == nil || (!stream.done && !stream.completed && !stream.hasUsage && !stream.hasResponseOutput()))
 		}
 	}
 	encoded, err := json.Marshal(reply)

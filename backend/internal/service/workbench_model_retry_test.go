@@ -176,3 +176,79 @@ func TestWorkbenchModelRetryRequiresRecognizableStreamBeforeMissingFinish(t *tes
 		})
 	}
 }
+
+func TestWorkbenchModelRetryRecognizesGatewayStreamErrors(t *testing.T) {
+	const chatError = "event: error\ndata: {\"error\":{\"type\":\"upstream_error\",\"code\":\"upstream_http2_stream_error\"}}\n\n"
+	const responsesError = "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"output\":[],\"error\":{\"code\":\"upstream_stream_truncated\"}}}\n\n"
+	for _, tc := range []struct {
+		name, endpoint, response, code string
+		protocol                       workbenchProtocol
+		gatewayUsage                   *OpenAIForwardResult
+		retry                          bool
+	}{
+		{
+			name: "chat stream interruption before output", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,
+			response: chatError, code: "UPSTREAM_HTTP2_STREAM_ERROR", retry: true,
+		},
+		{
+			name: "responses stream interruption before output", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: responsesError, code: "UPSTREAM_STREAM_TRUNCATED", retry: true,
+		},
+		{
+			name: "chat stream interruption after partial text", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,
+			response: "data: {\"choices\":[{\"delta\":{\"content\":\"partial output\"}}]}\n\n" + chatError, code: "UPSTREAM_HTTP2_STREAM_ERROR",
+		},
+		{
+			name: "chat stream interruption after stop", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,
+			response: "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n" + chatError, code: "UPSTREAM_HTTP2_STREAM_ERROR",
+		},
+		{
+			name: "responses stream interruption after completion", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n" + responsesError, code: "UPSTREAM_STREAM_TRUNCATED",
+		},
+		{
+			name: "responses stream interruption after tool arguments", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\"}\n\n" + responsesError, code: "UPSTREAM_STREAM_TRUNCATED",
+		},
+		{
+			name: "responses failure with partial usage and no final separator", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"upstream_stream_read_error"},"usage":{"input_tokens":5}}}`, code: "UPSTREAM_STREAM_READ_ERROR",
+		},
+		{
+			name: "chat gateway observed unforwarded usage", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,
+			response: chatError, code: "UPSTREAM_HTTP2_STREAM_ERROR",
+			gatewayUsage: &OpenAIForwardResult{Usage: OpenAIUsage{InputTokens: 5}},
+		},
+		{
+			name: "chat gateway observed zero usage", endpoint: "/v1/chat/completions", protocol: workbenchProtocolChatCompletions,
+			response: chatError, code: "UPSTREAM_HTTP2_STREAM_ERROR", retry: true,
+			gatewayUsage: &OpenAIForwardResult{},
+		},
+		{
+			name: "responses failure with unknown code", endpoint: "/v1/responses", protocol: workbenchProtocolResponses,
+			response: "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"invalid_request\"}}}\n\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo := officeBridgeFixture(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, ": keepalive\n\n")
+				_, _ = io.WriteString(w, tc.response)
+				MarkWorkbenchGatewayUsage(r.Context(), tc.gatewayUsage)
+			}))
+			repo.lease.Run.BrowserDriven = true
+			const operation = "browser:model:0"
+			reply, err := svc.invokeOfficeGateway(context.Background(), repo.lease, operation, tc.endpoint,
+				[]byte(`{"model":"public-model","stream":true}`), "", tc.protocol)
+			require.NoError(t, err)
+			require.Equal(t, tc.code, reply.ErrorCode)
+			require.Equal(t, tc.retry, reply.Retryable)
+			if tc.code != "" {
+				require.Equal(t, http.StatusBadGateway, reply.Status)
+				code, _ := workbenchModelError(reply)
+				require.Equal(t, tc.code, code)
+			}
+			require.Equal(t, http.StatusOK, repo.ops[operation].Result.HTTPStatus, "preserve the HTTP status observed by the gateway")
+		})
+	}
+}

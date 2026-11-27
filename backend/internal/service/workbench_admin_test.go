@@ -89,6 +89,22 @@ func workbenchPrivateStorageFixture(storageConfig OfficeStorageSettings) *Privat
 		func(context.Context) (func(), error) { return func() {}, nil })
 }
 
+func TestOfficeStorageDefaultsToPathStyleBeforeFirstSave(t *testing.T) {
+	ctx := context.Background()
+	repo := &workbenchSettingsStub{values: map[string]string{}}
+	storage := NewPrivateFileStorageService(repo, nil, &BackupService{}, nil, nil)
+	view, err := storage.GetOfficeStorageSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, view.Configured)
+	require.Equal(t, privateStorageCustom, view.Config.Source)
+	require.True(t, view.Config.ForcePathStyle)
+
+	repo.values[settingKeyPrivateFileStorage] = `{"source":"custom","force_path_style":false}`
+	view, err = storage.GetOfficeStorageSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, view.Config.ForcePathStyle)
+}
+
 type workbenchStorageTestEncryptor struct{}
 
 func (workbenchStorageTestEncryptor) Encrypt(value string) (string, error) {

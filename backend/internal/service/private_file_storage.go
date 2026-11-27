@@ -94,7 +94,7 @@ func (s *PrivateFileStorageService) SetOfficeStorageUsage(check func(context.Con
 func (s *PrivateFileStorageService) load(ctx context.Context) (OfficeStorageSettings, error) {
 	raw, err := s.settings.GetValue(ctx, settingKeyPrivateFileStorage)
 	if errors.Is(err, ErrSettingNotFound) {
-		return OfficeStorageSettings{Source: privateStorageCustom}, nil
+		return OfficeStorageSettings{Source: privateStorageCustom, ForcePathStyle: true}, nil
 	}
 	if err != nil {
 		return OfficeStorageSettings{}, err
