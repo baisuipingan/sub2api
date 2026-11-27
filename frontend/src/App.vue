@@ -7,6 +7,7 @@ import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
 import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
+import { useTicketStore } from '@/stores/tickets'
 import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
@@ -20,6 +21,7 @@ const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
+const ticketStore = useTicketStore()
 
 function updateDocumentTitle() {
   const customMenuItems = [
@@ -88,6 +90,20 @@ watch(subscriptionFeatureEnabled, (enabled) => {
     subscriptionStore.clear()
   }
 })
+
+watch(
+  [
+    () => authStore.isAuthenticated ? authStore.user?.id : undefined,
+    () => authStore.isAdmin,
+    () => route.matched.length > 0 && route.meta.requiresAuth !== false,
+  ],
+  ([userId, isAdmin, isAppRoute], _, onCleanup) => {
+    if (!userId || !isAppRoute) return
+    ticketStore.startPolling(isAdmin)
+    onCleanup(ticketStore.stopPolling)
+  },
+  { immediate: true },
+)
 
 watch(
   () => authStore.isAuthenticated,

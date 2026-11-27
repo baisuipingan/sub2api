@@ -2,21 +2,23 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { workbenchRoutes } from '../workbenchRoutes'
 
-const { status } = vi.hoisted(() => ({ status: vi.fn() }))
+const { status, auth } = vi.hoisted(() => ({ status: vi.fn(), auth: { isAdmin: false } }))
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { status } }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/views/user/WorkbenchChatView.vue', () => ({ default: {} }))
 vi.mock('@/views/user/WorkbenchFilesView.vue', () => ({ default: {} }))
 
 function createWorkbenchRouter() {
   return createRouter({
     history: createMemoryHistory(),
-    routes: [...workbenchRoutes, { path: '/dashboard', component: {} }],
+    routes: [...workbenchRoutes, { path: '/dashboard', component: {} }, { path: '/keys', component: {} }],
   })
 }
 
 describe('Workbench navigation', () => {
   beforeEach(() => {
     status.mockReset()
+    auth.isAdmin = false
   })
 
   it.each([
@@ -45,5 +47,13 @@ describe('Workbench navigation', () => {
     const router = createWorkbenchRouter()
     await router.push('/workbench')
     expect(router.currentRoute.value.path).toBe('/dashboard')
+  })
+
+  it('returns administrators to their personal console when the workbench is disabled', async () => {
+    auth.isAdmin = true
+    status.mockResolvedValue({ enabled: false, files_enabled: false })
+    const router = createWorkbenchRouter()
+    await router.push('/workbench?source=nav#section')
+    expect(router.currentRoute.value.fullPath).toBe('/keys?source=nav#section')
   })
 })

@@ -1,5 +1,7 @@
 import type { RouteRecordRaw } from 'vue-router'
 import { workbenchChatApi } from '@/api/workbenchChat'
+import { useAuthStore } from '@/stores/auth'
+import { workspaceDefault } from './workspace'
 
 const userMeta = { requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal' } as const
 const adminMeta = { requiresAuth: true, requiresAdmin: true, workspaceArea: 'workbench', workspaceContext: 'admin' } as const
@@ -11,7 +13,9 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     meta: userMeta,
     beforeEnter: async to => {
       const status = await workbenchChatApi.status().catch(() => undefined)
-      const path = status?.enabled ? '/workbench/chat' : status?.files_enabled ? '/workbench/files' : '/dashboard'
+      let path = workspaceDefault('console', 'personal', useAuthStore().isAdmin)
+      if (status?.enabled) path = '/workbench/chat'
+      else if (status?.files_enabled) path = '/workbench/files'
       return { path, query: to.query, hash: to.hash, replace: true }
     },
   },

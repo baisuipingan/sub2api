@@ -55,9 +55,36 @@
           <button type="button" class="chat-nav-icon" :title="isDark ? '切换浅色模式' : '切换深色模式'" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme"><Icon :name="isDark ? 'sun' : 'moon'" size="sm" /></button>
           <button v-if="desktop && collapsed" type="button" class="chat-nav-icon" aria-label="展开侧栏" @click="appStore.toggleSidebar()"><Icon name="chevronRight" size="sm" /></button>
         </div>
-        <RouterLink to="/profile" class="chat-nav-link" @click="closeMobile(false)">
-          <Icon name="user" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.profile') }}</span>
-        </RouterLink>
+        <div v-if="authStore.user" ref="accountMenu" class="chat-account-menu" @focusout="onAccountFocusOut" @keydown.esc="onAccountEscape">
+          <button
+            ref="accountTrigger"
+            type="button"
+            class="chat-nav-link chat-account-trigger"
+            :title="collapsed ? t('common.userMenu') : undefined"
+            :aria-label="accountLabel"
+            :aria-expanded="accountOpen"
+            :aria-controls="accountOpen ? accountLinksId : undefined"
+            @click="accountOpen = !accountOpen"
+            @keydown.down.prevent="openAccountMenu"
+          >
+            <Icon name="user" size="sm" />
+            <span :class="{ 'sr-only': collapsed }">{{ t('common.userMenu') }}</span>
+            <span v-if="ticketStore.userUnreadCount > 0" class="chat-account-dot" aria-hidden="true" />
+          </button>
+          <div v-if="accountOpen" :id="accountLinksId" class="dropdown chat-account-links" @keydown="onAccountLinksKeydown">
+            <RouterLink to="/tickets" class="dropdown-item" @click="closeAccountLink">
+              <Icon name="chatBubble" size="sm" />
+              {{ t('nav.tickets') }}
+              <span v-if="ticketStore.userUnreadCount > 0" class="chat-ticket-unread" :aria-label="t('tickets.unreadCount', { count: ticketStore.userUnreadCount })">{{ ticketStore.userUnreadCount }}</span>
+            </RouterLink>
+            <RouterLink to="/profile" class="dropdown-item" @click="closeAccountLink">
+              <Icon name="user" size="sm" />{{ t('nav.profile') }}
+            </RouterLink>
+            <button type="button" class="dropdown-item w-full text-red-600 dark:text-red-400" @click="handleLogout">
+              <Icon name="arrowRight" size="sm" />{{ t('nav.logout') }}
+            </button>
+          </div>
+        </div>
       </footer>
     </aside>
 
@@ -76,7 +103,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { onClickOutside } from '@vueuse/core'
 import { useAppStore, useAuthStore } from '@/stores'
+import { useTicketStore } from '@/stores/tickets'
 import { useWorkbenchChatStore } from '@/stores/workbenchChat'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
@@ -91,8 +120,16 @@ import Icon from '@/components/icons/Icon.vue'
 const { t } = useI18n()
 const route = useRoute(), router = useRouter()
 const appStore = useAppStore(), authStore = useAuthStore(), chatStore = useWorkbenchChatStore()
+const ticketStore = useTicketStore()
 const navigation = useWorkspaceNavigationStore()
 const sidebarId = `chat-navigation-${useId()}`
+const accountLinksId = `chat-account-links-${useId()}`
+const accountMenu = ref<HTMLElement | null>(null)
+const accountTrigger = ref<HTMLButtonElement | null>(null)
+const accountOpen = ref(false)
+const accountLabel = computed(() => ticketStore.userUnreadCount > 0
+  ? `${t('common.userMenu')}, ${t('tickets.unreadCount', { count: ticketStore.userUnreadCount })}`
+  : t('common.userMenu'))
 const desktopQuery = window.matchMedia('(min-width: 1024px)')
 const desktop = ref(desktopQuery.matches), mobileOpen = ref(false)
 const collapsed = computed(() => desktop.value && appStore.sidebarCollapsed)
@@ -127,8 +164,45 @@ function toggleTheme() {
 }
 async function newConversation() { await chatStore.newConversation(); closeMobile(false); await router.push('/workbench/chat'); mainRef.value?.focus() }
 async function openMobile() { mobileOpen.value = true; await nextTick(); closeButtonRef.value?.focus() }
-function closeMobile(restoreFocus = true) { if (!mobileOpen.value) return; mobileOpen.value = false; if (restoreFocus) void nextTick(() => mobileTriggerRef.value?.focus()) }
+function closeMobile(restoreFocus = true) {
+  if (!mobileOpen.value) return
+  accountOpen.value = false
+  mobileOpen.value = false
+  if (restoreFocus) void nextTick(() => mobileTriggerRef.value?.focus())
+}
 function viewportChanged(event: MediaQueryListEvent) { desktop.value = event.matches; if (event.matches) closeMobile(false) }
+function accountItems() { return [...(accountMenu.value?.querySelectorAll<HTMLElement>('.dropdown-item') ?? [])] }
+async function openAccountMenu() { accountOpen.value = true; await nextTick(); accountItems()[0]?.focus() }
+function closeAccountLink() { accountOpen.value = false; closeMobile(false) }
+async function handleLogout() {
+  closeAccountLink()
+  try {
+    await authStore.logout()
+  } catch (error) {
+    console.error('Logout error:', error)
+  }
+  await router.push('/login')
+}
+function onAccountFocusOut(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !accountMenu.value?.contains(event.relatedTarget)) accountOpen.value = false
+}
+function onAccountEscape(event: KeyboardEvent) {
+  if (!accountOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  accountOpen.value = false
+  accountTrigger.value?.focus()
+}
+function onAccountLinksKeydown(event: KeyboardEvent) {
+  if (!['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+  const items = accountItems()
+  const current = items.findIndex(item => item === document.activeElement)
+  const offset = event.key === 'ArrowUp' ? -1 : 1
+  const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (current + offset + items.length) % items.length
+  event.preventDefault()
+  items[target]?.focus()
+}
+onClickOutside(accountMenu, () => { accountOpen.value = false })
 function handleNavigationKey(event: KeyboardEvent) {
   if (!mobileOpen.value || desktop.value || event.defaultPrevented) return
   // Teleported dialogs and select menus keep their own keyboard/focus handling.
@@ -148,6 +222,7 @@ watch(mobileOpen, open => {
 watch(() => [authStore.user?.id, route.fullPath] as const, ([userID]) => {
   navigation.syncUser(userID ?? null)
   navigation.remember(route)
+  accountOpen.value = false
   closeMobile(false)
 }, { immediate: true })
 onMounted(() => {
@@ -215,6 +290,10 @@ html.dark .chat-navigation :deep(.bs-chat-history-row.editing) { box-shadow:0 0 
 .chat-global-actions { display:flex; align-items:center; justify-content:space-between; gap:2px; }
 .chat-balance { min-width:0; padding:8px 10px; }
 .chat-balance-amount { overflow-wrap:anywhere; }
+.chat-account-menu { position:relative; }
+.chat-account-trigger { position:relative; width:100%; }
+.chat-account-links { inset:auto auto calc(100% + 4px) 0; min-width:10rem; }
+.chat-account-dot { margin-left:auto; width:6px; height:6px; border-radius:50%; background:#ef4444; }
 .chat-ticket-unread { margin-left:auto; color:#ef4444; font-size:12px; }
 .chat-main-column { display:flex; flex:1; min-width:0; min-height:0; height:100dvh; flex-direction:column; }
 .chat-layout-main { flex:1; min-width:0; min-height:0; overflow:hidden; outline:none; }
@@ -223,6 +302,8 @@ html.dark .chat-navigation :deep(.bs-chat-history-row.editing) { box-shadow:0 0 
 .chat-sidebar-collapsed .chat-brand-row,.chat-sidebar-collapsed .chat-brand { justify-content:center; }
 .chat-sidebar-collapsed .chat-module-nav .chat-nav-link,.chat-sidebar-collapsed .chat-admin-entry { justify-content:center; padding:4px; }
 .chat-sidebar-collapsed .chat-global-actions { flex-direction:column; gap:4px; }
+.chat-sidebar-collapsed .chat-account-trigger { justify-content:center; padding:4px; }
+.chat-sidebar-collapsed .chat-account-dot { position:absolute; top:4px; right:4px; }
 .chat-nav-backdrop { position:fixed; inset:0; z-index:39; border:0; background:rgb(0 0 0 / 35%); }
 @media (max-width:1023px) {
   .workbench-chat-layout { --workbench-chat-header-height:48px; }
