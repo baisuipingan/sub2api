@@ -776,7 +776,8 @@ func (s *UsageLogRepoSuite) TestDashboardStats_TodayTotalsAndPerformance() {
 
 	s.Require().Equal(baseStats.TotalUsers+2, stats.TotalUsers, "TotalUsers mismatch")
 	s.Require().Equal(baseStats.TodayNewUsers+1, stats.TodayNewUsers, "TodayNewUsers mismatch")
-	s.Require().Equal(baseStats.ActiveUsers+1, stats.ActiveUsers, "ActiveUsers mismatch")
+	// Other integration packages may append usage logs between these reads.
+	s.Require().GreaterOrEqual(stats.ActiveUsers, baseStats.ActiveUsers+1, "ActiveUsers mismatch")
 	s.Require().Equal(baseStats.TotalAPIKeys+2, stats.TotalAPIKeys, "TotalAPIKeys mismatch")
 	s.Require().Equal(baseStats.ActiveAPIKeys+1, stats.ActiveAPIKeys, "ActiveAPIKeys mismatch")
 	s.Require().Equal(baseStats.TotalAccounts+4, stats.TotalAccounts, "TotalAccounts mismatch")
@@ -805,10 +806,10 @@ func (s *UsageLogRepoSuite) TestDashboardStats_TodayTotalsAndPerformance() {
 }
 
 func (s *UsageLogRepoSuite) TestDashboardStatsWithRange_Fallback() {
-	now := time.Now().UTC()
-	todayStart := truncateToDayUTC(now)
-	rangeStart := todayStart.Add(-24 * time.Hour)
-	rangeEnd := now.Add(1 * time.Second)
+	// Use an isolated historical window because other integration packages write
+	// usage rows concurrently into the same test database.
+	rangeStart := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	rangeEnd := rangeStart.Add(24 * time.Hour)
 
 	user1 := mustCreateUser(s.T(), s.client, &service.User{Email: "range-u1@test.com"})
 	user2 := mustCreateUser(s.T(), s.client, &service.User{Email: "range-u2@test.com"})
@@ -860,7 +861,7 @@ func (s *UsageLogRepoSuite) TestDashboardStatsWithRange_Fallback() {
 		TotalCost:       0.5,
 		ActualCost:      0.5,
 		DurationMs:      &d2,
-		CreatedAt:       now,
+		CreatedAt:       rangeStart.Add(12 * time.Hour),
 	}
 	_, err = s.repo.Create(s.ctx, logToday)
 	s.Require().NoError(err)
