@@ -1,6 +1,8 @@
 # HaHaCode 镜像发布
 
-在 HaHaCode 仓库提交已通过验证的改动。首次发布以 `0.2.25-haha.1` 为例。镜像地址必须属于 HaHaCode 自己的镜像仓库。
+在 HaHaCode 仓库提交已验证的改动，从 GitHub Actions 运行 **HaHaCode Release**。首次发布使用序号 `1`，生成版本 `0.2.25-haha.1`。构建作业按摘要拉回 Linux AMD64 镜像并核对版本和 Git 提交，运行摘要提供可部署的固定镜像引用。应用镜像发布到 `ghcr.io/baisuipingan/hahacode-sub2api`，办公工具镜像发布到 `ghcr.io/baisuipingan/hahacode-office-tools`。
+
+也可在本地构建发布：
 
 ```bash
 # 本地构建并检查二进制版本和镜像标签
