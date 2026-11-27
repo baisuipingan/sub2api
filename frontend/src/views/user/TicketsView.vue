@@ -54,7 +54,7 @@
           <li v-for="ticket in tickets" :key="ticket.id">
             <button
               type="button"
-              class="flex w-full items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-gray-50 dark:hover:bg-dark-800"
+              class="flex w-full items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 dark:hover:bg-dark-800"
               @click="openDetail(ticket.id)"
             >
               <div class="min-w-0 flex-1">
