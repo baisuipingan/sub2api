@@ -176,10 +176,6 @@ func (r replayTestImageRepo) GetResourceVersion(_ context.Context, _ int64, id s
 	return &r.version, nil
 }
 
-type replayTestSettings struct{ SettingRepository }
-
-func (replayTestSettings) GetValue(context.Context, string) (string, error) { return "", nil }
-
 type replayTestImageStore struct {
 	PrivateObjectStore
 	reads int

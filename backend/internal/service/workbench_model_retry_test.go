@@ -45,7 +45,9 @@ func TestWorkbenchBrowserRetriesModelAndReusesToolResults(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		bodies = append(bodies, string(body))
-		requestIDs = append(requestIDs, r.Context().Value(ctxkey.ClientRequestID).(string))
+		requestID, ok := r.Context().Value(ctxkey.ClientRequestID).(string)
+		require.True(t, ok, "expected a client request ID")
+		requestIDs = append(requestIDs, requestID)
 		w.Header().Set("Content-Type", "text/event-stream")
 		if len(bodies) == 1 {
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")
@@ -54,7 +56,7 @@ func TestWorkbenchBrowserRetriesModelAndReusesToolResults(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Recovered answer\"},\"finish_reason\":\"stop\"}]}\n\n")
 	}))
 	svc.settings = &SettingService{settingRepo: &workbenchSettingsStub{values: map[string]string{
-		"workbench_chat_enabled": "true", SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":1}`,
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":1}`,
 	}}}
 	repo := &workbenchRetryTestRepo{workbenchNativeBridgeRepo: &workbenchNativeBridgeRepo{officeBridgeTestRepo: base}}
 	svc.repo = repo

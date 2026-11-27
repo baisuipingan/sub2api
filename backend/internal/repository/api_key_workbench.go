@@ -18,7 +18,7 @@ func (r *apiKeyRepository) EnsureWorkbenchKey(ctx context.Context, userID, group
 	if err != nil {
 		return nil, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var status string
 	var restricted bool

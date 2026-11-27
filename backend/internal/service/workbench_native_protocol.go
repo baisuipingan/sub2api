@@ -2,14 +2,12 @@ package service
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/tidwall/gjson"
 )
 
@@ -90,11 +88,6 @@ type workbenchNativeDelta struct {
 type workbenchGeminiContent struct {
 	Role  string            `json:"role,omitempty"`
 	Parts []json.RawMessage `json:"parts"`
-}
-
-func isWorkbenchGatewayRequest(ctx context.Context) bool {
-	groupID, _ := ctx.Value(ctxkey.WorkbenchGroupID).(int64)
-	return groupID > 0
 }
 
 func buildWorkbenchNativeRequest(in workbenchNativeRequest) (string, []byte, error) {

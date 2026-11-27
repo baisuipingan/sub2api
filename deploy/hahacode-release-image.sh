@@ -40,7 +40,7 @@ trap 'rm -f "$metadata"' EXIT
 
 destination=--load
 if [[ ${3:-} == --push ]]; then destination=--push; fi
-build_args=(--build-arg "VERSION=$version" --build-arg "COMMIT=$source_commit")
+build_args=(--build-arg "VERSION=$version" --build-arg "COMMIT=$source_commit" --build-arg BUILD_TYPE=managed-image)
 if [[ -n "${HAHACODE_GOPROXY:-}" ]]; then build_args+=(--build-arg "GOPROXY=$HAHACODE_GOPROXY"); fi
 if [[ -n "${HAHACODE_GOSUMDB:-}" ]]; then build_args+=(--build-arg "GOSUMDB=$HAHACODE_GOSUMDB"); fi
 if [[ -n "${HAHACODE_NPM_REGISTRY:-}" ]]; then build_args+=(--build-arg "NPM_CONFIG_REGISTRY=$HAHACODE_NPM_REGISTRY"); fi

@@ -41,9 +41,11 @@ func TestPrivateObjectStoreProbeDistinguishesPublicAndSignedReads(t *testing.T) 
 			}
 			storage, err := NewPrivateObjectStoreFactory()(ctx, cfg)
 			require.NoError(t, err)
+			privateStore, ok := storage.(*privateS3Store)
+			require.True(t, ok, "expected a private S3 store")
 			signedURL, err := storage.PresignGet(ctx, "file", time.Minute)
 			require.NoError(t, err)
-			err = storage.(*privateS3Store).VerifyPrivateRead(ctx, "file", signedURL, []byte(content))
+			err = privateStore.VerifyPrivateRead(ctx, "file", signedURL, []byte(content))
 			if tc.wantFailure != "" {
 				require.ErrorContains(t, err, tc.wantFailure)
 			} else {

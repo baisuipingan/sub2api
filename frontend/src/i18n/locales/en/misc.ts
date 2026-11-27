@@ -31,6 +31,7 @@ export default {
     refresh: 'Refresh',
     sourceMode: 'Source Build',
     sourceModeHint: 'Source build, use git pull to update',
+    managedImage: 'Updates are deployed through HaHaCode Releases',
     updateNow: 'Update Now',
     updating: 'Updating...',
     updateComplete: 'Update Complete',

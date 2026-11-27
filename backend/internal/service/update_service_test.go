@@ -69,6 +69,21 @@ func TestUpdateServicePerformUpdateNoUpdateReturnsSentinel(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoUpdateAvailable)
 }
 
+func TestUpdateServiceManagedImageUsesReleaseProcess(t *testing.T) {
+	ctx := context.Background()
+	version := "0.2.25-haha.3"
+	service := NewUpdateService(nil, nil, version, managedImageBuildType)
+	info, err := service.CheckUpdate(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, &UpdateInfo{CurrentVersion: version, LatestVersion: version, BuildType: managedImageBuildType}, info)
+	require.ErrorIs(t, service.PerformUpdate(ctx), ErrManagedImageUpdate)
+	require.ErrorIs(t, service.Rollback(), ErrManagedImageUpdate)
+	require.ErrorIs(t, service.RollbackToVersion(ctx, "0.2.25"), ErrManagedImageUpdate)
+	versions, err := service.ListRollbackVersions(ctx)
+	require.NoError(t, err)
+	require.Empty(t, versions)
+}
+
 func newRollbackTestService(current string, releases []*GitHubRelease) *UpdateService {
 	return NewUpdateService(
 		&updateServiceCacheStub{},
