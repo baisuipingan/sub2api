@@ -170,7 +170,7 @@ select_image() {
     rm -f -- "$tmp"
     return 1
   fi
-  HAHACODE_IMAGE="$image" compose up -d --no-deps --force-recreate "$service"
+  HAHACODE_IMAGE="$image" compose up -d --no-deps --no-build --pull never --force-recreate "$service"
 }
 
 change_image() {

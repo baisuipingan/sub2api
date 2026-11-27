@@ -19,13 +19,14 @@ import (
 )
 
 const (
-	haHaSearchSettingKey = "hahacode_workbench_search"
-	haHaSearchTimeout    = 18 * time.Second
-	haHaSearchExpiry     = 60 * time.Second
-	HaHaSearchRunning    = "running"
-	HaHaSearchSucceeded  = "succeeded"
-	HaHaSearchFailed     = "failed"
-	HaHaSearchExpired    = "expired"
+	haHaSearchSettingKey    = "hahacode_workbench_search"
+	haHaSearchTimeout       = 18 * time.Second
+	haHaSearchExpiry        = 60 * time.Second
+	HaHaSearchMaxQueryBytes = 2000
+	HaHaSearchRunning       = "running"
+	HaHaSearchSucceeded     = "succeeded"
+	HaHaSearchFailed        = "failed"
+	HaHaSearchExpired       = "expired"
 )
 
 var (
@@ -403,7 +404,7 @@ func normalizeHaHaSearch(query string, limit int, provider string) (string, int,
 	if limit == 0 {
 		limit = 5
 	}
-	if query == "" || len(query) > 2000 || !utf8.ValidString(query) || limit < 1 || limit > 20 ||
+	if query == "" || len(query) > HaHaSearchMaxQueryBytes || !utf8.ValidString(query) || limit < 1 || limit > 20 ||
 		(provider == websearch.ProviderTypeDeepSeek && utf8.RuneCountInString(query) > websearch.DeepSeekMaxQueryLength) {
 		return "", 0, ErrHaHaSearchInvalid
 	}

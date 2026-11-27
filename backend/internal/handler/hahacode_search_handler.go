@@ -1,6 +1,10 @@
 package handler
 
 import (
+	"encoding/json"
+	"errors"
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -8,11 +12,13 @@ import (
 )
 
 type HaHaSearchHandler struct {
-	search *service.HaHaSearchService
+	search  *service.HaHaSearchService
+	keys    *service.APIKeyService
+	gateway *GatewayHandler
 }
 
-func NewHaHaSearchHandler(search *service.HaHaSearchService) *HaHaSearchHandler {
-	return &HaHaSearchHandler{search: search}
+func NewHaHaSearchHandler(search *service.HaHaSearchService, keys *service.APIKeyService, gateway *GatewayHandler) *HaHaSearchHandler {
+	return &HaHaSearchHandler{search: search, keys: keys, gateway: gateway}
 }
 
 type haHaSearchRequest struct {
@@ -30,33 +36,61 @@ func (h *HaHaSearchHandler) Search(c *gin.Context) {
 		response.Unauthorized(c, "Authentication required")
 		return
 	}
-	h.submit(c, subject.UserID, 0)
+	h.submit(c, subject, nil)
 }
 
 func (h *HaHaSearchHandler) GatewaySearch(c *gin.Context) {
 	key, ok := middleware.GetAPIKeyFromContext(c)
-	if !ok || key == nil {
+	subject, subjectOK := middleware.GetAuthSubjectFromContext(c)
+	if !ok || key == nil || !subjectOK {
 		response.Unauthorized(c, "API key required")
 		return
 	}
-	h.submit(c, key.UserID, key.ID)
+	h.submit(c, subject, key)
 }
 
-func (h *HaHaSearchHandler) submit(c *gin.Context, userID, authKeyID int64) {
+func (h *HaHaSearchHandler) submit(c *gin.Context, subject middleware.AuthSubject, key *service.APIKey) {
 	var req haHaSearchRequest
 	if c.ShouldBindJSON(&req) != nil {
 		response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
 		return
 	}
-	if authKeyID != 0 {
-		if req.APIKeyID != 0 && req.APIKeyID != authKeyID {
+	if key != nil {
+		if req.APIKeyID != 0 && req.APIKeyID != key.ID {
 			response.ErrorFrom(c, service.ErrHaHaSearchKey)
 			return
 		}
-		req.APIKeyID = authKeyID
+		req.APIKeyID = key.ID
+	} else {
+		if req.APIKeyID <= 0 {
+			response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
+			return
+		}
+		var err error
+		key, err = h.keys.GetByID(c.Request.Context(), req.APIKeyID)
+		if errors.Is(err, service.ErrAPIKeyNotFound) || (err == nil && (key == nil || key.UserID != subject.UserID)) {
+			err = service.ErrHaHaSearchKey
+		}
+		if response.ErrorFrom(c, err) {
+			return
+		}
+	}
+	req.Query = strings.TrimSpace(req.Query)
+	if req.Query == "" || len(req.Query) > service.HaHaSearchMaxQueryBytes {
+		response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
+		return
+	}
+	auditBody, _ := json.Marshal(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": req.Query}},
+	})
+	reqLog := requestLogger(c, "handler.hahacode_search")
+	decision := h.gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIChat, "workbench-web-search", auditBody)
+	if decision != nil && !decision.AllowNextStage {
+		response.ErrorWithDetails(c, securityAuditStatus(decision), securityAuditMessage(decision), securityAuditErrorCode(decision), nil)
+		return
 	}
 	op, err := h.search.Search(c.Request.Context(), service.HaHaSearchInput{
-		UserID: userID, APIKeyID: req.APIKeyID, OperationID: req.OperationID, Query: req.Query,
+		UserID: subject.UserID, APIKeyID: req.APIKeyID, OperationID: req.OperationID, Query: req.Query,
 		Limit: req.Limit, Provider: req.Provider, ExpectedPriceUSD: req.ExpectedPriceUSD,
 	})
 	if response.ErrorFrom(c, err) {
