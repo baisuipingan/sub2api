@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  <AppLayout immersive>
     <div class="bs-chat bs-chat-files-page">
       <header class="bs-chat-files-header"><div><h1>我的文件</h1><p>工作台上传的资料与生成的成果</p></div><button type="button" class="btn btn-secondary" :disabled="loading" @click="load()"><Icon name="refresh" size="sm" :class="{ 'bs-chat-spin': loading }" />刷新</button><button v-if="uploadsEnabled" type="button" class="btn btn-primary" :disabled="uploading" @click="picker?.click()"><Icon name="upload" size="sm" />{{ uploading ? '正在上传…' : '上传文件' }}</button><input ref="picker" type="file" hidden multiple :accept="nativeChat ? nativeAttachmentExtensions.join(',') : undefined" @change="upload" /></header>
       <div v-if="error" class="bs-chat-page-error" role="alert">{{ error }}</div>
