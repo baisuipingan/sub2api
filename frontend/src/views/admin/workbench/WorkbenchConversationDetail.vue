@@ -1,8 +1,11 @@
 <template>
-  <div v-if="previewFile" class="bs-chat h-[68dvh] overflow-hidden">
+  <p v-if="conversationUnavailable" role="status" class="py-10 text-center text-sm text-gray-500 dark:text-dark-400">
+    这条会话已删除或不可查看。关闭详情后可刷新列表。
+  </p>
+  <div v-else-if="previewFile" class="bs-chat h-[68dvh] overflow-hidden">
     <WorkbenchAdminResourcePreview :key="previewFile.version_id" :file="previewFile" @close="previewFile = null" />
   </div>
-  <div v-show="!previewFile" class="min-w-0">
+  <div v-if="!conversationUnavailable" v-show="!previewFile" class="min-w-0">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-3 dark:border-dark-700">
       <div class="min-w-0">
         <h4 class="break-words text-sm font-semibold">{{ title || '会话记录' }}</h4>
@@ -116,6 +119,7 @@ import { officeBilling, officeDuration, officeNumber, officeStatusLabels, office
 import '@/components/workbench/chat/chat.css'
 
 const props = defineProps<{ runId: string }>()
+const emit = defineEmits<{ unavailable: [runId: string] }>()
 const title = ref('')
 const messages = ref<ChatMessage[]>([])
 const runs = ref(new Map<string, ChatRun>())
@@ -131,6 +135,7 @@ const traceLoading = ref(false)
 const traceError = ref('')
 const showCalls = ref(false)
 const previewFile = ref<ChatArtifact | null>(null)
+const conversationUnavailable = ref(false)
 let historyRequest: AbortController | undefined
 let traceRequest: AbortController | undefined
 
@@ -152,6 +157,20 @@ function openPreview(file: ChatToolArtifact) {
 function operationLabel(operation: WorkbenchChatOperation) {
   const labels: Record<string, string> = { prepared: '已准备', dispatched: '已派发', completed: '已完成', unknown: '结果待确认' }
   return labels[operation.state] || operation.state
+}
+
+function clearUnavailableConversation(error: unknown) {
+  if ((error as { status?: number } | null)?.status !== 404) return false
+  conversationUnavailable.value = true
+  historyRequest?.abort()
+  traceRequest?.abort()
+  messages.value = []
+  runs.value.clear()
+  initialPrompt.value = undefined
+  previewFile.value = null
+  trace.value = undefined
+  emit('unavailable', props.runId)
+  return true
 }
 
 async function loadHistory() {
@@ -184,7 +203,7 @@ async function loadHistory() {
       .find(item => item.dataset.messageId === initialPrompt.value?.id)
     element.scrollTop = focus ? focus.getBoundingClientRect().top - element.getBoundingClientRect().top : element.scrollHeight
   } catch (cause) {
-    if (!request.signal.aborted) historyError.value = chatError(cause)
+    if (!request.signal.aborted && !clearUnavailableConversation(cause)) historyError.value = chatError(cause)
   } finally {
     if (historyRequest === request) {
       historyRequest = undefined
@@ -208,7 +227,7 @@ async function loadTrace(id: string) {
     const result = await getWorkbenchChatRun(id, request.signal)
     if (!request.signal.aborted) trace.value = result
   } catch (cause) {
-    if (!request.signal.aborted) traceError.value = chatError(cause)
+    if (!request.signal.aborted && !clearUnavailableConversation(cause)) traceError.value = chatError(cause)
   } finally {
     if (traceRequest === request) {
       traceRequest = undefined

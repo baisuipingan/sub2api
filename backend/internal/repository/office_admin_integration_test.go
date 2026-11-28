@@ -364,8 +364,10 @@ CROSS JOIN (VALUES (0,'user','后续问题'::text),(1,'assistant','后续回答'
 	require.NoError(t, chat.DeleteConversation(ctx, input.UserID, input.ConversationID))
 	_, err = admin.AdminRunMessages(ctx, input.RunID, 0)
 	require.ErrorIs(t, err, service.ErrOfficeNotFound)
-	detail, err := admin.AdminRun(ctx, input.RunID)
+	_, err = admin.AdminRun(ctx, input.RunID)
+	require.ErrorIs(t, err, service.ErrOfficeNotFound)
+	page, err := admin.AdminRuns(ctx, service.OfficeAdminFilter{UserID: input.UserID, Page: 1, PageSize: 10})
 	require.NoError(t, err)
-	require.Equal(t, input.RunID, detail.Run.ID)
-	require.Empty(t, detail.Run.ResumeValue)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, other.RunID, page.Items[0].ID)
 }

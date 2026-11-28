@@ -8,6 +8,46 @@ export interface WorkbenchModelConfig {
   display_name?: string
   default_reasoning?: string
   default_max_output_tokens?: number
+  profile_id?: string
+  profile_overrides?: WorkbenchModelProfileOverrides
+}
+
+export interface WorkbenchModelProfileOverrides {
+  context_window?: number
+  max_input_tokens?: number
+  max_output_tokens?: number
+  supports_tools?: false
+  supports_vision?: false
+  reasoning_efforts?: string[]
+}
+
+export interface WorkbenchModelProfile {
+  id: string
+  display_name: string
+  source: string
+  source_url: string
+  reviewed_at: string
+  revision: string
+  aliases: string[] | null
+  official_context_window: number | null
+  max_input_tokens: number | null
+  official_max_output_tokens: number | null
+  official_reasoning_levels: string[] | null
+  notes: string[] | null
+  reasoning_efforts_by_protocol: Record<string, string[]>
+  model: {
+    output_limit_kind?: 'not_published' | 'unlimited'
+    supports_tool_call: boolean | null
+    supports_streaming: boolean | null
+    input: { image: boolean | null } | null
+  }
+}
+
+export interface WorkbenchModelProfileCatalog {
+  profiles: WorkbenchModelProfile[]
+  deployment_max_output_tokens: number
+  deployment_max_output_tokens_min: number
+  deployment_max_output_tokens_max: number
 }
 
 export interface WorkbenchConfig {
@@ -28,8 +68,15 @@ export async function updateWorkbenchConfig(config: WorkbenchConfig) {
   return (await apiClient.put<WorkbenchConfig>('/admin/workbench/config', config)).data
 }
 
+export async function getWorkbenchModelProfiles() {
+  return (await apiClient.get<WorkbenchModelProfileCatalog>('/admin/workbench/model-profiles')).data
+}
+
 export interface WorkbenchModelOption {
   id: string
+  protocol?: string
+  profile_id?: string
+  profile_match?: 'public' | 'upstream'
   reasoning_efforts: string[]
   context_window?: number
   max_input_tokens?: number

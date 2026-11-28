@@ -42,6 +42,13 @@ type WorkbenchChatModel struct {
 	profileModel           string
 	replayToolReasoning    bool
 	nativeResponses        bool
+	useProviderReasoning   bool
+}
+
+type WorkbenchAdminChatModel struct {
+	WorkbenchChatModel
+	ProfileID    string `json:"profile_id,omitempty"`
+	ProfileMatch string `json:"profile_match,omitempty"`
 }
 
 type WorkbenchChatModelCatalog struct {
@@ -120,7 +127,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 		if !routable || !isWorkbenchChatModelID(id) {
 			continue
 		}
-		m := workbenchChatModelInfo(id, route, profiles)
+		m, _ := workbenchChatModelInfo(agentModel, route, profiles)
 		if slices.Contains(m.ReasoningEfforts, agentModel.DefaultReasoning) {
 			m.DefaultReasoningEffort = agentModel.DefaultReasoning
 		} else if m.Protocol == workbenchProtocolGemini {
@@ -132,10 +139,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 		if agentModel.DisplayName != "" && validWorkbenchLabel(agentModel.DisplayName, 128) {
 			m.DisplayName = agentModel.DisplayName
 		}
-		m.DefaultMaxOutputTokens = s.workbenchTurnLimits(m.MaxOutputTokens).MaxOutputTokens
-		if agentModel.DefaultMaxOutputTokens > 0 {
-			m.DefaultMaxOutputTokens = min(m.DefaultMaxOutputTokens, agentModel.DefaultMaxOutputTokens)
-		}
+		m.DefaultMaxOutputTokens = workbenchOutputLimit(s.cfg.MaxOutputTokens, m.MaxOutputTokens, agentModel.DefaultMaxOutputTokens)
 		result.Models = append(result.Models, m)
 		if id == cfg.DefaultModelID {
 			result.DefaultModel = id
@@ -144,7 +148,31 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 	return result, nil
 }
 
-func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID int64) ([]WorkbenchChatModel, error) {
+func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID int64) ([]WorkbenchAdminChatModel, error) {
+	routes, err := s.adminWorkbenchModelRoutes(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	profiles := workbenchBuiltinProfiles()
+	ids := make([]string, 0, len(routes))
+	for id := range routes {
+		if isWorkbenchChatModelID(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	models := make([]WorkbenchAdminChatModel, 0, len(ids))
+	for _, id := range ids {
+		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, routes[id], profiles)
+		model.DefaultMaxOutputTokens = workbenchOutputLimit(s.cfg.MaxOutputTokens, model.MaxOutputTokens, 0)
+		models = append(models, WorkbenchAdminChatModel{
+			WorkbenchChatModel: model, ProfileID: model.profileModel, ProfileMatch: match,
+		})
+	}
+	return models, nil
+}
+
+func (s *OfficeAgentService) adminWorkbenchModelRoutes(ctx context.Context, groupID int64) (map[string]workbenchModelRoute, error) {
 	if groupID <= 0 {
 		return nil, ErrWorkbenchInvalid
 	}
@@ -158,25 +186,7 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 	if !managedAgentGroupEligible(group, groupID) {
 		return nil, ErrWorkbenchInvalid
 	}
-	routes, err := s.workbenchChatRoutes(ctx, group)
-	if err != nil {
-		return nil, err
-	}
-	profiles := workbenchBuiltinProfiles()
-	ids := make([]string, 0, len(routes))
-	for id := range routes {
-		if isWorkbenchChatModelID(id) {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	models := make([]WorkbenchChatModel, 0, len(ids))
-	for _, id := range ids {
-		model := workbenchChatModelInfo(id, routes[id], profiles)
-		model.DefaultMaxOutputTokens = s.workbenchTurnLimits(model.MaxOutputTokens).MaxOutputTokens
-		models = append(models, model)
-	}
-	return models, nil
+	return s.workbenchChatRoutes(ctx, group)
 }
 
 func (s *OfficeAgentService) workbenchChatRoutes(ctx context.Context, group *Group) (map[string]workbenchModelRoute, error) {
@@ -198,14 +208,13 @@ func isWorkbenchChatModelID(id string) bool {
 	return !isOpenAIImageGenerationModel(id) && !isGeminiCompatibleImageModel(id)
 }
 
-func workbenchChatModelInfo(id string, route workbenchModelRoute, profiles []WorkbenchModelProfile) WorkbenchChatModel {
-	model := WorkbenchChatModel{ID: id, Protocol: route.protocol, DisplayName: id, ReasoningEfforts: []string{}, nativeResponses: route.nativeResponses}
-	profile := workbenchModelProfile(id, profiles)
-	if profile == nil && route.upstreamModel != "" {
-		profile = workbenchModelProfile(route.upstreamModel, profiles)
-	}
+func workbenchChatModelInfo(selection WorkbenchAgentModel, route workbenchModelRoute, profiles []WorkbenchModelProfile) (WorkbenchChatModel, string) {
+	model := WorkbenchChatModel{ID: selection.ID, Protocol: route.protocol, DisplayName: selection.ID, ReasoningEfforts: []string{}, nativeResponses: route.nativeResponses}
+	profile, match := resolveWorkbenchModelProfile(selection, route, profiles)
 	if profile != nil {
-		model.DisplayName = profile.DisplayName
+		if match != "manual" {
+			model.DisplayName = profile.DisplayName
+		}
 		model.profileModel = profile.ID
 		model.ContextWindow = profile.OfficialContextWindow
 		model.MaxInputTokens = profile.MaxInputTokens
@@ -214,8 +223,9 @@ func workbenchChatModelInfo(id string, route workbenchModelRoute, profiles []Wor
 		model.SupportsTools = profile.Model.SupportsToolCall != nil && *profile.Model.SupportsToolCall
 		model.SupportsVision = profile.Model.Input != nil && profile.Model.Input.Image != nil && *profile.Model.Input.Image
 		model.replayToolReasoning = profile.Source == "official_deepseek"
+		applyWorkbenchProfileOverrides(&model, selection.ProfileOverrides)
 	}
-	return model
+	return model, match
 }
 
 func (s *OfficeAgentService) loadWorkbenchAgentGroup(ctx context.Context) (*WorkbenchConfig, *Group, error) {
@@ -335,6 +345,9 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 	}
 	if model.Protocol == workbenchProtocolGemini {
 		parameters["constrain_gemini_thinking_budget"] = true
+		if model.useProviderReasoning {
+			parameters["use_provider_default_reasoning"] = true
+		}
 	}
 	if model.replayToolReasoning {
 		parameters["replay_tool_reasoning"] = true
@@ -417,12 +430,8 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 
 // The gateway owns user RPM, concurrency and billing for each model call.
 func (s *OfficeAgentService) workbenchTurnLimits(modelMaxOutput *int) OfficeRunLimits {
-	limits := OfficeRunLimits{MaxModelCalls: s.cfg.MaxModelCalls, MaxToolCalls: s.cfg.MaxToolCalls,
-		MaxOutputTokens: s.cfg.MaxOutputTokens, MaxRunSeconds: s.cfg.MaxRunSeconds}
-	if modelMaxOutput != nil && *modelMaxOutput > 0 {
-		limits.MaxOutputTokens = min(limits.MaxOutputTokens, *modelMaxOutput)
-	}
-	return limits
+	return OfficeRunLimits{MaxModelCalls: s.cfg.MaxModelCalls, MaxToolCalls: s.cfg.MaxToolCalls,
+		MaxOutputTokens: workbenchOutputLimit(s.cfg.MaxOutputTokens, modelMaxOutput, 0), MaxRunSeconds: s.cfg.MaxRunSeconds}
 }
 
 func (s *OfficeAgentService) ChatRepository() (OfficeChatRepository, error) {

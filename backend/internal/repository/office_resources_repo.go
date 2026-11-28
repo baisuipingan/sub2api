@@ -19,12 +19,13 @@ func NewOfficeResourcesRepository(db *sql.DB) service.OfficeResourcesRepository 
 	return &officeResourcesRepository{db: db}
 }
 
-const officeResourceColumns = `r.id::text,v.id::text,COALESCE(v.parent_version_id::text,''),v.name,v.mime,v.byte_size,v.sha256,v.preview_kind,r.source,v.created_at,r.user_id,v.state,v.publication_id,COALESCE(v.run_id::text,''),v.storage_endpoint,v.storage_region,v.storage_bucket,v.object_key,v.preview_key,v.preview_mime,v.preview_bytes,v.preview_sha256`
+const officeResourceColumns = `r.id::text,v.id::text,COALESCE(v.parent_version_id::text,''),v.name,v.mime,v.byte_size,v.sha256,v.preview_kind,r.source,v.created_at,r.user_id,v.state,v.publication_id,COALESCE(v.run_id::text,''),v.storage_endpoint,v.storage_region,v.storage_bucket,v.object_key,v.preview_key,v.preview_mime,v.preview_bytes,v.preview_sha256,v.run_released`
 
 func scanOfficeResource(row officeScanner) (*service.OfficeResource, error) {
 	v := &service.OfficeResource{}
-	err := row.Scan(&v.ID, &v.VersionID, &v.ParentVersionID, &v.Name, &v.MIME, &v.Bytes, &v.SHA256, &v.PreviewKind, &v.Source, &v.CreatedAt, &v.UserID, &v.State, &v.PublicationID, &v.RunID, &v.Endpoint, &v.Region, &v.Bucket, &v.ObjectKey, &v.PreviewKey, &v.PreviewMIME, &v.PreviewBytes, &v.PreviewSHA256)
-	if v.RunID != "" {
+	var runReleased bool
+	err := row.Scan(&v.ID, &v.VersionID, &v.ParentVersionID, &v.Name, &v.MIME, &v.Bytes, &v.SHA256, &v.PreviewKind, &v.Source, &v.CreatedAt, &v.UserID, &v.State, &v.PublicationID, &v.RunID, &v.Endpoint, &v.Region, &v.Bucket, &v.ObjectKey, &v.PreviewKey, &v.PreviewMIME, &v.PreviewBytes, &v.PreviewSHA256, &runReleased)
+	if v.RunID != "" || runReleased {
 		v.Role = "output"
 	} else {
 		v.Role = "input"

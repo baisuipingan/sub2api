@@ -22,6 +22,7 @@ const (
 
 type workbenchNativeRequest struct {
 	ConstrainGeminiThinkingBudget bool
+	UseProviderDefaultReasoning   bool
 	Protocol                      workbenchProtocol
 	Model                         string
 	ProfileModel                  string // Canonical capability profile, including when Model is a public alias.
@@ -224,7 +225,7 @@ func workbenchGeminiThinking(in workbenchNativeRequest) map[string]any {
 		model = strings.ToLower(in.Model)
 	}
 	effort := in.ReasoningEffort
-	if effort == "" {
+	if effort == "" && !in.UseProviderDefaultReasoning {
 		effort = workbenchGeminiDefaultReasoningEffort(model)
 	}
 	if strings.HasPrefix(model, "gemini-2.5") {

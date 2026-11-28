@@ -12,7 +12,9 @@ func (r *officeAgentRepository) AdminToolRun(ctx context.Context, runID string) 
 	}
 	run := &service.OfficeRun{ID: runID}
 	err := r.db.QueryRowContext(ctx, `SELECT r.user_id,r.status FROM office_agent_runs r
-		JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND u.deleted_at IS NULL`, runID).Scan(&run.UserID, &run.Status)
+		JOIN users u ON u.id=r.user_id
+		JOIN office_agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id AND c.deleted_at IS NULL
+		WHERE r.id=$1 AND u.deleted_at IS NULL`, runID).Scan(&run.UserID, &run.Status)
 	if err != nil {
 		return nil, officeDBError(err)
 	}

@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -101,6 +103,8 @@ func TestWorkbenchAdminModelOptionsUseGroupRoutesBeforeEnablingChat(t *testing.T
 	require.Equal(t, "another-model", models[0].ID)
 	require.Equal(t, "my-chat-alias", models[1].ID)
 	require.Equal(t, "gpt-6.1-sol", models[1].profileModel)
+	require.Equal(t, "gpt-6.1-sol", models[1].ProfileID)
+	require.Equal(t, "upstream", models[1].ProfileMatch)
 	require.Contains(t, models[1].ReasoningEfforts, "high")
 	require.True(t, models[1].SupportsTools)
 
@@ -109,6 +113,132 @@ func TestWorkbenchAdminModelOptionsUseGroupRoutesBeforeEnablingChat(t *testing.T
 	group.SubscriptionType = SubscriptionTypeSubscription
 	_, err = svc.AdminChatModelOptions(ctx, group.ID)
 	require.ErrorIs(t, err, ErrWorkbenchInvalid)
+}
+
+func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing.T) {
+	ctx := context.Background()
+	const publicID = "my-chat-alias"
+	settings := NewSettingService(&workbenchSettingsStub{values: map[string]string{}}, nil)
+	group := &Group{ID: 7, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard}
+	agent, _ := officeBridgeFixture(http.NotFoundHandler())
+	agent.settings = settings
+	agent.groups = NewGroupService(&workbenchGroupStub{group: group}, nil)
+	agent.catalog = &workbenchCatalogStub{models: []string{publicID, "gpt-6.2-sol"}}
+	admission := &workbenchRunAdmissionRecorder{}
+	agent.repo = admission
+	agent.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
+	admin := NewWorkbenchAdminService(settings, agent, nil)
+	profiles := admin.ModelProfiles()
+	require.Equal(t, 8192, profiles.DeploymentMaxOutputTokens)
+	require.Equal(t, config.OfficeAgentMaxOutputTokens, profiles.DeploymentMaxOutputTokensMax)
+	var official WorkbenchAdminModelProfile
+	for _, candidate := range profiles.Profiles {
+		if candidate.ID == "gpt-6.2-sol" {
+			official = candidate
+			break
+		}
+	}
+	require.NotEmpty(t, official.SourceURL)
+	require.Equal(t, 128000, *official.OfficialMaxOutputTokens)
+	require.Contains(t, official.ReasoningEffortsByProtocol[workbenchProtocolResponses], "high")
+
+	reasoning := []string{"high"}
+	disabled := false
+	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: group.ID, DefaultModelID: publicID,
+		Models: []WorkbenchAgentModel{{ID: publicID, ProfileID: official.ID, DisplayName: "Office chat",
+			DefaultReasoning: "high", DefaultMaxOutputTokens: 128000,
+			ProfileOverrides: &WorkbenchProfileOverrides{
+				MaxOutputTokens: workbenchProfileTokenLimit(6000), MaxInputTokens: workbenchProfileTokenLimit(50000),
+				SupportsTools: &disabled, SupportsVision: &disabled, ReasoningEfforts: &reasoning,
+			}}}}
+	_, err := admin.UpdateConfig(ctx, cfg)
+	require.NoError(t, err)
+	saved, err := admin.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Models, saved.Models)
+
+	catalog, err := agent.ChatModels(ctx)
+	require.NoError(t, err)
+	require.Len(t, catalog.Models, 1)
+	model := catalog.Models[0]
+	require.Equal(t, publicID, model.ID)
+	require.Equal(t, "Office chat", model.DisplayName)
+	require.Equal(t, []string{"high"}, model.ReasoningEfforts)
+	require.False(t, model.SupportsTools)
+	require.False(t, model.SupportsVision)
+	require.Equal(t, 6000, model.DefaultMaxOutputTokens)
+	data, err := json.Marshal(model)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(data, "profile_id").Exists())
+	run, err := agent.SubmitChat(ctx, 4, uuid.NewString(), WorkbenchChatSubmit{
+		RunID: uuid.NewString(), Model: publicID, Content: "Hi",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 6000, run.Limits.MaxOutputTokens)
+	require.EqualValues(t, 50000, gjson.GetBytes(admission.admission.Parameters, "max_input_tokens").Int())
+	require.Equal(t, "high", gjson.GetBytes(admission.admission.Parameters, "reasoning_effort").String())
+	require.Equal(t, "gpt-6.2-sol", gjson.GetBytes(admission.admission.Parameters, "profile_model").String())
+
+	for protocol, capPath := range map[workbenchProtocol]string{
+		workbenchProtocolResponses: "max_output_tokens", workbenchProtocolChatCompletions: "max_tokens",
+		workbenchProtocolAnthropic: "max_tokens", workbenchProtocolGemini: "generationConfig.maxOutputTokens",
+	} {
+		_, request, err := buildWorkbenchNativeRequest(workbenchNativeRequest{
+			Protocol: protocol, Model: publicID, History: []workbenchNativeMessage{{Role: "user", Text: "Hi"}},
+			MaxOutputTokens: run.Limits.MaxOutputTokens,
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 6000, gjson.GetBytes(request, capPath).Int(), protocol)
+	}
+}
+
+func TestWorkbenchRejectsInvalidProfileRestrictions(t *testing.T) {
+	profiles := workbenchBuiltinProfiles()
+	contextWindow := workbenchProfileTokenLimit(2048)
+	maxOutput := workbenchProfileTokenLimit(128001)
+	enable := true
+	reasoning := []string{"max", "max"}
+	cases := []WorkbenchAgentModel{
+		{ID: "gpt-6.2-sol", ProfileID: "gpt-6.2-astra"},
+		{ID: "unknown-alias", ProfileID: "missing-profile"},
+		{ID: "unknown-alias", ProfileOverrides: &WorkbenchProfileOverrides{MaxOutputTokens: maxOutput}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{MaxOutputTokens: maxOutput}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{ContextWindow: contextWindow}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{SupportsTools: &enable}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{ReasoningEfforts: &reasoning}},
+	}
+	for _, model := range cases {
+		require.ErrorIs(t, validateWorkbenchProfileConfig(model, workbenchModelRoute{}, true, profiles), ErrWorkbenchProfileInvalid, "%+v", model)
+	}
+	empty := []string{}
+	configured := WorkbenchAgentModel{ID: "gpt-6.2-sol", DefaultMaxOutputTokens: 1024,
+		ProfileOverrides: &WorkbenchProfileOverrides{ContextWindow: contextWindow, ReasoningEfforts: &empty}}
+	require.NoError(t, validateWorkbenchProfileConfig(configured, workbenchModelRoute{}, true, profiles))
+	model, _ := workbenchChatModelInfo(configured, workbenchModelRoute{}, profiles)
+	require.Empty(t, model.ReasoningEfforts)
+}
+
+func TestWorkbenchGeminiReasoningRestrictionUsesProviderDefault(t *testing.T) {
+	levels := []string{"low"}
+	model, _ := workbenchChatModelInfo(
+		WorkbenchAgentModel{ID: "gemini-4-carbon", ProfileOverrides: &WorkbenchProfileOverrides{ReasoningEfforts: &levels}},
+		workbenchModelRoute{protocol: workbenchProtocolGemini}, workbenchBuiltinProfiles(),
+	)
+	require.Equal(t, levels, model.ReasoningEfforts)
+	input := workbenchNativeRequest{Protocol: model.Protocol, Model: model.ID,
+		History: []workbenchNativeMessage{{Role: "user", Text: "Hi"}},
+	}
+	_, body, err := buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.Equal(t, "MEDIUM", gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").String())
+	input.UseProviderDefaultReasoning = model.useProviderReasoning
+	_, body, err = buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").Exists())
+	input.ReasoningEffort = "low"
+	_, body, err = buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.Equal(t, "LOW", gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").String())
 }
 
 func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {

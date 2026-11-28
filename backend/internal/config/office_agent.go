@@ -8,6 +8,12 @@ import (
 	"github.com/spf13/viper"
 )
 
+const (
+	OfficeAgentDefaultMaxOutputTokens = 8192
+	OfficeAgentMinOutputTokens        = 128
+	OfficeAgentMaxOutputTokens        = 32768
+)
+
 // OfficeAgentConfig enables the private, admin-only integration pilot. It does
 // not enable a public chat UI or replace existing Studio/desktop settings.
 type OfficeAgentConfig struct {
@@ -32,7 +38,7 @@ func setOfficeAgentDefaults() {
 	viper.SetDefault("office_agent.max_concurrent_calls", 1)
 	viper.SetDefault("office_agent.max_model_calls", 32)
 	viper.SetDefault("office_agent.max_tool_calls", 48)
-	viper.SetDefault("office_agent.max_output_tokens", 8192)
+	viper.SetDefault("office_agent.max_output_tokens", OfficeAgentDefaultMaxOutputTokens)
 	viper.SetDefault("office_agent.max_run_seconds", 600)
 }
 
@@ -57,7 +63,8 @@ func (c OfficeAgentConfig) Validate() error {
 		}
 	}
 	if c.MaxConcurrentCalls < 1 || c.MaxConcurrentCalls > 4 || c.MaxModelCalls < 1 || c.MaxModelCalls > 32 ||
-		c.MaxToolCalls < 1 || c.MaxToolCalls > 64 || c.MaxOutputTokens < 128 || c.MaxOutputTokens > 32768 ||
+		c.MaxToolCalls < 1 || c.MaxToolCalls > 64 ||
+		c.MaxOutputTokens < OfficeAgentMinOutputTokens || c.MaxOutputTokens > OfficeAgentMaxOutputTokens ||
 		c.MaxRunSeconds < 30 || c.MaxRunSeconds > 1800 {
 		return fmt.Errorf("office_agent pilot limits are outside the supported range")
 	}

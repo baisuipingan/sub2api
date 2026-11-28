@@ -39,9 +39,10 @@ func (officeResourceSettings) GetAll(context.Context) (map[string]string, error)
 func (officeResourceSettings) Delete(context.Context, string) error                 { return nil }
 
 type officeMemoryStore struct {
-	mu     sync.Mutex
-	values map[string][]byte
-	fail   bool
+	mu         sync.Mutex
+	values     map[string][]byte
+	fail       bool
+	failDelete bool
 }
 
 func (s *officeMemoryStore) Put(_ context.Context, key, _ string, data []byte) error {
@@ -68,6 +69,9 @@ func (s *officeMemoryStore) Get(_ context.Context, key string, max int64) ([]byt
 func (s *officeMemoryStore) Delete(_ context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failDelete {
+		return service.ErrOfficeStorageUnavailable
+	}
 	delete(s.values, key)
 	return nil
 }

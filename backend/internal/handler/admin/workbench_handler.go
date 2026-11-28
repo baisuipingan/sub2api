@@ -32,11 +32,18 @@ func (h *WorkbenchHandler) GetConfig(c *gin.Context) {
 	response.Success(c, result)
 }
 
+func (h *WorkbenchHandler) ModelProfiles(c *gin.Context) {
+	if !allowWorkbenchAdmin(c) {
+		return
+	}
+	response.Success(c, h.service.ModelProfiles())
+}
+
 func (h *WorkbenchHandler) UpdateConfig(c *gin.Context) {
 	if !allowWorkbenchAdmin(c) {
 		return
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10))
 	decoder.DisallowUnknownFields()
 	var cfg *service.WorkbenchConfig
 	if err := decoder.Decode(&cfg); err != nil || cfg == nil || decoder.Decode(&struct{}{}) != io.EOF {

@@ -40,7 +40,7 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 	rows, err := r.db.QueryContext(ctx, `SELECT r.user_id,r.id::text FROM office_resources r JOIN users u ON u.id=r.user_id WHERE
  (u.deleted_at IS NOT NULL OR r.deleted_at IS NOT NULL OR (r.latest_version_id IS NULL AND r.created_at<NOW()-INTERVAL '1 hour'))
  AND NOT EXISTS(SELECT 1 FROM office_resource_refs f JOIN office_resource_versions v ON v.id=f.version_id WHERE v.resource_id=r.id)
- AND EXISTS(SELECT 1 FROM office_resource_versions v WHERE v.resource_id=r.id)
+ AND EXISTS(SELECT 1 FROM office_resource_versions v WHERE v.resource_id=r.id AND v.state<>'deleting')
  ORDER BY r.created_at,r.id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -94,51 +94,18 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 			_ = tx.Rollback()
 			return nil, e
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE office_resource_versions SET state='deleting',updated_at=NOW() WHERE resource_id=$1`, c.id)
+		_, e = tx.ExecContext(ctx, `UPDATE office_resource_versions SET state='deleting',updated_at=NOW(),
+			cleanup_not_before=CASE WHEN preview_key='' AND mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+				THEN GREATEST(cleanup_not_before,clock_timestamp()+INTERVAL '5 minutes')
+				WHEN state='pending' THEN GREATEST(cleanup_not_before,updated_at+INTERVAL '5 minutes')
+				ELSE cleanup_not_before END WHERE resource_id=$1 AND state<>'deleting'`, c.id)
 		if e != nil {
 			_ = tx.Rollback()
 			return nil, e
-		}
-		vs, e := tx.QueryContext(ctx, `SELECT id::text,storage_endpoint,storage_region,storage_bucket,object_key,preview_key,mime FROM office_resource_versions WHERE resource_id=$1 ORDER BY created_at DESC`, c.id)
-		if e != nil {
-			_ = tx.Rollback()
-			return nil, e
-		}
-		var pending []service.OfficeResourceCleanup
-		for vs.Next() {
-			v := service.OfficeResourceCleanup{Kind: "version", UserID: c.user}
-			var key, preview, mime string
-			if e = vs.Scan(&v.ID, &v.Endpoint, &v.Region, &v.Bucket, &key, &preview, &mime); e != nil {
-				_ = vs.Close()
-				_ = tx.Rollback()
-				return nil, e
-			}
-			v.Keys = []string{key}
-			if preview != "" {
-				v.Keys = append(v.Keys, preview)
-			} else if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
-				// A cancelled request can leave an upload before the preview transaction commits.
-				v.Keys = append(v.Keys, path.Join(path.Dir(key), "print.pdf"))
-			}
-			pending = append(pending, v)
-		}
-		e = vs.Err()
-		_ = vs.Close()
-		if e != nil {
-			_ = tx.Rollback()
-			return nil, e
-		}
-		if len(pending) == 0 {
-			_, e = tx.ExecContext(ctx, `DELETE FROM office_resources r WHERE r.user_id=$1 AND r.id=$2 AND NOT EXISTS(SELECT 1 FROM office_resource_versions v WHERE v.resource_id=r.id)`, c.user, c.id)
-			if e != nil {
-				_ = tx.Rollback()
-				return nil, e
-			}
 		}
 		if e = tx.Commit(); e != nil {
 			return nil, e
 		}
-		result = append(result, pending...)
 	}
 	// A cancelled/stale publication into an otherwise live resource is safe to
 	// discard. No ready version ever points to a pending parent.
@@ -146,27 +113,32 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 	if err != nil {
 		return nil, err
 	}
-	more, err := r.db.QueryContext(ctx, `SELECT v.id::text,v.user_id,v.storage_endpoint,v.storage_region,v.storage_bucket,v.object_key,v.preview_key FROM office_resource_versions v WHERE v.state='deleting' AND NOT EXISTS(SELECT 1 FROM office_resource_refs f WHERE f.version_id=v.id) ORDER BY v.created_at DESC LIMIT $1`, limit)
+	more, err := r.db.QueryContext(ctx, `SELECT v.id::text,v.user_id,v.storage_endpoint,v.storage_region,v.storage_bucket,
+		v.object_key,v.preview_key,v.mime FROM office_resource_versions v
+		WHERE v.state='deleting' AND v.cleanup_not_before<=clock_timestamp()
+		AND NOT EXISTS(SELECT 1 FROM office_resource_refs f WHERE f.version_id=v.id)
+		AND NOT EXISTS(SELECT 1 FROM office_resource_versions child WHERE child.parent_version_id=v.id)
+		ORDER BY v.updated_at,v.id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	for _, v := range result {
-		seen[v.ID] = true
-	}
 	for more.Next() {
 		v := service.OfficeResourceCleanup{Kind: "version"}
-		var key, preview string
-		if err = more.Scan(&v.ID, &v.UserID, &v.Endpoint, &v.Region, &v.Bucket, &key, &preview); err != nil {
+		var key, preview, mime string
+		if err = more.Scan(&v.ID, &v.UserID, &v.Endpoint, &v.Region, &v.Bucket, &key, &preview, &mime); err != nil {
 			_ = more.Close()
 			return nil, err
-		}
-		if seen[v.ID] {
-			continue
 		}
 		v.Keys = []string{key}
 		if preview != "" {
 			v.Keys = append(v.Keys, preview)
+		}
+		if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+			// A print preview upload can succeed before its metadata commits.
+			print := path.Join(path.Dir(key), "print.pdf")
+			if preview != print {
+				v.Keys = append(v.Keys, print)
+			}
 		}
 		result = append(result, v)
 	}
@@ -181,7 +153,7 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 	if err != nil {
 		return nil, err
 	}
-	snaps, err := r.db.QueryContext(ctx, `SELECT id::text,user_id,storage_endpoint,storage_region,storage_bucket,object_key FROM office_workspace_snapshots WHERE state='deleting' ORDER BY created_at LIMIT $1`, limit)
+	snaps, err := r.db.QueryContext(ctx, `SELECT id::text,user_id,storage_endpoint,storage_region,storage_bucket,object_key FROM office_workspace_snapshots WHERE state='deleting' AND cleanup_not_before<=clock_timestamp() ORDER BY created_at LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}

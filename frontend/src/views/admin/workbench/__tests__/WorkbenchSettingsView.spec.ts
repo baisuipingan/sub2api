@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
   getGroups: vi.fn(),
   getModelOptions: vi.fn(),
+  getProfiles: vi.fn(),
   updateConfig: vi.fn(),
   refreshPublicSettings: vi.fn(),
   showSuccess: vi.fn(),
@@ -17,13 +18,18 @@ vi.mock('@/api', () => ({ adminAPI: { groups: { getAll: mocks.getGroups } } }))
 vi.mock('@/api/admin/workbench', () => ({
   getWorkbenchConfig: mocks.getConfig,
   getWorkbenchModelOptions: mocks.getModelOptions,
+  getWorkbenchModelProfiles: mocks.getProfiles,
   updateWorkbenchConfig: mocks.updateConfig,
 }))
 vi.mock('@/stores', () => ({ useAppStore: () => ({ showSuccess: mocks.showSuccess, fetchPublicSettings: mocks.refreshPublicSettings }) }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) => params?.id ? key + ':' + params.id : key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      const value = params?.id ?? params?.count ?? params?.name
+      return value === undefined ? key : key + ':' + value
+    },
     n: (value: number) => value.toLocaleString('en-US'),
+    te: (key: string) => key.endsWith('official_shared_context'),
   }),
 }))
 vi.mock('@/composables/useStepUp', () => ({
@@ -59,7 +65,10 @@ const wrappers: ReturnType<typeof mount>[] = []
 async function mountSettings() {
   const wrapper = mount(WorkbenchSettingsView, {
     attachTo: document.body,
-    global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+    global: { stubs: {
+      RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+      I18nT: { template: '<p><slot name="config" /> <slot name="env" /></p>' },
+    } },
   })
   wrappers.push(wrapper)
   await flushPromises()
@@ -88,6 +97,12 @@ describe('WorkbenchSettingsView', () => {
       { id: 5, name: 'Subscription group', status: 'active', platform: 'openai', subscription_type: 'subscription' },
     ])
     mocks.updateConfig.mockImplementation(async config => config)
+    mocks.getProfiles.mockResolvedValue({
+      deployment_max_output_tokens: 8192,
+      deployment_max_output_tokens_min: 128,
+      deployment_max_output_tokens_max: 32768,
+      profiles: [],
+    })
     mocks.getModelOptions.mockResolvedValue([
       { id: 'routed-model', reasoning_efforts: ['medium', 'high'], supports_tools: true, context_window: 128000 },
       { id: 'another-model', reasoning_efforts: [], supports_tools: false },
@@ -163,6 +178,62 @@ describe('WorkbenchSettingsView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.text()).toContain('admin.workbenchSettings.saveModelUnavailable')
+  })
+
+  it('separates official limits from the deployment cap and binds an alias profile with restrictive overrides', async () => {
+    const profile = {
+      id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', aliases: ['gpt-6.2-sol'], source: 'official_openai',
+      source_url: 'https://developers.openai.com/api/docs/models/gpt-6.2-sol', reviewed_at: '2026-11-18', revision: '2026-11-18.1',
+      official_context_window: 1050000, max_input_tokens: 922000, official_max_output_tokens: 128000,
+      official_reasoning_levels: ['medium', 'high'], reasoning_efforts_by_protocol: { responses: ['medium', 'high'] },
+      notes: ['official_shared_context'], model: { supports_tool_call: true, supports_streaming: true, input: { image: true } },
+    }
+    mocks.getProfiles.mockResolvedValueOnce({
+      deployment_max_output_tokens: 8192,
+      deployment_max_output_tokens_min: 128,
+      deployment_max_output_tokens_max: 32768,
+      profiles: [profile, {
+        ...profile, id: 'grok-4.5', display_name: 'Grok 4.5', aliases: ['grok-4.5'],
+        max_input_tokens: null, official_max_output_tokens: null,
+      }],
+    })
+    mocks.getConfig.mockResolvedValueOnce({
+      ...structuredClone(base),
+      models: [{ id: 'routed-model', display_name: 'Public Alias', default_reasoning: 'high', default_max_output_tokens: 128000 }],
+    })
+    mocks.getModelOptions.mockResolvedValueOnce([{
+      id: 'routed-model', profile_id: 'gpt-6.2-sol', profile_match: 'upstream', protocol: 'responses',
+      reasoning_efforts: ['medium', 'high'], max_output_tokens: 128000, supports_tools: true, supports_vision: true,
+    }])
+
+    const wrapper = await mountSettings()
+    expect(wrapper.text()).toContain('admin.workbenchSettings.tokenCount:8,192')
+    expect(wrapper.text()).toContain('office_agent.max_output_tokens')
+    expect(wrapper.text()).toContain('OFFICE_AGENT_MAX_OUTPUT_TOKENS')
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.effectiveOutput:8,192')
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.outputClamped')
+    expect(wrapper.findAll('dd').map(node => node.text())).toEqual([
+      'admin.workbenchSettings.tokenCount:8,192', '1,050,000', '922,000', '128,000',
+    ])
+    expect(wrapper.get('a[href="' + profile.source_url + '"]').attributes('target')).toBe('_blank')
+
+    await wrapper.get('#workbench-model-profile-0').trigger('click')
+    await selectOption('Grok 4.5')
+    expect(wrapper.findAll('dd').slice(-2).map(node => node.text())).toEqual([
+      'admin.workbenchSettings.limitUnpublished', 'admin.workbenchSettings.limitUnpublished',
+    ])
+    const advanced = wrapper.findAll('details').find(node => node.text().includes('admin.workbenchSettings.enableOverrides'))!
+    await advanced.get('input[type="checkbox"]').setValue(true)
+    await wrapper.get('#workbench-profile-max_output_tokens-0').setValue('4096')
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.effectiveOutput:4,096')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      models: [{
+        id: 'routed-model', display_name: 'Public Alias', default_reasoning: 'high', default_max_output_tokens: 128000,
+        profile_id: 'grok-4.5', profile_overrides: { max_output_tokens: 4096 },
+      }],
+    }))
   })
 
   it('preserves an unavailable group, requires a replacement to enable chat, and clears a removed default model', async () => {

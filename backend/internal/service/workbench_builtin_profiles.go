@@ -51,11 +51,6 @@ type WorkbenchModelProfile struct {
 	Model                   WorkbenchProfileModel `json:"model"`
 }
 
-type WorkbenchProfileModelProfileBinding struct {
-	ProfileID string `json:"profile_id"`
-	Override  bool   `json:"override"`
-}
-
 // Return fresh structures: neither a caller nor a settings draft may mutate the
 // process-wide source of truth. Only exact official IDs/declared aliases match.
 func workbenchBuiltinProfiles() []WorkbenchModelProfile {

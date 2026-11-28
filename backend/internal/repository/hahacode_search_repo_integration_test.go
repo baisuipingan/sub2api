@@ -18,7 +18,9 @@ import (
 
 func TestHaHaSearchWorkbenchReservationRespectsCurrentGrant(t *testing.T) {
 	ctx := context.Background()
-	_, run := officeTestAdmission(t)
+	agent, run := officeTestAdmission(t)
+	_, _, err := agent.AdmitRun(ctx, run)
+	require.NoError(t, err)
 	preserveWorkbenchSetting(t)
 	settings := NewSettingRepository(testEntClient(t))
 	cfg, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, SearchEnabled: true, AgentGroupID: run.GroupID})

@@ -8,12 +8,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 var (
 	ErrWorkbenchInvalid          = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
 	ErrWorkbenchModelUnavailable = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
+	ErrWorkbenchProfileInvalid   = infraerrors.BadRequest("WORKBENCH_PROFILE_INVALID", "A configured capability profile or restriction is invalid")
 )
 
 type WorkbenchAdminService struct {
@@ -40,7 +42,7 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 		if !officeModelID(model.ID) || seen[model.ID] ||
 			(model.DisplayName != "" && !validWorkbenchLabel(model.DisplayName, 128)) ||
 			(model.DefaultReasoning != "" && !validWorkbenchLabel(model.DefaultReasoning, 32)) ||
-			model.DefaultMaxOutputTokens < 0 || model.DefaultMaxOutputTokens > 2_000_000 {
+			model.DefaultMaxOutputTokens < 0 || model.DefaultMaxOutputTokens > workbenchModelTokenLimit {
 			return nil, ErrWorkbenchInvalid
 		}
 		seen[model.ID] = true
@@ -48,21 +50,29 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	if cfg.DefaultModelID != "" && !seen[cfg.DefaultModelID] {
 		return nil, ErrWorkbenchInvalid
 	}
+	var routes map[string]workbenchModelRoute
 	if cfg.ChatEnabled {
 		if cfg.AgentGroupID == 0 || len(cfg.Models) == 0 {
 			return nil, ErrWorkbenchInvalid
 		}
-		options, err := s.agent.AdminChatModelOptions(ctx, cfg.AgentGroupID)
+		var err error
+		routes, err = s.agent.adminWorkbenchModelRoutes(ctx, cfg.AgentGroupID)
 		if err != nil {
 			return nil, err
 		}
-		available := make(map[string]WorkbenchChatModel, len(options))
-		for _, model := range options {
-			available[model.ID] = model
+	}
+	profiles := workbenchBuiltinProfiles()
+	for _, model := range cfg.Models {
+		route, routable := routes[model.ID]
+		if cfg.ChatEnabled && (!routable || !isWorkbenchChatModelID(model.ID)) {
+			return nil, ErrWorkbenchModelUnavailable
 		}
-		for _, model := range cfg.Models {
-			resolved, routable := available[model.ID]
-			if !routable || model.DefaultReasoning != "" && !slices.Contains(resolved.ReasoningEfforts, model.DefaultReasoning) {
+		if err := validateWorkbenchProfileConfig(model, route, routable, profiles); err != nil {
+			return nil, err
+		}
+		if cfg.ChatEnabled && model.DefaultReasoning != "" {
+			resolved, _ := workbenchChatModelInfo(model, route, profiles)
+			if !slices.Contains(resolved.ReasoningEfforts, model.DefaultReasoning) {
 				return nil, ErrWorkbenchModelUnavailable
 			}
 		}
@@ -82,6 +92,67 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 		}
 	}
 	return &cfg, nil
+}
+
+func validateWorkbenchProfileConfig(model WorkbenchAgentModel, route workbenchModelRoute, routable bool, profiles []WorkbenchModelProfile) error {
+	invalid := func(field string) error {
+		return ErrWorkbenchProfileInvalid.WithMetadata(map[string]string{"model_id": model.ID, "field": field})
+	}
+	profile, match := resolveWorkbenchModelProfile(model, route, profiles)
+	if model.ProfileID != "" && (profile == nil || profile.ID != model.ProfileID || match == "upstream") {
+		return invalid("profile_id")
+	}
+	restrictions := model.ProfileOverrides
+	if restrictions == nil {
+		return nil
+	}
+	if routable && profile == nil {
+		return invalid("profile_overrides")
+	}
+	var contextWindow, maxInput, maxOutput *int
+	if profile != nil {
+		contextWindow, maxInput, maxOutput = profile.OfficialContextWindow, profile.MaxInputTokens, profile.OfficialMaxOutputTokens
+	}
+	for _, limit := range []struct {
+		field    string
+		value    *int
+		official *int
+	}{
+		{"context_window", restrictions.ContextWindow, contextWindow},
+		{"max_input_tokens", restrictions.MaxInputTokens, maxInput},
+		{"max_output_tokens", restrictions.MaxOutputTokens, maxOutput},
+	} {
+		if limit.value != nil && (*limit.value < 1 || *limit.value > workbenchModelTokenLimit ||
+			limit.official != nil && *limit.value > *limit.official) {
+			return invalid("profile_overrides." + limit.field)
+		}
+	}
+	if restrictions.ContextWindow != nil {
+		effective := workbenchOutputLimit(config.OfficeAgentMaxOutputTokens, workbenchNarrowTokenLimit(maxOutput, restrictions.MaxOutputTokens), model.DefaultMaxOutputTokens)
+		if *restrictions.ContextWindow <= effective {
+			return invalid("profile_overrides.context_window")
+		}
+	}
+	if restrictions.SupportsTools != nil && *restrictions.SupportsTools {
+		return invalid("profile_overrides.supports_tools")
+	}
+	if restrictions.SupportsVision != nil && *restrictions.SupportsVision {
+		return invalid("profile_overrides.supports_vision")
+	}
+	if restrictions.ReasoningEfforts != nil {
+		seen := make(map[string]bool)
+		levels := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+		if profile != nil {
+			levels = workbenchReasoningEfforts(route.protocol, profile)
+		}
+		for _, effort := range *restrictions.ReasoningEfforts {
+			if seen[effort] || !slices.Contains(levels, effort) {
+				return invalid("profile_overrides.reasoning_efforts")
+			}
+			seen[effort] = true
+		}
+	}
+	return nil
 }
 
 func validWorkbenchLabel(value string, maxLen int) bool {

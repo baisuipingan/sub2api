@@ -79,6 +79,21 @@
                 <h2 id="workbench-models-title" class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'modelsTitle') }}</h2>
                 <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelsHint') }}</p>
               </div>
+              <div class="rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/60">
+                <dl v-if="profileCatalog" class="space-y-1">
+                  <dt class="text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'deploymentOutput') }}</dt>
+                  <dd class="text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ t(prefix + 'tokenCount', { count: n(profileCatalog.deployment_max_output_tokens) }) }}</dd>
+                </dl>
+                <p v-else role="status" class="text-sm text-gray-500 dark:text-dark-400">{{ t(prefix + (profileStatus === 'failed' ? 'profilesFailed' : 'profilesLoading')) }}</p>
+                <p v-if="profileCatalog" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'deploymentOutputHint') }}</p>
+                <i18n-t v-if="profileCatalog" :keypath="prefix + 'deploymentOutputSource'" tag="p" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">
+                  <template #config><code class="break-all">office_agent.max_output_tokens</code></template>
+                  <template #env><code class="break-all">OFFICE_AGENT_MAX_OUTPUT_TOKENS</code></template>
+                  <template #min>{{ n(profileCatalog.deployment_max_output_tokens_min) }}</template>
+                  <template #max>{{ n(profileCatalog.deployment_max_output_tokens_max) }}</template>
+                </i18n-t>
+                <button v-if="profileStatus === 'failed'" type="button" class="btn btn-secondary btn-sm mt-2" :disabled="busy" @click="loadProfiles">{{ t(prefix + 'retryProfiles') }}</button>
+              </div>
               <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
                 <div class="min-w-0 flex-1">
                   <label for="workbench-model-picker" class="input-label">{{ t(prefix + 'modelPicker') }}</label>
@@ -110,54 +125,19 @@
             </div>
             <p v-if="!config.models.length" class="px-5 pb-5 text-sm text-gray-500 dark:text-dark-400 sm:px-6 sm:pb-6">{{ t(prefix + 'noModels') }}</p>
             <div class="divide-y divide-gray-100 dark:divide-dark-700">
-              <div
+              <WorkbenchModelSettingsCard
                 v-for="(model, index) in config.models"
                 :key="index"
-                class="grid min-w-0 items-end gap-4 border-gray-100 p-5 first:border-t sm:grid-cols-2 sm:p-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_auto] dark:border-dark-700"
-              >
-                <Input :id="'workbench-model-id-' + index" v-model="model.id" :label="t(prefix + 'modelId')" required />
-                <Input :id="'workbench-model-name-' + index" v-model="model.display_name" :label="t(prefix + 'modelName')" />
-                <div class="min-w-0">
-                  <label :for="'workbench-reasoning-' + index" class="input-label">{{ t(prefix + 'reasoning') }}</label>
-                  <Select
-                    :id="'workbench-reasoning-' + index"
-                    :model-value="model.default_reasoning ?? ''"
-                    :options="reasoningOptions(model)"
-                    :aria-label="t(prefix + 'reasoning')"
-                    :disabled="busy"
-                    :searchable="false"
-                    @update:model-value="model.default_reasoning = String($event ?? '')"
-                  />
-                </div>
-                <div class="min-w-0">
-                  <label :for="'workbench-output-tokens-' + index" class="input-label">{{ t(prefix + 'outputTokens') }}</label>
-                  <input
-                    :id="'workbench-output-tokens-' + index"
-                    v-model.number="model.default_max_output_tokens"
-                    type="number"
-                    min="0"
-                    :max="maxOutputTokens"
-                    step="1"
-                    class="input"
-                    :placeholder="outputTokensPlaceholder(model.id)"
-                  />
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-secondary justify-self-start text-red-600 dark:text-red-400"
-                  :aria-label="t(prefix + 'removeModel', { id: model.display_name?.trim() || model.id.trim() || index + 1 })"
-                  @click="removeModel(index)"
-                >
-                  <Icon name="trash" size="sm" />
-                </button>
-                <p v-if="modelCapabilities(model.id)" class="text-xs leading-5 text-gray-500 sm:col-span-full dark:text-dark-400">
-                  {{ modelCapabilities(model.id) }}
-                </p>
-                <p
-                  v-else-if="catalogStatus === 'ready' && model.id.trim() && !catalogById.has(model.id.trim())"
-                  class="text-xs leading-5 text-amber-700 sm:col-span-full dark:text-amber-300"
-                >{{ t(prefix + 'modelUnavailable') }}</p>
-              </div>
+                v-model="config.models[index]"
+                :index="index"
+                :profiles="profileCatalog?.profiles"
+                :deployment-max-output-tokens="profileCatalog?.deployment_max_output_tokens"
+                :max-output-tokens="maxOutputTokens"
+                :model-option="catalogById.get(model.id.trim())"
+                :unavailable="catalogStatus === 'ready' && !!model.id.trim() && !catalogById.has(model.id.trim())"
+                :disabled="busy"
+                @remove="removeModel(index)"
+              />
             </div>
           </fieldset>
           <div class="space-y-3 border-t border-gray-100 p-5 dark:border-dark-700 sm:p-6">
@@ -190,19 +170,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
-import { getWorkbenchConfig, getWorkbenchModelOptions, updateWorkbenchConfig, type WorkbenchConfig, type WorkbenchModelConfig, type WorkbenchModelOption } from '@/api/admin/workbench'
+import { getWorkbenchConfig, getWorkbenchModelOptions, getWorkbenchModelProfiles, updateWorkbenchConfig, type WorkbenchConfig, type WorkbenchModelConfig, type WorkbenchModelOption, type WorkbenchModelProfileCatalog } from '@/api/admin/workbench'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import OfficeStorageSettings from '@/components/admin/workbench/OfficeStorageSettings.vue'
 import WorkbenchSearchSettings from '@/components/admin/workbench/WorkbenchSearchSettings.vue'
-import Input from '@/components/common/Input.vue'
+import WorkbenchModelSettingsCard from '@/components/admin/workbench/WorkbenchModelSettingsCard.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
-import Icon from '@/components/icons/Icon.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores'
 import type { AdminGroup } from '@/types'
-import { reasoningEffortSourceOptionsForPlatform } from '@/views/admin/groupsReasoningEffort'
 
 const prefix = 'admin.workbenchSettings.'
 const maxModels = 128
@@ -226,11 +204,11 @@ const searchConfigured = ref<boolean>()
 const modelCatalog = ref<WorkbenchModelOption[]>([])
 const catalogStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 const modelToAdd = ref('')
+const profileCatalog = ref<WorkbenchModelProfileCatalog>()
+const profileStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 let catalogRequest: AbortController | undefined
 let disposed = false
 
-// The editable workbench uses the same reasoning levels as the OpenAI-compatible group policy.
-const supportedReasoning = reasoningEffortSourceOptionsForPlatform('openai')
 const eligibleGroups = computed(() => groups.value.filter(group =>
   group.status === 'active' &&
   group.subscription_type === 'standard' &&
@@ -301,34 +279,17 @@ function setFeature(key: FeatureKey, enabled: boolean) {
   if (key === 'office_enabled' && enabled) value.files_enabled = true
 }
 
-function reasoningOptions(model: WorkbenchModelConfig) {
-  const saved = model.default_reasoning
-  const offered = catalogById.value.get(model.id.trim())?.reasoning_efforts
-  const levels = offered ?? supportedReasoning.map(option => option.value)
-  return [
-    { value: '', label: t(prefix + 'reasoningDefault') },
-    ...levels.map(value => ({ value, label: value === 'none' ? t(prefix + 'reasoningNone') : value })),
-    ...(saved && !levels.includes(saved) ? [{ value: saved, label: saved }] : []),
-  ]
-}
-
-function modelCapabilities(id: string) {
-  const model = catalogById.value.get(id.trim())
-  if (!model) return ''
-  const context = model.context_window
-    ? t(prefix + 'modelContext', { count: n(model.context_window) })
-    : (model.max_input_tokens && t(prefix + 'modelInputLimit', { count: n(model.max_input_tokens) }))
-  const output = model.max_output_tokens && t(prefix + 'modelOutputLimit', { count: n(model.max_output_tokens) })
-  return [
-    context, output,
-    model.supports_tools && t(prefix + 'modelSupportsTools'),
-    model.supports_vision && t(prefix + 'modelSupportsVision'),
-  ].filter(Boolean).join(' · ')
-}
-
-function outputTokensPlaceholder(id: string) {
-  const defaultLimit = catalogById.value.get(id.trim())?.default_max_output_tokens
-  return defaultLimit ? n(defaultLimit) : t(prefix + 'outputTokensPlaceholder')
+async function loadProfiles() {
+  if (profileStatus.value === 'loading' || disposed) return
+  profileStatus.value = 'loading'
+  try {
+    const catalog = await getWorkbenchModelProfiles()
+    if (disposed) return
+    profileCatalog.value = catalog
+    profileStatus.value = 'ready'
+  } catch {
+    if (!disposed) profileStatus.value = 'failed'
+  }
 }
 
 async function loadModelCatalog(groupId = selectedGroup.value?.id) {
@@ -363,10 +324,17 @@ function showError(cause: unknown) {
   if (isStepUpBlocked(cause)) {
     error.value = t(stepUpBlockReason(cause) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? 'stepUp.adminApiKeyForbidden' : 'stepUp.notEnabled')
   } else {
-    const failure = cause as { reason?: string; code?: string | number; message?: string } | undefined
-    error.value = failure?.reason === 'WORKBENCH_MODEL_UNAVAILABLE' || failure?.code === 'WORKBENCH_MODEL_UNAVAILABLE'
-      ? t(prefix + 'saveModelUnavailable')
-      : failure?.message || t('errors.networkError')
+    const failure = cause as { reason?: string; code?: string | number; message?: string; metadata?: { model_id?: string; field?: string } } | undefined
+    const reason = failure?.reason || failure?.code
+    if (reason === 'WORKBENCH_MODEL_UNAVAILABLE') {
+      error.value = t(prefix + 'saveModelUnavailable')
+    } else if (reason === 'WORKBENCH_PROFILE_INVALID') {
+      const id = failure?.metadata?.model_id
+      if (!id) error.value = t(prefix + 'saveProfileInvalid')
+      else error.value = t(prefix + (failure?.metadata?.field === 'profile_overrides.context_window' ? 'saveProfileContextInvalid' : 'saveProfileInvalidModel'), { id })
+    } else {
+      error.value = failure?.message || t('errors.networkError')
+    }
   }
 }
 
@@ -385,6 +353,7 @@ async function load() {
   if (busy.value || disposed) return
   busy.value = true
   error.value = ''
+  void loadProfiles()
   try {
     const [current, availableGroups] = await Promise.all([getWorkbenchConfig(), adminAPI.groups.getAll()])
     if (disposed) return
@@ -399,11 +368,15 @@ async function load() {
 }
 
 function normalizeModel(model: WorkbenchModelConfig): WorkbenchModelConfig {
+  const overrides = model.profile_overrides
+  const hasOverrides = overrides && Object.values(overrides).some(value => value !== undefined)
   return {
     id: model.id.trim(),
     display_name: model.display_name?.trim() || undefined,
     default_reasoning: model.default_reasoning?.trim() || undefined,
     default_max_output_tokens: Number(model.default_max_output_tokens) || undefined,
+    ...(model.profile_id ? { profile_id: model.profile_id } : {}),
+    ...(hasOverrides ? { profile_overrides: overrides } : {}),
   }
 }
 

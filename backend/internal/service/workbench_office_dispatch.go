@@ -18,6 +18,7 @@ type OfficeDispatch struct {
 	Attempt                              int
 	AssignedAt                           *time.Time
 	Receipt                              json.RawMessage
+	PurgePending                         bool
 }
 
 type officeDispatchRepository interface {
@@ -86,6 +87,9 @@ func (s *OfficeAgentService) officeDispatchTarget(ctx context.Context, seed Offi
 		if err != nil {
 			return ctx, nil, err
 		}
+	}
+	if item != nil && item.PurgePending {
+		return ctx, nil, ErrOfficeConflict
 	}
 	if retryPreview && item != nil && item.VersionID != "" && item.State == "cancelled" {
 		item, err = repo.RetryOfficePreview(ctx, *item)
@@ -259,6 +263,12 @@ func (s *OfficeAgentService) sweepOfficeDeliveries() {
 }
 
 func (s *OfficeAgentService) reconcileOfficeDelivery(ctx context.Context, repo workbenchBrowserRepository, dispatch officeDispatchRepository, item OfficeDispatch) {
+	if item.PurgePending {
+		if s.cancelAssignedOfficeJob(ctx, item) {
+			_ = dispatch.FinishOfficeDispatch(ctx, item, "cancelled")
+		}
+		return
+	}
 	if item.RunID == "" {
 		if s.resources == nil {
 			if s.cancelAssignedOfficeJob(ctx, item) {
@@ -312,9 +322,13 @@ func (s *OfficeAgentService) reconcileOfficeDelivery(ctx context.Context, repo w
 	}
 }
 
-// A missing cancel acknowledgement keeps the assignment reserved until its deadline.
+// An unacknowledged cleanup keeps its job reference through the worker's output TTL.
 func (s *OfficeAgentService) cancelAssignedOfficeJob(ctx context.Context, item OfficeDispatch) bool {
-	if item.State != "active" || item.AssignedAt != nil && time.Since(*item.AssignedAt) > officeDispatchDeadline {
+	deadline := officeDispatchDeadline
+	if item.PurgePending {
+		deadline += time.Hour
+	}
+	if item.State != "active" || item.AssignedAt != nil && time.Since(*item.AssignedAt) > deadline {
 		return true
 	}
 	node, err := s.officeNode(ctx, item.NodeID)

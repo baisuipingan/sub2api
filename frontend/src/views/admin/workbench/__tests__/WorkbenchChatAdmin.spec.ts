@@ -47,6 +47,16 @@ describe('workbench conversation administrator views', () => {
     await wrapper.get('[data-message-id="older"] button').trigger('click')
     expect(mocks.detail).toHaveBeenLastCalledWith('old-run', expect.any(AbortSignal))
   })
+  it('clears the trace and stale list row when someone deletes the conversation', async () => {
+    mocks.messages.mockRejectedValueOnce({ status: 404, message: '任务不存在或无权访问' })
+    const wrapper = render(WorkbenchChatRunsView)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看会话')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('这条会话已删除或不可查看')
+    expect(wrapper.text()).not.toContain('模型调用')
+    expect(wrapper.findAll('button').some(button => button.text() === '查看会话')).toBe(false)
+  })
   it('lists resources across users and filters by the selected user', async () => {
     const image = { ...file, id: 'image', version_id: 'v2', name: '图表.png', mime: 'image/png', user_id: 12, user_name: '另一位用户' }
     mocks.resources.mockResolvedValueOnce({ items: [file, image], total: 2, page: 1, pages: 1 })

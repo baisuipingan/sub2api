@@ -20,10 +20,23 @@ type WorkbenchConfig struct {
 }
 
 type WorkbenchAgentModel struct {
-	ID                     string `json:"id"`
-	DisplayName            string `json:"display_name,omitempty"`
-	DefaultReasoning       string `json:"default_reasoning,omitempty"`
-	DefaultMaxOutputTokens int    `json:"default_max_output_tokens,omitempty"`
+	ID                     string                     `json:"id"`
+	DisplayName            string                     `json:"display_name,omitempty"`
+	DefaultReasoning       string                     `json:"default_reasoning,omitempty"`
+	DefaultMaxOutputTokens int                        `json:"default_max_output_tokens,omitempty"`
+	ProfileID              string                     `json:"profile_id,omitempty"`
+	ProfileOverrides       *WorkbenchProfileOverrides `json:"profile_overrides,omitempty"`
+}
+
+// Overrides describe a route's narrower capabilities. A nil value inherits
+// the profile. An explicitly empty reasoning list removes all selectable levels.
+type WorkbenchProfileOverrides struct {
+	ContextWindow    *int      `json:"context_window,omitempty"`
+	MaxInputTokens   *int      `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens  *int      `json:"max_output_tokens,omitempty"`
+	SupportsTools    *bool     `json:"supports_tools,omitempty"`
+	SupportsVision   *bool     `json:"supports_vision,omitempty"`
+	ReasoningEfforts *[]string `json:"reasoning_efforts,omitempty"`
 }
 
 func (s *SettingService) GetWorkbenchConfig(ctx context.Context) (*WorkbenchConfig, error) {

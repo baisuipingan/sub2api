@@ -415,6 +415,10 @@ func (s *OfficeAgentService) publishRemoteOfficeFile(ctx context.Context, lease 
 	if mime == "" {
 		return nil, ErrOfficeResourceType
 	}
+	// Bound this publication before reserving the object. The cleanup grace for
+	// a pending version also covers the worker's two-minute signed PUT URL.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	record := browserFileRecord(lease, operation, parent, meta.Name, mime, "unsupported", meta.SHA256, meta.Bytes)
 	reserved, err := s.resources.reserveVersion(ctx, record, &lease, false)
 	if err != nil || reserved.State == "ready" {

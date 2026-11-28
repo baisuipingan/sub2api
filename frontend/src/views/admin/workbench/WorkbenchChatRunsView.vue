@@ -14,8 +14,8 @@
       </DataTable></template>
       <template #pagination><Pagination v-if="total" :total="total" :page="page" :page-size="pageSize" @update:page="setPage" @update:page-size="setPageSize" /></template>
     </TablePageLayout>
-    <BaseDialog :show="!!detailId" title="会话详情" width="full" @close="detailId = ''">
-      <WorkbenchConversationDetail v-if="detailId" :key="detailId" :run-id="detailId" />
+    <BaseDialog :show="!!detailId" title="会话详情" width="full" @close="closeDetail">
+      <WorkbenchConversationDetail v-if="detailId" :key="detailId" :run-id="detailId" @unavailable="removeUnavailableRun" />
     </BaseDialog>
   </AppLayout>
 </template>
@@ -53,7 +53,20 @@ function reset() { resetting = true; filters.model = ''; filters.execution = '';
 function setPage(value: number) { page.value = value; void load() }
 function setPageSize(value: number) { pageSize.value = value; page.value = 1; void load() }
 const detailId = ref('')
+let refreshAfterDetail = false
 function openDetail(id: string) { detailId.value = id }
+function removeUnavailableRun(id: string) {
+  const conversation = items.value.find(row => row.id === id)?.conversation_id
+  items.value = items.value.filter(row => row.id !== id && (!conversation || row.conversation_id !== conversation))
+  refreshAfterDetail = true
+}
+function closeDetail() {
+  detailId.value = ''
+  if (refreshAfterDetail) {
+    refreshAfterDetail = false
+    void load()
+  }
+}
 onMounted(() => { void load() })
 onBeforeUnmount(() => { ++sequence; controller?.abort() })
 </script>

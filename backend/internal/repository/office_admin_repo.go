@@ -32,6 +32,7 @@ func (r *officeAgentRepository) AdminOverview(ctx context.Context, days int) (*s
 	e = tx.QueryRowContext(ctx, `WITH selected_runs AS MATERIALIZED (
     SELECT r.id, r.user_id, r.api_key_id, r.status
     FROM office_agent_runs r JOIN users owner ON owner.id=r.user_id
+    JOIN office_agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id AND c.deleted_at IS NULL
     WHERE r.browser_driven AND owner.deleted_at IS NULL AND r.created_at >= $1 AND r.created_at < $2
 ), runs AS (
     SELECT COUNT(*) AS total,
@@ -106,6 +107,7 @@ func (r *officeAgentRepository) AdminRuns(ctx context.Context, f service.OfficeA
 	// or out-of-range page. Aggregate only operations on the bounded page.
 	const query = `WITH filtered AS MATERIALIZED (
  SELECT r.id,r.created_at FROM office_agent_runs r JOIN users u ON u.id=r.user_id
+ JOIN office_agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id AND c.deleted_at IS NULL
  WHERE u.deleted_at IS NULL AND ($1::bigint=0 OR r.user_id=$1) AND ($2::text='' OR r.mode=$2)
  AND ($3::text='' OR r.status=$3) AND ($4::text='' OR r.model=$4) AND ($5::timestamptz IS NULL OR r.created_at>=$5)
  AND ($8::text='' OR r.browser_driven=($8='browser'))
@@ -145,7 +147,9 @@ func (r *officeAgentRepository) AdminRun(ctx context.Context, id string) (*servi
 	d := &service.OfficeAdminRunDetail{}
 	var raw []byte
 	var key int64
-	err := r.db.QueryRowContext(ctx, `SELECT `+officeAdminRunJSON+`,r.api_key_id,u.email,u.username FROM office_agent_runs r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND u.deleted_at IS NULL`, id).Scan(&raw, &key, &d.UserEmail, &d.UserName)
+	err := r.db.QueryRowContext(ctx, `SELECT `+officeAdminRunJSON+`,r.api_key_id,u.email,u.username FROM office_agent_runs r JOIN users u ON u.id=r.user_id
+ JOIN office_agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id AND c.deleted_at IS NULL
+ WHERE r.id=$1 AND u.deleted_at IS NULL`, id).Scan(&raw, &key, &d.UserEmail, &d.UserName)
 	if err != nil {
 		return nil, officeDBError(err)
 	}

@@ -215,6 +215,10 @@ func (s *OfficeResourcesService) reserveVersion(ctx context.Context, in OfficeRe
 }
 
 func (s *OfficeResourcesService) persistVersion(ctx context.Context, in OfficeResource, lease *OfficeRunLease, data, preview []byte) (*OfficeResource, error) {
+	// Bound the write starting before reservation so deletion can safely defer
+	// cleanup of pending objects past any in-flight storage request.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	reserved, err := s.reserveVersion(ctx, in, lease, len(preview) > 0)
 	if err != nil {
 		return nil, err
@@ -222,8 +226,6 @@ func (s *OfficeResourcesService) persistVersion(ctx context.Context, in OfficeRe
 	if reserved.State == "ready" {
 		return reserved, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
 	store, err := s.storage(ctx, reserved.Endpoint, reserved.Region, reserved.Bucket)
 	if err != nil {
 		return nil, err
@@ -333,6 +335,8 @@ func (s *OfficeResourcesService) SaveWorkspace(ctx context.Context, lease Office
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	cfg, release, err := s.settings.AcquireOfficeStorage(ctx)
 	if err != nil {
 		return nil, err
@@ -345,8 +349,6 @@ func (s *OfficeResourcesService) SaveWorkspace(ctx context.Context, lease Office
 		return nil, err
 	}
 	if reserved.State != "ready" {
-		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		defer cancel()
 		store, e := s.storage(ctx, reserved.Endpoint, reserved.Region, reserved.Bucket)
 		if e != nil {
 			return nil, e

@@ -60,6 +60,7 @@ func (s *OfficeAgentService) browserModelInput(ctx context.Context, repo workben
 	input := workbenchNativeRequest{Protocol: params.Protocol, Model: run.Model, ProfileModel: params.ProfileModel,
 		System:                        browserInstructions(params.Protocol, run.SearchEnabled, params.OfficeTools),
 		ConstrainGeminiThinkingBudget: params.ConstrainGeminiThinkingBudget,
+		UseProviderDefaultReasoning:   params.UseProviderDefaultReasoning,
 		ReasoningEffort:               params.ReasoningEffort, ReplayToolReasoning: params.ReplayToolReasoning,
 		Tools: browserTools(run.SearchEnabled, params.OfficeTools, remote), Transcript: exchanges, MaxOutputTokens: run.Limits.MaxOutputTokens}
 	if params.HistoryVersion >= workbenchReplayHistoryVersion {

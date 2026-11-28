@@ -62,6 +62,31 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if input.WorkbenchRunID != "" {
+		// Hold the run through reservation. Deletion removes its payloads and
+		// cannot race a delayed browser step into opening another paid search.
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM office_agent_runs run
+			JOIN office_agent_conversations c ON c.id=run.conversation_id AND c.user_id=run.user_id
+			WHERE run.id=$1 AND run.user_id=$2 AND run.api_key_id=$3 AND c.deleted_at IS NULL
+			FOR KEY SHARE OF run`, input.WorkbenchRunID, input.UserID, input.APIKeyID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			prior, err := scanHaHaSearchRecord(tx.QueryRowContext(ctx, `SELECT `+haHaSearchOperationColumns+`
+				FROM hahacode_search_operations WHERE user_id=$1 AND operation_id=$2 AND api_key_id=$3
+				AND workbench_run_id=$4 AND workbench_operation_id=$5`, input.UserID, input.OperationID,
+				input.APIKeyID, input.WorkbenchRunID, input.WorkbenchOperationID))
+			if errors.Is(err, service.ErrHaHaSearchNotFound) {
+				return nil, false, service.ErrOfficeLeaseLost
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			return &prior.HaHaSearchOperation, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	record, err := scanHaHaSearchRecord(tx.QueryRowContext(ctx, `INSERT INTO hahacode_search_operations
 		(user_id, operation_id, api_key_id, group_id, query, result_limit, provider, price_usd, status, expires_at,
 		 workbench_run_id, workbench_operation_id)
@@ -253,7 +278,7 @@ func (r *haHaSearchRepository) Finish(ctx context.Context, userID int64, operati
 			return nil, err
 		}
 	}
-	if results == nil {
+	if results == nil || op.PayloadPurged {
 		results = []websearch.SearchResult{}
 	}
 	encodedResults, err := json.Marshal(results)

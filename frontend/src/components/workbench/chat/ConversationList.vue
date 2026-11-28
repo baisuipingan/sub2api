@@ -21,7 +21,15 @@
       <p v-else-if="!store.conversations.length && !listError" class="bs-chat-muted">开始对话后，记录会保存在这里</p>
       <button v-if="store.nextCursor && !store.loadingConversations" type="button" class="bs-chat-load-more" @click="more">加载更多</button>
     </div>
-    <ConfirmDialog :show="!!toDelete" title="删除对话" :message="`删除「${toDelete?.title || '新对话'}」及其消息？`" danger :loading="deleting" @cancel="toDelete = null" @confirm="remove" />
+    <ConfirmDialog
+      :show="!!toDelete"
+      title="永久删除对话"
+      :message="`永久删除「${toDelete?.title || '新对话'}」及其消息和仅此对话生成的文件？上传的原文件和其他对话正在使用的文件会保留。`"
+      danger
+      :loading="deleting"
+      @cancel="toDelete = null"
+      @confirm="remove"
+    />
   </section>
 </template>
 <script setup lang="ts">

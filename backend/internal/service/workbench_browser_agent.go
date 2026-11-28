@@ -29,6 +29,7 @@ type workbenchBrowserRepository interface {
 
 type workbenchBrowserParameters struct {
 	ConstrainGeminiThinkingBudget bool              `json:"constrain_gemini_thinking_budget"`
+	UseProviderDefaultReasoning   bool              `json:"use_provider_default_reasoning"`
 	HistoryVersion                int               `json:"history_version"`
 	ContextWindow                 int               `json:"context_window"`
 	MaxInputTokens                int               `json:"max_input_tokens"`
