@@ -2,6 +2,9 @@ package websearch
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,8 +17,9 @@ func TestTavilyProvider_Name(t *testing.T) {
 
 func TestTavilyProvider_Search_RequestConstruction(t *testing.T) {
 	// Verify tavilyRequest struct fields map correctly
+	key := "test-key"
 	req := tavilyRequest{
-		APIKey:      "test-key",
+		APIKey:      &key,
 		Query:       "golang",
 		MaxResults:  3,
 		SearchDepth: tavilySearchDepthBasic,
@@ -29,6 +33,20 @@ func TestTavilyProvider_Search_RequestConstruction(t *testing.T) {
 	require.Equal(t, "golang", parsed["query"])
 	require.Equal(t, float64(3), parsed["max_results"])
 	require.Equal(t, "basic", parsed["search_depth"])
+}
+
+func TestTavilyBearerProviderUsesAuthorizationHeaderOnly(t *testing.T) {
+	transport := exaRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, tavilySearchEndpoint, req.URL.String())
+		require.Equal(t, "Bearer test-key", req.Header.Get("Authorization"))
+		var payload map[string]any
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
+		require.NotContains(t, payload, "api_key")
+		require.Equal(t, "search terms", payload["query"])
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"results":[]}`))}, nil
+	})
+	_, err := NewTavilyBearerProvider("test-key", &http.Client{Transport: transport}).Search(t.Context(), SearchRequest{Query: "search terms"})
+	require.NoError(t, err)
 }
 
 func TestTavilyProvider_Search_ResponseParsing(t *testing.T) {

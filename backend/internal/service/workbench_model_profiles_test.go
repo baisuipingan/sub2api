@@ -102,6 +102,7 @@ func TestWorkbenchAdminModelOptionsUseGroupRoutesBeforeEnablingChat(t *testing.T
 	require.Len(t, models, 2)
 	require.Equal(t, "another-model", models[0].ID)
 	require.Equal(t, "my-chat-alias", models[1].ID)
+	require.Equal(t, "my-chat-alias", models[1].DisplayName)
 	require.Equal(t, "gpt-6.1-sol", models[1].profileModel)
 	require.Equal(t, "gpt-6.1-sol", models[1].ProfileID)
 	require.Equal(t, "upstream", models[1].ProfileMatch)

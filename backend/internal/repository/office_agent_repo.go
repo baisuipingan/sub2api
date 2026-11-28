@@ -203,6 +203,19 @@ func (r *officeAgentRepository) AdmitRun(ctx context.Context, in service.OfficeR
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
+	if in.ProfileCatalogDigest != "" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, workbenchPolicyLockID); err != nil {
+			return nil, false, err
+		}
+		var digest string
+		if err := tx.QueryRowContext(ctx, `SELECT encode(sha256(convert_to(COALESCE((SELECT value FROM settings WHERE key=$1),''),'UTF8')),'hex')`,
+			service.SettingKeyWorkbenchProfileCatalog).Scan(&digest); err != nil {
+			return nil, false, err
+		}
+		if digest != in.ProfileCatalogDigest {
+			return nil, false, service.ErrOfficeRouteChanged
+		}
+	}
 	if in.AgentConfigRevision != "" {
 		// Keep the same Agent config that supplied the model and group until
 		// admission commits, even when an edit does not move the API key.

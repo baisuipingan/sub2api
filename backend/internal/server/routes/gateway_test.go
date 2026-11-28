@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,11 +10,42 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGatewayRoutesWorkbenchRejectNativeProtocolRouteChange(t *testing.T) {
+	for _, test := range []struct {
+		path, platform, model string
+		contextKey            ctxkey.Key
+	}{
+		{"/v1/messages", service.PlatformOpenAI, "gpt-5", ctxkey.WorkbenchAnthropicMessages},
+		{"/v1/responses", service.PlatformAnthropic, "claude-sonnet-4-6", ctxkey.WorkbenchNativeResponses},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			router := newGatewayRoutesTestRouter(test.platform)
+			for _, workbench := range []bool{false, true} {
+				req := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(`{"model":"`+test.model+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("session_id", "48c99aee-75b7-40d7-aa8b-ecc84a4fe6e7")
+				if workbench {
+					req = req.WithContext(context.WithValue(req.Context(), test.contextKey, true))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if workbench {
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+					require.Contains(t, rec.Body.String(), `"code":"MODEL_ROUTE_CHANGED"`)
+				} else {
+					require.NotContains(t, rec.Body.String(), "MODEL_ROUTE_CHANGED")
+				}
+			}
+		})
+	}
+}
 
 func newGatewayRoutesTestRouter(platform ...string) *gin.Engine {
 	return newGatewayRoutesTestRouterWithConfig(&config.Config{

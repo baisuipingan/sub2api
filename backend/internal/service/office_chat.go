@@ -52,10 +52,11 @@ type WorkbenchAdminChatModel struct {
 }
 
 type WorkbenchChatModelCatalog struct {
-	Models              []WorkbenchChatModel `json:"models"`
-	DefaultModel        string               `json:"default_model,omitempty"`
-	agentGroup          *Group
-	agentConfigRevision string
+	Models               []WorkbenchChatModel `json:"models"`
+	DefaultModel         string               `json:"default_model,omitempty"`
+	agentGroup           *Group
+	agentConfigRevision  string
+	profileCatalogDigest string
 }
 
 func (s *OfficeAgentService) BindResourcePin(pin func(context.Context, int64, string) error) {
@@ -83,7 +84,7 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 	if result.SearchAllowed {
 		if s.search != nil {
 			search, err := s.search.Status(ctx)
-			if err == nil && search.Enabled && search.APIKeyConfigured {
+			if err == nil && search.Ready {
 				result.SearchEnabled = true
 				result.SearchPricePer1000USD = search.PriceUSD * 1000
 			}
@@ -97,21 +98,26 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 	return result, nil
 }
 func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatModelCatalog, error) {
-	status, e := s.ChatStatus(ctx)
-	if e != nil {
-		return nil, e
-	}
-	if !status.Enabled {
+	if s.settings == nil || !s.Enabled() {
 		return nil, ErrOfficeDisabled
 	}
-	cfg, g, e := s.loadWorkbenchAgentGroup(ctx)
-	if e != nil {
-		return nil, e
+	cfg, rawCatalog, err := s.settings.readWorkbenchPolicy(ctx)
+	if err != nil {
+		return nil, err
 	}
+	if !cfg.ChatEnabled || cfg.AgentGroupID <= 0 {
+		return nil, ErrOfficeDisabled
+	}
+	g, err := s.workbenchAgentGroup(ctx, cfg.AgentGroupID)
+	if err != nil {
+		return nil, err
+	}
+	catalog := s.settings.cachedWorkbenchProfileCatalog(rawCatalog)
 	result := &WorkbenchChatModelCatalog{
-		Models:              make([]WorkbenchChatModel, 0, len(cfg.Models)),
-		agentGroup:          g,
-		agentConfigRevision: cfg.revision,
+		Models:               make([]WorkbenchChatModel, 0, len(cfg.Models)),
+		agentGroup:           g,
+		agentConfigRevision:  cfg.revision,
+		profileCatalogDigest: catalog.digest,
 	}
 	if len(cfg.Models) == 0 {
 		return result, nil
@@ -120,7 +126,6 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 	if err != nil {
 		return nil, err
 	}
-	profiles := workbenchBuiltinProfiles()
 	outputLimit := cfg.outputLimit(s.cfg.MaxOutputTokens)
 	for _, agentModel := range cfg.Models {
 		id := agentModel.ID
@@ -128,7 +133,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 		if !routable || !isWorkbenchChatModelID(id) {
 			continue
 		}
-		m, _ := workbenchChatModelInfo(agentModel, route, profiles)
+		m, _ := workbenchChatModelInfo(agentModel, route, catalog.profiles)
 		if slices.Contains(m.ReasoningEfforts, agentModel.DefaultReasoning) {
 			m.DefaultReasoningEffort = agentModel.DefaultReasoning
 		} else if m.Protocol == workbenchProtocolGemini {
@@ -137,10 +142,8 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 				m.DefaultReasoningEffort = effort
 			}
 		}
-		if agentModel.DisplayName != "" && validWorkbenchLabel(agentModel.DisplayName, 128) {
-			m.DisplayName = agentModel.DisplayName
-		}
 		m.DefaultMaxOutputTokens = workbenchOutputLimit(outputLimit, m.MaxOutputTokens, agentModel.DefaultMaxOutputTokens)
+		m.cloneLimits()
 		result.Models = append(result.Models, m)
 		if id == cfg.DefaultModelID {
 			result.DefaultModel = id
@@ -154,11 +157,15 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 	if err != nil {
 		return nil, err
 	}
-	maxOutput, err := s.currentWorkbenchOutputLimit(ctx)
-	if err != nil {
-		return nil, err
+	var cfg *WorkbenchConfig
+	catalog := workbenchProfileCatalog{profiles: workbenchBuiltinProfiles()}
+	if s.settings != nil {
+		cfg, catalog, err = s.settings.workbenchPolicy(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
-	profiles := workbenchBuiltinProfiles()
+	maxOutput := cfg.outputLimit(s.cfg.MaxOutputTokens)
 	ids := make([]string, 0, len(routes))
 	for id := range routes {
 		if isWorkbenchChatModelID(id) {
@@ -168,7 +175,7 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 	slices.Sort(ids)
 	models := make([]WorkbenchAdminChatModel, 0, len(ids))
 	for _, id := range ids {
-		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, routes[id], profiles)
+		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, routes[id], catalog.profiles)
 		model.DefaultMaxOutputTokens = workbenchOutputLimit(maxOutput, model.MaxOutputTokens, 0)
 		models = append(models, WorkbenchAdminChatModel{
 			WorkbenchChatModel: model, ProfileID: model.profileModel, ProfileMatch: match,
@@ -215,11 +222,11 @@ func isWorkbenchChatModelID(id string) bool {
 
 func workbenchChatModelInfo(selection WorkbenchAgentModel, route workbenchModelRoute, profiles []WorkbenchModelProfile) (WorkbenchChatModel, string) {
 	model := WorkbenchChatModel{ID: selection.ID, Protocol: route.protocol, DisplayName: selection.ID, ReasoningEfforts: []string{}, nativeResponses: route.nativeResponses}
+	if selection.DisplayName != "" && validWorkbenchLabel(selection.DisplayName, 128) {
+		model.DisplayName = selection.DisplayName
+	}
 	profile, match := resolveWorkbenchModelProfile(selection, route, profiles)
 	if profile != nil {
-		if match != "manual" {
-			model.DisplayName = profile.DisplayName
-		}
 		model.profileModel = profile.ID
 		model.ContextWindow = profile.OfficialContextWindow
 		model.MaxInputTokens = profile.MaxInputTokens
@@ -233,19 +240,39 @@ func workbenchChatModelInfo(selection WorkbenchAgentModel, route workbenchModelR
 	return model, match
 }
 
+func (m *WorkbenchChatModel) cloneLimits() {
+	if m.ContextWindow != nil {
+		m.ContextWindow = workbenchProfileTokenLimit(*m.ContextWindow)
+	}
+	if m.MaxInputTokens != nil {
+		m.MaxInputTokens = workbenchProfileTokenLimit(*m.MaxInputTokens)
+	}
+	if m.MaxOutputTokens != nil {
+		m.MaxOutputTokens = workbenchProfileTokenLimit(*m.MaxOutputTokens)
+	}
+}
+
 func (s *OfficeAgentService) loadWorkbenchAgentGroup(ctx context.Context) (*WorkbenchConfig, *Group, error) {
 	cfg, err := s.settings.GetWorkbenchConfig(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	if cfg.AgentGroupID <= 0 {
-		return nil, nil, ErrOfficeRouteChanged
-	}
-	group, err := s.groups.GetByID(ctx, cfg.AgentGroupID)
-	if err != nil || !managedAgentGroupEligible(group, cfg.AgentGroupID) {
-		return nil, nil, ErrOfficeRouteChanged
+	group, err := s.workbenchAgentGroup(ctx, cfg.AgentGroupID)
+	if err != nil {
+		return nil, nil, err
 	}
 	return cfg, group, nil
+}
+
+func (s *OfficeAgentService) workbenchAgentGroup(ctx context.Context, groupID int64) (*Group, error) {
+	if groupID <= 0 || s.groups == nil {
+		return nil, ErrOfficeRouteChanged
+	}
+	group, err := s.groups.GetByID(ctx, groupID)
+	if err != nil || !managedAgentGroupEligible(group, groupID) {
+		return nil, ErrOfficeRouteChanged
+	}
+	return group, nil
 }
 
 type WorkbenchChatSubmit struct {
@@ -427,7 +454,7 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 		IdempotencyKey: in.RunID, RequestHash: officeDigest(encoded), APIKeyID: key, GroupID: catalog.agentGroup.ID,
 		Model: in.Model, UserContent: content, InputResources: refs, Mode: "chat", SearchEnabled: in.WebSearch,
 		Parameters: params, ContextBoundary: boundary, RegenerationOf: in.RegenerateRunID, Limits: limits,
-		AgentConfigRevision: catalog.agentConfigRevision,
+		AgentConfigRevision: catalog.agentConfigRevision, ProfileCatalogDigest: catalog.profileCatalogDigest,
 	})
 	return run, e
 }

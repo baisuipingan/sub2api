@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -43,6 +44,12 @@ var (
 	ErrHaHaSearchKeyLimit        = infraerrors.TooManyRequests("SEARCH_API_KEY_LIMIT", "The search price would exceed this API key's usage limit")
 	ErrHaHaSearchUpstream        = infraerrors.ServiceUnavailable("SEARCH_UPSTREAM_ERROR", "The web search provider could not complete the request")
 	ErrHaHaSearchEncryption      = infraerrors.BadRequest("SECRET_ENCRYPTION_KEY_NOT_CONFIGURED", "Configure a persistent TOTP_ENCRYPTION_KEY before saving search provider credentials")
+	errHaHaSearchKeyUnusable     = infraerrors.BadRequest("SEARCH_API_KEY_UNUSABLE", "The saved search provider API key cannot be read. Enter a new API key")
+	errHaHaSearchTimeout         = infraerrors.New(http.StatusGatewayTimeout, "SEARCH_TIMEOUT", "The web search provider timed out")
+	errHaHaSearchProviderAuth    = infraerrors.New(http.StatusBadGateway, "SEARCH_PROVIDER_AUTH_FAILED", "The web search provider rejected its credentials")
+	errHaHaSearchProviderQuota   = infraerrors.ServiceUnavailable("SEARCH_PROVIDER_QUOTA_EXCEEDED", "The web search provider's quota or billing limit was reached")
+	errHaHaSearchProviderLimited = infraerrors.TooManyRequests("SEARCH_PROVIDER_RATE_LIMITED", "The web search provider is rate limiting requests")
+	errHaHaSearchProviderOutage  = infraerrors.ServiceUnavailable("SEARCH_PROVIDER_UNAVAILABLE", "The web search provider is temporarily unavailable")
 )
 
 type haHaSearchAuditError struct{ err error }
@@ -55,6 +62,7 @@ type HaHaSearchConfig struct {
 	Provider         string  `json:"provider"`
 	PriceUSD         float64 `json:"price_usd"`
 	APIKeyConfigured bool    `json:"api_key_configured"`
+	Ready            bool    `json:"ready"`
 }
 
 type HaHaSearchConfigUpdate struct {
@@ -208,13 +216,21 @@ func (s *HaHaSearchService) loadConfig(ctx context.Context) (haHaSearchStoredCon
 	return cfg, err
 }
 
-func (c haHaSearchStoredConfig) public() *HaHaSearchConfig {
-	return &HaHaSearchConfig{Enabled: c.Enabled, Provider: c.Provider, PriceUSD: c.PriceUSD, APIKeyConfigured: c.EncryptedKey != ""}
+func (s *HaHaSearchService) publicConfig(cfg haHaSearchStoredConfig) *HaHaSearchConfig {
+	result := &HaHaSearchConfig{Enabled: cfg.Enabled, Provider: cfg.Provider, PriceUSD: cfg.PriceUSD, APIKeyConfigured: cfg.EncryptedKey != ""}
+	if cfg.Enabled {
+		_, err := s.configuredAPIKey(cfg)
+		result.Ready = err == nil
+	}
+	return result
 }
 
 func (s *HaHaSearchService) Status(ctx context.Context) (*HaHaSearchConfig, error) {
 	cfg, err := s.loadConfig(ctx)
-	return cfg.public(), err
+	if err != nil {
+		return nil, err
+	}
+	return s.publicConfig(cfg), nil
 }
 
 func (s *HaHaSearchService) UpdateConfig(ctx context.Context, input HaHaSearchConfigUpdate) (*HaHaSearchConfig, error) {
@@ -224,7 +240,8 @@ func (s *HaHaSearchService) UpdateConfig(ctx context.Context, input HaHaSearchCo
 		return nil, infraerrors.BadRequest("SEARCH_INVALID_PROVIDER", "Unsupported search provider")
 	}
 	price := QuantizeUsageBillingAmount(input.PriceUSD)
-	if math.IsNaN(price) || math.IsInf(price, 0) || input.PriceUSD < 0 || (input.PriceUSD > 0 && price == 0) || price >= 1e10 || len(input.APIKey) > 4096 {
+	if math.IsNaN(price) || math.IsInf(price, 0) || input.PriceUSD < 0 || (input.PriceUSD > 0 && price == 0) || price >= 1e10 ||
+		(input.APIKey != "" && !haHaSearchValidAPIKey(input.APIKey)) {
 		return nil, infraerrors.BadRequest("SEARCH_INVALID_SETTINGS", "Invalid search provider settings")
 	}
 	previous, err := s.loadConfig(ctx)
@@ -250,6 +267,10 @@ func (s *HaHaSearchService) UpdateConfig(ctx context.Context, input HaHaSearchCo
 	if cfg.Enabled && !s.encryptionKeyConfigured {
 		return nil, ErrHaHaSearchEncryption
 	}
+	publicConfig := s.publicConfig(cfg)
+	if cfg.Enabled && !publicConfig.Ready {
+		return nil, errHaHaSearchKeyUnusable
+	}
 	value, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -257,7 +278,7 @@ func (s *HaHaSearchService) UpdateConfig(ctx context.Context, input HaHaSearchCo
 	if err := s.settings.Set(ctx, haHaSearchSettingKey, string(value)); err != nil {
 		return nil, err
 	}
-	return cfg.public(), nil
+	return publicConfig, nil
 }
 
 func (s *HaHaSearchService) Get(ctx context.Context, userID int64, operationID string) (*HaHaSearchOperation, error) {
@@ -356,10 +377,7 @@ func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (
 	cancel()
 	failure := ""
 	if searchErr != nil {
-		failure = "SEARCH_UPSTREAM_ERROR"
-		if errors.Is(searchErr, context.DeadlineExceeded) {
-			failure = "SEARCH_TIMEOUT"
-		}
+		failure = haHaSearchProviderError(cfg.Provider, searchErr).Reason
 	} else if len(results) == 0 {
 		failure = "SEARCH_NO_RESULTS"
 	}
@@ -386,27 +404,42 @@ func (s *HaHaSearchService) Test(ctx context.Context, query string, limit int) (
 	}
 	provider, err := s.configuredProvider(cfg)
 	if err != nil {
+		if cfg.EncryptedKey != "" && haHaSearchProviderSupported(cfg.Provider) {
+			return nil, errHaHaSearchKeyUnusable
+		}
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, haHaSearchTimeout)
 	defer cancel()
 	results, err := executeHaHaSearch(ctx, provider, query, limit)
 	if err != nil {
-		return nil, ErrHaHaSearchUpstream
+		return nil, haHaSearchProviderError(cfg.Provider, err)
 	}
 	return results, nil
 }
 
 func (s *HaHaSearchService) configuredProvider(cfg haHaSearchStoredConfig) (websearch.Provider, error) {
+	key, err := s.configuredAPIKey(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return s.provider(cfg.Provider, key, s.client), nil
+}
+
+func (s *HaHaSearchService) configuredAPIKey(cfg haHaSearchStoredConfig) (string, error) {
 	if !s.encryptionKeyConfigured || cfg.EncryptedKey == "" || !haHaSearchProviderSupported(cfg.Provider) {
-		return nil, ErrHaHaSearchUnavailable
+		return "", ErrHaHaSearchUnavailable
 	}
 	plaintext, err := s.encryptor.Decrypt(cfg.EncryptedKey)
 	key, matched := strings.CutPrefix(plaintext, haHaSearchSecretPrefix(cfg.Provider))
-	if err != nil || !matched || strings.TrimSpace(key) == "" {
-		return nil, ErrHaHaSearchUnavailable
+	if err != nil || !matched || !haHaSearchValidAPIKey(key) {
+		return "", ErrHaHaSearchUnavailable
 	}
-	return s.provider(cfg.Provider, key, s.client), nil
+	return key, nil
+}
+
+func haHaSearchValidAPIKey(key string) bool {
+	return len(key) > 0 && len(key) <= 4096 && strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) < 0
 }
 
 func haHaSearchSecretPrefix(provider string) string {
@@ -476,12 +509,39 @@ func newHaHaSearchProvider(provider, key string, client *http.Client) websearch.
 	case websearch.ProviderTypeBrave:
 		return websearch.NewBraveProvider(key, client)
 	case websearch.ProviderTypeTavily:
-		return websearch.NewTavilyProvider(key, client)
+		return websearch.NewTavilyBearerProvider(key, client)
 	case websearch.ProviderTypeExa:
 		return websearch.NewExaProvider(key, client)
 	default:
 		return websearch.NewDeepSeekProvider(key, client)
 	}
+}
+
+// Do not attach provider error text because it may contain credentials or query contents.
+func haHaSearchProviderError(provider string, err error) *infraerrors.Error {
+	var timeout net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+		return errHaHaSearchTimeout
+	}
+	var status *websearch.HTTPStatusError
+	if errors.As(err, &status) {
+		code := status.StatusCode
+		switch {
+		case code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return errHaHaSearchProviderAuth
+		case code == http.StatusPaymentRequired || provider == websearch.ProviderTypeTavily && (code == 432 || code == 433):
+			return errHaHaSearchProviderQuota
+		case code == http.StatusTooManyRequests:
+			return errHaHaSearchProviderLimited
+		case code >= 500 && code < 600 || provider == websearch.ProviderTypeTavily && code == 434:
+			return errHaHaSearchProviderOutage
+		}
+	}
+	var transport *url.Error
+	if !errors.Is(err, context.Canceled) && errors.As(err, &transport) {
+		return errHaHaSearchProviderOutage
+	}
+	return ErrHaHaSearchUpstream
 }
 
 func executeHaHaSearch(ctx context.Context, provider websearch.Provider, query string, limit int) ([]websearch.SearchResult, error) {
@@ -493,12 +553,14 @@ func executeHaHaSearch(ctx context.Context, provider websearch.Provider, query s
 		return nil, ErrHaHaSearchUpstream
 	}
 	results := make([]websearch.SearchResult, 0, min(limit, len(result.Results)))
+	seen := make(map[string]bool, cap(results))
 	for _, item := range result.Results {
-		item.URL = strings.TrimSpace(item.URL)
-		u, err := url.Parse(item.URL)
-		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || len(item.URL) > 4096 {
+		canonical, ok := officeCitationURL(item.URL)
+		if !ok || seen[canonical] {
 			continue
 		}
+		seen[canonical] = true
+		item.URL = strings.TrimSpace(item.URL)
 		item.Title = truncateHaHaSearchText(item.Title, 320)
 		item.Snippet = truncateHaHaSearchText(item.Snippet, 2000)
 		item.PageAge = truncateHaHaSearchText(item.PageAge, 120)

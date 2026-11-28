@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,11 +32,18 @@ func (s *haHaSearchTestSettings) Set(_ context.Context, _ string, value string) 
 	return nil
 }
 
-type haHaSearchTestEncryptor struct{}
+type haHaSearchTestEncryptor struct {
+	provider string
+	err      error
+}
 
 func (haHaSearchTestEncryptor) Encrypt(string) (string, error) { return "ciphertext", nil }
-func (haHaSearchTestEncryptor) Decrypt(string) (string, error) {
-	return haHaSearchSecretPrefix("brave") + "test-provider-key", nil
+func (e haHaSearchTestEncryptor) Decrypt(string) (string, error) {
+	provider := e.provider
+	if provider == "" {
+		provider = "brave"
+	}
+	return haHaSearchSecretPrefix(provider) + "test-provider-key", e.err
 }
 
 type haHaSearchTestRepository struct {
@@ -140,16 +150,20 @@ func TestHaHaSearchReplayPreservesQuoteAndFiltersLinks(t *testing.T) {
 			require.NoError(t, ctx.Err())
 			require.Equal(t, "query", req.Query)
 			return &websearch.SearchResponse{Results: []websearch.SearchResult{
-				{URL: "javascript:alert(1)"}, {URL: "https://user@example.com"}, {URL: "https://example.com", Title: "Example"},
+				{URL: "javascript:alert(1)"}, {URL: "https://user@example.com"},
+				{URL: " https://example.com ", Title: "Example"}, {URL: "https://EXAMPLE.com/#section", Title: "Duplicate"},
+				{URL: "https://docs.example.com/api", Title: "API"},
 			}}, nil
 		})
 	}
 	price := .03
-	input := HaHaSearchInput{UserID: 1, APIKeyID: 2, OperationID: uuid.NewString(), Query: " query ", Provider: "brave", ExpectedPriceUSD: &price}
+	input := HaHaSearchInput{UserID: 1, APIKeyID: 2, OperationID: uuid.NewString(), Query: " query ", Limit: 2, Provider: "brave", ExpectedPriceUSD: &price}
 	op, err := svc.Search(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, HaHaSearchSucceeded, op.Status)
-	require.Equal(t, []websearch.SearchResult{{URL: "https://example.com", Title: "Example"}}, op.Results)
+	require.Equal(t, []websearch.SearchResult{
+		{URL: "https://example.com", Title: "Example"}, {URL: "https://docs.example.com/api", Title: "API"},
+	}, op.Results)
 	require.Equal(t, price, op.PriceUSD)
 	_, err = svc.UpdateConfig(t.Context(), HaHaSearchConfigUpdate{Enabled: false, Provider: "brave", PriceUSD: .1})
 	require.NoError(t, err)
@@ -160,4 +174,90 @@ func TestHaHaSearchReplayPreservesQuoteAndFiltersLinks(t *testing.T) {
 	input.Query = "different"
 	_, err = svc.Search(t.Context(), input)
 	require.ErrorIs(t, err, ErrHaHaSearchConflict)
+}
+
+func TestHaHaSearchReadinessRequiresUsableStoredCredentials(t *testing.T) {
+	repo := &haHaSearchTestRepository{}
+	svc := NewHaHaSearchService(repo, &haHaSearchTestSettings{}, haHaSearchTestEncryptor{}, nil, nil)
+	cfg, err := svc.UpdateConfig(t.Context(), HaHaSearchConfigUpdate{Enabled: true, Provider: "brave", APIKey: "search-key"})
+	require.NoError(t, err)
+	require.True(t, cfg.Ready)
+	svc.encryptor = haHaSearchTestEncryptor{err: errors.New("decryption failed")}
+	cfg, err = svc.Status(t.Context())
+	require.NoError(t, err)
+	require.True(t, cfg.Enabled)
+	require.True(t, cfg.APIKeyConfigured)
+	require.False(t, cfg.Ready)
+	_, err = svc.UpdateConfig(t.Context(), HaHaSearchConfigUpdate{Enabled: true, Provider: "brave"})
+	require.ErrorIs(t, err, errHaHaSearchKeyUnusable)
+	_, err = svc.Test(t.Context(), "query", 1)
+	require.ErrorIs(t, err, errHaHaSearchKeyUnusable)
+	_, err = svc.Search(t.Context(), HaHaSearchInput{UserID: 1, APIKeyID: 2, OperationID: uuid.NewString(), Query: "query"})
+	require.ErrorIs(t, err, ErrHaHaSearchUnavailable)
+	require.Nil(t, repo.op)
+}
+
+type haHaSearchTestTransport func(*http.Request) (*http.Response, error)
+
+func (f haHaSearchTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestHaHaSearchProviderFailuresAreSafeAndReplayable(t *testing.T) {
+	const sensitive = "private-provider-error"
+	for _, tt := range []struct {
+		name     string
+		provider string
+		status   int
+		err      error
+		code     string
+	}{
+		{name: "auth", provider: "brave", status: http.StatusUnauthorized, code: "SEARCH_PROVIDER_AUTH_FAILED"},
+		{name: "quota", provider: "exa", status: http.StatusPaymentRequired, code: "SEARCH_PROVIDER_QUOTA_EXCEEDED"},
+		{name: "tavily plan limit", provider: "tavily", status: 432, code: "SEARCH_PROVIDER_QUOTA_EXCEEDED"},
+		{name: "tavily paygo limit", provider: "tavily", status: 433, code: "SEARCH_PROVIDER_QUOTA_EXCEEDED"},
+		{name: "tavily capacity", provider: "tavily", status: 434, code: "SEARCH_PROVIDER_UNAVAILABLE"},
+		{name: "rate limit", provider: "tavily", status: http.StatusTooManyRequests, code: "SEARCH_PROVIDER_RATE_LIMITED"},
+		{name: "outage", provider: "deepseek", status: http.StatusServiceUnavailable, code: "SEARCH_PROVIDER_UNAVAILABLE"},
+		{name: "unreachable", provider: "brave", err: errors.New(sensitive), code: "SEARCH_PROVIDER_UNAVAILABLE"},
+		{name: "timeout", provider: "brave", err: context.DeadlineExceeded, code: "SEARCH_TIMEOUT"},
+		{name: "malformed response", provider: "tavily", status: http.StatusOK, code: "SEARCH_UPSTREAM_ERROR"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &haHaSearchTestRepository{}
+			svc := NewHaHaSearchService(repo, &haHaSearchTestSettings{}, haHaSearchTestEncryptor{provider: tt.provider}, nil, nil)
+			_, err := svc.UpdateConfig(t.Context(), HaHaSearchConfigUpdate{Enabled: true, Provider: tt.provider, APIKey: "test-provider-key", PriceUSD: .005})
+			require.NoError(t, err)
+			requests := 0
+			svc.client.Transport = haHaSearchTestTransport(func(*http.Request) (*http.Response, error) {
+				requests++
+				if tt.err != nil {
+					return nil, tt.err
+				}
+				return &http.Response{StatusCode: tt.status, Body: io.NopCloser(strings.NewReader(sensitive))}, nil
+			})
+			_, err = svc.Test(t.Context(), "query", 1)
+			require.Error(t, err)
+			require.Equal(t, tt.code, infraerrors.Reason(err))
+			require.NotContains(t, err.Error(), sensitive)
+			require.Nil(t, repo.op)
+
+			input := HaHaSearchInput{UserID: 1, APIKeyID: 2, OperationID: uuid.NewString(), Query: "query"}
+			op, err := svc.Search(t.Context(), input)
+			require.NoError(t, err)
+			require.Equal(t, HaHaSearchFailed, op.Status)
+			require.Equal(t, tt.code, op.ErrorCode)
+			require.Empty(t, op.Results)
+			replay, err := svc.Search(t.Context(), input)
+			require.NoError(t, err)
+			require.Equal(t, op, replay)
+			require.Equal(t, 2, requests)
+
+			receipt, err := officeNetworkReceipt("web_search", op, &workbenchSearchFailure{code: op.ErrorCode}, nil)
+			require.NoError(t, err)
+			require.Equal(t, tt.code, receipt.ErrorCode)
+			require.Equal(t, "failed", receipt.ToolStatus)
+			require.NotContains(t, string(receipt.Output), sensitive)
+		})
+	}
 }

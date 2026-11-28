@@ -340,6 +340,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	// 检查平台：优先使用强制平台（/antigravity 路由，中间件已设置 request.Context），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
+	if service.IsWorkbenchGatewayRequest(c.Request.Context()) && effectivePlatform != service.PlatformGemini {
+		service.MarkWorkbenchGatewayFailure(c.Request.Context(), http.StatusServiceUnavailable, "MODEL_ROUTE_CHANGED")
+		googleError(c, http.StatusServiceUnavailable, "Native Gemini route is unavailable")
+		return
+	}
 	if !middleware.HasForcePlatform(c) {
 		if effectivePlatform != service.PlatformGemini &&
 			!servesCompositeAntigravityGemini(apiKey, effectivePlatform) {
@@ -461,10 +466,14 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	defer inflightRelease()
 
 	// 3) select account (sticky session based on request body)
-	// 优先使用 Gemini CLI 的会话标识（privileged-user-id + tmp 目录哈希）
-	sessionHash := ""
+	// 工作台使用对话 ID，其他请求优先使用 Gemini CLI 标识。
+	sessionHash, workbenchSessionHash := "", ""
 	if cachedContentBinding == nil {
-		sessionHash = extractGeminiCLISessionHash(c, body)
+		workbenchSessionHash = workbenchConversationSessionHash(c, apiKey.ID, service.PlatformGemini, urlModel)
+		sessionHash = workbenchSessionHash
+		if sessionHash == "" {
+			sessionHash = extractGeminiCLISessionHash(c, body)
+		}
 	}
 	if sessionHash == "" && cachedContentBinding == nil {
 		// 其他客户端：按 API Key + 模型 + tools + systemInstruction + 第一条 user contents 的 parts 生成内容哈希
@@ -519,6 +528,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					platform,
 					modelName,
 				)
+				if workbenchSessionHash != "" {
+					// An exact Workbench conversation owns its digest fallback.
+					geminiPrefixHash += ":" + workbenchSessionHash
+				}
 
 				// 查找会话
 				foundUUID, foundAccountID, foundMatchedChain, found := h.gatewayService.FindGeminiSession(
@@ -612,6 +625,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					diagPlatform = service.PlatformAntigravity
 				}
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, diagPlatform)
+				classifySelectionFailureError(err, cls).markWorkbench(c)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -668,6 +682,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
+				markWorkbenchUpstreamUnavailable(c)
 				googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
 				return
 			}
@@ -680,6 +695,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					zap.Int64("account_id", account.ID),
 					zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
 				)
+				service.MarkWorkbenchGatewayFailure(c.Request.Context(), http.StatusTooManyRequests, gatewayQueueFullCode)
 				googleError(c, http.StatusTooManyRequests, "Too many pending requests, please retry later")
 				return
 			}
@@ -768,6 +784,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
+		service.MarkWorkbenchGatewayNativeUsage(c.Request.Context(), result)
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
@@ -883,6 +900,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
+	markWorkbenchTerminalUpstreamFailure(c, failoverErr)
 
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
@@ -956,6 +974,7 @@ func googlePlatformError(c *gin.Context, status int, message string) {
 // googleErrorWithType 以 Google 错误格式回写错误，并向 ops 登记错误类型与错误码（Google 错误体没有 type 字段），
 // 与 Claude / OpenAI 格式错误同口径分类；errType 为空时不登记。
 func googleErrorWithType(c *gin.Context, status int, errType, code, message string) {
+	markWorkbenchGatewayResponse(c, status, errType, code)
 	service.SetOpsLocalErrorType(c, errType, code)
 	c.JSON(status, gin.H{
 		"error": gin.H{

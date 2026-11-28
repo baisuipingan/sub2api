@@ -61,7 +61,10 @@ func (r *workbenchSettingsStub) Set(_ context.Context, key, value string) error 
 	return r.SetMultiple(context.Background(), map[string]string{key: value})
 }
 
-func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) (string, []string, error) {
+func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64, expectedCatalog string) (string, []string, error) {
+	if r.values[SettingKeyWorkbenchProfileCatalog] != expectedCatalog {
+		return "", nil, ErrWorkbenchProfileCatalogChanged
+	}
 	r.groupID = groupID
 	var previous, incoming WorkbenchConfig
 	_ = json.Unmarshal([]byte(r.values[SettingKeyWorkbenchConfig]), &previous)
@@ -77,6 +80,17 @@ func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value s
 		value = string(merged)
 	}
 	return value, nil, r.Set(ctx, SettingKeyWorkbenchConfig, value)
+}
+
+func (r *workbenchSettingsStub) SaveWorkbenchProfileCatalog(ctx context.Context, previous, next, configRevision string) error {
+	cfg, err := decodeWorkbenchConfig(r.values[SettingKeyWorkbenchConfig])
+	if err != nil {
+		return err
+	}
+	if r.values[SettingKeyWorkbenchProfileCatalog] != previous || cfg.revision != configRevision {
+		return ErrWorkbenchProfileCatalogChanged
+	}
+	return r.Set(ctx, SettingKeyWorkbenchProfileCatalog, next)
 }
 
 func TestWorkbenchAdminOutputLimitValidatesAndReportsCurrentValue(t *testing.T) {

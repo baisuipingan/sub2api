@@ -93,6 +93,8 @@ type OfficeRunAdmission struct {
 	UserContent         json.RawMessage
 	InputResources      []OfficeResourceVersion
 	Limits              OfficeRunLimits
+
+	ProfileCatalogDigest string
 }
 
 type OfficeRun struct {

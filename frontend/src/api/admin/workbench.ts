@@ -36,7 +36,7 @@ export interface WorkbenchModelProfile {
   notes: string[] | null
   reasoning_efforts_by_protocol: Record<string, string[]>
   model: {
-    output_limit_kind?: 'not_published' | 'unlimited'
+    output_limit_kind?: 'fixed' | 'not_published' | 'unlimited'
     supports_tool_call: boolean | null
     supports_streaming: boolean | null
     input: { image: boolean | null } | null
@@ -48,6 +48,20 @@ export interface WorkbenchModelProfileCatalog {
   deployment_max_output_tokens: number
   deployment_max_output_tokens_min: number
   deployment_max_output_tokens_max: number
+  catalog?: {
+    source: 'builtin' | 'imported'
+    revision: string
+    imported_at?: string
+    profile_count: number
+    imported_profile_count: number
+    invalid_import?: boolean
+  }
+}
+
+interface WorkbenchModelProfileDocument {
+  schema_version: 1
+  revision: string
+  profiles: object[]
 }
 
 export interface WorkbenchConfig {
@@ -73,6 +87,22 @@ export async function getWorkbenchModelProfiles() {
   return (await apiClient.get<WorkbenchModelProfileCatalog>('/admin/workbench/model-profiles')).data
 }
 
+const workbenchProfileCatalogPath = '/admin/workbench/model-profiles/catalog'
+
+export async function exportWorkbenchProfileCatalog() {
+  return (await apiClient.get<WorkbenchModelProfileDocument>(workbenchProfileCatalogPath)).data
+}
+
+export async function importWorkbenchProfileCatalog(document: string) {
+  return (await apiClient.put<WorkbenchModelProfileCatalog>(workbenchProfileCatalogPath, document, {
+    headers: { 'Content-Type': 'application/json' },
+  })).data
+}
+
+export async function resetWorkbenchProfileCatalog() {
+  return (await apiClient.delete<WorkbenchModelProfileCatalog>(workbenchProfileCatalogPath)).data
+}
+
 export interface WorkbenchModelOption {
   id: string
   protocol?: string
@@ -95,14 +125,15 @@ export async function getWorkbenchModelOptions(groupId: number, signal?: AbortSi
   return data.models
 }
 
-export type WorkbenchSearchProvider = '' | 'brave' | 'tavily' | 'exa' | 'deepseek' | 'exa'
+export type WorkbenchSearchProvider = '' | 'brave' | 'tavily' | 'exa' | 'deepseek'
 export interface WorkbenchSearchConfig {
   enabled: boolean
   provider: WorkbenchSearchProvider
   price_usd: number
   api_key_configured: boolean
+  ready: boolean
 }
-export type WorkbenchSearchDraft = Omit<WorkbenchSearchConfig, 'api_key_configured'> & { api_key?: string }
+export type WorkbenchSearchDraft = Omit<WorkbenchSearchConfig, 'api_key_configured' | 'ready'> & { api_key?: string }
 export interface WorkbenchSearchTestResult {
   results: { url: string; title: string; snippet: string }[]
 }

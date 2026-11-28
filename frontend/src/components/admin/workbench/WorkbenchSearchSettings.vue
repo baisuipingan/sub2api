@@ -26,6 +26,9 @@
           :error="priceInput && price === undefined ? t('admin.workbenchSettings.searchProviders.invalidPrice') : undefined"
         />
       </div>
+      <p v-if="saved?.enabled && saved.api_key_configured && !saved.ready" class="text-sm text-amber-700 dark:text-amber-300">
+        {{ t('admin.workbenchSettings.searchProviders.keyUnreadable') }}
+      </p>
       <div class="flex items-center gap-3">
         <Toggle id="workbench-search-enabled" v-model="enabled" :disabled="!provider" :aria-label="t('admin.workbenchSettings.searchProviders.enabled')" />
         <label for="workbench-search-enabled" class="text-sm">{{ t('admin.workbenchSettings.searchProviders.enabled') }}</label>
@@ -87,7 +90,18 @@ const error = ref('')
 const busy = ref(false)
 let disposed = false
 
-const keyCanBeKept = computed(() => saved.value?.api_key_configured && provider.value === saved.value.provider)
+const searchErrorLabels: Readonly<Record<string, string>> = {
+  SEARCH_API_KEY_UNUSABLE: 'keyUnreadable',
+  SEARCH_PROVIDER_AUTH_FAILED: 'authFailed',
+  SEARCH_PROVIDER_QUOTA_EXCEEDED: 'quotaExceeded',
+  SEARCH_PROVIDER_RATE_LIMITED: 'rateLimited',
+  SEARCH_PROVIDER_UNAVAILABLE: 'providerUnavailable',
+  SEARCH_TIMEOUT: 'timedOut',
+}
+
+const keyCanBeKept = computed(() =>
+  saved.value?.api_key_configured && (!saved.value.enabled || saved.value.ready) && provider.value === saved.value.provider,
+)
 
 // Shift the decimal exponent through the form boundary without multiplying a binary float.
 function shiftPrice(amount: number, places: number) {
@@ -130,7 +144,7 @@ function apply(config: WorkbenchSearchConfig) {
   apiKey.value = ''
   priceInput.value = String(shiftPrice(config.price_usd ?? 0, 3))
   result.value = undefined
-  emit('configured', Boolean(config.enabled && config.provider && config.api_key_configured))
+  emit('configured', config.ready)
 }
 
 function reportError(cause: unknown) {
@@ -139,7 +153,11 @@ function reportError(cause: unknown) {
     error.value = t(stepUpBlockReason(cause) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? 'stepUp.adminApiKeyForbidden' : 'stepUp.notEnabled')
     return
   }
-  error.value = (cause as { message?: string })?.message || t('errors.networkError')
+  const failure = cause as { reason?: string; message?: string } | undefined
+  const label = failure?.reason && Object.prototype.hasOwnProperty.call(searchErrorLabels, failure.reason)
+    ? searchErrorLabels[failure.reason]
+    : undefined
+  error.value = label ? t(`admin.workbenchSettings.searchProviders.${label}`) : failure?.message || t('errors.networkError')
 }
 
 async function load() {

@@ -44,6 +44,47 @@ func (h *WorkbenchHandler) ModelProfiles(c *gin.Context) {
 	response.Success(c, result)
 }
 
+func (h *WorkbenchHandler) ExportModelProfileCatalog(c *gin.Context) {
+	if !allowWorkbenchAdmin(c) {
+		return
+	}
+	result, err := h.service.ExportModelProfileCatalog(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *WorkbenchHandler) ImportModelProfileCatalog(c *gin.Context) {
+	if !allowWorkbenchAdmin(c) {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, service.WorkbenchProfileCatalogMaxBytes))
+	if err != nil {
+		response.ErrorFrom(c, service.ErrWorkbenchProfileCatalogInvalid)
+		return
+	}
+	result, err := h.service.ImportModelProfileCatalog(c.Request.Context(), body)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *WorkbenchHandler) ResetModelProfileCatalog(c *gin.Context) {
+	if !allowWorkbenchAdmin(c) {
+		return
+	}
+	result, err := h.service.ResetModelProfileCatalog(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *WorkbenchHandler) UpdateConfig(c *gin.Context) {
 	if !allowWorkbenchAdmin(c) {
 		return

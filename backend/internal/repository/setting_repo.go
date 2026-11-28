@@ -83,12 +83,26 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		Exec(ctx)
 }
 
-func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) (string, []string, error) {
+// Workbench policy writes and new run admission use the same advisory lock.
+// The lock covers the first write too, when neither settings row may exist.
+const workbenchPolicyLockID = int64(296988277446743117)
+
+func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64, expectedCatalog string) (string, []string, error) {
 	tx, err := r.client.Tx(ctx)
 	if err != nil {
 		return "", nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, workbenchPolicyLockID); err != nil {
+		return "", nil, err
+	}
+	var catalog string
+	if err := scanSingleRow(ctx, tx, `SELECT COALESCE((SELECT value FROM settings WHERE key=$1),'')`, []any{service.SettingKeyWorkbenchProfileCatalog}, &catalog); err != nil {
+		return "", nil, err
+	}
+	if catalog != expectedCatalog {
+		return "", nil, service.ErrWorkbenchProfileCatalogChanged
+	}
 
 	// Key issuance locks the same setting before reading the group or key.
 	// Preserve the budget inside the write so an older client cannot replace
@@ -112,6 +126,35 @@ func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value strin
 		}
 	}
 	return saved, cacheKeys, tx.Commit()
+}
+
+func (r *settingRepository) SaveWorkbenchProfileCatalog(ctx context.Context, previous, next, configRevision string) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, workbenchPolicyLockID); err != nil {
+		return err
+	}
+	var catalog, revision string
+	if err := scanSingleRow(ctx, tx, `SELECT COALESCE((SELECT value FROM settings WHERE key=$1),''),
+		COALESCE((SELECT encode(sha256(convert_to(NULLIF(value,''),'UTF8')),'hex') FROM settings WHERE key=$2),'')`,
+		[]any{service.SettingKeyWorkbenchProfileCatalog, service.SettingKeyWorkbenchConfig}, &catalog, &revision); err != nil {
+		return err
+	}
+	if catalog != previous || revision != configRevision {
+		return service.ErrWorkbenchProfileCatalogChanged
+	}
+	if next == "" {
+		if _, err := tx.Setting.Delete().Where(setting.KeyEQ(service.SettingKeyWorkbenchProfileCatalog)).Exec(ctx); err != nil {
+			return err
+		}
+	} else if err := tx.Setting.Create().SetKey(service.SettingKeyWorkbenchProfileCatalog).SetValue(next).SetUpdatedAt(time.Now()).
+		OnConflictColumns(setting.FieldKey).UpdateNewValues().Exec(ctx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func rebindWorkbenchKeys(ctx context.Context, tx *ent.Tx, groupID int64) ([]string, error) {

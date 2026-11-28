@@ -15,25 +15,30 @@ type WorkbenchAdminModelProfile struct {
 }
 
 type WorkbenchAdminModelProfiles struct {
-	Profiles                     []WorkbenchAdminModelProfile `json:"profiles"`
-	DeploymentMaxOutputTokens    int                          `json:"deployment_max_output_tokens"`
-	DeploymentMaxOutputTokensMin int                          `json:"deployment_max_output_tokens_min"`
-	DeploymentMaxOutputTokensMax int                          `json:"deployment_max_output_tokens_max"`
+	Profiles                     []WorkbenchAdminModelProfile  `json:"profiles"`
+	Catalog                      WorkbenchProfileCatalogStatus `json:"catalog"`
+	DeploymentMaxOutputTokens    int                           `json:"deployment_max_output_tokens"`
+	DeploymentMaxOutputTokensMin int                           `json:"deployment_max_output_tokens_min"`
+	DeploymentMaxOutputTokensMax int                           `json:"deployment_max_output_tokens_max"`
 }
 
 func (s *WorkbenchAdminService) ModelProfiles(ctx context.Context) (WorkbenchAdminModelProfiles, error) {
-	cfg, err := s.GetConfig(ctx)
+	cfg, catalog, err := s.settings.workbenchPolicy(ctx)
 	if err != nil {
 		return WorkbenchAdminModelProfiles{}, err
 	}
-	profiles := workbenchBuiltinProfiles()
+	return s.modelProfiles(cfg, catalog), nil
+}
+
+func (s *WorkbenchAdminService) modelProfiles(cfg *WorkbenchConfig, catalog workbenchProfileCatalog) WorkbenchAdminModelProfiles {
 	result := WorkbenchAdminModelProfiles{
-		Profiles:                     make([]WorkbenchAdminModelProfile, 0, len(profiles)),
-		DeploymentMaxOutputTokens:    *cfg.MaxOutputTokens,
+		Profiles:                     make([]WorkbenchAdminModelProfile, 0, len(catalog.profiles)),
+		Catalog:                      catalog.status(),
+		DeploymentMaxOutputTokens:    cfg.outputLimit(s.agent.cfg.MaxOutputTokens),
 		DeploymentMaxOutputTokensMin: config.OfficeAgentMinOutputTokens,
 		DeploymentMaxOutputTokensMax: config.OfficeAgentMaxOutputTokens,
 	}
-	for _, profile := range profiles {
+	for _, profile := range catalog.profiles {
 		options := make(map[workbenchProtocol][]string, 4)
 		for _, protocol := range []workbenchProtocol{workbenchProtocolChatCompletions, workbenchProtocolResponses, workbenchProtocolAnthropic, workbenchProtocolGemini} {
 			options[protocol] = workbenchReasoningEfforts(protocol, &profile)
@@ -42,15 +47,12 @@ func (s *WorkbenchAdminService) ModelProfiles(ctx context.Context) (WorkbenchAdm
 			WorkbenchModelProfile: profile, ReasoningEffortsByProtocol: options,
 		})
 	}
-	return result, nil
+	return result
 }
 
 func workbenchModelProfile(id string, profiles []WorkbenchModelProfile) *WorkbenchModelProfile {
 	if id == "" {
 		return nil
-	}
-	if id == "deepseek-v4.1-flash" {
-		id = "deepseek-flash"
 	}
 	for i := range profiles {
 		profile := &profiles[i]

@@ -60,7 +60,7 @@ func workbenchBuiltinDeepSeekProfiles() []WorkbenchModelProfile {
 		}
 		if id == "deepseek-flash" {
 			spec.name = "DeepSeek Flash"
-			spec.aliases = []string{"deepseek-v4-flash", "deepseek-v4-flash-vision-exp"}
+			spec.aliases = []string{"deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash"}
 			spec.image, spec.midConversationSystem = true, true
 		}
 		// Responses PDF input requires an uploaded file_id. The client sends

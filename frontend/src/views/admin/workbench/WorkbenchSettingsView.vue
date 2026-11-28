@@ -8,7 +8,7 @@
               <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'accessTitle') }}</h2>
               <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'accessHint') }}</p>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="load">{{ t('common.refresh') }}</button>
+            <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || profileBusy" @click="load">{{ t('common.refresh') }}</button>
           </div>
           <p v-if="!config && busy" role="status" class="text-sm text-gray-500 dark:text-dark-400">{{ t('common.loading') }}</p>
           <p v-if="!config && error" role="alert" class="break-words text-sm text-red-600 dark:text-red-400">{{ error }}</p>
@@ -100,6 +100,14 @@
                 <p role="status" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + (profileStatus === 'failed' ? 'profilesFailed' : 'profilesLoading')) }}</p>
                 <button v-if="profileStatus === 'failed'" type="button" class="btn btn-secondary btn-sm mt-2" :disabled="busy" @click="loadProfiles">{{ t(prefix + 'retryProfiles') }}</button>
               </div>
+              <WorkbenchProfileCatalogSettings
+                v-if="profileCatalog?.catalog"
+                :catalog="profileCatalog.catalog"
+                :disabled="busy || profileStatus !== 'ready'"
+                :step-up="stepUp"
+                @busy-change="profileBusy = $event"
+                @updated="applyProfiles"
+              />
               <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
                 <div class="min-w-0 flex-1">
                   <label for="workbench-model-picker" class="input-label">{{ t(prefix + 'modelPicker') }}</label>
@@ -148,7 +156,7 @@
           </fieldset>
           <div class="space-y-3 border-t border-gray-100 p-5 dark:border-dark-700 sm:p-6">
             <p v-if="error || validation" class="break-words text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : 'status'">{{ error || validation }}</p>
-            <button type="submit" data-testid="workbench-access-save" class="btn btn-primary btn-sm" :disabled="busy || !!validation">
+            <button type="submit" data-testid="workbench-access-save" class="btn btn-primary btn-sm" :disabled="busy || profileBusy || !!validation">
               {{ busy ? t('common.saving') : t('common.save') }}
             </button>
           </div>
@@ -181,6 +189,7 @@ import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import OfficeStorageSettings from '@/components/admin/workbench/OfficeStorageSettings.vue'
 import WorkbenchSearchSettings from '@/components/admin/workbench/WorkbenchSearchSettings.vue'
 import WorkbenchModelSettingsCard from '@/components/admin/workbench/WorkbenchModelSettingsCard.vue'
+import WorkbenchProfileCatalogSettings from '@/components/admin/workbench/WorkbenchProfileCatalogSettings.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -213,6 +222,7 @@ const catalogStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 const modelToAdd = ref('')
 const profileCatalog = ref<WorkbenchModelProfileCatalog>()
 const profileStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+const profileBusy = ref(false)
 let catalogRequest: AbortController | undefined
 let disposed = false
 
@@ -311,6 +321,13 @@ async function loadProfiles() {
   }
 }
 
+function applyProfiles(catalog: WorkbenchModelProfileCatalog) {
+  if (disposed) return
+  profileCatalog.value = catalog
+  profileStatus.value = 'ready'
+  void loadModelCatalog()
+}
+
 async function loadModelCatalog(groupId = selectedGroup.value?.id) {
   catalogRequest?.abort()
   modelCatalog.value = []
@@ -347,6 +364,8 @@ function showError(cause: unknown) {
     const reason = failure?.reason || failure?.code
     if (reason === 'WORKBENCH_OUTPUT_LIMIT_INVALID') {
       error.value = t(prefix + 'globalOutputInvalid', globalOutputRange.value)
+    } else if (reason === 'WORKBENCH_PROFILE_CATALOG_CHANGED') {
+      error.value = t(prefix + 'profileCatalog.changed')
     } else if (reason === 'WORKBENCH_MODEL_UNAVAILABLE') {
       error.value = t(prefix + 'saveModelUnavailable')
     } else if (reason === 'WORKBENCH_PROFILE_INVALID') {
@@ -372,7 +391,7 @@ function removeModel(index: number) {
 }
 
 async function load() {
-  if (busy.value || disposed) return
+  if (busy.value || profileBusy.value || disposed) return
   busy.value = true
   error.value = ''
   void loadProfiles()
@@ -404,7 +423,7 @@ function normalizeModel(model: WorkbenchModelConfig): WorkbenchModelConfig {
 
 async function save() {
   const maxOutput = globalOutput.value
-  if (!config.value || maxOutput === undefined || validation.value || busy.value) return
+  if (!config.value || maxOutput === undefined || validation.value || busy.value || profileBusy.value) return
   const payload = { ...config.value, max_output_tokens: maxOutput, models: config.value.models.map(normalizeModel) }
   busy.value = true
   error.value = ''

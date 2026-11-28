@@ -72,7 +72,7 @@ func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
 	settings := NewSettingRepository(client).(*settingRepository)
 	raw, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: target.ID})
 	require.NoError(t, err)
-	_, hashes, err := settings.SaveWorkbenchConfig(ctx, string(raw), target.ID)
+	_, hashes, err := settings.SaveWorkbenchConfig(ctx, string(raw), target.ID, "")
 	require.NoError(t, err)
 	var groupID int64
 	var keyHash string
@@ -83,7 +83,7 @@ func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
 	require.Equal(t, run.GroupID, groupID)
 	invalid, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: run.GroupID})
 	require.NoError(t, err)
-	_, _, err = settings.SaveWorkbenchConfig(ctx, string(invalid), run.GroupID)
+	_, _, err = settings.SaveWorkbenchConfig(ctx, string(invalid), run.GroupID, "")
 	require.ErrorIs(t, err, service.ErrWorkbenchInvalid)
 	saved, err := settings.GetValue(ctx, service.SettingKeyWorkbenchConfig)
 	require.NoError(t, err)
@@ -95,24 +95,63 @@ func TestSavedWorkbenchConfigKeepsBudgetWhenOmitted(t *testing.T) {
 	preserveWorkbenchSetting(t)
 	repo := NewSettingRepository(testEntClient(t)).(*settingRepository)
 	explicit := `{"chat_enabled":false,"files_enabled":true,"max_output_tokens":16384}`
-	saved, _, err := repo.SaveWorkbenchConfig(ctx, explicit, 0)
+	saved, _, err := repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
 	require.NoError(t, err)
 	require.JSONEq(t, explicit, saved)
 
-	saved, _, err = repo.SaveWorkbenchConfig(ctx, `{"chat_enabled":false,"files_enabled":false}`, 0)
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, `{"chat_enabled":false,"files_enabled":false}`, 0, "")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"chat_enabled":false,"files_enabled":false,"max_output_tokens":16384}`, saved)
 }
 
+func TestWorkbenchProfilePublicationGuardsConfigEachWayAndAdmission(t *testing.T) {
+	ctx := context.Background()
+	preserveWorkbenchSetting(t)
+	preserveWorkbenchSettingKey(t, service.SettingKeyWorkbenchProfileCatalog)
+	settings := NewSettingRepository(testEntClient(t)).(*settingRepository)
+	repo, request := officeTestAdmission(t)
+	const original = `{"chat_enabled":true}`
+	const next = `{"chat_enabled":false}`
+	const catalog = `{"schema_version":1,"revision":"test"}`
+	digest := func(raw string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(raw))) }
+	require.NoError(t, settings.Delete(ctx, service.SettingKeyWorkbenchProfileCatalog))
+	_, _, err := settings.SaveWorkbenchConfig(ctx, original, 0, "")
+	require.NoError(t, err)
+	require.ErrorIs(t, settings.SaveWorkbenchProfileCatalog(ctx, "", catalog, digest(next)), service.ErrWorkbenchProfileCatalogChanged)
+	require.NoError(t, settings.SaveWorkbenchProfileCatalog(ctx, "", catalog, digest(original)))
+	_, _, err = settings.SaveWorkbenchConfig(ctx, next, 0, "")
+	require.ErrorIs(t, err, service.ErrWorkbenchProfileCatalogChanged)
+	request.Mode = "chat"
+	request.BrowserDriven = true
+	request.AgentConfigRevision = digest(original)
+	request.ProfileCatalogDigest = digest("")
+	_, _, err = repo.AdmitRun(ctx, request)
+	require.ErrorIs(t, err, service.ErrOfficeRouteChanged)
+	request.ProfileCatalogDigest = digest(catalog)
+	run, created, err := repo.AdmitRun(ctx, request)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NoError(t, settings.SaveWorkbenchProfileCatalog(ctx, catalog, "", digest(original)))
+	replay, created, err := repo.AdmitRun(ctx, request)
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, run.ID, replay.ID)
+}
+
 func preserveWorkbenchSetting(t *testing.T) {
+	t.Helper()
+	preserveWorkbenchSettingKey(t, service.SettingKeyWorkbenchConfig)
+}
+
+func preserveWorkbenchSettingKey(t *testing.T, key string) {
 	t.Helper()
 	ctx := context.Background()
 	// Settings are global to the isolated integration database.
-	key := service.SettingKeyWorkbenchConfig
 	var previous string
 	if err := integrationDB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&previous); err == nil {
 		t.Cleanup(func() {
-			_, err := integrationDB.ExecContext(context.Background(), `UPDATE settings SET value=$2 WHERE key=$1`, key, previous)
+			_, err := integrationDB.ExecContext(context.Background(), `INSERT INTO settings(key,value) VALUES($1,$2)
+				ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, key, previous)
 			require.NoError(t, err)
 		})
 	} else {

@@ -44,11 +44,30 @@ type workbenchGatewayOutcome struct {
 	hasUsage bool
 }
 
+// IsWorkbenchGatewayRequest recognizes requests created by the internal bridge.
+func IsWorkbenchGatewayRequest(ctx context.Context) bool {
+	groupID, _ := ctx.Value(ctxkey.WorkbenchGroupID).(int64)
+	return groupID > 0
+}
+
 // MarkWorkbenchGatewayFailure records a local gateway decision for the browser
 // workbench without changing the public response format for any protocol.
 func MarkWorkbenchGatewayFailure(ctx context.Context, status int, code string) {
 	if outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); ok && outcome.code == "" && status >= 400 && code != "" {
 		outcome.status, outcome.code = status, strings.ToUpper(code)
+	}
+}
+
+// MarkWorkbenchGatewayUpstreamFailure classifies terminal upstream errors using
+// only trusted status and credential metadata.
+func MarkWorkbenchGatewayUpstreamFailure(ctx context.Context, status int, credentialError bool) {
+	switch {
+	case credentialError || status == http.StatusUnauthorized || status == http.StatusForbidden:
+		MarkWorkbenchGatewayFailure(ctx, http.StatusBadGateway, "MODEL_UPSTREAM_ACCESS_DENIED")
+	case status == http.StatusTooManyRequests:
+		MarkWorkbenchGatewayFailure(ctx, status, "MODEL_UPSTREAM_RATE_LIMITED")
+	case status >= http.StatusInternalServerError && status <= 599:
+		MarkWorkbenchGatewayFailure(ctx, http.StatusServiceUnavailable, "MODEL_UPSTREAM_UNAVAILABLE")
 	}
 }
 
@@ -61,6 +80,17 @@ func MarkWorkbenchGatewayUsage(ctx context.Context, result *OpenAIForwardResult)
 	}
 	outcome.hasUsage = outcome.hasUsage || result.Usage.billingUsageTokens() != (UsageTokens{}) ||
 		result.ImageCount > 0 || result.VideoCount > 0 || result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil
+}
+
+// MarkWorkbenchGatewayNativeUsage applies the same retry guard to native
+// Claude/Gemini responses and protocol adapters using ForwardResult.
+func MarkWorkbenchGatewayNativeUsage(ctx context.Context, result *ForwardResult) {
+	outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	if !ok || result == nil {
+		return
+	}
+	outcome.hasUsage = outcome.hasUsage || result.Usage.billingUsageTokens() != (UsageTokens{}) ||
+		result.ImageCount > 0 || result.SearchCount > 0 || result.AudioUsage != nil || result.CacheStorageTokenHours > 0
 }
 
 // InvokeModel uses the ordinary gateway router and persists bounded results
@@ -239,12 +269,7 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	if live != nil {
 		stream = live.native
 	}
-	if protocol != "" && outcome.code != "" {
-		// A keepalive may already have committed HTTP 200 before a local failure.
-		reply.Status = outcome.status
-		reply.ErrorCode = outcome.code
-		complete = true
-	} else if protocol != "" && writer.status >= 200 && writer.status < 300 {
+	if protocol != "" && writer.status >= 200 && writer.status < 300 {
 		// Parse the full response, including a final SSE frame without a blank line.
 		stream = &workbenchNativeStream{protocol: protocol}
 		var parsed workbenchNativeReply
@@ -265,6 +290,14 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		}
 	} else if protocol != "" && writer.status >= 400 && writer.status <= 599 {
 		// An HTTP rejection is still known when its error body is empty or not JSON.
+		complete = true
+	}
+	if protocol != "" && outcome.code != "" {
+		// A keepalive may have committed HTTP 200 before a gateway failure.
+		// Keep the parsed stream for the output and usage retry guards.
+		reply.Status = outcome.status
+		reply.ErrorCode = outcome.code
+		reply.Native, reply.IncompleteReason = nil, ""
 		complete = true
 	}
 	settlementStatus := reply.Status

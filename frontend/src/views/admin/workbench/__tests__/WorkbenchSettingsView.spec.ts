@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   getGroups: vi.fn(),
   getModelOptions: vi.fn(),
   getProfiles: vi.fn(),
+  importProfiles: vi.fn(),
+  resetProfiles: vi.fn(),
+  exportProfiles: vi.fn(),
+  saveAs: vi.fn(),
   updateConfig: vi.fn(),
   refreshPublicSettings: vi.fn(),
   showSuccess: vi.fn(),
@@ -19,8 +23,12 @@ vi.mock('@/api/admin/workbench', () => ({
   getWorkbenchConfig: mocks.getConfig,
   getWorkbenchModelOptions: mocks.getModelOptions,
   getWorkbenchModelProfiles: mocks.getProfiles,
+  importWorkbenchProfileCatalog: mocks.importProfiles,
+  resetWorkbenchProfileCatalog: mocks.resetProfiles,
+  exportWorkbenchProfileCatalog: mocks.exportProfiles,
   updateWorkbenchConfig: mocks.updateConfig,
 }))
+vi.mock('file-saver', () => ({ saveAs: mocks.saveAs }))
 vi.mock('@/stores', () => ({ useAppStore: () => ({ showSuccess: mocks.showSuccess, fetchPublicSettings: mocks.refreshPublicSettings }) }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -68,6 +76,7 @@ async function mountSettings() {
     attachTo: document.body,
     global: { stubs: {
       RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+      ConfirmDialog: { props: ['show'], emits: ['confirm'], template: '<button v-if="show" data-test="confirm-reset-profile" @click="$emit(\'confirm\')">Confirm</button>' },
     } },
   })
   wrappers.push(wrapper)
@@ -260,6 +269,52 @@ describe('WorkbenchSettingsView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({ max_output_tokens: 128 }))
+  })
+
+  it('exports, imports and restores capability profiles without replacing the Workbench settings draft', async () => {
+    const baseCatalog = {
+      profiles: [], deployment_max_output_tokens: 8192,
+      deployment_max_output_tokens_min: 128, deployment_max_output_tokens_max: 32768,
+      catalog: { source: 'builtin', revision: 'builtin', profile_count: 39, imported_profile_count: 0 },
+    }
+    const document = { schema_version: 1, revision: 'reviewed-2026-11', profiles: [] }
+    mocks.getProfiles.mockResolvedValueOnce(baseCatalog)
+    mocks.exportProfiles.mockResolvedValueOnce(document)
+    mocks.importProfiles.mockResolvedValueOnce({ ...baseCatalog, catalog: { source: 'imported', revision: document.revision, profile_count: 39, imported_profile_count: 1 } })
+    mocks.resetProfiles.mockResolvedValueOnce(baseCatalog)
+    const wrapper = await mountSettings()
+    const settings = wrapper.get('details:has(#workbench-catalog-import-hint)')
+    const action = (name: string) => {
+      const button = settings.findAll('button').find(item => item.text() === 'admin.workbenchSettings.profileCatalog.' + name)
+      if (!button) throw new Error('Missing catalog action ' + name)
+      return button.trigger('click')
+    }
+
+    await wrapper.get('#workbench-global-output-tokens').setValue('16384')
+    await action('download')
+    await flushPromises()
+    expect(mocks.saveAs).toHaveBeenCalledWith(expect.any(Blob), 'workbench-model-profiles.json')
+
+    const raw = JSON.stringify(document)
+    const file = new File([raw], 'profiles.json', { type: 'application/json' })
+    Object.defineProperty(file, 'text', { value: () => Promise.resolve(raw) })
+    const input = settings.get<HTMLInputElement>('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [file] })
+    await input.trigger('change')
+    expect(settings.text()).toContain('profiles.json')
+    await action('apply')
+    await flushPromises()
+    expect(mocks.importProfiles).toHaveBeenCalledWith(raw)
+    expect(settings.text()).toContain('admin.workbenchSettings.profileCatalog.imported')
+    expect(wrapper.get<HTMLInputElement>('#workbench-global-output-tokens').element.value).toBe('16384')
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+
+    await action('reset')
+    await wrapper.get('[data-test="confirm-reset-profile"]').trigger('click')
+    await flushPromises()
+    expect(mocks.resetProfiles).toHaveBeenCalledOnce()
+    expect(settings.text()).toContain('admin.workbenchSettings.profileCatalog.builtin')
+    expect(mocks.stepUpRun).toHaveBeenCalledTimes(2)
   })
 
   it('preserves an unavailable group, requires a replacement to enable chat, and clears a removed default model', async () => {

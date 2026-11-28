@@ -61,6 +61,10 @@ func (s *SettingService) GetWorkbenchConfig(ctx context.Context) (*WorkbenchConf
 	if err != nil && !errors.Is(err, ErrSettingNotFound) {
 		return nil, err
 	}
+	return decodeWorkbenchConfig(raw)
+}
+
+func decodeWorkbenchConfig(raw string) (*WorkbenchConfig, error) {
 	cfg := WorkbenchConfig{Models: []WorkbenchAgentModel{}}
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -72,10 +76,10 @@ func (s *SettingService) GetWorkbenchConfig(ctx context.Context) (*WorkbenchConf
 }
 
 type workbenchConfigRepository interface {
-	SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) (savedValue string, cacheKeys []string, err error)
+	SaveWorkbenchConfig(ctx context.Context, value string, groupID int64, expectedCatalog string) (savedValue string, cacheKeys []string, err error)
 }
 
-func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, []string, error) {
+func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig, expectedCatalog string) (*WorkbenchConfig, []string, error) {
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -88,7 +92,7 @@ func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg Workbenc
 	if !cfg.ChatEnabled {
 		groupID = 0
 	}
-	saved, cacheKeys, err := repo.SaveWorkbenchConfig(ctx, string(encoded), groupID)
+	saved, cacheKeys, err := repo.SaveWorkbenchConfig(ctx, string(encoded), groupID, expectedCatalog)
 	if err != nil {
 		return nil, nil, err
 	}

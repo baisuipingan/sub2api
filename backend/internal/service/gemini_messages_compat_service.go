@@ -1120,9 +1120,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		return nil, s.writeGoogleError(c, http.StatusNotFound, "Unsupported action: "+action)
 	}
 
-	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
-	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
-	body = ensureGeminiFunctionCallThoughtSignatures(body)
+	body = ensureNativeGeminiFunctionCallThoughtSignatures(ctx, body)
 
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
@@ -1822,6 +1820,7 @@ func (s *GeminiMessagesCompatService) writeGeminiCustomCodeSkippedError(c *gin.C
 // writeGeminiNativeUpstreamError 将不可 failover 的上游错误按原始状态码与响应体透传给客户端，
 // 并记录 ops 错误事件。状态码保真：下游据此区分请求级错误与可重试的链路故障。
 func (s *GeminiMessagesCompatService) writeGeminiNativeUpstreamError(c *gin.Context, account *Account, resp *http.Response, respBody []byte, requestID string, isOAuth bool) error {
+	MarkWorkbenchGatewayUpstreamFailure(c.Request.Context(), resp.StatusCode, false)
 	respBody = unwrapIfNeeded(isOAuth, respBody)
 	upstreamMsg := s.recordGeminiNativeUpstreamError(c, account, resp.StatusCode, respBody, requestID)
 
@@ -3335,6 +3334,15 @@ func nextGeminiDailyResetUnix() *int64 {
 	reset := geminiDailyResetTime(time.Now())
 	ts := reset.Unix()
 	return &ts
+}
+
+func ensureNativeGeminiFunctionCallThoughtSignatures(ctx context.Context, body []byte) []byte {
+	// Workbench replays complete provider parts. A secondary parallel call may
+	// legitimately have no signature and must survive replay in that form.
+	if IsWorkbenchGatewayRequest(ctx) {
+		return body
+	}
+	return ensureGeminiFunctionCallThoughtSignatures(body)
 }
 
 func ensureGeminiFunctionCallThoughtSignatures(body []byte) []byte {

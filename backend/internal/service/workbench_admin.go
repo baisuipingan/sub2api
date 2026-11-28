@@ -71,7 +71,11 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 			return nil, err
 		}
 	}
-	profiles := workbenchBuiltinProfiles()
+	catalog, err := s.settings.workbenchProfileCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	profiles := catalog.profiles
 	for _, model := range cfg.Models {
 		route, routable := routes[model.ID]
 		if cfg.ChatEnabled && (!routable || !isWorkbenchChatModelID(model.ID)) {
@@ -90,7 +94,7 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	if cfg.Models == nil {
 		cfg.Models = []WorkbenchAgentModel{}
 	}
-	saved, cacheKeys, err := s.settings.UpdateWorkbenchConfig(ctx, cfg)
+	saved, cacheKeys, err := s.settings.UpdateWorkbenchConfig(ctx, cfg, catalog.raw)
 	if err != nil {
 		return nil, err
 	}
