@@ -913,9 +913,9 @@ func workbenchResponsesText(items []json.RawMessage, preferFinal bool) (workbenc
 				case "refusal":
 					text = part.Refusal
 				}
-				allText.WriteString(text)
+				_, _ = allText.WriteString(text)
 				if preferFinal && item.Phase == "final_answer" {
-					finalText.WriteString(text)
+					_, _ = finalText.WriteString(text)
 				}
 			}
 		}
