@@ -181,6 +181,29 @@ data: [DONE]
 	require.False(t, gjson.GetBytes(body, "messages.1.reasoning_content").Exists())
 }
 
+func TestWorkbenchNativeChatKeepsParallelToolCallsWithoutIndexSeparate(t *testing.T) {
+	wire := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"search","function":{"name":"web_search","arguments":"{\"query\":"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"term\"}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":null,"id":"read","function":{"name":"web_read","arguments":"{\"url\":"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"read","function":{"arguments":"\"https://example.com\"}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+`
+	reply, err := parseWorkbenchNativeResponse(workbenchProtocolChatCompletions, []byte(wire))
+	require.NoError(t, err)
+	require.Len(t, reply.Calls, 2)
+	require.Equal(t, "search", reply.Calls[0].ID)
+	require.Equal(t, "web_search", reply.Calls[0].Name)
+	require.JSONEq(t, `{"query":"term"}`, string(reply.Calls[0].Arguments))
+	require.Equal(t, "read", reply.Calls[1].ID)
+	require.Equal(t, "web_read", reply.Calls[1].Name)
+	require.JSONEq(t, `{"url":"https://example.com"}`, string(reply.Calls[1].Arguments))
+}
+
 func TestWorkbenchNativePartialStreamCannotDispatchTools(t *testing.T) {
 	responses := `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_bad","name":"search","arguments":"{}"}}
 

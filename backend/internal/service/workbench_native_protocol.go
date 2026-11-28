@@ -492,12 +492,14 @@ type workbenchNativeStream struct {
 	finish   string
 	sawEvent bool
 
-	geminiParts   []json.RawMessage
-	responseItems map[int]json.RawMessage
-	finalOutput   []json.RawMessage
-	chatReasoning strings.Builder
-	chatToolCalls map[int]*workbenchChatToolCall
-	anthropic     workbenchAnthropicStream
+	geminiParts      []json.RawMessage
+	responseItems    map[int]json.RawMessage
+	finalOutput      []json.RawMessage
+	chatReasoning    strings.Builder
+	chatToolCalls    map[int]*workbenchChatToolCall
+	chatLastToolSlot int
+	chatNextToolSlot int
+	anthropic        workbenchAnthropicStream
 }
 
 func parseWorkbenchNativeResponse(protocol workbenchProtocol, body []byte) (workbenchNativeReply, error) {
@@ -888,7 +890,7 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 				Reasoning string `json:"reasoning_content"`
 				ToolCalls []struct {
 					workbenchChatToolCall
-					Index int `json:"index"`
+					Index *int `json:"index"`
 				} `json:"tool_calls"`
 			} `json:"delta"`
 		} `json:"choices"`
@@ -916,11 +918,20 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 			if s.chatToolCalls == nil {
 				s.chatToolCalls = make(map[int]*workbenchChatToolCall)
 			}
-			call := s.chatToolCalls[part.Index]
+			slot := s.chatNextToolSlot
+			if part.Index != nil {
+				slot = *part.Index
+			} else if previous := s.chatToolCalls[s.chatLastToolSlot]; previous != nil && (part.ID == "" || part.ID == previous.ID) {
+				// Without an index, the same or absent ID continues the last call.
+				slot = s.chatLastToolSlot
+			}
+			call := s.chatToolCalls[slot]
 			if call == nil {
 				call = &workbenchChatToolCall{Type: "function"}
-				s.chatToolCalls[part.Index] = call
+				s.chatToolCalls[slot] = call
+				s.chatNextToolSlot = max(s.chatNextToolSlot, slot+1)
 			}
+			s.chatLastToolSlot = slot
 			if part.ID != "" {
 				call.ID = part.ID
 			}
