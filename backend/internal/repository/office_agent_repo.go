@@ -144,7 +144,9 @@ func validOfficeAdmission(in service.OfficeRunAdmission) bool {
 		return false
 	}
 	l := in.Limits
-	if l.MaxModelCalls < 1 || l.MaxModelCalls > 64 || l.MaxToolCalls < 0 || l.MaxToolCalls > 128 || l.MaxOutputTokens < 1 || l.MaxOutputTokens > 2_000_000 || l.MaxRunSeconds < 1 || l.MaxRunSeconds > 3600 || len(in.InputResources) > 64 {
+	if l.MaxModelCalls < 1 || l.MaxModelCalls > 64 || l.MaxToolCalls < 0 || l.MaxToolCalls > 128 ||
+		l.MaxOutputTokens < 0 || l.MaxOutputTokens == 0 && !in.BrowserDriven || l.MaxOutputTokens > 2_000_000 ||
+		l.MaxRunSeconds < 1 || l.MaxRunSeconds > 3600 || len(in.InputResources) > 64 {
 		return false
 	}
 	for _, ref := range in.InputResources {

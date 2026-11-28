@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,4 +132,53 @@ func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 			require.EqualValues(t, 922000, gjson.GetBytes(repo.admission.Parameters, "max_input_tokens").Int())
 		})
 	}
+}
+
+func TestWorkbenchResponsesOutputPolicyIsPinnedForReplay(t *testing.T) {
+	const id = "gpt-6.2-sol"
+	settings := &workbenchSettingsStub{values: map[string]string{
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":7,"max_output_tokens":8192,
+			"models":[{"id":"gpt-6.2-sol","default_max_output_tokens":128000}]}`,
+	}}
+	admission := &workbenchRunAdmissionRecorder{}
+	svc, _ := officeBridgeFixture(http.NotFoundHandler())
+	svc.repo = admission
+	svc.settings = NewSettingService(settings, nil)
+	svc.groups = NewGroupService(&workbenchGroupStub{group: &Group{
+		ID: 7, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard,
+	}}, nil)
+	svc.catalog = NewWorkbenchChatModelCatalog(&workbenchFixtureModelAccounts{accounts: []Account{
+		workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{id: id}),
+	}}, nil, nil)
+	svc.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
+
+	run, err := svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
+		RunID: uuid.NewString(), Model: id, Content: "Hello",
+	})
+	require.NoError(t, err)
+	require.Zero(t, run.Limits.MaxOutputTokens)
+	var params workbenchBrowserParameters
+	require.NoError(t, json.Unmarshal(admission.admission.Parameters, &params))
+	require.Equal(t, workbenchProtocolResponses, params.Protocol)
+	require.Equal(t, 128000, params.OutputContextReserve)
+
+	run.Model = id
+	replay := &replayTestRepository{state: OfficeReplayState{Turns: []OfficeReplayTurn{{
+		Sequence: 1, RunID: run.ID, User: OfficeMessage{Role: "user", Content: admission.admission.UserContent},
+	}}}}
+	input, err := svc.replayTestInput(t, replay, *run, params, nil)
+	require.NoError(t, err)
+	_, body, err := buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(body, "max_output_tokens").Exists())
+	require.Equal(t, 922000, svc.workbenchReplayLimit(params, input).tokens)
+
+	// An admitted run from the old version keeps its captured request limit.
+	run.Limits.MaxOutputTokens = 8192
+	params.OutputContextReserve = 0
+	input, err = svc.replayTestInput(t, replay, *run, params, nil)
+	require.NoError(t, err)
+	_, body, err = buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.EqualValues(t, 8192, gjson.GetBytes(body, "max_output_tokens").Int())
 }

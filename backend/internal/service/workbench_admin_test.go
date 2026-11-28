@@ -71,8 +71,13 @@ func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value s
 	if err := json.Unmarshal([]byte(value), &incoming); err != nil {
 		return "", nil, err
 	}
-	if incoming.MaxOutputTokens == nil && previous.MaxOutputTokens != nil {
-		incoming.MaxOutputTokens = previous.MaxOutputTokens
+	if incoming.OutputLimitMode == "" {
+		if previous.OutputLimitMode != "" {
+			incoming.OutputLimitMode = previous.OutputLimitMode
+			incoming.MaxOutputTokens = previous.MaxOutputTokens
+		} else if incoming.MaxOutputTokens == nil {
+			incoming.MaxOutputTokens = previous.MaxOutputTokens
+		}
 		merged, err := json.Marshal(incoming)
 		if err != nil {
 			return "", nil, err
@@ -101,6 +106,7 @@ func TestWorkbenchAdminOutputLimitValidatesAndReportsCurrentValue(t *testing.T) 
 	before, err := admin.GetConfig(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 12288, *before.MaxOutputTokens)
+	require.Equal(t, workbenchOutputCustom, before.OutputLimitMode)
 
 	for _, invalid := range []int{-1, 0, 127, 32769} {
 		cfg := WorkbenchConfig{MaxOutputTokens: &invalid}
@@ -122,6 +128,43 @@ func TestWorkbenchAdminOutputLimitValidatesAndReportsCurrentValue(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, limit, *saved.MaxOutputTokens)
 	require.True(t, saved.FilesEnabled)
+
+	defaultLimit := config.OfficeAgentDefaultMaxOutputTokens
+	saved, err = admin.UpdateConfig(ctx, WorkbenchConfig{OutputLimitMode: workbenchOutputCustom, MaxOutputTokens: &defaultLimit})
+	require.NoError(t, err)
+	require.Equal(t, workbenchOutputCustom, saved.OutputLimitMode)
+	require.Equal(t, defaultLimit, *saved.MaxOutputTokens)
+
+	saved, err = admin.UpdateConfig(ctx, WorkbenchConfig{OutputLimitMode: workbenchOutputProvider})
+	require.NoError(t, err)
+	require.Equal(t, workbenchOutputProvider, saved.OutputLimitMode)
+	require.Zero(t, *saved.MaxOutputTokens)
+
+	saved, err = admin.UpdateConfig(ctx, WorkbenchConfig{MaxOutputTokens: &limit})
+	require.NoError(t, err)
+	require.Equal(t, workbenchOutputProvider, saved.OutputLimitMode)
+	require.Zero(t, *saved.MaxOutputTokens)
+}
+
+func TestWorkbenchBrowserOutputPolicyMigratesLegacyDefaults(t *testing.T) {
+	for _, test := range []struct {
+		name, config string
+		legacy, want int
+	}{
+		{"new install", "", 8192, 0},
+		{"default saved by old UI", `{"max_output_tokens":8192}`, 8192, 0},
+		{"nondefault deployment", "", 4096, 4096},
+		{"nondefault setting", `{"max_output_tokens":16384}`, 8192, 16384},
+		{"explicit current default", `{"output_limit_mode":"custom","max_output_tokens":8192}`, 4096, 8192},
+		{"explicit provider", `{"output_limit_mode":"provider"}`, 4096, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := decodeWorkbenchConfig(test.config)
+			require.NoError(t, err)
+			require.Equal(t, test.want, cfg.browserOutputLimit(test.legacy))
+			require.Positive(t, cfg.workerOutputLimit(test.legacy))
+		})
+	}
 }
 
 func TestWorkbenchOwnsModelConfiguration(t *testing.T) {

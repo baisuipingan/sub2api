@@ -431,15 +431,15 @@ func (s *WorkbenchAdminService) saveModelProfileCatalog(ctx context.Context, nex
 		case selection.ProfileOverrides != nil && selection.ProfileOverrides.ReasoningEfforts != nil && !slices.Equal(before.ReasoningEfforts, after.ReasoningEfforts):
 			field = "profile_overrides.reasoning_efforts"
 		}
-		if field == "" && validateWorkbenchProfileConfig(selection, route, routable, current.profiles) == nil {
-			if err := validateWorkbenchProfileConfig(selection, route, routable, next.profiles); err != nil {
+		limit := cfg.browserOutputLimit(s.agent.cfg.MaxOutputTokens)
+		if field == "" && validateWorkbenchProfileConfig(selection, route, routable, current.profiles, limit) == nil {
+			if err := validateWorkbenchProfileConfig(selection, route, routable, next.profiles, limit); err != nil {
 				field = infraerrors.FromError(err).Metadata["field"]
 			}
 		}
 		if field == "" && after.ContextWindow != nil {
-			limit := cfg.outputLimit(s.agent.cfg.MaxOutputTokens)
-			if *after.ContextWindow <= workbenchOutputLimit(limit, after.MaxOutputTokens, selection.DefaultMaxOutputTokens) &&
-				(before.ContextWindow == nil || *before.ContextWindow > workbenchOutputLimit(limit, before.MaxOutputTokens, selection.DefaultMaxOutputTokens)) {
+			if *after.ContextWindow <= after.requestOutputLimit(limit, selection) &&
+				(before.ContextWindow == nil || *before.ContextWindow > before.requestOutputLimit(limit, selection)) {
 				field = "official_context_window"
 			}
 		}

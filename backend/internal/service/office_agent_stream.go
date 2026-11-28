@@ -1,14 +1,119 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+const (
+	officeResponsesReadChunk      = 16 << 10
+	officeResponsesMaxFrame       = OfficeMaxOperationResultBytes
+	officeResponsesMaxState       = 2 * OfficeMaxOperationResultBytes
+	officeResponsesMaxOutputItems = 4096
+)
+
+// A process-wide limit complements per-user and upstream gateway concurrency.
+// Reserve a slot before dispatch so capacity never causes a second supplier call.
+var officeResponsesCaptureSlots = make(chan struct{}, 32)
+
+// Responses repeats text in deltas and completed output items. Retain the
+// parsed response and bound its working state independently of SSE wire bytes.
+type officeResponsesCapture struct {
+	stream workbenchNativeStream
+	live   *officeLiveStream
+	err    error
+	used   bool
+}
+
+func (c *officeResponsesCapture) write(data []byte) error {
+	c.used = true
+	for len(data) > 0 && c.err == nil {
+		size := min(len(data), officeResponsesReadChunk)
+		remaining := officeResponsesMaxFrame - len(c.stream.pending) - len(c.stream.frame)
+		if size > remaining {
+			end := bytes.IndexByte(data[:size], '\n')
+			if end < 0 || end > remaining {
+				c.err = io.ErrShortBuffer
+				break
+			}
+			size = end + 1
+		}
+		delta, err := c.stream.Write(data[:size])
+		if err != nil {
+			c.err = err
+			break
+		}
+		data = data[size:]
+		if c.exceedsCapacity() {
+			c.err = io.ErrShortBuffer
+			break
+		}
+		if len(c.stream.pending) == 0 && cap(c.stream.pending) > officeResponsesReadChunk {
+			c.stream.pending = nil
+		}
+		if len(c.stream.frame) == 0 && cap(c.stream.frame) > officeResponsesReadChunk {
+			c.stream.frame = nil
+		}
+		if c.live != nil {
+			if err := c.live.writeNativeDelta(delta); err != nil {
+				if !errors.Is(err, ErrOfficeBudgetExceeded) {
+					return err
+				}
+				c.live = nil
+			}
+		}
+	}
+	if errors.Is(c.err, io.ErrShortBuffer) {
+		c.stream = workbenchNativeStream{}
+	}
+	// A local capture failure must not stop the gateway from receiving usage.
+	return nil
+}
+
+func (c *officeResponsesCapture) exceedsCapacity() bool {
+	stream := &c.stream
+	if len(stream.pending)+len(stream.frame) > officeResponsesMaxFrame ||
+		len(stream.responseItems)+len(stream.finalOutput) > officeResponsesMaxOutputItems {
+		return true
+	}
+	retained := stream.text.Len() + stream.summary.Len()
+	for _, item := range stream.responseItems {
+		retained += len(item)
+	}
+	for _, item := range stream.finalOutput {
+		retained += len(item)
+	}
+	return retained > officeResponsesMaxState
+}
+
+func (c *officeResponsesCapture) result() (workbenchNativeReply, error) {
+	if c.err != nil {
+		return workbenchNativeReply{}, c.err
+	}
+	reply, err := c.stream.Result()
+	if c.exceedsCapacity() {
+		return workbenchNativeReply{}, io.ErrShortBuffer
+	}
+	return reply, err
+}
+
+func (c *officeResponsesCapture) flushProgress() error {
+	if c.live == nil || c.err != nil {
+		return nil
+	}
+	err := c.live.flush()
+	if errors.Is(err, ErrOfficeBudgetExceeded) {
+		return nil
+	}
+	return err
+}
 
 // This parser exposes only assistant text, never hidden reasoning or raw tool
 // arguments. Writes are synchronous and bounded, providing backpressure.

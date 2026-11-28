@@ -79,23 +79,44 @@
                 <h2 id="workbench-models-title" class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'modelsTitle') }}</h2>
                 <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelsHint') }}</p>
               </div>
-              <div class="rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/60">
-                <label for="workbench-global-output-tokens" class="input-label">{{ t(prefix + 'globalOutput') }}</label>
-                <input
-                  id="workbench-global-output-tokens"
-                  v-model="globalOutputDraft"
-                  type="number"
-                  class="input max-w-56"
-                  :min="globalOutputMin"
-                  :max="globalOutputMax"
-                  :aria-invalid="globalOutput === undefined"
-                  aria-describedby="workbench-global-output-hint workbench-global-output-range"
-                  step="1"
-                  required
-                />
-                <p id="workbench-global-output-range" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'globalOutputRange', globalOutputRange) }}</p>
-                <p id="workbench-global-output-hint" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'globalOutputHint') }}</p>
-              </div>
+              <details class="rounded-xl border border-gray-200 dark:border-dark-700" :open="config.output_limit_mode === 'custom' ? true : undefined">
+                <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+                  {{ t(prefix + (config.output_limit_mode === 'custom' ? 'customOutputSummary' : 'providerOutputSummary')) }}
+                </summary>
+                <div class="space-y-3 border-t border-gray-100 p-4 dark:border-dark-700">
+                  <div class="max-w-sm">
+                    <label for="workbench-output-mode" class="input-label">{{ t(prefix + 'outputMode') }}</label>
+                    <Select
+                      id="workbench-output-mode"
+                      :model-value="config.output_limit_mode"
+                      :options="outputModeOptions"
+                      :aria-label="t(prefix + 'outputMode')"
+                      :searchable="false"
+                      :disabled="busy"
+                      @update:model-value="setOutputMode"
+                    />
+                  </div>
+                  <div v-if="config.output_limit_mode === 'custom'">
+                    <label for="workbench-global-output-tokens" class="input-label">{{ t(prefix + 'globalOutput') }}</label>
+                    <input
+                      id="workbench-global-output-tokens"
+                      v-model="globalOutputDraft"
+                      type="number"
+                      class="input max-w-56"
+                      :min="globalOutputMin"
+                      :max="globalOutputMax"
+                      :aria-invalid="globalOutput === undefined"
+                      aria-describedby="workbench-global-output-hint workbench-global-output-range"
+                      step="1"
+                      required
+                    />
+                    <p id="workbench-global-output-range" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'globalOutputRange', globalOutputRange) }}</p>
+                  </div>
+                  <p id="workbench-global-output-hint" class="text-xs leading-5 text-gray-500 dark:text-dark-400">
+                    {{ t(prefix + (config.output_limit_mode === 'custom' ? 'globalOutputHint' : 'providerOutputHint')) }}
+                  </p>
+                </div>
+              </details>
               <div v-if="profileStatus !== 'ready'">
                 <p role="status" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + (profileStatus === 'failed' ? 'profilesFailed' : 'profilesLoading')) }}</p>
                 <button v-if="profileStatus === 'failed'" type="button" class="btn btn-secondary btn-sm mt-2" :disabled="busy" @click="loadProfiles">{{ t(prefix + 'retryProfiles') }}</button>
@@ -229,13 +250,24 @@ let disposed = false
 const globalOutputMin = computed(() => profileCatalog.value?.deployment_max_output_tokens_min ?? 128)
 const globalOutputMax = computed(() => profileCatalog.value?.deployment_max_output_tokens_max ?? 32768)
 const globalOutputRange = computed(() => ({ min: n(globalOutputMin.value), max: n(globalOutputMax.value) }))
+const outputModeOptions = computed(() => [
+  { value: 'provider', label: t(prefix + 'providerOutputMode') },
+  { value: 'custom', label: t(prefix + 'customOutputMode') },
+])
 const globalOutput = computed(() => {
+  if (config.value?.output_limit_mode === 'provider') return 0
   const value = globalOutputDraft.value
   if (typeof value === 'number' && Number.isInteger(value) && value >= globalOutputMin.value && value <= globalOutputMax.value) {
     return value
   }
   return undefined
 })
+
+function setOutputMode(value: string | number | boolean | null) {
+  if (!config.value || (value !== 'provider' && value !== 'custom')) return
+  config.value.output_limit_mode = value
+  if (value === 'custom' && !globalOutputDraft.value) globalOutputDraft.value = 8192
+}
 
 const eligibleGroups = computed(() => groups.value.filter(group =>
   group.status === 'active' &&
@@ -379,8 +411,8 @@ function showError(cause: unknown) {
 }
 
 function apply(value: WorkbenchConfig) {
-  config.value = { ...value, models: value.models ?? [] }
-  globalOutputDraft.value = value.max_output_tokens
+  config.value = { ...value, output_limit_mode: value.output_limit_mode ?? (value.max_output_tokens > 0 ? 'custom' : 'provider'), models: value.models ?? [] }
+  globalOutputDraft.value = value.max_output_tokens || ''
 }
 
 function removeModel(index: number) {

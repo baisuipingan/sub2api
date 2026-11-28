@@ -93,7 +93,10 @@ func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
 func TestSavedWorkbenchConfigKeepsBudgetWhenOmitted(t *testing.T) {
 	ctx := context.Background()
 	preserveWorkbenchSetting(t)
+	preserveWorkbenchSettingKey(t, service.SettingKeyWorkbenchProfileCatalog)
 	repo := NewSettingRepository(testEntClient(t)).(*settingRepository)
+	require.NoError(t, repo.Delete(ctx, service.SettingKeyWorkbenchConfig))
+	require.NoError(t, repo.Delete(ctx, service.SettingKeyWorkbenchProfileCatalog))
 	explicit := `{"chat_enabled":false,"files_enabled":true,"max_output_tokens":16384}`
 	saved, _, err := repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
 	require.NoError(t, err)
@@ -102,6 +105,39 @@ func TestSavedWorkbenchConfigKeepsBudgetWhenOmitted(t *testing.T) {
 	saved, _, err = repo.SaveWorkbenchConfig(ctx, `{"chat_enabled":false,"files_enabled":false}`, 0, "")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"chat_enabled":false,"files_enabled":false,"max_output_tokens":16384}`, saved)
+
+	const provider = `{"chat_enabled":false,"files_enabled":true,"output_limit_mode":"provider"}`
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, provider, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, provider, saved)
+
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, provider, saved)
+
+	const custom = `{"chat_enabled":false,"files_enabled":true,"output_limit_mode":"custom","max_output_tokens":8192}`
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, custom, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, custom, saved)
+
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, custom, saved)
+}
+
+func TestOfficeAgentAdmissionAllowsProviderOutputForBrowserRuns(t *testing.T) {
+	ctx := context.Background()
+	repo, request := officeTestAdmission(t)
+	request.Limits.MaxOutputTokens = 0
+	_, _, err := repo.AdmitRun(ctx, request)
+	require.ErrorIs(t, err, service.ErrOfficeInvalid)
+
+	request.BrowserDriven = true
+	request.Mode = "chat"
+	run, created, err := repo.AdmitRun(ctx, request)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Zero(t, run.Limits.MaxOutputTokens)
 }
 
 func TestWorkbenchProfilePublicationGuardsConfigEachWayAndAdmission(t *testing.T) {

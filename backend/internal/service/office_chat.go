@@ -28,21 +28,22 @@ type WorkbenchChatStatus struct {
 	MaxFiles              int      `json:"max_files"`
 }
 type WorkbenchChatModel struct {
-	Protocol               workbenchProtocol `json:"protocol,omitempty"`
-	ID                     string            `json:"id"`
-	DisplayName            string            `json:"display_name"`
-	SupportsTools          bool              `json:"supports_tools"`
-	SupportsVision         bool              `json:"supports_vision"`
-	ReasoningEfforts       []string          `json:"reasoning_efforts"`
-	DefaultReasoningEffort string            `json:"default_reasoning_effort,omitempty"`
-	ContextWindow          *int              `json:"context_window,omitempty"`
-	MaxInputTokens         *int              `json:"max_input_tokens,omitempty"`
-	MaxOutputTokens        *int              `json:"max_output_tokens,omitempty"`
-	DefaultMaxOutputTokens int               `json:"default_max_output_tokens,omitempty"`
-	profileModel           string
-	replayToolReasoning    bool
-	nativeResponses        bool
-	useProviderReasoning   bool
+	Protocol                   workbenchProtocol `json:"protocol,omitempty"`
+	ID                         string            `json:"id"`
+	DisplayName                string            `json:"display_name"`
+	SupportsTools              bool              `json:"supports_tools"`
+	SupportsVision             bool              `json:"supports_vision"`
+	ReasoningEfforts           []string          `json:"reasoning_efforts"`
+	DefaultReasoningEffort     string            `json:"default_reasoning_effort,omitempty"`
+	ContextWindow              *int              `json:"context_window,omitempty"`
+	MaxInputTokens             *int              `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens            *int              `json:"max_output_tokens,omitempty"`
+	DefaultMaxOutputTokens     int               `json:"default_max_output_tokens,omitempty"`
+	profileModel               string
+	profileDefaultOutputTokens int
+	replayToolReasoning        bool
+	nativeResponses            bool
+	useProviderReasoning       bool
 }
 
 type WorkbenchAdminChatModel struct {
@@ -126,7 +127,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 	if err != nil {
 		return nil, err
 	}
-	outputLimit := cfg.outputLimit(s.cfg.MaxOutputTokens)
+	outputLimit := cfg.browserOutputLimit(s.cfg.MaxOutputTokens)
 	for _, agentModel := range cfg.Models {
 		id := agentModel.ID
 		route, routable := routes[id]
@@ -142,7 +143,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 				m.DefaultReasoningEffort = effort
 			}
 		}
-		m.DefaultMaxOutputTokens = workbenchOutputLimit(outputLimit, m.MaxOutputTokens, agentModel.DefaultMaxOutputTokens)
+		m.DefaultMaxOutputTokens = m.requestOutputLimit(outputLimit, agentModel)
 		m.cloneLimits()
 		result.Models = append(result.Models, m)
 		if id == cfg.DefaultModelID {
@@ -165,7 +166,7 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 			return nil, err
 		}
 	}
-	maxOutput := cfg.outputLimit(s.cfg.MaxOutputTokens)
+	maxOutput := cfg.browserOutputLimit(s.cfg.MaxOutputTokens)
 	ids := make([]string, 0, len(routes))
 	for id := range routes {
 		if isWorkbenchChatModelID(id) {
@@ -176,7 +177,7 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 	models := make([]WorkbenchAdminChatModel, 0, len(ids))
 	for _, id := range ids {
 		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, routes[id], catalog.profiles)
-		model.DefaultMaxOutputTokens = workbenchOutputLimit(maxOutput, model.MaxOutputTokens, 0)
+		model.DefaultMaxOutputTokens = model.requestOutputLimit(maxOutput, WorkbenchAgentModel{})
 		models = append(models, WorkbenchAdminChatModel{
 			WorkbenchChatModel: model, ProfileID: model.profileModel, ProfileMatch: match,
 		})
@@ -228,6 +229,7 @@ func workbenchChatModelInfo(selection WorkbenchAgentModel, route workbenchModelR
 	profile, match := resolveWorkbenchModelProfile(selection, route, profiles)
 	if profile != nil {
 		model.profileModel = profile.ID
+		model.profileDefaultOutputTokens = profile.Model.DefaultMaxOutputTokens
 		model.ContextWindow = profile.OfficialContextWindow
 		model.MaxInputTokens = profile.MaxInputTokens
 		model.MaxOutputTokens = profile.OfficialMaxOutputTokens
@@ -373,6 +375,12 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 		"office_tools":        status.OfficeEnabled && status.FilesEnabled && model.SupportsTools,
 		"remote_office_tools": s.remoteOfficeConfigured(ctx),
 		"history_version":     workbenchReplayHistoryVersion,
+	}
+	if isWorkbenchGPTResponses(model.Protocol, model.profileModel, in.Model) {
+		parameters["agent_loop_version"] = workbenchGPTLoopVersion
+	}
+	if reserve := model.outputContextReserve(); reserve > 0 {
+		parameters["output_context_reserve"] = reserve
 	}
 	if model.Protocol == workbenchProtocolGemini {
 		parameters["constrain_gemini_thinking_budget"] = true

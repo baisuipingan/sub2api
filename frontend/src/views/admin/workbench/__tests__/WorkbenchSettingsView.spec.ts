@@ -63,6 +63,7 @@ const base = {
   search_enabled: false,
   agent_group_id: 3,
   default_model_id: 'routed-model',
+  output_limit_mode: 'custom',
   max_output_tokens: 8192,
   models: [
     { id: 'routed-model', display_name: 'Public Alias', default_reasoning: 'high', default_max_output_tokens: 4096 },
@@ -269,6 +270,31 @@ describe('WorkbenchSettingsView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({ max_output_tokens: 128 }))
+  })
+
+  it('shows provider defaults and keeps a narrower per-model request budget editable', async () => {
+    mocks.getConfig.mockResolvedValueOnce({
+      ...structuredClone(base), output_limit_mode: 'provider', max_output_tokens: 0,
+      models: [{ id: 'routed-model', default_max_output_tokens: 128000 }],
+    })
+    mocks.getModelOptions.mockResolvedValueOnce([{
+      id: 'routed-model', protocol: 'responses', max_output_tokens: 128000, reasoning_efforts: [], supports_tools: true,
+    }])
+    const wrapper = await mountSettings()
+    expect(wrapper.find('#workbench-global-output-tokens').exists()).toBe(false)
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.providerModelOutput')
+    await wrapper.get('#workbench-output-tokens-0').setValue('16000')
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.effectiveOutput:16,000')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      output_limit_mode: 'provider', max_output_tokens: 0,
+      models: [expect.objectContaining({ default_max_output_tokens: 16000 })],
+    }))
+    await wrapper.get('#workbench-output-mode').trigger('click')
+    await selectOption('admin.workbenchSettings.customOutputMode')
+    expect(wrapper.get<HTMLInputElement>('#workbench-global-output-tokens').element.value).toBe('8192')
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.effectiveOutput:8,192')
   })
 
   it('exports, imports and restores capability profiles without replacing the Workbench settings draft', async () => {

@@ -131,7 +131,7 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 	admin := NewWorkbenchAdminService(settings, agent, nil)
 	profiles, err := admin.ModelProfiles(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 8192, profiles.DeploymentMaxOutputTokens)
+	require.Zero(t, profiles.DeploymentMaxOutputTokens)
 	require.Equal(t, config.OfficeAgentMaxOutputTokens, profiles.DeploymentMaxOutputTokensMax)
 	var official WorkbenchAdminModelProfile
 	for _, candidate := range profiles.Profiles {
@@ -210,14 +210,43 @@ func TestWorkbenchRejectsInvalidProfileRestrictions(t *testing.T) {
 		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{ReasoningEfforts: &reasoning}},
 	}
 	for _, model := range cases {
-		require.ErrorIs(t, validateWorkbenchProfileConfig(model, workbenchModelRoute{}, true, profiles), ErrWorkbenchProfileInvalid, "%+v", model)
+		require.ErrorIs(t, validateWorkbenchProfileConfig(model, workbenchModelRoute{}, true, profiles, 8192), ErrWorkbenchProfileInvalid, "%+v", model)
 	}
 	empty := []string{}
 	configured := WorkbenchAgentModel{ID: "gpt-6.2-sol", DefaultMaxOutputTokens: 1024,
 		ProfileOverrides: &WorkbenchProfileOverrides{ContextWindow: contextWindow, ReasoningEfforts: &empty}}
-	require.NoError(t, validateWorkbenchProfileConfig(configured, workbenchModelRoute{}, true, profiles))
+	require.NoError(t, validateWorkbenchProfileConfig(configured, workbenchModelRoute{}, true, profiles, 8192))
 	model, _ := workbenchChatModelInfo(configured, workbenchModelRoute{}, profiles)
 	require.Empty(t, model.ReasoningEfforts)
+}
+
+func TestWorkbenchProviderOutputIsProtocolAware(t *testing.T) {
+	for _, test := range []struct {
+		name, model, field string
+		protocol           workbenchProtocol
+		want               int
+	}{
+		{"Responses", "gpt-6.2-sol", "max_output_tokens", workbenchProtocolResponses, 0},
+		{"Chat Completions", "gpt-6.2-sol", "max_tokens", workbenchProtocolChatCompletions, 0},
+		{"Gemini", "gemini-4-carbon", "generationConfig.maxOutputTokens", workbenchProtocolGemini, 0},
+		{"Anthropic", "claude-sonnet-4-6", "max_tokens", workbenchProtocolAnthropic, 16384},
+		{"Anthropic without profile", "unknown-claude", "max_tokens", workbenchProtocolAnthropic, 8192},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			selection := WorkbenchAgentModel{ID: test.model}
+			model, _ := workbenchChatModelInfo(selection, workbenchModelRoute{protocol: test.protocol}, workbenchBuiltinProfiles())
+			limit := model.requestOutputLimit(0, selection)
+			require.Equal(t, test.want, limit)
+			_, body, err := buildWorkbenchNativeRequest(workbenchNativeRequest{
+				Protocol: test.protocol, Model: test.model, MaxOutputTokens: limit,
+				History: []workbenchNativeMessage{{Role: "user", Text: "Hello"}},
+			})
+			require.NoError(t, err)
+			value := gjson.GetBytes(body, test.field)
+			require.Equal(t, test.want > 0, value.Exists())
+			require.EqualValues(t, test.want, value.Int())
+		})
+	}
 }
 
 func TestWorkbenchGeminiReasoningRestrictionUsesProviderDefault(t *testing.T) {

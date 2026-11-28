@@ -62,13 +62,19 @@ func (s *OfficeAgentService) browserModelInput(ctx context.Context, repo workben
 		ConstrainGeminiThinkingBudget: params.ConstrainGeminiThinkingBudget,
 		UseProviderDefaultReasoning:   params.UseProviderDefaultReasoning,
 		ReasoningEffort:               params.ReasoningEffort, ReplayToolReasoning: params.ReplayToolReasoning,
-		Tools: browserTools(run.SearchEnabled, params.OfficeTools, remote), Transcript: exchanges, MaxOutputTokens: run.Limits.MaxOutputTokens}
+		Tools: browserTools(run.SearchEnabled, params.OfficeTools, remote), Transcript: exchanges,
+		MaxOutputTokens: run.Limits.MaxOutputTokens, OutputContextReserve: params.OutputContextReserve}
 	if params.HistoryVersion >= workbenchReplayHistoryVersion {
 		model := params.ProfileModel
 		if model == "" {
 			model = run.Model
 		}
 		input.StableDeveloperInstructions = params.Protocol == workbenchProtocolResponses && strings.HasPrefix(model, "gpt-6.2")
+		if params.usesGPTLoop() {
+			input.System = workbenchGPTInstructionsV1(run.SearchEnabled, params.OfficeTools)
+			input.StableDeveloperInstructions = true
+			input.ExplicitResponsesToolChoice = true
+		}
 		err := s.loadWorkbenchReplay(ctx, repo, lease, params, &input, images, false)
 		return input, err
 	}
@@ -470,7 +476,7 @@ func (usage *workbenchReplayUsage) addExchange(exchange workbenchNativeExchange)
 func (s *OfficeAgentService) workbenchReplayLimit(params workbenchBrowserParameters, input workbenchNativeRequest) workbenchReplayUsage {
 	limit := workbenchReplayUsage{tokens: 128 << 10, bytes: workbenchReplayMaxBytes}
 	if params.ContextWindow > 0 || params.MaxInputTokens > 0 {
-		limit.tokens = workbenchInputTokenLimit(params.ContextWindow, params.MaxInputTokens, input.MaxOutputTokens)
+		limit.tokens = workbenchInputTokenLimit(params.ContextWindow, params.MaxInputTokens, max(input.MaxOutputTokens, input.OutputContextReserve))
 	}
 	if s.modelRequestBodyLimit > 0 && s.modelRequestBodyLimit < int64(limit.bytes) {
 		limit.bytes = int(s.modelRequestBodyLimit)

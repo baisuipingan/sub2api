@@ -183,7 +183,7 @@ func (s *OfficeAgentService) currentWorkbenchOutputLimit(ctx context.Context) (i
 			return 0, err
 		}
 	}
-	return cfg.outputLimit(s.cfg.MaxOutputTokens), nil
+	return cfg.workerOutputLimit(s.cfg.MaxOutputTokens), nil
 }
 
 func (s *OfficeAgentService) Enabled() bool {

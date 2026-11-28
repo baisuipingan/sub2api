@@ -34,7 +34,7 @@ func (s *WorkbenchAdminService) modelProfiles(cfg *WorkbenchConfig, catalog work
 	result := WorkbenchAdminModelProfiles{
 		Profiles:                     make([]WorkbenchAdminModelProfile, 0, len(catalog.profiles)),
 		Catalog:                      catalog.status(),
-		DeploymentMaxOutputTokens:    cfg.outputLimit(s.agent.cfg.MaxOutputTokens),
+		DeploymentMaxOutputTokens:    cfg.browserOutputLimit(s.agent.cfg.MaxOutputTokens),
 		DeploymentMaxOutputTokensMin: config.OfficeAgentMinOutputTokens,
 		DeploymentMaxOutputTokensMax: config.OfficeAgentMaxOutputTokens,
 	}
@@ -135,11 +135,46 @@ func workbenchNarrowTokenLimit(official, other *int) *int {
 }
 
 func workbenchOutputLimit(deployment int, modelLimit *int, configured int) int {
-	if modelLimit != nil && *modelLimit > 0 {
-		deployment = min(deployment, *modelLimit)
+	if configured > 0 && (deployment == 0 || configured < deployment) {
+		deployment = configured
 	}
-	if configured > 0 {
-		deployment = min(deployment, configured)
+	if modelLimit != nil && *modelLimit > 0 && deployment > 0 {
+		return min(deployment, *modelLimit)
 	}
 	return deployment
+}
+
+func (m WorkbenchChatModel) requestOutputLimit(globalLimit int, selection WorkbenchAgentModel) int {
+	modelLimit := selection.DefaultMaxOutputTokens
+	if globalLimit == 0 && m.MaxOutputTokens != nil && modelLimit >= *m.MaxOutputTokens {
+		// Older settings could repeat the profile ceiling as the model budget.
+		// In provider mode, only an actual reduction needs a request field.
+		modelLimit = 0
+	}
+	if overrides := selection.ProfileOverrides; overrides != nil && overrides.MaxOutputTokens != nil {
+		modelLimit = workbenchOutputLimit(modelLimit, nil, *overrides.MaxOutputTokens)
+	}
+	limit := workbenchOutputLimit(globalLimit, nil, modelLimit)
+	if limit == 0 && m.Protocol == workbenchProtocolAnthropic {
+		// The Messages API requires max_tokens even in provider mode.
+		limit = m.profileDefaultOutputTokens
+		if limit <= 0 {
+			limit = config.OfficeAgentDefaultMaxOutputTokens
+		}
+		if m.ContextWindow != nil && limit >= *m.ContextWindow {
+			limit = max(1, *m.ContextWindow/4)
+		}
+	}
+	return workbenchOutputLimit(limit, m.MaxOutputTokens, 0)
+}
+
+func (m WorkbenchChatModel) outputContextReserve() int {
+	if m.DefaultMaxOutputTokens > 0 || m.ContextWindow == nil {
+		return 0
+	}
+	reserve := config.OfficeAgentDefaultMaxOutputTokens
+	if m.MaxOutputTokens != nil {
+		reserve = *m.MaxOutputTokens
+	}
+	return min(reserve, *m.ContextWindow/4)
 }

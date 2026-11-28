@@ -29,11 +29,13 @@ type workbenchNativeRequest struct {
 	System                        string
 	ReasoningEffort               string
 	StableDeveloperInstructions   bool
+	ExplicitResponsesToolChoice   bool
 	ReplayToolReasoning           bool // Chat Completions suppliers that require reasoning_content replay.
 	History                       []workbenchNativeMessage
 	Tools                         []workbenchNativeTool
 	Transcript                    []workbenchNativeExchange
 	MaxOutputTokens               int
+	OutputContextReserve          int // Input sizing only. Never sent to the model.
 }
 
 type workbenchNativeMessage struct {
@@ -323,6 +325,10 @@ func buildWorkbenchResponsesRequest(in workbenchNativeRequest) (map[string]any, 
 			tools = append(tools, map[string]any{"type": "function", "name": tool.Name, "description": tool.Description, "parameters": tool.Schema, "strict": false})
 		}
 		body["tools"] = tools
+		if in.ExplicitResponsesToolChoice {
+			body["tool_choice"] = "auto"
+			body["parallel_tool_calls"] = true
+		}
 	}
 	return body, nil
 }
@@ -480,17 +486,18 @@ func (e *workbenchNativeUpstreamError) Error() string { return "model stream end
 // and opaque reasoning stay server-side. Only text and public summaries are
 // returned from Write.
 type workbenchNativeStream struct {
-	protocol  workbenchProtocol
-	pending   []byte
-	frame     []byte
-	text      strings.Builder
-	summary   strings.Builder
-	finish    string
-	errorCode string
-	sawEvent  bool
-	done      bool
-	completed bool
-	hasUsage  bool
+	preserveResponsesPartial bool
+	protocol                 workbenchProtocol
+	pending                  []byte
+	frame                    []byte
+	text                     strings.Builder
+	summary                  strings.Builder
+	finish                   string
+	errorCode                string
+	sawEvent                 bool
+	done                     bool
+	completed                bool
+	hasUsage                 bool
 
 	geminiParts   []json.RawMessage
 	responseItems map[int]json.RawMessage
@@ -632,12 +639,32 @@ func (s *workbenchNativeStream) Result() (workbenchNativeReply, error) {
 		if len(items) > 0 {
 			reply.Native = workbenchNativeJSON(items)
 			var evidence workbenchNativeDelta
-			evidence, err = workbenchResponsesText(items)
+			evidence, err = workbenchResponsesText(items, s.preserveResponsesPartial)
 			if evidence.Text != "" {
 				reply.Text = evidence.Text
 			}
 			if evidence.ReasoningSummary != "" {
 				reply.ReasoningSummary = evidence.ReasoningSummary
+			}
+		}
+		if s.preserveResponsesPartial && s.finish == "max_output_tokens" {
+			// The provider ended the step explicitly. Preserve displayable text,
+			// and keep incomplete items out of the callable or replayable transcript.
+			reply.Native = nil
+			if strings.TrimSpace(reply.Text) != "" {
+				return reply, nil
+			}
+			return reply, &workbenchNativeUpstreamError{Reason: s.finish, Code: s.errorCode}
+		}
+		if s.preserveResponsesPartial && s.finish == "completed" {
+			for _, item := range items {
+				if gjson.GetBytes(item, "type").String() != "function_call" {
+					continue
+				}
+				status := gjson.GetBytes(item, "status").String()
+				if status != "" && status != "completed" {
+					return reply, workbenchNativeParseError(workbenchInvalidCall)
+				}
 			}
 		}
 		if err == nil {
@@ -780,6 +807,7 @@ func workbenchGeminiCalls(parts []json.RawMessage) ([]workbenchProtocolCall, err
 
 type workbenchResponsesItem struct {
 	Type      string `json:"type"`
+	Phase     string `json:"phase"`
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
@@ -868,8 +896,9 @@ func workbenchResponsesCalls(items []json.RawMessage) ([]workbenchProtocolCall, 
 	return calls, nil
 }
 
-func workbenchResponsesText(items []json.RawMessage) (workbenchNativeDelta, error) {
+func workbenchResponsesText(items []json.RawMessage, preferFinal bool) (workbenchNativeDelta, error) {
 	var content workbenchNativeDelta
+	var allText, finalText strings.Builder
 	for _, raw := range items {
 		var item workbenchResponsesItem
 		if json.Unmarshal(raw, &item) != nil {
@@ -877,11 +906,16 @@ func workbenchResponsesText(items []json.RawMessage) (workbenchNativeDelta, erro
 		}
 		if item.Type == "message" {
 			for _, part := range item.Content {
+				var text string
 				switch part.Type {
 				case "output_text":
-					content.Text += part.Text
+					text = part.Text
 				case "refusal":
-					content.Text += part.Refusal
+					text = part.Refusal
+				}
+				allText.WriteString(text)
+				if preferFinal && item.Phase == "final_answer" {
+					finalText.WriteString(text)
 				}
 			}
 		}
@@ -892,6 +926,10 @@ func workbenchResponsesText(items []json.RawMessage) (workbenchNativeDelta, erro
 				}
 			}
 		}
+	}
+	content.Text = allText.String()
+	if finalText.Len() > 0 {
+		content.Text = finalText.String()
 	}
 	return content, nil
 }

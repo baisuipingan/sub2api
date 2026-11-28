@@ -45,6 +45,7 @@
     <ClarifyCard v-if="ask && !readOnly" :key="ask.request_id" :request="ask" :busy="answering" :error="clarifyError" @submit="answer" />
     <p v-if="run.status === 'waiting_user' && (!ask || readOnly)" class="bs-chat-muted" role="status">等待你的补充</p>
     <p v-if="run.status === 'cancelled'" class="bs-chat-muted" role="status">已停止本次任务</p>
+    <p v-else-if="run.status === 'partially_completed' && run.error_code === 'MODEL_OUTPUT_LIMIT'" class="bs-chat-muted" role="status">{{ runErrorMessage(run) }}</p>
     <p v-else-if="run.error_message || run.status === 'failed' || run.status === 'needs_confirmation'" class="bs-chat-run-error" role="alert"><Icon name="exclamationCircle" size="sm" /><span>{{ runErrorMessage(run) }}<small v-if="run.error_code">{{ run.error_code }}</small><button v-if="run.status === 'needs_confirmation'" type="button" class="bs-chat-text-button" @click="emit('stop')">终止本次任务</button></span></p>
   </div>
 </template>

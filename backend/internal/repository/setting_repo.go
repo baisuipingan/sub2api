@@ -105,11 +105,15 @@ func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value strin
 	}
 
 	// Key issuance locks the same setting before reading the group or key.
-	// Preserve the budget inside the write so an older client cannot replace
-	// a newer administrator's value by omitting the field.
+	// Keep an explicitly selected policy during writes from older clients.
 	var saved string
 	err = scanSingleRow(ctx, tx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2,NOW())
 		ON CONFLICT(key) DO UPDATE SET updated_at=EXCLUDED.updated_at,value=CASE
+			WHEN EXCLUDED.value::jsonb ? 'output_limit_mode' THEN EXCLUDED.value
+			WHEN NULLIF(settings.value,'')::jsonb ? 'output_limit_mode' THEN
+				((EXCLUDED.value::jsonb - 'max_output_tokens') || jsonb_strip_nulls(jsonb_build_object(
+					'output_limit_mode',settings.value::jsonb->'output_limit_mode',
+					'max_output_tokens',settings.value::jsonb->'max_output_tokens')))::text
 			WHEN EXCLUDED.value::jsonb ? 'max_output_tokens' THEN EXCLUDED.value
 			WHEN NULLIF(settings.value,'')::jsonb ? 'max_output_tokens' THEN
 				jsonb_set(EXCLUDED.value::jsonb,'{max_output_tokens}',settings.value::jsonb->'max_output_tokens')::text

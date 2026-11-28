@@ -82,7 +82,7 @@ func fitWorkbenchRequestContext(input *workbenchNativeRequest, contextWindow, ma
 		base += 12 + workbenchContextTextTokens(tool.Name) + workbenchContextTextTokens(tool.Description) + workbenchContextTextTokens(string(tool.Schema))
 	}
 	if contextWindow > 0 || maxInputTokens > 0 {
-		inputBudget := workbenchInputTokenLimit(contextWindow, maxInputTokens, input.MaxOutputTokens)
+		inputBudget := workbenchInputTokenLimit(contextWindow, maxInputTokens, max(input.MaxOutputTokens, input.OutputContextReserve))
 		// Keep a quarter available for this turn's tool and model exchanges.
 		input.History = compactWorkbenchHistory(input.History, inputBudget-inputBudget/4-base)
 		for _, message := range input.History {

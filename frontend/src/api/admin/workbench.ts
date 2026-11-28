@@ -37,6 +37,7 @@ export interface WorkbenchModelProfile {
   reasoning_efforts_by_protocol: Record<string, string[]>
   model: {
     output_limit_kind?: 'fixed' | 'not_published' | 'unlimited'
+    default_max_output_tokens?: number
     supports_tool_call: boolean | null
     supports_streaming: boolean | null
     input: { image: boolean | null } | null
@@ -71,6 +72,7 @@ export interface WorkbenchConfig {
   search_enabled: boolean
   agent_group_id: number
   default_model_id: string
+  output_limit_mode: 'provider' | 'custom'
   max_output_tokens: number
   models: WorkbenchModelConfig[]
 }

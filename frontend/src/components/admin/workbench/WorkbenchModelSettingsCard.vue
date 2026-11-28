@@ -1,6 +1,6 @@
 <template>
   <article class="min-w-0 border-gray-100 p-5 first:border-t sm:p-6 dark:border-dark-700">
-    <div class="grid min-w-0 items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_auto]">
+    <div class="grid min-w-0 items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_auto]">
       <Input :id="'workbench-model-id-' + index" :model-value="modelValue.id" :label="t(prefix + 'modelId')" required @update:model-value="update('id', $event)" @change="syncProfileBinding" />
       <Input :id="'workbench-model-name-' + index" :model-value="modelValue.display_name" :label="t(prefix + 'modelName')" @update:model-value="update('display_name', $event)" />
       <div class="min-w-0">
@@ -15,21 +15,6 @@
           @update:model-value="update('default_reasoning', String($event ?? ''))"
         />
       </div>
-      <div class="min-w-0">
-        <label :for="'workbench-output-tokens-' + index" class="input-label">{{ t(prefix + 'outputTokens') }}</label>
-        <input
-          :id="'workbench-output-tokens-' + index"
-          :value="modelValue.default_max_output_tokens"
-          type="number"
-          min="0"
-          :max="maxOutputTokens"
-          step="1"
-          class="input"
-          :placeholder="t(prefix + 'outputTokensPlaceholder')"
-          :aria-describedby="'workbench-effective-output-' + index"
-          @input="update('default_max_output_tokens', numberValue($event))"
-        />
-      </div>
       <button
         type="button"
         class="btn btn-secondary justify-self-start text-red-600 dark:text-red-400"
@@ -42,7 +27,7 @@
 
     <div :id="'workbench-effective-output-' + index" class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
       <p class="font-medium text-gray-900 dark:text-white">
-        {{ effectiveBudget ? t(prefix + 'effectiveOutput', { count: n(effectiveBudget) }) : t(prefix + 'effectiveOutputUnknown') }}
+        {{ budgetLabel }}
       </p>
       <p v-if="outputClamped" class="text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'outputClamped') }}</p>
     </div>
@@ -93,17 +78,33 @@
       <p v-else class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'profileUnmatched') }}</p>
     </div>
 
-    <details v-if="profile || (profiles && overrides)" class="mt-4 rounded-xl border border-gray-200 dark:border-dark-700" :open="overrides ? true : undefined">
+    <details class="mt-4 rounded-xl border border-gray-200 dark:border-dark-700" :open="overrides ? true : undefined">
       <summary class="cursor-pointer px-4 py-3 text-sm font-medium">{{ t(prefix + 'advanced') }}</summary>
       <div class="space-y-4 border-t border-gray-100 p-4 dark:border-dark-700">
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="max-w-xs">
+          <label :for="'workbench-output-tokens-' + index" class="input-label">{{ t(prefix + 'outputTokens') }}</label>
+          <input
+            :id="'workbench-output-tokens-' + index"
+            :value="modelValue.default_max_output_tokens"
+            type="number"
+            min="0"
+            :max="maxOutputTokens"
+            step="1"
+            class="input"
+            :placeholder="t(prefix + 'outputTokensPlaceholder')"
+            :aria-describedby="'workbench-effective-output-' + index + ' workbench-output-tokens-hint-' + index"
+            @input="update('default_max_output_tokens', numberValue($event))"
+          />
+          <p :id="'workbench-output-tokens-hint-' + index" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelOutputHint') }}</p>
+        </div>
+        <div v-if="profile || overrides" class="flex flex-wrap items-center gap-3">
           <label class="flex items-center gap-2 text-sm">
             <input :checked="!!overrides" type="checkbox" :disabled="disabled || !profile" @change="setOverride(checked($event))" />
             {{ t(prefix + 'enableOverrides') }}
           </label>
           <button v-if="overrides" type="button" class="btn btn-secondary btn-sm" :disabled="disabled" @click="setOverride(false)">{{ t(prefix + 'restoreProfile') }}</button>
         </div>
-        <p class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'overridesHint') }}</p>
+        <p v-if="profile || overrides" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'overridesHint') }}</p>
         <template v-if="overrides && profile">
           <div class="grid min-w-0 gap-4 sm:grid-cols-3">
             <div v-for="field in limitFields" :key="field.key">
@@ -213,12 +214,32 @@ const capabilities = computed(() => {
   ].filter(Boolean)
 })
 const configuredBudget = computed(() => positiveLimit(props.modelValue.default_max_output_tokens))
+const officialBudget = computed(() => positiveLimit(profile.value ? profile.value.official_max_output_tokens : props.modelOption?.max_output_tokens))
+const profileBudget = computed(() => narrowerLimit(officialBudget.value, overrides.value?.max_output_tokens))
+const requestedModelBudget = computed(() => {
+  const configured = configuredBudget.value
+  const ceiling = profileBudget.value
+  return props.globalMaxOutputTokens === 0 && ceiling !== undefined && configured !== undefined && configured >= ceiling ? undefined : configured
+})
 const effectiveBudget = computed(() => {
   if (props.globalMaxOutputTokens === undefined) return undefined
-  const official = profile.value ? profile.value.official_max_output_tokens : props.modelOption?.max_output_tokens
-  const limits = [props.globalMaxOutputTokens, official, overrides.value?.max_output_tokens, configuredBudget.value]
+  const configured = [props.globalMaxOutputTokens, overrides.value?.max_output_tokens, requestedModelBudget.value]
     .map(positiveLimit).filter((value): value is number => value !== undefined)
-  return Math.min(...limits)
+  if (!configured.length) {
+    if (props.modelOption?.protocol !== 'anthropic') return undefined
+    const context = narrowerLimit(
+      profile.value ? profile.value.official_context_window : props.modelOption.context_window,
+      overrides.value?.context_window,
+    )
+    const fallback = positiveLimit(profile.value?.model.default_max_output_tokens) ?? 8192
+    configured.push(context !== undefined && fallback >= context ? Math.max(1, Math.floor(context / 4)) : fallback)
+  }
+  return narrowerLimit(Math.min(...configured), profileBudget.value)
+})
+const budgetLabel = computed(() => {
+  if (effectiveBudget.value !== undefined) return t(prefix + 'effectiveOutput', { count: n(effectiveBudget.value) })
+  if (props.globalMaxOutputTokens === 0) return t(prefix + 'providerModelOutput')
+  return t(prefix + 'effectiveOutputUnknown')
 })
 const outputClamped = computed(() => effectiveBudget.value !== undefined && configuredBudget.value !== undefined && effectiveBudget.value < configuredBudget.value)
 const limitFields = computed(() => {
@@ -248,6 +269,10 @@ const reasoningOptions = computed(() => {
 
 function positiveLimit(value: number | null | undefined) {
   return typeof value === 'number' && value > 0 ? value : undefined
+}
+function narrowerLimit(first: number | null | undefined, second: number | null | undefined) {
+  const limits = [positiveLimit(first), positiveLimit(second)].filter((value): value is number => value !== undefined)
+  return limits.length ? Math.min(...limits) : undefined
 }
 function limitText(value: number | null | undefined) {
   const limit = positiveLimit(value)

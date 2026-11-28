@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -34,13 +33,26 @@ func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig
 	if err != nil {
 		return nil, err
 	}
-	limit := cfg.outputLimit(s.agent.cfg.MaxOutputTokens)
-	cfg.MaxOutputTokens = &limit
+	cfg.applyBrowserOutputLimit(s.agent.cfg.MaxOutputTokens)
 	return cfg, nil
 }
 
 func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, error) {
-	if cfg.MaxOutputTokens != nil && !validWorkbenchOutputLimit(*cfg.MaxOutputTokens) {
+	switch cfg.OutputLimitMode {
+	case workbenchOutputProvider:
+		if cfg.MaxOutputTokens != nil && *cfg.MaxOutputTokens != 0 {
+			return nil, ErrWorkbenchOutputLimitInvalid
+		}
+		cfg.MaxOutputTokens = nil
+	case workbenchOutputCustom:
+		if cfg.MaxOutputTokens == nil || !validWorkbenchOutputLimit(*cfg.MaxOutputTokens) {
+			return nil, ErrWorkbenchOutputLimitInvalid
+		}
+	case "":
+		if cfg.MaxOutputTokens != nil && !validWorkbenchOutputLimit(*cfg.MaxOutputTokens) {
+			return nil, ErrWorkbenchOutputLimitInvalid
+		}
+	default:
 		return nil, ErrWorkbenchOutputLimitInvalid
 	}
 	if cfg.AgentGroupID < 0 || (cfg.OfficeEnabled && (!cfg.ChatEnabled || !cfg.FilesEnabled)) ||
@@ -76,12 +88,13 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 		return nil, err
 	}
 	profiles := catalog.profiles
+	outputLimit := cfg.browserOutputLimit(s.agent.cfg.MaxOutputTokens)
 	for _, model := range cfg.Models {
 		route, routable := routes[model.ID]
 		if cfg.ChatEnabled && (!routable || !isWorkbenchChatModelID(model.ID)) {
 			return nil, ErrWorkbenchModelUnavailable
 		}
-		if err := validateWorkbenchProfileConfig(model, route, routable, profiles); err != nil {
+		if err := validateWorkbenchProfileConfig(model, route, routable, profiles, outputLimit); err != nil {
 			return nil, err
 		}
 		if cfg.ChatEnabled && model.DefaultReasoning != "" {
@@ -105,12 +118,11 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 			s.keys.deleteAuthCache(ctx, key)
 		}
 	}
-	limit := saved.outputLimit(s.agent.cfg.MaxOutputTokens)
-	saved.MaxOutputTokens = &limit
+	saved.applyBrowserOutputLimit(s.agent.cfg.MaxOutputTokens)
 	return saved, nil
 }
 
-func validateWorkbenchProfileConfig(model WorkbenchAgentModel, route workbenchModelRoute, routable bool, profiles []WorkbenchModelProfile) error {
+func validateWorkbenchProfileConfig(model WorkbenchAgentModel, route workbenchModelRoute, routable bool, profiles []WorkbenchModelProfile, outputLimit int) error {
 	invalid := func(field string) error {
 		return ErrWorkbenchProfileInvalid.WithMetadata(map[string]string{"model_id": model.ID, "field": field})
 	}
@@ -144,8 +156,8 @@ func validateWorkbenchProfileConfig(model WorkbenchAgentModel, route workbenchMo
 		}
 	}
 	if restrictions.ContextWindow != nil {
-		effective := workbenchOutputLimit(config.OfficeAgentMaxOutputTokens, workbenchNarrowTokenLimit(maxOutput, restrictions.MaxOutputTokens), model.DefaultMaxOutputTokens)
-		if *restrictions.ContextWindow <= effective {
+		resolved, _ := workbenchChatModelInfo(model, route, profiles)
+		if *restrictions.ContextWindow <= max(1, resolved.requestOutputLimit(outputLimit, model)) {
 			return invalid("profile_overrides.context_window")
 		}
 	}

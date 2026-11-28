@@ -157,6 +157,15 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	if op.State != OfficeOperationPrepared {
 		return nil, ErrOfficeResultUnknown
 	}
+	captureResponses := lease.Run.BrowserDriven && protocol == workbenchProtocolResponses
+	if captureResponses {
+		select {
+		case officeResponsesCaptureSlots <- struct{}{}:
+			defer func() { <-officeResponsesCaptureSlots }()
+		default:
+			return nil, ErrOfficeStepBusy
+		}
+	}
 	if !lease.Run.BrowserDriven {
 		select {
 		case s.modelSlots <- struct{}{}:
@@ -218,6 +227,14 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	var live *officeLiveStream
 	if (requested.Stream || protocol != "") && purpose != "context_compaction" {
 		live = &officeLiveStream{ctx: callCtx, service: s, lease: lease, operation: operationID}
+	}
+	preserveResponsesPartial := captureResponses && workbenchRunUsesGPTLoop(lease.Run)
+	if captureResponses {
+		writer.responses = &officeResponsesCapture{
+			stream: workbenchNativeStream{protocol: protocol, preserveResponsesPartial: preserveResponsesPartial},
+			live:   live,
+		}
+	} else if live != nil {
 		if protocol != "" {
 			live.native = &workbenchNativeStream{protocol: protocol}
 		}
@@ -258,8 +275,13 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		router.ServeHTTP(writer, request)
 	}()
 	<-done
-	if live != nil && writer.err == nil {
-		writer.err = live.flush()
+	if writer.err == nil {
+		switch {
+		case writer.responses != nil && writer.responses.used:
+			writer.err = writer.responses.flushProgress()
+		case live != nil:
+			writer.err = live.flush()
+		}
 	}
 	complete := officeResponseComplete(writer)
 	reply := &OfficeGatewayReply{Status: writer.status, ContentType: writer.header.Get("Content-Type"),
@@ -270,10 +292,17 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		stream = live.native
 	}
 	if protocol != "" && writer.status >= 200 && writer.status < 300 {
-		// Parse the full response, including a final SSE frame without a blank line.
-		stream = &workbenchNativeStream{protocol: protocol}
 		var parsed workbenchNativeReply
-		parsed, parseErr = stream.readResponse(writer.body.Bytes())
+		if writer.responses != nil && writer.responses.used {
+			stream = &writer.responses.stream
+			parsed, parseErr = writer.responses.result()
+			if writer.err == nil && errors.Is(parseErr, io.ErrShortBuffer) {
+				writer.err = parseErr
+			}
+		} else {
+			stream = &workbenchNativeStream{protocol: protocol, preserveResponsesPartial: preserveResponsesPartial}
+			parsed, parseErr = stream.readResponse(writer.body.Bytes())
+		}
 		var upstream *workbenchNativeUpstreamError
 		switch {
 		case parseErr == nil:
@@ -336,6 +365,17 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		}
 	}
 	encoded, err := json.Marshal(reply)
+	if err == nil && captureResponses {
+		// The repository also bounds the outer result envelope.
+		envelope, _ := json.Marshal(OfficeOperationResult{HTTPStatus: settlementStatus})
+		if len(encoded)+len(envelope)-len("null") > OfficeMaxOperationResultBytes {
+			slog.Warn("workbench model response rejected", "request_id", requestID, "run_id", lease.Run.ID,
+				"operation_id", operationID, "protocol", protocol, "code", "MODEL_RESPONSE_TOO_LARGE", "reason", "stored response size limit")
+			reply = &OfficeGatewayReply{Status: http.StatusBadGateway, ContentType: reply.ContentType,
+				RequestID: reply.RequestID, ErrorCode: "MODEL_RESPONSE_TOO_LARGE"}
+			encoded, err = json.Marshal(reply)
+		}
+	}
 	if err != nil || len(encoded) > OfficeMaxOperationResultBytes {
 		return nil, s.unknownOfficeOperation(lease, operationID)
 	}
@@ -553,13 +593,14 @@ func officeApprovedTool(name string) bool {
 var errOfficeGatewayPanic = errors.New("model gateway handler panicked")
 
 type officeBoundedWriter struct {
-	header  http.Header
-	body    bytes.Buffer
-	status  int
-	limit   int
-	err     error
-	cancel  context.CancelFunc
-	onWrite func([]byte) error
+	header    http.Header
+	body      bytes.Buffer
+	status    int
+	limit     int
+	err       error
+	cancel    context.CancelFunc
+	onWrite   func([]byte) error
+	responses *officeResponsesCapture
 }
 
 func (w *officeBoundedWriter) Header() http.Header { return w.header }
@@ -575,12 +616,21 @@ func (w *officeBoundedWriter) Write(data []byte) (int, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
+	streaming := w.status >= 200 && w.status < 300 && strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream")
+	if w.responses != nil && streaming {
+		if err := w.responses.write(data); err != nil {
+			w.err = err
+			w.cancel()
+			return 0, err
+		}
+		return len(data), nil
+	}
 	if len(data) > w.limit-w.body.Len() {
 		w.err = io.ErrShortBuffer
 		w.cancel()
 		return 0, w.err
 	}
-	if w.onWrite != nil && w.status >= 200 && w.status < 300 && strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
+	if w.onWrite != nil && streaming {
 		if err := w.onWrite(data); err != nil {
 			var parseFailure workbenchNativeParseFailure
 			if !errors.As(err, &parseFailure) {

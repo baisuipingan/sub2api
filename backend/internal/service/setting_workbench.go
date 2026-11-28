@@ -10,11 +10,17 @@ import (
 
 const SettingKeyWorkbenchConfig = "hahacode_workbench_v1"
 
+const (
+	workbenchOutputProvider = "provider"
+	workbenchOutputCustom   = "custom"
+)
+
 type WorkbenchConfig struct {
 	ChatEnabled     bool                  `json:"chat_enabled"`
 	OfficeEnabled   bool                  `json:"office_enabled"`
 	SearchEnabled   bool                  `json:"search_enabled"`
 	FilesEnabled    bool                  `json:"files_enabled"`
+	OutputLimitMode string                `json:"output_limit_mode,omitempty"`
 	MaxOutputTokens *int                  `json:"max_output_tokens,omitempty"`
 	AgentGroupID    int64                 `json:"agent_group_id"`
 	DefaultModelID  string                `json:"default_model_id"`
@@ -22,7 +28,7 @@ type WorkbenchConfig struct {
 	revision        string
 }
 
-func (c *WorkbenchConfig) outputLimit(legacyValue int) int {
+func (c *WorkbenchConfig) workerOutputLimit(legacyValue int) int {
 	if c != nil && c.MaxOutputTokens != nil && validWorkbenchOutputLimit(*c.MaxOutputTokens) {
 		return *c.MaxOutputTokens
 	}
@@ -30,6 +36,27 @@ func (c *WorkbenchConfig) outputLimit(legacyValue int) int {
 		return legacyValue
 	}
 	return config.OfficeAgentDefaultMaxOutputTokens
+}
+
+func (c *WorkbenchConfig) browserOutputLimit(legacyValue int) int {
+	if c != nil && c.OutputLimitMode == workbenchOutputProvider {
+		return 0
+	}
+	limit := c.workerOutputLimit(legacyValue)
+	if limit == config.OfficeAgentDefaultMaxOutputTokens && (c == nil || c.OutputLimitMode != workbenchOutputCustom) {
+		// Older settings pages wrote the deployment default on every save.
+		return 0
+	}
+	return limit
+}
+
+func (c *WorkbenchConfig) applyBrowserOutputLimit(legacyValue int) {
+	limit := c.browserOutputLimit(legacyValue)
+	c.OutputLimitMode = workbenchOutputProvider
+	if limit > 0 {
+		c.OutputLimitMode = workbenchOutputCustom
+	}
+	c.MaxOutputTokens = &limit
 }
 
 func validWorkbenchOutputLimit(tokens int) bool {

@@ -18,6 +18,17 @@ describe('TaskProgress terminal status', () => {
     expect(wrapper.text()).not.toContain('终止本次任务')
     wrapper.unmount()
   })
+  it('shows the saved answer and a continuation hint when the model reaches its output limit', () => {
+    const message = '模型达到单次输出上限，已保存可用内容。发送“继续”可接着写。'
+    const wrapper = mount(TaskProgress, { props: {
+      run: { id: 'run', conversation_id: 'conversation', model: 'gpt', status: 'partially_completed', browser_driven: true, created_at: '', updated_at: '', error_code: 'MODEL_OUTPUT_LIMIT', error_message: message },
+      events: [],
+    }, slots: { default: '<p data-answer>已生成的内容</p>' } })
+    expect(wrapper.get('[data-answer]').text()).toBe('已生成的内容')
+    expect(wrapper.get('[role="status"]').text()).toBe(message)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('makes a failed lazy process request visible without changing the run outcome', async () => {
     mocks.loadRunEvents.mockRejectedValueOnce(new Error('network'))
     const wrapper = mount(TaskProgress, { props: {
