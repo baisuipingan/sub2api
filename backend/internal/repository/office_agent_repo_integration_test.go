@@ -72,7 +72,7 @@ func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
 	settings := NewSettingRepository(client).(*settingRepository)
 	raw, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: target.ID})
 	require.NoError(t, err)
-	hashes, err := settings.SaveWorkbenchConfig(ctx, string(raw), target.ID)
+	_, hashes, err := settings.SaveWorkbenchConfig(ctx, string(raw), target.ID)
 	require.NoError(t, err)
 	var groupID int64
 	var keyHash string
@@ -83,11 +83,25 @@ func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
 	require.Equal(t, run.GroupID, groupID)
 	invalid, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: run.GroupID})
 	require.NoError(t, err)
-	_, err = settings.SaveWorkbenchConfig(ctx, string(invalid), run.GroupID)
+	_, _, err = settings.SaveWorkbenchConfig(ctx, string(invalid), run.GroupID)
 	require.ErrorIs(t, err, service.ErrWorkbenchInvalid)
 	saved, err := settings.GetValue(ctx, service.SettingKeyWorkbenchConfig)
 	require.NoError(t, err)
 	require.JSONEq(t, string(raw), saved)
+}
+
+func TestSavedWorkbenchConfigKeepsBudgetWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	preserveWorkbenchSetting(t)
+	repo := NewSettingRepository(testEntClient(t)).(*settingRepository)
+	explicit := `{"chat_enabled":false,"files_enabled":true,"max_output_tokens":16384}`
+	saved, _, err := repo.SaveWorkbenchConfig(ctx, explicit, 0)
+	require.NoError(t, err)
+	require.JSONEq(t, explicit, saved)
+
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, `{"chat_enabled":false,"files_enabled":false}`, 0)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"chat_enabled":false,"files_enabled":false,"max_output_tokens":16384}`, saved)
 }
 
 func preserveWorkbenchSetting(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,9 +61,53 @@ func (r *workbenchSettingsStub) Set(_ context.Context, key, value string) error 
 	return r.SetMultiple(context.Background(), map[string]string{key: value})
 }
 
-func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) ([]string, error) {
+func (r *workbenchSettingsStub) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) (string, []string, error) {
 	r.groupID = groupID
-	return nil, r.Set(ctx, SettingKeyWorkbenchConfig, value)
+	var previous, incoming WorkbenchConfig
+	_ = json.Unmarshal([]byte(r.values[SettingKeyWorkbenchConfig]), &previous)
+	if err := json.Unmarshal([]byte(value), &incoming); err != nil {
+		return "", nil, err
+	}
+	if incoming.MaxOutputTokens == nil && previous.MaxOutputTokens != nil {
+		incoming.MaxOutputTokens = previous.MaxOutputTokens
+		merged, err := json.Marshal(incoming)
+		if err != nil {
+			return "", nil, err
+		}
+		value = string(merged)
+	}
+	return value, nil, r.Set(ctx, SettingKeyWorkbenchConfig, value)
+}
+
+func TestWorkbenchAdminOutputLimitValidatesAndReportsCurrentValue(t *testing.T) {
+	ctx := context.Background()
+	repo := &workbenchSettingsStub{values: map[string]string{}}
+	admin := NewWorkbenchAdminService(NewSettingService(repo, nil),
+		&OfficeAgentService{cfg: config.OfficeAgentConfig{MaxOutputTokens: 12288}}, nil)
+	before, err := admin.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 12288, *before.MaxOutputTokens)
+
+	for _, invalid := range []int{-1, 0, 127, 32769} {
+		cfg := WorkbenchConfig{MaxOutputTokens: &invalid}
+		_, err := admin.UpdateConfig(ctx, cfg)
+		require.ErrorIs(t, err, ErrWorkbenchOutputLimitInvalid)
+	}
+	require.Empty(t, repo.written)
+
+	limit := 32768
+	saved, err := admin.UpdateConfig(ctx, WorkbenchConfig{MaxOutputTokens: &limit})
+	require.NoError(t, err)
+	require.Equal(t, limit, *saved.MaxOutputTokens)
+	actual, err := admin.ModelProfiles(ctx)
+	require.NoError(t, err)
+	require.Equal(t, limit, actual.DeploymentMaxOutputTokens)
+
+	// Existing clients can still save workbench settings without the new field.
+	saved, err = admin.UpdateConfig(ctx, WorkbenchConfig{FilesEnabled: true})
+	require.NoError(t, err)
+	require.Equal(t, limit, *saved.MaxOutputTokens)
+	require.True(t, saved.FilesEnabled)
 }
 
 func TestWorkbenchOwnsModelConfiguration(t *testing.T) {

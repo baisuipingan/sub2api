@@ -57,6 +57,7 @@ export interface WorkbenchConfig {
   search_enabled: boolean
   agent_group_id: number
   default_model_id: string
+  max_output_tokens: number
   models: WorkbenchModelConfig[]
 }
 

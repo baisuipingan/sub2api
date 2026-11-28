@@ -174,6 +174,18 @@ func (s *OfficeAgentService) BindGatewayRouter(router http.Handler) {
 // ModelRequestBodyLimit is the effective ingress limit of /v1/chat/completions.
 func (s *OfficeAgentService) ModelRequestBodyLimit() int64 { return s.modelRequestBodyLimit }
 
+func (s *OfficeAgentService) currentWorkbenchOutputLimit(ctx context.Context) (int, error) {
+	var cfg *WorkbenchConfig
+	if s.settings != nil {
+		var err error
+		cfg, err = s.settings.GetWorkbenchConfig(ctx)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return cfg.outputLimit(s.cfg.MaxOutputTokens), nil
+}
+
 func (s *OfficeAgentService) Enabled() bool {
 	if s == nil || !s.cfg.Enabled || s.cfg.Validate() != nil || s.repo == nil {
 		return false
@@ -211,6 +223,10 @@ func (s *OfficeAgentService) SubmitPilot(ctx context.Context, userID int64, in O
 		}
 		return nil, err
 	}
+	maxOutput, err := s.currentWorkbenchOutputLimit(ctx)
+	if err != nil {
+		return nil, err
+	}
 	_, err = s.repo.GetConversation(ctx, userID, in.ConversationID)
 	if errors.Is(err, ErrOfficeNotFound) {
 		title := []rune(strings.TrimSpace(in.Content))
@@ -231,8 +247,7 @@ func (s *OfficeAgentService) SubmitPilot(ctx context.Context, userID int64, in O
 		UserID: userID, ConversationID: in.ConversationID, RunID: in.RunID,
 		IdempotencyKey: in.RunID, RequestHash: officeDigest(encoded), APIKeyID: keyID,
 		GroupID: groupID, Model: in.Model, UserContent: content,
-		Limits: OfficeRunLimits{MaxModelCalls: s.cfg.MaxModelCalls, MaxToolCalls: s.cfg.MaxToolCalls,
-			MaxOutputTokens: s.cfg.MaxOutputTokens, MaxRunSeconds: s.cfg.MaxRunSeconds},
+		Limits: s.workbenchTurnLimits(maxOutput),
 	})
 	return run, err
 }

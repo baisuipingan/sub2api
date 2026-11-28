@@ -121,6 +121,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 		return nil, err
 	}
 	profiles := workbenchBuiltinProfiles()
+	outputLimit := cfg.outputLimit(s.cfg.MaxOutputTokens)
 	for _, agentModel := range cfg.Models {
 		id := agentModel.ID
 		route, routable := routes[id]
@@ -139,7 +140,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 		if agentModel.DisplayName != "" && validWorkbenchLabel(agentModel.DisplayName, 128) {
 			m.DisplayName = agentModel.DisplayName
 		}
-		m.DefaultMaxOutputTokens = workbenchOutputLimit(s.cfg.MaxOutputTokens, m.MaxOutputTokens, agentModel.DefaultMaxOutputTokens)
+		m.DefaultMaxOutputTokens = workbenchOutputLimit(outputLimit, m.MaxOutputTokens, agentModel.DefaultMaxOutputTokens)
 		result.Models = append(result.Models, m)
 		if id == cfg.DefaultModelID {
 			result.DefaultModel = id
@@ -150,6 +151,10 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 
 func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID int64) ([]WorkbenchAdminChatModel, error) {
 	routes, err := s.adminWorkbenchModelRoutes(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	maxOutput, err := s.currentWorkbenchOutputLimit(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +169,7 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 	models := make([]WorkbenchAdminChatModel, 0, len(ids))
 	for _, id := range ids {
 		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, routes[id], profiles)
-		model.DefaultMaxOutputTokens = workbenchOutputLimit(s.cfg.MaxOutputTokens, model.MaxOutputTokens, 0)
+		model.DefaultMaxOutputTokens = workbenchOutputLimit(maxOutput, model.MaxOutputTokens, 0)
 		models = append(models, WorkbenchAdminChatModel{
 			WorkbenchChatModel: model, ProfileID: model.profileModel, ProfileMatch: match,
 		})
@@ -332,8 +337,7 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 			in.ResourceVersionIDs = append(in.ResourceVersionIDs, ref.VersionID)
 		}
 	}
-	limits := s.workbenchTurnLimits(model.MaxOutputTokens)
-	limits.MaxOutputTokens = model.DefaultMaxOutputTokens
+	limits := s.workbenchTurnLimits(model.DefaultMaxOutputTokens)
 	if model.Protocol == "" {
 		model.Protocol = workbenchProtocolChatCompletions
 	}
@@ -429,9 +433,9 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 }
 
 // The gateway owns user RPM, concurrency and billing for each model call.
-func (s *OfficeAgentService) workbenchTurnLimits(modelMaxOutput *int) OfficeRunLimits {
+func (s *OfficeAgentService) workbenchTurnLimits(maxOutput int) OfficeRunLimits {
 	return OfficeRunLimits{MaxModelCalls: s.cfg.MaxModelCalls, MaxToolCalls: s.cfg.MaxToolCalls,
-		MaxOutputTokens: workbenchOutputLimit(s.cfg.MaxOutputTokens, modelMaxOutput, 0), MaxRunSeconds: s.cfg.MaxRunSeconds}
+		MaxOutputTokens: maxOutput, MaxRunSeconds: s.cfg.MaxRunSeconds}
 }
 
 func (s *OfficeAgentService) ChatRepository() (OfficeChatRepository, error) {

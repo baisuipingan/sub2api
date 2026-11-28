@@ -128,7 +128,8 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 	agent.repo = admission
 	agent.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
 	admin := NewWorkbenchAdminService(settings, agent, nil)
-	profiles := admin.ModelProfiles()
+	profiles, err := admin.ModelProfiles(ctx)
+	require.NoError(t, err)
 	require.Equal(t, 8192, profiles.DeploymentMaxOutputTokens)
 	require.Equal(t, config.OfficeAgentMaxOutputTokens, profiles.DeploymentMaxOutputTokensMax)
 	var official WorkbenchAdminModelProfile
@@ -151,7 +152,7 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 				MaxOutputTokens: workbenchProfileTokenLimit(6000), MaxInputTokens: workbenchProfileTokenLimit(50000),
 				SupportsTools: &disabled, SupportsVision: &disabled, ReasoningEfforts: &reasoning,
 			}}}}
-	_, err := admin.UpdateConfig(ctx, cfg)
+	_, err = admin.UpdateConfig(ctx, cfg)
 	require.NoError(t, err)
 	saved, err := admin.GetConfig(ctx)
 	require.NoError(t, err)

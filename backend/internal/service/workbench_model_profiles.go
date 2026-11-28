@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"slices"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -20,11 +21,15 @@ type WorkbenchAdminModelProfiles struct {
 	DeploymentMaxOutputTokensMax int                          `json:"deployment_max_output_tokens_max"`
 }
 
-func (s *WorkbenchAdminService) ModelProfiles() WorkbenchAdminModelProfiles {
+func (s *WorkbenchAdminService) ModelProfiles(ctx context.Context) (WorkbenchAdminModelProfiles, error) {
+	cfg, err := s.GetConfig(ctx)
+	if err != nil {
+		return WorkbenchAdminModelProfiles{}, err
+	}
 	profiles := workbenchBuiltinProfiles()
 	result := WorkbenchAdminModelProfiles{
 		Profiles:                     make([]WorkbenchAdminModelProfile, 0, len(profiles)),
-		DeploymentMaxOutputTokens:    s.agent.cfg.MaxOutputTokens,
+		DeploymentMaxOutputTokens:    *cfg.MaxOutputTokens,
 		DeploymentMaxOutputTokensMin: config.OfficeAgentMinOutputTokens,
 		DeploymentMaxOutputTokensMax: config.OfficeAgentMaxOutputTokens,
 	}
@@ -37,7 +42,7 @@ func (s *WorkbenchAdminService) ModelProfiles() WorkbenchAdminModelProfiles {
 			WorkbenchModelProfile: profile, ReasoningEffortsByProtocol: options,
 		})
 	}
-	return result
+	return result, nil
 }
 
 func workbenchModelProfile(id string, profiles []WorkbenchModelProfile) *WorkbenchModelProfile {

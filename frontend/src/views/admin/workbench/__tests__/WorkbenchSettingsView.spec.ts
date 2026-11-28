@@ -55,6 +55,7 @@ const base = {
   search_enabled: false,
   agent_group_id: 3,
   default_model_id: 'routed-model',
+  max_output_tokens: 8192,
   models: [
     { id: 'routed-model', display_name: 'Public Alias', default_reasoning: 'high', default_max_output_tokens: 4096 },
     { id: 'another-model', default_reasoning: 'legacy-effort' },
@@ -67,7 +68,6 @@ async function mountSettings() {
     attachTo: document.body,
     global: { stubs: {
       RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
-      I18nT: { template: '<p><slot name="config" /> <slot name="env" /></p>' },
     } },
   })
   wrappers.push(wrapper)
@@ -180,7 +180,7 @@ describe('WorkbenchSettingsView', () => {
     expect(wrapper.text()).toContain('admin.workbenchSettings.saveModelUnavailable')
   })
 
-  it('separates official limits from the deployment cap and binds an alias profile with restrictive overrides', async () => {
+  it('previews and saves the global cap independently of official model limits and restrictive overrides', async () => {
     const profile = {
       id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', aliases: ['gpt-6.2-sol'], source: 'official_openai',
       source_url: 'https://developers.openai.com/api/docs/models/gpt-6.2-sol', reviewed_at: '2026-11-18', revision: '2026-11-18.1',
@@ -189,7 +189,7 @@ describe('WorkbenchSettingsView', () => {
       notes: ['official_shared_context'], model: { supports_tool_call: true, supports_streaming: true, input: { image: true } },
     }
     mocks.getProfiles.mockResolvedValueOnce({
-      deployment_max_output_tokens: 8192,
+      deployment_max_output_tokens: 32768,
       deployment_max_output_tokens_min: 128,
       deployment_max_output_tokens_max: 32768,
       profiles: [profile, {
@@ -207,16 +207,17 @@ describe('WorkbenchSettingsView', () => {
     }])
 
     const wrapper = await mountSettings()
-    expect(wrapper.text()).toContain('admin.workbenchSettings.tokenCount:8,192')
-    expect(wrapper.text()).toContain('office_agent.max_output_tokens')
-    expect(wrapper.text()).toContain('OFFICE_AGENT_MAX_OUTPUT_TOKENS')
+    const globalOutput = wrapper.get<HTMLInputElement>('#workbench-global-output-tokens')
+    expect(globalOutput.element.value).toBe('8192')
     expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.effectiveOutput:8,192')
     expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.outputClamped')
     expect(wrapper.findAll('dd').map(node => node.text())).toEqual([
-      'admin.workbenchSettings.tokenCount:8,192', '1,050,000', '922,000', '128,000',
+      '1,050,000', '922,000', '128,000',
     ])
     expect(wrapper.get('a[href="' + profile.source_url + '"]').attributes('target')).toBe('_blank')
 
+    await globalOutput.setValue('16384')
+    expect(wrapper.get('#workbench-effective-output-0').text()).toContain('admin.workbenchSettings.effectiveOutput:16,384')
     await wrapper.get('#workbench-model-profile-0').trigger('click')
     await selectOption('Grok 4.5')
     expect(wrapper.findAll('dd').slice(-2).map(node => node.text())).toEqual([
@@ -229,11 +230,36 @@ describe('WorkbenchSettingsView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      max_output_tokens: 16384,
       models: [{
         id: 'routed-model', display_name: 'Public Alias', default_reasoning: 'high', default_max_output_tokens: 128000,
         profile_id: 'grok-4.5', profile_overrides: { max_output_tokens: 4096 },
       }],
     }))
+    expect(globalOutput.element.value).toBe('16384')
+  })
+
+  it('validates the global cap and allows saving it when the profile catalog is unavailable', async () => {
+    mocks.getProfiles.mockRejectedValueOnce(new Error('Profiles unavailable'))
+    const wrapper = await mountSettings()
+    const globalOutput = wrapper.get<HTMLInputElement>('#workbench-global-output-tokens')
+    const save = wrapper.get('[data-testid="workbench-access-save"]')
+    expect(globalOutput.element.value).toBe('8192')
+    expect(wrapper.text()).toContain('admin.workbenchSettings.profilesFailed')
+
+    for (const invalid of ['', '127', '32769', '8192.5']) {
+      await globalOutput.setValue(invalid)
+      expect(globalOutput.attributes('aria-invalid')).toBe('true')
+      expect(save.attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain('admin.workbenchSettings.globalOutputInvalid')
+      await wrapper.get('form').trigger('submit')
+    }
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    await globalOutput.setValue('128')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({ max_output_tokens: 128 }))
   })
 
   it('preserves an unavailable group, requires a replacement to enable chat, and clears a removed default model', async () => {

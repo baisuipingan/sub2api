@@ -82,14 +82,6 @@ func TestWorkbenchSubmitUsesDeploymentLimitsInsteadOfLegacyTaskBudgets(t *testin
 	require.Empty(t, repo.admission.RunID)
 }
 
-func TestWorkbenchTurnRespectsDeploymentAndModelCeilings(t *testing.T) {
-	svc := &OfficeAgentService{cfg: config.OfficeAgentConfig{MaxModelCalls: 12, MaxToolCalls: 24, MaxOutputTokens: 16384, MaxRunSeconds: 900}}
-	modelMax := 4096
-	require.Equal(t, OfficeRunLimits{MaxModelCalls: 12, MaxToolCalls: 24, MaxOutputTokens: 4096, MaxRunSeconds: 900}, svc.workbenchTurnLimits(&modelMax))
-	svc.cfg.MaxModelCalls, svc.cfg.MaxToolCalls, svc.cfg.MaxOutputTokens = 3, 4, 2048
-	require.Equal(t, OfficeRunLimits{MaxModelCalls: 3, MaxToolCalls: 4, MaxOutputTokens: 2048, MaxRunSeconds: 900}, svc.workbenchTurnLimits(&modelMax))
-}
-
 func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 	ctx := context.Background()
 	const configJSON = `{"chat_enabled":true,"agent_group_id":7,"models":[{"id":"gpt-6.2-sol","display_name":"Office model","default_max_output_tokens":4000}]}`
@@ -108,12 +100,22 @@ func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		deployed, want int
+		saved          int
 	}{
-		{"administrator default", 16384, 4000},
-		{"deployment ceiling", 2048, 2048},
+		{"administrator default", 16384, 4000, 0},
+		{"legacy deployment ceiling", 2048, 2048, 0},
+		{"saved global ceiling", 16384, 3072, 3072},
+		{"saved budget above legacy ceiling", 2048, 4000, 4096},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc.cfg.MaxOutputTokens = tc.deployed
+			if tc.saved > 0 {
+				cfg, err := svc.settings.GetWorkbenchConfig(ctx)
+				require.NoError(t, err)
+				cfg.MaxOutputTokens = &tc.saved
+				_, err = NewWorkbenchAdminService(svc.settings, svc, nil).UpdateConfig(ctx, *cfg)
+				require.NoError(t, err)
+			}
 			catalog, err := svc.ChatModels(ctx)
 			require.NoError(t, err)
 			require.Len(t, catalog.Models, 1)

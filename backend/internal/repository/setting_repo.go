@@ -83,27 +83,35 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		Exec(ctx)
 }
 
-func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) ([]string, error) {
+func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) (string, []string, error) {
 	tx, err := r.client.Tx(ctx)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	// Key issuance locks the same setting before reading the group or key.
-	now := time.Now()
-	if err := tx.Setting.Create().SetKey(service.SettingKeyWorkbenchConfig).SetValue(value).
-		SetUpdatedAt(now).OnConflictColumns(setting.FieldKey).UpdateNewValues().Exec(ctx); err != nil {
-		return nil, err
+	// Preserve the budget inside the write so an older client cannot replace
+	// a newer administrator's value by omitting the field.
+	var saved string
+	err = scanSingleRow(ctx, tx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2,NOW())
+		ON CONFLICT(key) DO UPDATE SET updated_at=EXCLUDED.updated_at,value=CASE
+			WHEN EXCLUDED.value::jsonb ? 'max_output_tokens' THEN EXCLUDED.value
+			WHEN NULLIF(settings.value,'')::jsonb ? 'max_output_tokens' THEN
+				jsonb_set(EXCLUDED.value::jsonb,'{max_output_tokens}',settings.value::jsonb->'max_output_tokens')::text
+			ELSE EXCLUDED.value
+		END RETURNING value`, []any{service.SettingKeyWorkbenchConfig, value}, &saved)
+	if err != nil {
+		return "", nil, err
 	}
 	var cacheKeys []string
 	if groupID > 0 {
 		cacheKeys, err = rebindWorkbenchKeys(ctx, tx, groupID)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 	}
-	return cacheKeys, tx.Commit()
+	return saved, cacheKeys, tx.Commit()
 }
 
 func rebindWorkbenchKeys(ctx context.Context, tx *ent.Tx, groupID int64) ([]string, error) {

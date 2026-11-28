@@ -159,7 +159,7 @@ const props = defineProps<{
   modelValue: WorkbenchModelConfig
   index: number
   maxOutputTokens: number
-  deploymentMaxOutputTokens?: number
+  globalMaxOutputTokens?: number
   profiles?: WorkbenchModelProfile[]
   modelOption?: WorkbenchModelOption
   unavailable: boolean
@@ -214,9 +214,9 @@ const capabilities = computed(() => {
 })
 const configuredBudget = computed(() => positiveLimit(props.modelValue.default_max_output_tokens))
 const effectiveBudget = computed(() => {
-  if (!props.deploymentMaxOutputTokens) return undefined
+  if (props.globalMaxOutputTokens === undefined) return undefined
   const official = profile.value ? profile.value.official_max_output_tokens : props.modelOption?.max_output_tokens
-  const limits = [props.deploymentMaxOutputTokens, official, overrides.value?.max_output_tokens, configuredBudget.value]
+  const limits = [props.globalMaxOutputTokens, official, overrides.value?.max_output_tokens, configuredBudget.value]
     .map(positiveLimit).filter((value): value is number => value !== undefined)
   return Math.min(...limits)
 })

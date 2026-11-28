@@ -30,7 +30,7 @@ export HAHACODE_IMAGE_REPOSITORY=ghcr.io/your-org/hahacode
 
 如部署使用不同的基础文件、覆盖文件或环境文件，设置 `HAHACODE_BASE_COMPOSE`、`HAHACODE_RELEASE_COMPOSE`、`HAHACODE_ENV_FILE`。主应用的聊天和办公服务启动开关是 `OFFICE_AGENT_ENABLED`。它默认关闭，开启后还需在后台配置工作台功能、所在模型分组和私有存储。
 
-工作台每次模型调用的部署输出上限默认是 8,192 tokens。可在部署目录的 `.env`（或 `HAHACODE_ENV_FILE`）中填写 `OFFICE_AGENT_MAX_OUTPUT_TOKENS`，支持 128–32,768。更新后使用同一基础 Compose 文件和 HaHaCode 覆盖文件重建应用容器。直接使用应用配置文件的部署可填写 `office_agent.max_output_tokens` 并重启应用。工作台配置显示当前部署上限和每个模型实际生效的额度，单模型设置和能力档案可以进一步降低调用上限。
+在管理后台的「工作台配置」中设置单次模型调用的全局输出上限，范围为 128–32,768 tokens。保存后对新提交的工作台对话生效。首次保存前沿用已有部署值，默认 8,192 tokens。单模型输出预算和能力档案可以进一步降低调用上限。
 
 同机反代部署应将 `BIND_HOST` 设为 `127.0.0.1`。在兼容转发 IP 开关关闭时，用 `SERVER_TRUSTED_PROXIES` 指定应用实际看到的反代地址，并让代理覆盖客户端传入的转发 IP 头。私有 R2 存储还需在 Cloudflare 确认已关闭开发 URL 和任何公开自定义域名。后台连接测试只验证配置的 S3 入口。
 

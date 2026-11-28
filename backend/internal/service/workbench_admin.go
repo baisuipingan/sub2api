@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	ErrWorkbenchInvalid          = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
-	ErrWorkbenchModelUnavailable = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
-	ErrWorkbenchProfileInvalid   = infraerrors.BadRequest("WORKBENCH_PROFILE_INVALID", "A configured capability profile or restriction is invalid")
+	ErrWorkbenchInvalid            = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
+	ErrWorkbenchModelUnavailable   = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
+	ErrWorkbenchProfileInvalid     = infraerrors.BadRequest("WORKBENCH_PROFILE_INVALID", "A configured capability profile or restriction is invalid")
+	ErrWorkbenchOutputLimitInvalid = infraerrors.BadRequest("WORKBENCH_OUTPUT_LIMIT_INVALID", "The workbench output limit is outside the supported range")
 )
 
 type WorkbenchAdminService struct {
@@ -29,10 +30,19 @@ func NewWorkbenchAdminService(settings *SettingService, agent *OfficeAgentServic
 }
 
 func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig, error) {
-	return s.settings.GetWorkbenchConfig(ctx)
+	cfg, err := s.settings.GetWorkbenchConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	limit := cfg.outputLimit(s.agent.cfg.MaxOutputTokens)
+	cfg.MaxOutputTokens = &limit
+	return cfg, nil
 }
 
 func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, error) {
+	if cfg.MaxOutputTokens != nil && !validWorkbenchOutputLimit(*cfg.MaxOutputTokens) {
+		return nil, ErrWorkbenchOutputLimitInvalid
+	}
 	if cfg.AgentGroupID < 0 || (cfg.OfficeEnabled && (!cfg.ChatEnabled || !cfg.FilesEnabled)) ||
 		(cfg.SearchEnabled && !cfg.ChatEnabled) || len(cfg.Models) > 128 {
 		return nil, ErrWorkbenchInvalid
@@ -80,7 +90,7 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	if cfg.Models == nil {
 		cfg.Models = []WorkbenchAgentModel{}
 	}
-	cacheKeys, err := s.settings.UpdateWorkbenchConfig(ctx, cfg)
+	saved, cacheKeys, err := s.settings.UpdateWorkbenchConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +101,9 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 			s.keys.deleteAuthCache(ctx, key)
 		}
 	}
-	return &cfg, nil
+	limit := saved.outputLimit(s.agent.cfg.MaxOutputTokens)
+	saved.MaxOutputTokens = &limit
+	return saved, nil
 }
 
 func validateWorkbenchProfileConfig(model WorkbenchAgentModel, route workbenchModelRoute, routable bool, profiles []WorkbenchModelProfile) error {

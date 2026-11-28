@@ -36,7 +36,12 @@ func (h *WorkbenchHandler) ModelProfiles(c *gin.Context) {
 	if !allowWorkbenchAdmin(c) {
 		return
 	}
-	response.Success(c, h.service.ModelProfiles())
+	result, err := h.service.ModelProfiles(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
 }
 
 func (h *WorkbenchHandler) UpdateConfig(c *gin.Context) {

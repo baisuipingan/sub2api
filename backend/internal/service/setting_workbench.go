@@ -4,19 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
 const SettingKeyWorkbenchConfig = "hahacode_workbench_v1"
 
 type WorkbenchConfig struct {
-	ChatEnabled    bool                  `json:"chat_enabled"`
-	OfficeEnabled  bool                  `json:"office_enabled"`
-	SearchEnabled  bool                  `json:"search_enabled"`
-	FilesEnabled   bool                  `json:"files_enabled"`
-	AgentGroupID   int64                 `json:"agent_group_id"`
-	DefaultModelID string                `json:"default_model_id"`
-	Models         []WorkbenchAgentModel `json:"models"`
-	revision       string
+	ChatEnabled     bool                  `json:"chat_enabled"`
+	OfficeEnabled   bool                  `json:"office_enabled"`
+	SearchEnabled   bool                  `json:"search_enabled"`
+	FilesEnabled    bool                  `json:"files_enabled"`
+	MaxOutputTokens *int                  `json:"max_output_tokens,omitempty"`
+	AgentGroupID    int64                 `json:"agent_group_id"`
+	DefaultModelID  string                `json:"default_model_id"`
+	Models          []WorkbenchAgentModel `json:"models"`
+	revision        string
+}
+
+func (c *WorkbenchConfig) outputLimit(legacyValue int) int {
+	if c != nil && c.MaxOutputTokens != nil && validWorkbenchOutputLimit(*c.MaxOutputTokens) {
+		return *c.MaxOutputTokens
+	}
+	if validWorkbenchOutputLimit(legacyValue) {
+		return legacyValue
+	}
+	return config.OfficeAgentDefaultMaxOutputTokens
+}
+
+func validWorkbenchOutputLimit(tokens int) bool {
+	return tokens >= config.OfficeAgentMinOutputTokens && tokens <= config.OfficeAgentMaxOutputTokens
 }
 
 type WorkbenchAgentModel struct {
@@ -55,28 +72,32 @@ func (s *SettingService) GetWorkbenchConfig(ctx context.Context) (*WorkbenchConf
 }
 
 type workbenchConfigRepository interface {
-	SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) ([]string, error)
+	SaveWorkbenchConfig(ctx context.Context, value string, groupID int64) (savedValue string, cacheKeys []string, err error)
 }
 
-func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig) ([]string, error) {
+func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, []string, error) {
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	repo, ok := s.settingRepo.(workbenchConfigRepository)
 	if !ok {
-		return nil, errors.New("workbench configuration repository is not configured")
+		return nil, nil, errors.New("workbench configuration repository is not configured")
 	}
 	groupID := cfg.AgentGroupID
 	if !cfg.ChatEnabled {
 		groupID = 0
 	}
-	cacheKeys, err := repo.SaveWorkbenchConfig(ctx, string(encoded), groupID)
+	saved, cacheKeys, err := repo.SaveWorkbenchConfig(ctx, string(encoded), groupID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var persisted WorkbenchConfig
+	if err := json.Unmarshal([]byte(saved), &persisted); err != nil {
+		return nil, nil, err
 	}
 	if s.onUpdate != nil {
 		s.onUpdate()
 	}
-	return cacheKeys, nil
+	return &persisted, cacheKeys, nil
 }

@@ -80,18 +80,24 @@
                 <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelsHint') }}</p>
               </div>
               <div class="rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/60">
-                <dl v-if="profileCatalog" class="space-y-1">
-                  <dt class="text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'deploymentOutput') }}</dt>
-                  <dd class="text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ t(prefix + 'tokenCount', { count: n(profileCatalog.deployment_max_output_tokens) }) }}</dd>
-                </dl>
-                <p v-else role="status" class="text-sm text-gray-500 dark:text-dark-400">{{ t(prefix + (profileStatus === 'failed' ? 'profilesFailed' : 'profilesLoading')) }}</p>
-                <p v-if="profileCatalog" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'deploymentOutputHint') }}</p>
-                <i18n-t v-if="profileCatalog" :keypath="prefix + 'deploymentOutputSource'" tag="p" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">
-                  <template #config><code class="break-all">office_agent.max_output_tokens</code></template>
-                  <template #env><code class="break-all">OFFICE_AGENT_MAX_OUTPUT_TOKENS</code></template>
-                  <template #min>{{ n(profileCatalog.deployment_max_output_tokens_min) }}</template>
-                  <template #max>{{ n(profileCatalog.deployment_max_output_tokens_max) }}</template>
-                </i18n-t>
+                <label for="workbench-global-output-tokens" class="input-label">{{ t(prefix + 'globalOutput') }}</label>
+                <input
+                  id="workbench-global-output-tokens"
+                  v-model="globalOutputDraft"
+                  type="number"
+                  class="input max-w-56"
+                  :min="globalOutputMin"
+                  :max="globalOutputMax"
+                  :aria-invalid="globalOutput === undefined"
+                  aria-describedby="workbench-global-output-hint workbench-global-output-range"
+                  step="1"
+                  required
+                />
+                <p id="workbench-global-output-range" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'globalOutputRange', globalOutputRange) }}</p>
+                <p id="workbench-global-output-hint" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'globalOutputHint') }}</p>
+              </div>
+              <div v-if="profileStatus !== 'ready'">
+                <p role="status" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + (profileStatus === 'failed' ? 'profilesFailed' : 'profilesLoading')) }}</p>
                 <button v-if="profileStatus === 'failed'" type="button" class="btn btn-secondary btn-sm mt-2" :disabled="busy" @click="loadProfiles">{{ t(prefix + 'retryProfiles') }}</button>
               </div>
               <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
@@ -131,7 +137,7 @@
                 v-model="config.models[index]"
                 :index="index"
                 :profiles="profileCatalog?.profiles"
-                :deployment-max-output-tokens="profileCatalog?.deployment_max_output_tokens"
+                :global-max-output-tokens="globalOutput"
                 :max-output-tokens="maxOutputTokens"
                 :model-option="catalogById.get(model.id.trim())"
                 :unavailable="catalogStatus === 'ready' && !!model.id.trim() && !catalogById.has(model.id.trim())"
@@ -197,6 +203,7 @@ const { t, n } = useI18n()
 const app = useAppStore()
 const stepUp = useStepUp()
 const config = ref<WorkbenchConfig>()
+const globalOutputDraft = ref<number | ''>('')
 const groups = ref<AdminGroup[]>([])
 const busy = ref(false)
 const error = ref('')
@@ -208,6 +215,17 @@ const profileCatalog = ref<WorkbenchModelProfileCatalog>()
 const profileStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 let catalogRequest: AbortController | undefined
 let disposed = false
+
+const globalOutputMin = computed(() => profileCatalog.value?.deployment_max_output_tokens_min ?? 128)
+const globalOutputMax = computed(() => profileCatalog.value?.deployment_max_output_tokens_max ?? 32768)
+const globalOutputRange = computed(() => ({ min: n(globalOutputMin.value), max: n(globalOutputMax.value) }))
+const globalOutput = computed(() => {
+  const value = globalOutputDraft.value
+  if (typeof value === 'number' && Number.isInteger(value) && value >= globalOutputMin.value && value <= globalOutputMax.value) {
+    return value
+  }
+  return undefined
+})
 
 const eligibleGroups = computed(() => groups.value.filter(group =>
   group.status === 'active' &&
@@ -253,6 +271,7 @@ const catalogMessage = computed(() => {
 const validation = computed(() => {
   const value = config.value
   if (!value) return ''
+  if (globalOutput.value === undefined) return t(prefix + 'globalOutputInvalid', globalOutputRange.value)
   if (value.search_enabled && !value.chat_enabled) return t(prefix + 'searchNeedsChat')
   if (value.office_enabled && (!value.chat_enabled || !value.files_enabled)) return t(prefix + 'officeNeedsChatFiles')
   const ids = value.models.map(model => model.id.trim())
@@ -326,7 +345,9 @@ function showError(cause: unknown) {
   } else {
     const failure = cause as { reason?: string; code?: string | number; message?: string; metadata?: { model_id?: string; field?: string } } | undefined
     const reason = failure?.reason || failure?.code
-    if (reason === 'WORKBENCH_MODEL_UNAVAILABLE') {
+    if (reason === 'WORKBENCH_OUTPUT_LIMIT_INVALID') {
+      error.value = t(prefix + 'globalOutputInvalid', globalOutputRange.value)
+    } else if (reason === 'WORKBENCH_MODEL_UNAVAILABLE') {
       error.value = t(prefix + 'saveModelUnavailable')
     } else if (reason === 'WORKBENCH_PROFILE_INVALID') {
       const id = failure?.metadata?.model_id
@@ -340,6 +361,7 @@ function showError(cause: unknown) {
 
 function apply(value: WorkbenchConfig) {
   config.value = { ...value, models: value.models ?? [] }
+  globalOutputDraft.value = value.max_output_tokens
 }
 
 function removeModel(index: number) {
@@ -381,8 +403,9 @@ function normalizeModel(model: WorkbenchModelConfig): WorkbenchModelConfig {
 }
 
 async function save() {
-  if (!config.value || validation.value || busy.value) return
-  const payload = { ...config.value, models: config.value.models.map(normalizeModel) }
+  const maxOutput = globalOutput.value
+  if (!config.value || maxOutput === undefined || validation.value || busy.value) return
+  const payload = { ...config.value, max_output_tokens: maxOutput, models: config.value.models.map(normalizeModel) }
   busy.value = true
   error.value = ''
   try {
