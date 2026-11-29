@@ -310,7 +310,7 @@ func (h *BrowserModelOperationHandler) writeEvents(c *gin.Context, userID int64,
 					response.ErrorFrom(c, errBrowserModelCursor)
 					return
 				}
-				if receipt.Status != service.BrowserModelSucceeded && !(after > 0 && after == receipt.LastEventID) {
+				if receipt.Status != service.BrowserModelSucceeded && (after <= 0 || after != receipt.LastEventID) {
 					writeBrowserModelFailure(c, receipt)
 					return
 				}

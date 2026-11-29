@@ -102,7 +102,7 @@ func (r *nativeConversationSyncRepository) List(ctx context.Context, userID int6
 	if err != nil {
 		return nil, "", err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := make([]service.NativeConversationRecord, 0, limit+1)
 	for rows.Next() {
 		record, scanErr := scanNativeConversation(rows, false)

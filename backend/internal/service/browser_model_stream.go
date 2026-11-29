@@ -161,9 +161,9 @@ func (w *browserModelWriter) readLine(line []byte) {
 	switch {
 	case bytes.HasPrefix(line, []byte("data:")):
 		if w.data.Len() > 0 {
-			w.data.WriteByte('\n')
+			_ = w.data.WriteByte('\n')
 		}
-		w.data.Write(bytes.TrimPrefix(line[len("data:"):], []byte{' '}))
+		_, _ = w.data.Write(bytes.TrimPrefix(line[len("data:"):], []byte{' '}))
 	case bytes.HasPrefix(line, []byte("event:")):
 		w.eventType = strings.TrimSpace(string(line[len("event:"):]))
 	default:
@@ -171,8 +171,8 @@ func (w *browserModelWriter) readLine(line []byte) {
 		// transport supplies its own keepalive and monotonically increasing IDs.
 		return
 	}
-	w.frame.Write(line)
-	w.frame.WriteByte('\n')
+	_, _ = w.frame.Write(line)
+	_ = w.frame.WriteByte('\n')
 }
 
 func (w *browserModelWriter) readFrame() {
