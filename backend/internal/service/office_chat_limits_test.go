@@ -94,6 +94,7 @@ func (r *browserNativeOfficeResourceRepo) GetResourceVersion(_ context.Context, 
 }
 
 type browserNativeOfficeNodeRepo struct {
+	OfficeAgentRepository
 	workbenchOfficeNodeRepository
 	listCalls atomic.Int32
 	node      OfficeNode
@@ -171,7 +172,7 @@ func TestBrowserNativePrintPreviewIsDisabledButFileAccessRemains(t *testing.T) {
 func TestBrowserNativePeriodicOfficeNodeHealthProbeDoesNotRequestWorker(t *testing.T) {
 	var workerRequests atomic.Int32
 	previousClient := officeNodePrivateHTTP
-	officeNodePrivateHTTP = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	officeNodePrivateHTTP = &http.Client{Transport: browserNativeOfficeHTTPRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		workerRequests.Add(1)
 		header := make(http.Header)
 		header.Set(officeNodeIdentityHeader, "office-worker")
@@ -200,9 +201,11 @@ func TestBrowserNativePeriodicOfficeNodeHealthProbeDoesNotRequestWorker(t *testi
 	require.Zero(t, workerRequests.Load(), "no request should reach any registered office worker")
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+type browserNativeOfficeHTTPRoundTripFunc func(*http.Request) (*http.Response, error)
 
-func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+func (f browserNativeOfficeHTTPRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
 
 func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 	ctx := context.Background()
