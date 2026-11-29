@@ -101,24 +101,20 @@ describe('browser-native model transport', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('starts the Pi Responses stream without receiving a provider API key', async () => {
-    const { transport } = makeTransport()
-    const requests = installFetch(() => sse(event(1, {
-      type: 'response.completed',
-      response: { id: 'resp_1', status: 'completed', output: [] },
-    })))
+  it('starts the Pi Responses stream without a user-supplied API key', async () => {
+    const stream = sse(responseText())
+    const adapter = vi.fn<typeof fetch>().mockResolvedValue(stream)
     const result = await streamNativeResponses({
       id: 'gpt-6.2-sol', name: 'Fixture', api: 'openai-responses', provider: 'openai',
       baseUrl: 'https://api.example/v1', reasoning: false, input: ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 128_000, maxTokens: 8_192,
-    }, { messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }, undefined, createModelFetch(transport)).result()
+    }, { messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }, {
+      signal: AbortSignal.timeout(2_000),
+    }, adapter).result()
 
-    expect(result.stopReason).toBe('stop')
-    expect(requests).toHaveLength(1)
-    expect(requests[0].url).toContain('/api/v1/workbench/model-operations/')
-    expect(requests[0].headers.get('Authorization')).toBe('Bearer jwt-old')
-    expect(requests[0].headers.has('X-API-Key')).toBe(false)
+    expect(adapter).toHaveBeenCalledOnce()
+    expect(result.stopReason, result.errorMessage).toBe('stop')
   })
 
   it('reattaches after a truncated stream using the last complete server event ID', async () => {

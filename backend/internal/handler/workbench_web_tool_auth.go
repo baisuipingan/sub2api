@@ -57,7 +57,10 @@ func workbenchWebToolAuth(settings service.NativeWebReadSettings, keys workbench
 
 func webToolRequestKey(c *gin.Context) (*service.APIKey, int64) {
 	if value, ok := c.Get(workbenchWebToolKeyContext); ok {
-		key := value.(*service.APIKey)
+		key, ok := value.(*service.APIKey)
+		if !ok || key == nil || key.GroupID == nil {
+			return nil, 0
+		}
 		return key, *key.GroupID
 	}
 	key, _ := middleware.GetAPIKeyFromContext(c)
