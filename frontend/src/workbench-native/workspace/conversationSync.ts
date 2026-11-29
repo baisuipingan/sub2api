@@ -219,8 +219,12 @@ export function createNativeConversationSync(
     await transact(await database(), 'readwrite', async store => { store.put(state) })
   }
 
-  async function listStates(): Promise<LocalSyncState[]> {
-    return transact(await database(), 'readonly', store => idbValue(store.getAll()))
+  async function listStates(legacyIDs: Set<string>): Promise<LocalSyncState[]> {
+    return transact(await database(), legacyIDs.size ? 'readwrite' : 'readonly', async store => {
+      const states = await idbValue<LocalSyncState[]>(store.getAll())
+      for (const id of legacyIDs) store.delete(id)
+      return states.filter(state => !legacyIDs.has(state.id))
+    })
   }
 
   async function saveSnapshot(sessionId: string): Promise<{ session: NativeSession; checkpoint: NativeCheckPoint; snapshot: NativeSyncedConversation }> {
@@ -402,8 +406,8 @@ export function createNativeConversationSync(
     return { status: 'conflict', record, branch }
   }
 
-  async function flushPending(): Promise<void> {
-    for (const state of await listStates()) {
+  async function flushPending(legacyIDs?: Set<string>): Promise<void> {
+    for (const state of await listStates(legacyIDs ?? await workspace.legacySessionIds())) {
       assertAccount()
       if (state.status !== 'pending' || !state.outbox) continue
       const result = await sendOutbox(state.id, state.outbox).catch(error => {
@@ -451,7 +455,8 @@ export function createNativeConversationSync(
 
   async function refresh(signal?: AbortSignal): Promise<NativeConversationRecord[]> {
     assertAccount()
-    await flushPending()
+    const legacyIDs = await workspace.legacySessionIds()
+    await flushPending(legacyIDs)
     const remote: NativeConversationRecord[] = []
     let cursor: string | undefined
     do {
@@ -461,6 +466,7 @@ export function createNativeConversationSync(
       const page = await request<{ items: NativeConversationRecord[]; next_cursor?: string }>(`${endpoint}?${query}`, { signal })
       for (const record of page.items) {
         validateRecord(record, false)
+        if (legacyIDs.has(record.id)) continue
         remote.push(record)
         const localState = await getState(record.id)
         if (localState?.status === 'local_only' || localState?.status === 'conflict' ||
@@ -495,7 +501,10 @@ export function createNativeConversationSync(
             await makeConflictBranch(local.id, localData.checkpoint, localData.snapshot, incoming)
             continue
           }
-          await applyRemote(incoming)
+          // An equal cloud snapshot may omit the local execution transcript.
+          // Only acknowledge its revision so the browser keeps the tool history.
+          await setState({ id: incoming.id, status: 'synced', revision: incoming.revision, branchFrom: incoming.branch_from,
+            fileManifests: incoming.snapshot?.files, updatedAt: incoming.updated_at })
           continue
         }
         const checkpoint = await workspace.loadCheckpoint<NativeCheckPoint>(incoming.id)

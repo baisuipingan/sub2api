@@ -1,0 +1,96 @@
+<template>
+  <div class="bs-chat-message-actions native-reply-actions" aria-label="回答操作">
+    <button v-if="text" type="button" class="bs-chat-icon" :aria-label="copyLabel" :title="copyLabel" @click="copyToClipboard(text)">
+      <Icon :name="copied ? 'check' : 'copy'" size="sm" />
+    </button>
+    <button v-if="retryable" type="button" class="bs-chat-icon" :disabled="retryDisabled" aria-label="重新生成" title="重新生成" @click="emit('retry')">
+      <Icon name="refresh" size="sm" />
+    </button>
+    <button v-if="text" type="button" class="bs-chat-icon" aria-label="导出回答" title="导出回答" @click="exportOpen = true">
+      <Icon name="download" size="sm" />
+    </button>
+    <button v-if="sources.length" ref="referencesToggle" type="button" class="bs-chat-reference-entry" :aria-expanded="referencesOpen" :aria-controls="referencesOpen ? referencesId : undefined" @click="toggleReferences">
+      <Icon name="globe" size="sm" /><span>参考资料 {{ sources.length }}</span><Icon :name="referencesOpen ? 'chevronDown' : 'chevronRight'" size="xs" />
+    </button>
+    <time v-if="date" :datetime="date.toISOString()" :title="date.toLocaleString()">{{ formattedTime }}</time>
+  </div>
+  <div v-if="referencesOpen && sources.length" :id="referencesId" class="native-reply-references" @keydown.esc.stop="closeReferences">
+    <ChatReferencesPanel :citations="sources" :active-id="activeCitationId" @close="closeReferences" />
+  </div>
+  <ChatExportDialog v-if="exportOpen" :show="exportOpen" :messages="exportMessages" :title="title || '助手回答'" @close="exportOpen = false" />
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, useId } from 'vue'
+import Icon from '@/components/icons/Icon.vue'
+import { useClipboard } from '@/composables/useClipboard'
+import type { ChatCitation, ChatMessage } from '@/types/workbenchChat'
+import ChatExportDialog from './ChatExportDialog.vue'
+import ChatReferencesPanel from './ChatReferencesPanel.vue'
+
+const props = defineProps<{
+  text: string
+  timestamp?: number
+  title?: string
+  citations?: ChatCitation[]
+  retryable?: boolean
+  retryDisabled?: boolean
+}>()
+const emit = defineEmits<{ retry: [] }>()
+const { copyToClipboard, copied } = useClipboard()
+const copyLabel = computed(() => copied.value ? '已复制' : '复制回答')
+const referencesId = useId()
+const referencesToggle = ref<HTMLElement>()
+const referencesOpen = ref(false)
+const activeCitationId = ref<string>()
+const exportOpen = ref(false)
+const date = computed(() => {
+  const value = new Date(props.timestamp || 0)
+  return props.timestamp && Number.isFinite(value.getTime()) ? value : undefined
+})
+const formattedTime = computed(() => date.value?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }))
+const sources = computed(() => props.citations?.filter(citation => {
+  try {
+    const url = new URL(citation.url || '')
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
+  } catch { return false }
+}) ?? [])
+const exportMessages = computed<ChatMessage[]>(() => [{
+  id: referencesId, conversation_id: '', run_id: '', sequence: 1, role: 'assistant',
+  content: props.text, created_at: date.value?.toISOString() ?? '',
+}])
+
+function showReference(id: string) {
+  if (!sources.value.some(source => source.id === id)) return
+  activeCitationId.value = id
+  referencesOpen.value = true
+}
+
+function toggleReferences() {
+  if (referencesOpen.value) {
+    void closeReferences()
+    return
+  }
+  activeCitationId.value = undefined
+  referencesOpen.value = true
+}
+
+defineExpose({ showReference })
+
+async function closeReferences() {
+  referencesOpen.value = false
+  await nextTick()
+  referencesToggle.value?.focus()
+}
+</script>
+
+<style scoped>
+.native-reply-actions { margin-top: 7px; }
+.native-reply-actions time { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
+.native-reply-references { margin-block: 8px 14px; }
+.native-reply-references :deep(.bs-chat-references) { min-width: 0; max-height: min(320px, 48dvh); height: auto; }
+.native-reply-references :deep(.bs-chat-reference) { padding-block: 10px; }
+.native-reply-references :deep(.bs-chat-reference:last-child) { border-bottom: 0; }
+.native-reply-references :deep(.bs-chat-references-list) { padding-bottom: 4px; }
+.native-reply-references :deep(a) { overflow-wrap: anywhere; }
+</style>

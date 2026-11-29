@@ -6,7 +6,7 @@
       <div class="bs-composer-writing"><ComposerEditor ref="editor" :model-value="modelValue" :disabled="disabled" :placeholder="placeholder" @update:model-value="emit('update:modelValue', $event)" @submit="send" @paste-files="pasteFiles" /></div>
       <div class="bs-chat-composer-toolbar">
         <div class="bs-chat-composer-leading">
-          <ComposerResourceMenu v-if="uploadsEnabled || resourcesEnabled" :disabled="disabled || busy || waiting" :uploading="uploading" :uploads-enabled="uploadsEnabled" :resources-enabled="resourcesEnabled" @upload="fileInput?.click()" @resources="pickerOpen = true" @focus-editor="editor?.focus()" />
+          <ComposerResourceMenu v-if="uploadsEnabled || resourcesEnabled || workspaceFilesEnabled" :disabled="disabled || busy || waiting" :uploading="uploading" :uploads-enabled="uploadsEnabled" :resources-enabled="resourcesEnabled || workspaceFilesEnabled" @upload="fileInput?.click()" @resources="openResources" @focus-editor="editor?.focus()" />
           <ComposerToolTag
             v-if="webSearch || searchEnabled || searchUnavailableReason"
             label="联网搜索"
@@ -50,8 +50,8 @@ import type { ChatModel, ChatResource } from '@/types/workbenchChat'
 import { formatWorkbenchUSD } from '@/utils/workbenchUSD'
 import './composer.css'
 
-const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; elevated?: boolean; uploading?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[] }>(), { maxFiles: 10 })
-const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; stop: []; files: [files: File[]]; selectResources: [files: ChatResource[]]; removeAttachment: [id: string]; clearEdit: [] }>()
+const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; elevated?: boolean; uploading?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[] }>(), { maxFiles: 10 })
+const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; stop: []; files: [files: File[]]; selectResources: [files: ChatResource[]]; removeAttachment: [id: string]; clearEdit: []; openWorkspaceFiles: [] }>()
 const editor = ref<InstanceType<typeof ComposerEditor> | null>(null), fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false), pickerOpen = ref(false)
 const searchReasonId = `bs-composer-search-${useId()}`
@@ -67,7 +67,7 @@ let dragDepth = 0
 const accept = computed(() => props.attachmentExtensions?.join(',') ?? '.pdf,.docx,.xlsx,.pptx,.csv,.json,.txt,.md,.png,.jpg,.jpeg,.webp')
 const placeholder = computed(() => {
   if (props.waiting) return '请先回答上方的问题'
-  if (props.uploadsEnabled || props.resourcesEnabled) return '发送消息或添加附件'
+  if (props.uploadsEnabled || props.resourcesEnabled || props.workspaceFilesEnabled) return '发送消息或添加附件'
   return '发送消息'
 })
 const modelOptions = computed(() => props.models.map(model => ({
@@ -104,6 +104,10 @@ function dragOver(event: DragEvent) { if (event.dataTransfer) event.dataTransfer
 function dragLeave() { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) dragging.value = false }
 function dropFiles(event: DragEvent) { dragDepth = 0; dragging.value = false; if (props.uploadsEnabled && !props.disabled && !props.busy && !props.uploading && event.dataTransfer?.files.length) emit('files', Array.from(event.dataTransfer.files)) }
 function pasteFiles(event: ClipboardEvent) { const files = Array.from(event.clipboardData?.files || []); if (files.length && props.uploadsEnabled && !props.disabled && !props.busy && !props.uploading) { event.preventDefault(); emit('files', files) } }
+function openResources() {
+  if (props.workspaceFilesEnabled) emit('openWorkspaceFiles')
+  else pickerOpen.value = true
+}
 function selectResources(files: ChatResource[]) { if (props.resourcesEnabled && !props.disabled && !props.busy && !props.uploading) emit('selectResources', files) }
 function closePicker() { pickerOpen.value = false; editor.value?.focus() }
 watch(() => [props.disabled, props.busy, props.resourcesEnabled], () => { if (props.disabled || props.busy || !props.resourcesEnabled) pickerOpen.value = false })

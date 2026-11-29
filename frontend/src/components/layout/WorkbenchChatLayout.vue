@@ -300,8 +300,6 @@ html.dark .workbench-chat-layout {
 .chat-new-conversation { background:var(--chat-nav-new-background); }
 .chat-navigation :deep(.bs-chat-history-heading) { min-height:28px; padding:0 8px; }
 .chat-navigation :deep(.bs-chat-history-heading),.chat-navigation :deep(.bs-chat-load-more) { color:var(--bc-muted); }
-html.dark .chat-navigation :deep(.bs-chat-history-menu .danger) { color:#fca5a5; }
-html.dark .chat-navigation :deep(.bs-chat-history-row.editing) { box-shadow:0 0 0 1px var(--chat-nav-border); }
 .chat-history-spacer { flex:1; min-height:0; }
 .chat-sidebar-footer { display:flex; flex-shrink:0; flex-direction:column; gap:8px; border-top:.5px solid var(--chat-nav-border); padding-top:8px; }
 .chat-global-actions { display:flex; align-items:center; justify-content:space-between; gap:2px; }

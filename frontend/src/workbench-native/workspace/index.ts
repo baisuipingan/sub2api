@@ -15,6 +15,7 @@ export * from './types'
 const fileStores: Store[] = ['resources', 'versions', 'references', 'sync', 'fileBytes']
 
 type SessionRecord = NativeSession & { legacy?: { state: 'staging' | 'imported' } }
+type RetiredSessionRecord = { id: string; legacy?: true }
 type FileSyncRecord = Omit<NativeFileSync, 'status'> & { status: NativeFileSync['status'] | 'cancelled' }
 
 function activeSync(record: FileSyncRecord): record is NativeFileSync {
@@ -64,6 +65,12 @@ export async function openNativeWorkspace(userId: string | number): Promise<Nati
   const database = await openDatabase(namespace)
   const workspace = new NativeWorkspace(database, directory, namespace, account)
   database.onversionchange = () => workspace.close()
+  try {
+    await workspace.removeLegacySessions()
+  } catch (error) {
+    workspace.close()
+    throw error
+  }
   void workspace.collectGarbage().catch(() => {})
   return workspace
 }
@@ -103,7 +110,7 @@ export class NativeWorkspace {
       if (await readRecord(tx.objectStore('retiredSessions'), id)) throw new Error('此会话已删除')
       const sessions = tx.objectStore('sessions')
       const existing = await readRecord<SessionRecord>(sessions, id)
-      if (existing?.legacy?.state === 'staging') throw new NativeWorkspaceBusyError()
+      if (existing?.legacy) throw new Error('此会话已删除')
       if (existing) return publicSession(existing)
       const now = new Date().toISOString()
       const created = { id, title, createdAt: now, updatedAt: now }
@@ -117,20 +124,43 @@ export class NativeWorkspace {
   listSessions(): Promise<NativeSession[]> {
     return this.tx(['sessions'], 'readonly', async tx => {
       const sessions = await readRecords<SessionRecord>(tx.objectStore('sessions'))
-      return sessions.filter(session => session.legacy?.state !== 'staging').map(publicSession)
+      return sessions.filter(session => !session.legacy).map(publicSession)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
     })
   }
 
   async getSession(sessionId: string): Promise<NativeSession | undefined> {
     const session = await this.tx(['sessions'], 'readonly', tx => readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId))
-    return session && session.legacy?.state !== 'staging' ? publicSession(session) : undefined
+    return session && !session.legacy ? publicSession(session) : undefined
+  }
+
+  async legacySessionIds(): Promise<Set<string>> {
+    return this.tx(['sessions', 'retiredSessions'], 'readonly', async tx => {
+      const sessions = await readRecords<SessionRecord>(tx.objectStore('sessions'))
+      const retired = await readRecords<RetiredSessionRecord>(tx.objectStore('retiredSessions'))
+      return new Set([...sessions, ...retired].filter(session => session.legacy).map(session => session.id))
+    })
+  }
+
+  async removeLegacySessions(): Promise<void> {
+    const sessions = await this.tx(['sessions'], 'readonly', tx =>
+      readRecords<SessionRecord>(tx.objectStore('sessions')))
+    for (const session of sessions) {
+      if (!session.legacy) continue
+      try {
+        await this.deleteSession(session.id)
+      } catch (error) {
+        // An old tab can still hold this session's lock. Keep the import
+        // hidden and retry cleanup the next time the workspace opens.
+        if (!(error instanceof NativeWorkspaceBusyError)) throw error
+      }
+    }
   }
 
   async renameSession(sessionId: string, title: string): Promise<NativeSession> {
     const session = await this.tx(['sessions'], 'readwrite', async tx => {
       const current = await this.requireSession(tx, sessionId)
-      if (current.legacy?.state === 'staging') throw new NativeWorkspaceBusyError()
+      if (current.legacy) throw new Error('此会话已删除')
       const changed = { ...current, title, updatedAt: new Date().toISOString() }
       tx.objectStore('sessions').put(changed)
       return publicSession(changed)
@@ -150,16 +180,17 @@ export class NativeWorkspace {
   async deleteSession(sessionId: string, beforeDelete?: (lease: NativeSessionLease) => Promise<void>): Promise<void> {
     await this.withSessionLock(sessionId, async signal => {
       if (beforeDelete && await this.getSession(sessionId)) await beforeDelete(this.lease(sessionId, signal))
-      await this.releaseSession(sessionId, true, signal)
+      await this.releaseSession(sessionId, signal)
     })
     this.emit({ type: 'deleted', sessionId })
     this.emit({ type: 'files' })
   }
 
-  private releaseSession(sessionId: string, retire: boolean, signal: AbortSignal): Promise<void> {
+  private releaseSession(sessionId: string, signal: AbortSignal): Promise<void> {
     return this.withFiles('exclusive', signal, async () => {
       const removed = await this.tx(['sessions', 'retiredSessions', 'checkpoints', 'receipts', ...fileStores], 'readwrite', async tx => {
-        if (!await readRecord(tx.objectStore('sessions'), sessionId)) return []
+        const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
+        if (!session) return []
         const versions = tx.objectStore('versions')
         const affected = new Set<string>()
         for (const version of await readRecords<FileVersionRecord>(versions.index('owner'), sessionId)) {
@@ -177,7 +208,8 @@ export class NativeWorkspace {
         for (const key of await readKeys(receipts.index('session'), sessionId)) receipts.delete(key)
         tx.objectStore('checkpoints').delete(sessionId)
         tx.objectStore('sessions').delete(sessionId)
-        if (retire) tx.objectStore('retiredSessions').put({ id: sessionId })
+        const retired: RetiredSessionRecord = { id: sessionId, ...(session.legacy && { legacy: true }) }
+        tx.objectStore('retiredSessions').put(retired)
         return pruneVersions(tx, affected)
       })
       await deleteBytes(this.directory, removed)
@@ -185,9 +217,12 @@ export class NativeWorkspace {
   }
 
   async loadCheckpoint<T>(sessionId: string): Promise<T | undefined> {
-    const record = await this.tx(['checkpoints'], 'readonly', tx =>
-      readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId))
-    return record?.value as T | undefined
+    return this.tx(['sessions', 'checkpoints'], 'readonly', async tx => {
+      const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
+      if (session?.legacy) return undefined
+      const checkpoint = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId)
+      return checkpoint?.value as T | undefined
+    })
   }
 
   async getFileVersion(versionId: string): Promise<NativeFileVersion | undefined> {
@@ -204,6 +239,7 @@ export class NativeWorkspace {
 
   listFiles(sessionId?: string): Promise<NativeFileVersion[]> {
     return this.tx(['sessions', ...fileStores], 'readonly', async tx => {
+      if (sessionId !== undefined && (await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId))?.legacy) return []
       const versions = tx.objectStore('versions')
       const keys = sessionId === undefined
         ? (await readRecords<FileResourceRecord>(tx.objectStore('resources'))).map(resource => resource.head)
@@ -491,10 +527,10 @@ export class NativeWorkspace {
   private async visibleFile(tx: IDBTransaction, file: FileVersionRecord): Promise<boolean> {
     if (file.inLibrary || !file.ownerSessionId) return true
     const sessions = tx.objectStore('sessions')
-    if ((await readRecord<SessionRecord>(sessions, file.ownerSessionId))?.legacy?.state !== 'staging') return true
+    if (!(await readRecord<SessionRecord>(sessions, file.ownerSessionId))?.legacy) return true
     for (const key of await readKeys(tx.objectStore('references').index('version'), file.id)) {
       const [sessionId] = key as string[]
-      if ((await readRecord<SessionRecord>(sessions, sessionId))?.legacy?.state !== 'staging') return true
+      if (!(await readRecord<SessionRecord>(sessions, sessionId))?.legacy) return true
     }
     return false
   }

@@ -12,7 +12,12 @@ vi.mock('@/views/admin/workbench/WorkbenchOverviewView.vue', () => ({ default: {
 function createWorkbenchRouter() {
   return createRouter({
     history: createMemoryHistory(),
-    routes: [...workbenchRoutes, { path: '/dashboard', component: {} }, { path: '/keys', component: {} }],
+    routes: [
+      ...workbenchRoutes,
+      { path: '/dashboard', component: {} },
+      { path: '/keys', component: {} },
+      { path: '/:pathMatch(.*)*', name: 'NotFound', component: {} },
+    ],
   })
 }
 
@@ -44,13 +49,14 @@ describe('Workbench navigation', () => {
   })
 
   it.each([
-    ['/workbench/chat?history=1', '/workbench/native'],
-    ['/workbench/chat/old-id?history=1#message', '/workbench/native'],
-    ['/admin/workbench/chat?run=old-id', '/admin/workbench'],
-  ])('opens the current landing page for bookmarks to %s', async (bookmark, destination) => {
+    '/workbench/chat?history=1',
+    '/workbench/chat/old-id?history=1#message',
+    '/admin/workbench/chat?run=old-id',
+  ])('shows the standard not-found page for retired URL %s', async (bookmark) => {
     const router = createWorkbenchRouter()
     await router.push(bookmark)
-    expect(router.currentRoute.value.fullPath).toBe(destination)
+    expect(router.currentRoute.value.name).toBe('NotFound')
+    expect(router.currentRoute.value.fullPath).toBe(bookmark)
   })
 
   it('returns to the console when the status cannot be loaded', async () => {

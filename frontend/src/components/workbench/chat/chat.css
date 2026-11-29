@@ -2,7 +2,7 @@
  * Chat/chat-surface.css, chat-controls.css and Linsight TSX layout styles.
  * Apache-2.0. Scoped to workbench chat/its portals; no global body/theme overrides. */
 .bs-chat { --bc-page:#fff; --bc-fill:#f8f9fa; --bc-fill-2:#f2f2f4; --bc-ink:#0f1115; --bc-muted:#81858c; --bc-border:#e8e9eb; --bc-blue:#4176e6; --bc-bubble:#edf3fe; --bc-composer:#fff; --bc-warning:#b45309; color:var(--bc-ink); background:var(--bc-page); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif; font-size:14px; -webkit-font-smoothing:antialiased; }
-.dark .bs-chat { --bc-page:#141416; --bc-fill:#1b1b1c; --bc-fill-2:#2c2c2e; --bc-ink:#f9fafb; --bc-muted:#a0a2aa; --bc-border:#333336; --bc-bubble:#2c2c2e; --bc-composer:#2c2c2e; --bc-warning:#fbbf24; color-scheme:dark; }
+.dark .bs-chat { --bc-page:#141416; --bc-fill:#1b1b1c; --bc-fill-2:#2c2c2e; --bc-ink:#f9fafb; --bc-muted:#a0a2aa; --bc-border:#333336; --bc-bubble:#2c2c2e; --bc-composer:#2c2c2e; --bc-warning:#fbbf24; --bc-blue:#83a9ff; color-scheme:dark; }
 .bs-chat button { font:inherit; }
 .bs-chat button:disabled { cursor:not-allowed; opacity:.5; }
 .bs-chat button:focus-visible,.bs-chat a:focus-visible { outline:2px solid var(--bc-blue); outline-offset:3px; }
@@ -47,6 +47,7 @@
 .bs-chat-tool-group > summary { max-width:100%; }
 .bs-chat-tool-group > summary > svg,.bs-chat-tool-group .bs-chat-tool-count { flex:none; }
 .bs-chat-tool-group-title,.bs-chat-tool-group-preview { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bs-chat-tool-group-title { flex:none; max-width:60%; }
 .bs-chat-tool-group-preview { flex:0 1 auto; max-width:36ch; padding-inline-start:8px; border-inline-start:1px solid var(--bc-border); }
 .bs-chat-tool-group[open] > summary > .bs-chat-tool-group-preview { display:none; }
 .bs-chat-tool-count { white-space:nowrap; flex:none; }
@@ -140,6 +141,7 @@
 .bs-chat-reference>a>svg { flex:none; margin-top:4px; }
 .bs-chat-reference>p { margin:8px 0 0; font-size:13px; line-height:22px; color:var(--bc-muted); white-space:pre-wrap; overflow-wrap:anywhere; }
 .bs-chat-markdown .bs-chat-inline-citation { display:inline-flex; vertical-align:baseline; align-items:center; max-width:260px; padding:0 5px; margin-inline:2px; border-radius:8px; background:#f3eaff; color:#855db7; font-size:11px; line-height:18px; text-decoration:none; }
+.dark .bs-chat-markdown .bs-chat-inline-citation { background:#392d48; color:#d8c1ff; }
 .bs-chat-code-toolbar { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:-14px -16px 12px; padding:8px 14px; border-bottom:1px solid var(--bc-border); color:var(--bc-muted); font:12px/20px system-ui,sans-serif; }
 .bs-chat-code-toolbar button { border:0; background:transparent; color:inherit; cursor:pointer; }
 .bs-chat-code-toolbar button:hover { color:var(--bc-ink); }
