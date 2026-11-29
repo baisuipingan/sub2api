@@ -34,15 +34,9 @@
     <section class="card min-w-0 p-4 sm:p-5" aria-labelledby="workbench-office-service">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 id="workbench-office-service" class="font-semibold text-gray-900 dark:text-white">{{ t('admin.workbench.overview.officeService') }}</h3>
-        <StatusBadge :status="toolsBadge[overview.office_tools]" :label="t('admin.workbench.overview.tools.' + overview.office_tools)" />
       </div>
-      <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
-        <p v-if="overview.office_nodes" class="text-gray-500 dark:text-dark-400">
-          {{ t('admin.workbench.nodes.summary', { online: number(overview.office_nodes.online), total: number(overview.office_nodes.total), slots: number(overview.office_nodes.slots) }) }}
-        </p>
-        <RouterLink to="/admin/workbench/office-nodes" class="text-primary-600 hover:underline dark:text-primary-400">
-          {{ t('nav.workbenchOfficeNodes') }}
-        </RouterLink>
+      <div class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        {{ t('admin.workbench.overview.officeServiceDescription') }}
       </div>
       <div class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3 dark:border-dark-700">
         <h4 class="text-sm font-medium">{{ t('admin.workbench.overview.officeFiles') }}</h4>
@@ -67,7 +61,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import StatusBadge from '@/components/common/StatusBadge.vue'
 import type { WorkbenchChatOverview } from '@/api/admin/workbench'
 import { formatBytes } from '@/utils/format'
 import { officeBilling } from './workbenchChatDisplay'
@@ -75,7 +68,6 @@ import { officeBilling } from './workbenchChatDisplay'
 const props = defineProps<{ overview: WorkbenchChatOverview }>()
 const { t, locale } = useI18n()
 const number = (value: number) => value.toLocaleString(locale.value)
-const toolsBadge = { ready: 'success', unavailable: 'error', unconfigured: 'warning', disabled: 'neutral' }
 const metrics = computed(() => [
   { label: t('admin.workbench.overview.turns'), value: number(props.overview.total_runs) },
   { label: t('admin.workbench.overview.settledModels'), value: number(props.overview.model_calls) },

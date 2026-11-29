@@ -56,6 +56,13 @@ func (r *haHaSearchRepository) Get(ctx context.Context, userID int64, operationI
 	return &record.HaHaSearchOperation, nil
 }
 
+func (r *haHaSearchRepository) PurgeOperation(ctx context.Context, userID int64, operationID string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE hahacode_search_operations
+		SET query='',results='[]',payload_purged_at=COALESCE(payload_purged_at,NOW())
+		WHERE user_id=$1 AND operation_id=$2`, userID, operationID)
+	return err
+}
+
 func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSearchInput, price float64, expiresAt time.Time) (*service.HaHaSearchOperation, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

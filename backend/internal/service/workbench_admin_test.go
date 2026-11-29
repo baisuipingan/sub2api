@@ -176,7 +176,9 @@ func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 		catalog: &workbenchCatalogStub{models: []string{"gpt-6.2-sol"}},
 	}
 	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), agent, nil)
-	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol", Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
+	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol",
+		BrowserMaxModelCalls: WorkbenchDefaultBrowserModelCalls, BrowserMaxToolCalls: WorkbenchDefaultBrowserToolCalls,
+		Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
 	_, err := svc.UpdateConfig(ctx, cfg)
 	require.NoError(t, err)
 	saved, err := svc.GetConfig(ctx)
@@ -199,6 +201,48 @@ func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 	saved, err = svc.GetConfig(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "gpt-6.2-sol", saved.Models[0].ID)
+}
+
+func TestBrowserNativeOfficeDoesNotRequirePrivateFileStorage(t *testing.T) {
+	ctx := context.Background()
+	repo := &workbenchSettingsStub{values: map[string]string{}}
+	groups := &workbenchGroupStub{group: &Group{ID: 7, Platform: PlatformComposite, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}}
+	agent := &OfficeAgentService{
+		groups:  NewGroupService(groups, nil),
+		catalog: &workbenchCatalogStub{models: []string{"gpt-6.2-sol"}},
+	}
+	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), agent, nil)
+	cfg := WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, OfficeEnabled: true,
+		AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol", BrowserMaxModelCalls: 24, BrowserMaxToolCalls: 64,
+		Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
+	saved, err := svc.UpdateConfig(ctx, cfg)
+	require.NoError(t, err)
+	require.True(t, saved.OfficeEnabled)
+	require.False(t, saved.FilesEnabled)
+}
+
+func TestWorkbenchBrowserRunBudgetsDefaultValidateAndPersist(t *testing.T) {
+	ctx := context.Background()
+	repo := &workbenchSettingsStub{values: map[string]string{}}
+	admin := NewWorkbenchAdminService(NewSettingService(repo, nil), &OfficeAgentService{cfg: config.OfficeAgentConfig{}}, nil)
+	for _, test := range []struct {
+		model, tool int
+		valid       bool
+	}{
+		{24, 64, true}, {1, 1, true}, {64, 128, true}, {0, 64, true}, {65, 64, false}, {24, 129, false},
+	} {
+		cfg := WorkbenchConfig{BrowserMaxModelCalls: test.model, BrowserMaxToolCalls: test.tool}
+		_, err := admin.UpdateConfig(ctx, cfg)
+		if test.valid {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrWorkbenchInvalid)
+		}
+	}
+	legacy, err := admin.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, WorkbenchDefaultBrowserModelCalls, legacy.BrowserMaxModelCalls)
+	require.Equal(t, WorkbenchDefaultBrowserToolCalls, legacy.BrowserMaxToolCalls)
 }
 
 func workbenchPrivateStorageFixture(storageConfig OfficeStorageSettings) *PrivateFileStorageService {

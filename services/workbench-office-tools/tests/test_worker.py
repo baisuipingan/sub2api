@@ -147,6 +147,41 @@ class ToolTest(unittest.TestCase):
         with self.assertRaisesRegex(OfficeError, "行列数"):
             self.operation("edit_xlsx", args, source)
 
+    def test_xlsx_rejects_oversized_source_cells_and_merged_regions(self):
+        spreadsheet_namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        relationship_namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        content_types = """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+        </Types>"""
+        workbook = f"""<workbook xmlns="{spreadsheet_namespace}" xmlns:r="{relationship_namespace}">
+          <sheets><sheet name="Sheet" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>"""
+        rows = "".join(f'<row r="{row}"><c r="A{row}"/></row>' for row in range(1, 100_002))
+        oversized_cells = f'<worksheet xmlns="{spreadsheet_namespace}"><sheetData>{rows}</sheetData></worksheet>'
+        oversized_merge = f"""<worksheet xmlns="{spreadsheet_namespace}">
+          <sheetData/><mergeCells count="1"><mergeCell ref="A1:J10001"/></mergeCells>
+        </worksheet>"""
+        excessive_strings = "<sst>" + "<si><t>x</t></si>" * 100_001 + "</sst>"
+        excessive_styles = "<styleSheet><cellXfs>" + "<xf/>" * 10_001 + "</cellXfs></styleSheet>"
+
+        samples = (
+            ("many-cells.xlsx", oversized_cells, None),
+            ("large-merge.xlsx", oversized_merge, None),
+            ("many-strings.xlsx", f'<worksheet xmlns="{spreadsheet_namespace}"><sheetData/></worksheet>', ("xl/sharedStrings.xml", excessive_strings)),
+            ("many-styles.xlsx", f'<worksheet xmlns="{spreadsheet_namespace}"><sheetData/></worksheet>', ("xl/styles.xml", excessive_styles)),
+        )
+        for filename, worksheet, extra_part in samples:
+            source = self.root / filename
+            with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("[Content_Types].xml", content_types)
+                archive.writestr("xl/workbook.xml", workbook)
+                archive.writestr("xl/worksheets/sheet1.xml", worksheet)
+                if extra_part:
+                    archive.writestr(*extra_part)
+            with self.subTest(filename=filename), self.assertRaisesRegex(OfficeError, "浏览器处理上限"):
+                self.operation("edit_xlsx", {"cells": [{"sheet": "Sheet", "cell": "A1", "value": "受限"}]}, source)
+
     @unittest.skipUnless(shutil.which("soffice") or Path("/Applications/LibreOffice.app/Contents/MacOS/soffice").exists(), "Calc is optional")
     def test_xlsx_calculates_real_values_in_original_file_structure(self):
         self.operation("create_xlsx", {"sheets": [{"name": "指标", "rows": [[10], [20], ["=SUM(A1:A2)"], ["=1/0"]]}]})

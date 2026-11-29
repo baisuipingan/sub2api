@@ -34,7 +34,7 @@
                 </div>
                 <Toggle
                   :id="feature.key"
-                  :model-value="config[feature.key]"
+                  :model-value="!!config[feature.key]"
                   :aria-label="t(prefix + feature.label)"
                   :aria-describedby="feature.key + '-hint'"
                   @update:model-value="setFeature(feature.key, $event)"
@@ -69,6 +69,21 @@
                 />
               </div>
             </div>
+            <details v-if="config.browser_native_enabled" class="rounded-xl border border-gray-200 dark:border-dark-700">
+              <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'browserRunBudgetTitle') }}</summary>
+              <div class="grid gap-4 border-t border-gray-100 p-4 dark:border-dark-700 sm:grid-cols-2">
+                <div>
+                  <label for="workbench-browser-model-calls" class="input-label">{{ t(prefix + 'browserMaxModelCalls') }}</label>
+                  <input id="workbench-browser-model-calls" v-model.number="config.browser_max_model_calls" type="number" class="input max-w-56" min="1" max="64" step="1" required />
+                  <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'browserMaxModelCallsHint') }}</p>
+                </div>
+                <div>
+                  <label for="workbench-browser-tool-calls" class="input-label">{{ t(prefix + 'browserMaxToolCalls') }}</label>
+                  <input id="workbench-browser-tool-calls" v-model.number="config.browser_max_tool_calls" type="number" class="input max-w-56" min="1" max="128" step="1" required />
+                  <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'browserMaxToolCallsHint') }}</p>
+                </div>
+              </div>
+            </details>
           </fieldset>
         </section>
 
@@ -221,8 +236,11 @@ import type { AdminGroup } from '@/types'
 const prefix = 'admin.workbenchSettings.'
 const maxModels = 128
 const maxOutputTokens = 2_000_000
+const defaultBrowserMaxModelCalls = 24
+const defaultBrowserMaxToolCalls = 64
 const features = [
   { key: 'chat_enabled', label: 'chatEnabled', hint: 'chatHint' },
+  { key: 'browser_native_enabled', label: 'browserNativeEnabled', hint: 'browserNativeHint' },
   { key: 'search_enabled', label: 'searchEnabled', hint: 'searchHint' },
   { key: 'files_enabled', label: 'filesEnabled', hint: 'filesHint' },
   { key: 'office_enabled', label: 'officeEnabled', hint: 'officeHint' },
@@ -314,8 +332,12 @@ const validation = computed(() => {
   const value = config.value
   if (!value) return ''
   if (globalOutput.value === undefined) return t(prefix + 'globalOutputInvalid', globalOutputRange.value)
+  const modelCalls = value.browser_max_model_calls ?? defaultBrowserMaxModelCalls
+  const toolCalls = value.browser_max_tool_calls ?? defaultBrowserMaxToolCalls
+  if (!Number.isInteger(modelCalls) || modelCalls < 1 || modelCalls > 64 ||
+      !Number.isInteger(toolCalls) || toolCalls < 1 || toolCalls > 128) return t(prefix + 'browserRunBudgetInvalid')
   if (value.search_enabled && !value.chat_enabled) return t(prefix + 'searchNeedsChat')
-  if (value.office_enabled && (!value.chat_enabled || !value.files_enabled)) return t(prefix + 'officeNeedsChatFiles')
+  if (value.office_enabled && (!value.chat_enabled || (!value.browser_native_enabled && !value.files_enabled))) return t(prefix + 'officeNeedsChatFiles')
   const ids = value.models.map(model => model.id.trim())
   if (ids.some(id => !id) || new Set(ids).size !== ids.length) return t(prefix + 'uniqueModels')
   if (value.chat_enabled && !selectedGroup.value) return t(prefix + 'agentGroupRequired')
@@ -332,12 +354,14 @@ function setFeature(key: FeatureKey, enabled: boolean) {
   if (!value) return
   value[key] = enabled
   if (key === 'chat_enabled' && !enabled) {
+    value.browser_native_enabled = false
     value.search_enabled = false
     value.office_enabled = false
   }
-  if (key === 'files_enabled' && !enabled) value.office_enabled = false
-  if ((key === 'search_enabled' || key === 'office_enabled') && enabled) value.chat_enabled = true
-  if (key === 'office_enabled' && enabled) value.files_enabled = true
+  if (key === 'browser_native_enabled' && !enabled && !value.files_enabled) value.office_enabled = false
+  if (key === 'files_enabled' && !enabled && !value.browser_native_enabled) value.office_enabled = false
+  if ((key === 'search_enabled' || key === 'office_enabled' || key === 'browser_native_enabled') && enabled) value.chat_enabled = true
+  if (key === 'office_enabled' && enabled && !value.browser_native_enabled) value.files_enabled = true
 }
 
 async function loadProfiles() {
@@ -411,7 +435,13 @@ function showError(cause: unknown) {
 }
 
 function apply(value: WorkbenchConfig) {
-  config.value = { ...value, output_limit_mode: value.output_limit_mode ?? (value.max_output_tokens > 0 ? 'custom' : 'provider'), models: value.models ?? [] }
+  config.value = {
+    ...value,
+    output_limit_mode: value.output_limit_mode ?? (value.max_output_tokens > 0 ? 'custom' : 'provider'),
+    browser_max_model_calls: value.browser_max_model_calls || defaultBrowserMaxModelCalls,
+    browser_max_tool_calls: value.browser_max_tool_calls || defaultBrowserMaxToolCalls,
+    models: value.models ?? [],
+  }
   globalOutputDraft.value = value.max_output_tokens || ''
 }
 

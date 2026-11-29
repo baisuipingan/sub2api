@@ -56,7 +56,7 @@ func TestWorkbenchBrowserRetriesModelAndReusesToolResults(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Recovered answer\"},\"finish_reason\":\"stop\"}]}\n\n")
 	}))
 	svc.settings = &SettingService{settingRepo: &workbenchSettingsStub{values: map[string]string{
-		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":1}`,
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":1}`,
 	}}}
 	repo := &workbenchRetryTestRepo{workbenchNativeBridgeRepo: &workbenchNativeBridgeRepo{officeBridgeTestRepo: base}}
 	svc.repo = repo

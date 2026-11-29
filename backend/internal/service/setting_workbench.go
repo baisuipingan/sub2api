@@ -11,21 +11,42 @@ import (
 const SettingKeyWorkbenchConfig = "hahacode_workbench_v1"
 
 const (
-	workbenchOutputProvider = "provider"
-	workbenchOutputCustom   = "custom"
+	workbenchOutputProvider           = "provider"
+	workbenchOutputCustom             = "custom"
+	WorkbenchDefaultBrowserModelCalls = 24
+	WorkbenchDefaultBrowserToolCalls  = 64
+	WorkbenchMaxBrowserModelCalls     = 64
+	WorkbenchMaxBrowserToolCalls      = 128
 )
 
 type WorkbenchConfig struct {
-	ChatEnabled     bool                  `json:"chat_enabled"`
-	OfficeEnabled   bool                  `json:"office_enabled"`
-	SearchEnabled   bool                  `json:"search_enabled"`
-	FilesEnabled    bool                  `json:"files_enabled"`
-	OutputLimitMode string                `json:"output_limit_mode,omitempty"`
-	MaxOutputTokens *int                  `json:"max_output_tokens,omitempty"`
-	AgentGroupID    int64                 `json:"agent_group_id"`
-	DefaultModelID  string                `json:"default_model_id"`
-	Models          []WorkbenchAgentModel `json:"models"`
-	revision        string
+	ChatEnabled          bool                  `json:"chat_enabled"`
+	BrowserNativeEnabled bool                  `json:"browser_native_enabled"`
+	OfficeEnabled        bool                  `json:"office_enabled"`
+	SearchEnabled        bool                  `json:"search_enabled"`
+	FilesEnabled         bool                  `json:"files_enabled"`
+	OutputLimitMode      string                `json:"output_limit_mode,omitempty"`
+	MaxOutputTokens      *int                  `json:"max_output_tokens,omitempty"`
+	BrowserMaxModelCalls int                   `json:"browser_max_model_calls,omitempty"`
+	BrowserMaxToolCalls  int                   `json:"browser_max_tool_calls,omitempty"`
+	AgentGroupID         int64                 `json:"agent_group_id"`
+	DefaultModelID       string                `json:"default_model_id"`
+	Models               []WorkbenchAgentModel `json:"models"`
+	revision             string
+}
+
+func (c *WorkbenchConfig) browserRunLimits() (int, int) {
+	if c == nil {
+		return WorkbenchDefaultBrowserModelCalls, WorkbenchDefaultBrowserToolCalls
+	}
+	modelCalls, toolCalls := c.BrowserMaxModelCalls, c.BrowserMaxToolCalls
+	if modelCalls == 0 {
+		modelCalls = WorkbenchDefaultBrowserModelCalls
+	}
+	if toolCalls == 0 {
+		toolCalls = WorkbenchDefaultBrowserToolCalls
+	}
+	return modelCalls, toolCalls
 }
 
 func (c *WorkbenchConfig) workerOutputLimit(legacyValue int) int {

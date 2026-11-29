@@ -183,8 +183,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		searchRequest := isHaHaSearchRequest(c.Request.Method, c.Request.URL.Path)
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || searchRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		freeReadRequest := isHaHaSearchRequest(c.Request.Method, c.Request.URL.Path)
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || freeReadRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -209,7 +209,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !searchRequest {
+		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !freeReadRequest {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
@@ -350,7 +350,10 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 
 func isHaHaSearchRequest(method, path string) bool {
 	return (method == http.MethodPost && path == "/v1/hahacode/search") ||
-		(method == http.MethodGet && strings.HasPrefix(path, "/v1/hahacode/search/"))
+		(method == http.MethodGet && strings.HasPrefix(path, "/v1/hahacode/search/")) ||
+		(method == http.MethodDelete && strings.HasPrefix(path, "/v1/hahacode/search/")) ||
+		(method == http.MethodPost && path == "/v1/hahacode/read") ||
+		(method == http.MethodGet && strings.HasPrefix(path, "/v1/hahacode/read/"))
 }
 
 func isAsyncImageTaskRead(method, path string) bool {

@@ -93,13 +93,6 @@ func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, s
 	workbench.PUT("/office-storage", verify, h.Admin.Workbench.UpdateStorage)
 	workbench.POST("/office-storage/test", limiter.Heavy(), verify, h.Admin.Workbench.TestStorage)
 
-	nodes := workbench.Group("/office-nodes")
-	nodes.GET("", h.OfficeAgent.AdminListOfficeNodes)
-	nodes.POST("", limiter.Heavy(), verify, h.OfficeAgent.AdminSaveOfficeNode)
-	nodes.PUT("/:id", limiter.Heavy(), verify, h.OfficeAgent.AdminSaveOfficeNode)
-	nodes.POST("/:id/check", limiter.Heavy(), verify, h.OfficeAgent.AdminCheckOfficeNode)
-	nodes.DELETE("/:id", verify, h.OfficeAgent.AdminDeleteOfficeNode)
-
 	chat := workbench.Group("/chat")
 	chat.GET("/overview", limiter.Heavy(), h.OfficeAgent.AdminOverview)
 	chat.GET("/runs", limiter.Heavy(), h.OfficeAgent.AdminRuns)

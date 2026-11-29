@@ -42,7 +42,7 @@ func (r *workbenchGPTLoopTestRepo) FinishRun(ctx context.Context, lease OfficeRu
 func gptWorkbenchLoopFixture(router http.Handler) (*OfficeAgentService, *workbenchGPTLoopTestRepo, workbenchBrowserParameters) {
 	svc, base := officeBridgeFixture(router)
 	svc.settings = &SettingService{settingRepo: &workbenchSettingsStub{values: map[string]string{
-		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":1}`,
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":1}`,
 	}}}
 	params := workbenchBrowserParameters{HistoryVersion: workbenchReplayHistoryVersion, AgentLoopVersion: workbenchGPTLoopVersion,
 		Protocol: workbenchProtocolResponses, ProfileModel: "gpt-6.2-sol"}

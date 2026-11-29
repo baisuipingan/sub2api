@@ -48,6 +48,12 @@ var (
 )
 
 func (s *OfficeAgentService) remoteOfficeConfigured(ctx context.Context) bool {
+	if s.settings != nil {
+		cfg, err := s.settings.GetWorkbenchConfig(ctx)
+		if err != nil || cfg.BrowserNativeEnabled {
+			return false
+		}
+	}
 	if s.cfg.ToolsURL != "" {
 		return true
 	}
@@ -241,7 +247,7 @@ func (s *OfficeAgentService) cleanOfficeDispatches() {
 func (s *OfficeAgentService) sweepOfficeDeliveries() {
 	dispatch, ok := s.repo.(officeDispatchRepository)
 	repo, workbench := s.repo.(workbenchBrowserRepository)
-	if !s.Enabled() || !ok || !workbench {
+	if !ok || !workbench || !s.LegacyExecutionEnabled(context.Background()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

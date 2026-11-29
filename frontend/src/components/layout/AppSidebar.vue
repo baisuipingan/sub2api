@@ -284,7 +284,7 @@ const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
 const isDark = ref(document.documentElement.classList.contains('dark'))
-const workbenchStatus = ref<{ enabled: boolean; history_available: boolean; files_enabled: boolean } | null>(null)
+const workbenchStatus = ref<{ enabled: boolean; history_available: boolean; files_enabled: boolean; browser_native_enabled: boolean } | null>(null)
 const badgeClass = computed(() => [
   'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
   sidebarCollapsed.value && 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0',
@@ -318,7 +318,7 @@ async function restoreSidebarScroll(key: string) {
   restoringSidebar = false
 }
 const canManageWorkbench = computed(() => isAdmin.value && router.hasRoute('AdminWorkbench'))
-const canOpenWorkbenchChat = computed(() => workbenchStatus.value?.enabled || workbenchStatus.value?.history_available)
+const canOpenWorkbenchChat = computed(() => workbenchStatus.value?.enabled || workbenchStatus.value?.browser_native_enabled || workbenchStatus.value?.history_available)
 const canUsePersonalWorkbench = computed(() =>
   (isAdmin.value || !appStore.backendModeEnabled) && Boolean(canOpenWorkbenchChat.value || workbenchStatus.value?.files_enabled)
 )
@@ -350,6 +350,7 @@ watch([() => authStore.user?.id, () => appStore.cachedPublicSettings], async ([u
       enabled: status.enabled,
       history_available: !!status.history_available,
       files_enabled: !!status.files_enabled,
+      browser_native_enabled: !!status.browser_native_enabled,
     }
   } catch {
     // Keep the last known availability during a transient refresh failure.
@@ -898,7 +899,6 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
       { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
       { path: '/admin/workbench/chat', label: t('nav.workbenchChatRuns'), icon: TicketSupportIcon },
       { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: FolderIcon },
-      { path: '/admin/workbench/office-nodes', label: t('nav.workbenchOfficeNodes'), icon: ServerIcon },
       { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
     ]
   }

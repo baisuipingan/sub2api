@@ -39,9 +39,44 @@ type OfficeGatewayReply struct {
 }
 
 type workbenchGatewayOutcome struct {
-	status   int
-	code     string
-	hasUsage bool
+	status            int
+	code              string
+	hasUsage          bool
+	browserModel      bool
+	upstreamAttempted bool
+	upstreamUncertain bool
+	settlementFailed  bool
+}
+
+func IsBrowserModelGatewayRequest(ctx context.Context) bool {
+	outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	return outcome != nil && outcome.browserModel
+}
+
+func MarkBrowserModelUpstreamAttempt(ctx context.Context) {
+	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		outcome.upstreamAttempted = true
+	}
+}
+
+// BrowserModelMayFailover preserves normal rejection-based account routing.
+// Transport and inference failures may have reached the upstream model, so
+// neither the gateway nor its browser caller should repeat them automatically.
+func BrowserModelMayFailover(ctx context.Context, failure *UpstreamFailoverError) bool {
+	outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	if outcome == nil || !outcome.browserModel || failure.IsCredentialFailure() ||
+		(failure.StatusCode == http.StatusTooManyRequests && failure.StreamFailedFrame == nil) {
+		return true
+	}
+	outcome.upstreamUncertain = failure.StatusCode < 400 || failure.StatusCode >= 500 ||
+		failure.StatusCode == http.StatusRequestTimeout || failure.StreamFailedFrame != nil
+	return false
+}
+
+func MarkBrowserModelSettlementFailed(ctx context.Context) {
+	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		outcome.settlementFailed = true
+	}
 }
 
 // IsWorkbenchGatewayRequest recognizes requests created by the internal bridge.

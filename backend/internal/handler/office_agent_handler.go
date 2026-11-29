@@ -329,7 +329,7 @@ func (h *OfficeAgentHandler) CompleteTool(c *gin.Context) {
 
 func (h *OfficeAgentHandler) enabled(c *gin.Context) bool {
 	c.Header("Cache-Control", "no-store")
-	if h == nil || !h.service.Enabled() {
+	if h == nil || !h.service.LegacyExecutionEnabled(c.Request.Context()) {
 		officeHandlerError(c, service.ErrOfficeDisabled)
 		return false
 	}

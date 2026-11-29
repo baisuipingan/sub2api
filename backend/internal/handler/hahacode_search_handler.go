@@ -102,6 +102,18 @@ func (h *HaHaSearchHandler) GatewayGet(c *gin.Context) {
 	}
 }
 
+func (h *HaHaSearchHandler) GatewayDelete(c *gin.Context) {
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || key == nil {
+		response.Unauthorized(c, "API key required")
+		return
+	}
+	err := h.search.PurgeOperation(c.Request.Context(), key.UserID, key.ID, c.Param("id"))
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"message": "Search operation content deleted"})
+	}
+}
+
 func (h *HaHaSearchHandler) Status(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	status, err := h.search.Status(c.Request.Context())

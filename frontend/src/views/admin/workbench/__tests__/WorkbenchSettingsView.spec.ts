@@ -173,6 +173,8 @@ describe('WorkbenchSettingsView', () => {
     expect(mocks.updateConfig).toHaveBeenCalledWith({
       ...base,
       agent_group_id: 4,
+      browser_max_model_calls: 24,
+      browser_max_tool_calls: 64,
       models: [
         { id: 'routed-model', display_name: 'Updated Alias', default_reasoning: 'medium', default_max_output_tokens: 10000 },
         { id: 'another-model', default_reasoning: 'legacy-effort' },
@@ -180,6 +182,30 @@ describe('WorkbenchSettingsView', () => {
     })
     expect(wrapper.get('#workbench-default-model').text()).toBe('Updated Alias')
     expect(mocks.refreshPublicSettings).toHaveBeenCalledWith(true)
+  })
+
+  it('shows and validates the browser run model and tool budgets', async () => {
+    mocks.getConfig.mockResolvedValueOnce({ ...structuredClone(base), chat_enabled: true, browser_native_enabled: true })
+    const wrapper = await mountSettings()
+    const modelCalls = wrapper.get('#workbench-browser-model-calls')
+    const toolCalls = wrapper.get('#workbench-browser-tool-calls')
+    expect((modelCalls.element as HTMLInputElement).value).toBe('24')
+    expect((toolCalls.element as HTMLInputElement).value).toBe('64')
+
+    await modelCalls.setValue('65')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('admin.workbenchSettings.browserRunBudgetInvalid')
+
+    await modelCalls.setValue('32')
+    await toolCalls.setValue('96')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      browser_max_model_calls: 32,
+      browser_max_tool_calls: 96,
+    }))
   })
 
   it('explains when the selected group cannot route a configured model', async () => {

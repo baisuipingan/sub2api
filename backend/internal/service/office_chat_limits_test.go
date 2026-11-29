@@ -27,60 +27,53 @@ func (r *workbenchRunAdmissionRecorder) AdmitRun(_ context.Context, in OfficeRun
 	return &OfficeRun{ID: in.RunID, Limits: in.Limits}, true, nil
 }
 
-func TestWorkbenchSubmitUsesDeploymentLimitsInsteadOfLegacyTaskBudgets(t *testing.T) {
+func TestWorkbenchServerSideChatExecutionIsDisabled(t *testing.T) {
 	d := config.OfficeAgentConfig{Enabled: true, WorkerToken: strings.Repeat("x", 32), MaxConcurrentCalls: 1,
 		MaxModelCalls: 12, MaxToolCalls: 24, MaxOutputTokens: 16384, MaxRunSeconds: 900}
-	settings := NewSettingService(&workbenchSettingsStub{values: map[string]string{
-		"workbench_chat_enabled": "true", "workbench_office_enabled": "true", "workbench_files_enabled": "true",
-		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":7,
-			"models":[{"id":"gpt-6.1-sol","default_reasoning":"high"}],"default_model_id":"gpt-6.1-sol"}`,
-		"workbench_chat_concurrent_runs": "7", "workbench_office_concurrent_runs": "2",
-		"workbench_max_model_calls": "1", "workbench_max_tool_calls": "1", "workbench_max_output_tokens": "128",
-		"workbench_max_run_seconds": "30", "workbench_max_run_credits": "1",
-	}}, &config.Config{OfficeAgent: d})
 	repo := &workbenchRunAdmissionRecorder{}
-	svc := &OfficeAgentService{cfg: d, repo: repo, settings: settings,
-		groups:       NewGroupService(&workbenchGroupStub{group: &Group{ID: 7, Status: StatusActive, Platform: PlatformComposite, SubscriptionType: SubscriptionTypeStandard}}, nil),
-		catalog:      &workbenchCatalogStub{models: []string{"gpt-6.1-sol", "gpt-6-sol"}},
-		workbenchKey: func(context.Context, int64, *Group) (int64, error) { return 5, nil }}
+	svc := &OfficeAgentService{cfg: d, repo: repo}
+	svc.BindGatewayRouter(http.NotFoundHandler())
+	for _, nativeEnabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy mode", true: "browser-native mode"}[nativeEnabled], func(t *testing.T) {
+			nativeFlag := "false"
+			if nativeEnabled {
+				nativeFlag = "true"
+			}
+			svc.settings = NewSettingService(&workbenchSettingsStub{values: map[string]string{
+				SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":` + nativeFlag + `,"agent_group_id":7,"models":[{"id":"gpt-6.1-sol"}]}`,
+			}}, &config.Config{OfficeAgent: d})
+			_, err := svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
+				RunID: uuid.NewString(), Model: "gpt-6.1-sol", Content: "Hello",
+			})
+			require.ErrorIs(t, err, ErrOfficeDisabled)
+			require.Empty(t, repo.admission.RunID)
+		})
+	}
+}
+
+func TestBrowserNativeStatusDisablesLegacyExecutionAndUsesLocalOfficeTools(t *testing.T) {
+	d := config.OfficeAgentConfig{Enabled: true, WorkerToken: strings.Repeat("x", 32)}
+	settings := NewSettingService(&workbenchSettingsStub{values: map[string]string{
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"office_enabled":true,"files_enabled":false,"agent_group_id":7}`,
+	}}, &config.Config{OfficeAgent: d})
+	svc := &OfficeAgentService{cfg: d, settings: settings, repo: &workbenchRunAdmissionRecorder{}}
 	svc.BindGatewayRouter(http.NotFoundHandler())
 
-	for _, legacyTaskMode := range []bool{false, true} {
-		run, err := svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
-			RunID: uuid.NewString(), Model: "gpt-6.1-sol", Content: "Hello", TaskMode: legacyTaskMode,
-		})
-		require.NoError(t, err)
-		require.True(t, repo.admission.BrowserDriven)
-		require.Equal(t, "chat", repo.admission.Mode)
-		require.Zero(t, repo.admission.MaxActiveRuns)
-		require.NotEmpty(t, repo.admission.AgentConfigRevision)
-		require.Equal(t, "high", gjson.GetBytes(repo.admission.Parameters, "reasoning_effort").String())
-		require.Equal(t, OfficeRunLimits{MaxModelCalls: 12, MaxToolCalls: 24, MaxOutputTokens: 16384, MaxRunSeconds: 900}, run.Limits)
-	}
-
-	_, err := svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
-		RunID: uuid.NewString(), Model: "gpt-6.1-sol", Content: "Explicit effort", ReasoningEffort: "low",
-	})
+	status, err := svc.ChatStatus(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, "low", gjson.GetBytes(repo.admission.Parameters, "reasoning_effort").String())
-
-	_, err = svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
-		RunID: uuid.NewString(), Model: "gpt-6.1-sol", Content: "Stale effort", ReasoningEffort: "minimal",
-	})
-	require.ErrorIs(t, err, ErrOfficeRouteChanged)
-
-	_, err = svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
-		RunID: uuid.NewString(), Model: "gpt-6-sol", Content: "Unlisted model",
-	})
-	require.ErrorIs(t, err, ErrOfficeRouteChanged)
-
-	repo.admission = OfficeRunAdmission{}
-	svc.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 0, ErrOfficeRouteChanged }
-	_, err = svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
-		RunID: uuid.NewString(), Model: "gpt-6.1-sol", Content: "Group changed",
-	})
-	require.ErrorIs(t, err, ErrOfficeRouteChanged)
-	require.Empty(t, repo.admission.RunID)
+	require.True(t, status.BrowserNativeEnabled)
+	require.False(t, status.Enabled)
+	require.False(t, status.BrowserDriven)
+	require.True(t, status.OfficeEnabled)
+	require.False(t, status.UploadsEnabled)
+	require.Contains(t, status.OfficeFileExtensions, ".xlsx")
+	require.Contains(t, status.OfficeFileExtensions, ".pptx")
+	require.Equal(t, WorkbenchDefaultBrowserModelCalls, status.BrowserMaxModelCalls)
+	require.Equal(t, WorkbenchDefaultBrowserToolCalls, status.BrowserMaxToolCalls)
+	require.False(t, svc.LegacyExecutionEnabled(context.Background()))
+	require.ErrorIs(t, svc.EnsureLegacyChatExecution(context.Background()), ErrOfficeDisabled)
+	_, err = svc.AdvanceWorkbench(context.Background(), 4, uuid.NewString())
+	require.ErrorIs(t, err, ErrOfficeDisabled)
 }
 
 func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
@@ -124,12 +117,6 @@ func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 			require.Equal(t, "Office model", model.DisplayName)
 			require.Equal(t, 922000, *model.MaxInputTokens)
 			require.Equal(t, tc.want, model.DefaultMaxOutputTokens)
-			run, err := svc.SubmitChat(ctx, 4, uuid.NewString(), WorkbenchChatSubmit{
-				RunID: uuid.NewString(), Model: model.ID, Content: "Hello",
-			})
-			require.NoError(t, err)
-			require.Equal(t, tc.want, run.Limits.MaxOutputTokens)
-			require.EqualValues(t, 922000, gjson.GetBytes(repo.admission.Parameters, "max_input_tokens").Int())
 		})
 	}
 }
@@ -140,9 +127,7 @@ func TestWorkbenchResponsesOutputPolicyIsPinnedForReplay(t *testing.T) {
 		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":7,"max_output_tokens":8192,
 			"models":[{"id":"gpt-6.2-sol","default_max_output_tokens":128000}]}`,
 	}}
-	admission := &workbenchRunAdmissionRecorder{}
 	svc, _ := officeBridgeFixture(http.NotFoundHandler())
-	svc.repo = admission
 	svc.settings = NewSettingService(settings, nil)
 	svc.groups = NewGroupService(&workbenchGroupStub{group: &Group{
 		ID: 7, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard,
@@ -152,21 +137,13 @@ func TestWorkbenchResponsesOutputPolicyIsPinnedForReplay(t *testing.T) {
 	}}, nil, nil)
 	svc.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
 
-	run, err := svc.SubmitChat(context.Background(), 4, uuid.NewString(), WorkbenchChatSubmit{
-		RunID: uuid.NewString(), Model: id, Content: "Hello",
-	})
-	require.NoError(t, err)
-	require.Zero(t, run.Limits.MaxOutputTokens)
-	var params workbenchBrowserParameters
-	require.NoError(t, json.Unmarshal(admission.admission.Parameters, &params))
-	require.Equal(t, workbenchProtocolResponses, params.Protocol)
-	require.Equal(t, 128000, params.OutputContextReserve)
-
-	run.Model = id
+	run := OfficeRun{ID: uuid.NewString(), Model: id, Limits: OfficeRunLimits{MaxOutputTokens: 0}}
+	params := workbenchBrowserParameters{Protocol: workbenchProtocolResponses, HistoryVersion: workbenchReplayHistoryVersion,
+		MaxInputTokens: 922000, OutputContextReserve: 128000}
 	replay := &replayTestRepository{state: OfficeReplayState{Turns: []OfficeReplayTurn{{
-		Sequence: 1, RunID: run.ID, User: OfficeMessage{Role: "user", Content: admission.admission.UserContent},
+		Sequence: 1, RunID: run.ID, User: OfficeMessage{Role: "user", Content: json.RawMessage(`"Hello"`)},
 	}}}}
-	input, err := svc.replayTestInput(t, replay, *run, params, nil)
+	input, err := svc.replayTestInput(t, replay, run, params, nil)
 	require.NoError(t, err)
 	_, body, err := buildWorkbenchNativeRequest(input)
 	require.NoError(t, err)
@@ -176,7 +153,7 @@ func TestWorkbenchResponsesOutputPolicyIsPinnedForReplay(t *testing.T) {
 	// An admitted run from the old version keeps its captured request limit.
 	run.Limits.MaxOutputTokens = 8192
 	params.OutputContextReserve = 0
-	input, err = svc.replayTestInput(t, replay, *run, params, nil)
+	input, err = svc.replayTestInput(t, replay, run, params, nil)
 	require.NoError(t, err)
 	_, body, err = buildWorkbenchNativeRequest(input)
 	require.NoError(t, err)

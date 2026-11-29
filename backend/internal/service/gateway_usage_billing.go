@@ -596,6 +596,11 @@ func detachUpstreamContext(ctx context.Context, drainTimeout ...time.Duration) (
 	if ctx == nil {
 		return context.Background(), func() {}
 	}
+	if IsBrowserModelGatewayRequest(ctx) {
+		// The browser connection was detached at admission. Cancellation here
+		// means an explicit stop or the bounded operation deadline.
+		return pkghttputil.DetachUpstreamContext(ctx, 8*time.Second), func() {}
+	}
 	return pkghttputil.DetachUpstreamContext(ctx, drainTimeout...), func() {}
 }
 

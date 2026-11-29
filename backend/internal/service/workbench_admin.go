@@ -34,10 +34,16 @@ func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig
 		return nil, err
 	}
 	cfg.applyBrowserOutputLimit(s.agent.cfg.MaxOutputTokens)
+	cfg.BrowserMaxModelCalls, cfg.BrowserMaxToolCalls = cfg.browserRunLimits()
 	return cfg, nil
 }
 
 func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, error) {
+	cfg.BrowserMaxModelCalls, cfg.BrowserMaxToolCalls = cfg.browserRunLimits()
+	if cfg.BrowserMaxModelCalls < 1 || cfg.BrowserMaxModelCalls > WorkbenchMaxBrowserModelCalls ||
+		cfg.BrowserMaxToolCalls < 1 || cfg.BrowserMaxToolCalls > WorkbenchMaxBrowserToolCalls {
+		return nil, ErrWorkbenchInvalid
+	}
 	switch cfg.OutputLimitMode {
 	case workbenchOutputProvider:
 		if cfg.MaxOutputTokens != nil && *cfg.MaxOutputTokens != 0 {
@@ -55,8 +61,8 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	default:
 		return nil, ErrWorkbenchOutputLimitInvalid
 	}
-	if cfg.AgentGroupID < 0 || (cfg.OfficeEnabled && (!cfg.ChatEnabled || !cfg.FilesEnabled)) ||
-		(cfg.SearchEnabled && !cfg.ChatEnabled) || len(cfg.Models) > 128 {
+	if cfg.AgentGroupID < 0 || (cfg.OfficeEnabled && (!cfg.ChatEnabled || (!cfg.BrowserNativeEnabled && !cfg.FilesEnabled))) ||
+		((cfg.SearchEnabled || cfg.BrowserNativeEnabled) && !cfg.ChatEnabled) || len(cfg.Models) > 128 {
 		return nil, ErrWorkbenchInvalid
 	}
 	seen := make(map[string]bool, len(cfg.Models))
@@ -111,6 +117,7 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	if err != nil {
 		return nil, err
 	}
+	saved.BrowserMaxModelCalls, saved.BrowserMaxToolCalls = saved.browserRunLimits()
 	if s.keys != nil && len(cacheKeys) > 0 {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

@@ -161,6 +161,9 @@ func (h *OfficeAgentHandler) ChatAdvance(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if officeHandlerError(c, h.service.EnsureLegacyChatExecution(c.Request.Context())) {
+		return
+	}
 	run, err := h.service.AdvanceWorkbench(c.Request.Context(), u, c.Param("id"))
 	if officeHandlerError(c, err) {
 		return
@@ -235,6 +238,9 @@ func (h *OfficeAgentHandler) Input(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if officeHandlerError(c, h.service.EnsureLegacyChatExecution(c.Request.Context())) {
+		return
+	}
 	var in struct {
 		RequestID string `json:"request_id"`
 		Answers   []struct {
@@ -259,6 +265,9 @@ func (h *OfficeAgentHandler) Input(c *gin.Context) {
 func (h *OfficeAgentHandler) SelectAnswer(c *gin.Context) {
 	u, ok := officeUser(c)
 	if !ok {
+		return
+	}
+	if officeHandlerError(c, h.service.EnsureLegacyChatExecution(c.Request.Context())) {
 		return
 	}
 	repo, e := h.service.ChatRepository()

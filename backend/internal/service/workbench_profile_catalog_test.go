@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,8 +24,6 @@ func TestWorkbenchProfileCatalogRoundTripAndRunLimits(t *testing.T) {
 	agent.settings = settings
 	agent.groups = NewGroupService(&workbenchGroupStub{group: &Group{ID: 7, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}}, nil)
 	agent.catalog = &workbenchCatalogStub{models: []string{alias}}
-	admission := &workbenchRunAdmissionRecorder{}
-	agent.repo = admission
 	agent.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
 	admin := NewWorkbenchAdminService(settings, agent, nil)
 
@@ -67,10 +64,6 @@ func TestWorkbenchProfileCatalogRoundTripAndRunLimits(t *testing.T) {
 	require.Equal(t, alias, public.Models[0].DisplayName)
 	require.Equal(t, 2048, public.Models[0].DefaultMaxOutputTokens)
 	*public.Models[0].MaxOutputTokens = 8888
-	run, err := agent.SubmitChat(ctx, 3, uuid.NewString(), WorkbenchChatSubmit{RunID: uuid.NewString(), Model: alias, Content: "Hi"})
-	require.NoError(t, err)
-	require.Equal(t, 2048, run.Limits.MaxOutputTokens)
-	require.Equal(t, officeDigest([]byte(repo.values[SettingKeyWorkbenchProfileCatalog])), admission.admission.ProfileCatalogDigest)
 
 	profile.OfficialReasoningLevels = []string{"low"}
 	profile.Model.ReasoningLevels = []string{"low"}

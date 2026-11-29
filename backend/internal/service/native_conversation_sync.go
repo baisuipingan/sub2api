@@ -1,0 +1,167 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/google/uuid"
+)
+
+const NativeConversationSnapshotMaxBytes = 2 << 20
+
+var (
+	ErrNativeConversationNotFound = infraerrors.NotFound("NATIVE_CONVERSATION_NOT_FOUND", "Native conversation not found")
+	ErrNativeConversationInvalid  = infraerrors.BadRequest("NATIVE_CONVERSATION_INVALID", "Invalid native conversation snapshot")
+	ErrNativeConversationConflict = infraerrors.Conflict("NATIVE_CONVERSATION_CONFLICT", "Native conversation changed on another device")
+)
+
+type NativeConversationMessage struct {
+	ID        string    `json:"id"`
+	TurnID    string    `json:"turn_id"`
+	Role      string    `json:"role"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type NativeConversationCitation struct {
+	Title string `json:"title"`
+	URL   string `json:"url,omitempty"`
+}
+
+type NativeConversationFile struct {
+	VersionID      string `json:"version_id"`
+	State          string `json:"state"`
+	ResourceID     string `json:"resource_id,omitempty"`
+	CloudVersionID string `json:"cloud_version_id,omitempty"`
+	Name           string `json:"name"`
+	MIME           string `json:"mime"`
+	Bytes          int64  `json:"bytes,omitempty"`
+	SHA256         string `json:"sha256,omitempty"`
+}
+
+type NativeConversationSnapshot struct {
+	Version   int                          `json:"version"`
+	Title     string                       `json:"title"`
+	Messages  []NativeConversationMessage  `json:"messages"`
+	Files     []NativeConversationFile     `json:"files"`
+	Citations []NativeConversationCitation `json:"citations,omitempty"`
+}
+
+type NativeConversationRecord struct {
+	ID         string                      `json:"id"`
+	Title      string                      `json:"title"`
+	Revision   int64                       `json:"revision"`
+	BranchFrom string                      `json:"branch_from,omitempty"`
+	Snapshot   *NativeConversationSnapshot `json:"snapshot,omitempty"`
+	Deleted    bool                        `json:"deleted"`
+	CreatedAt  time.Time                   `json:"created_at"`
+	UpdatedAt  time.Time                   `json:"updated_at"`
+}
+
+type NativeConversationSyncRepository interface {
+	Get(context.Context, int64, string) (NativeConversationRecord, error)
+	List(context.Context, int64, string, int) ([]NativeConversationRecord, string, error)
+	Put(context.Context, int64, string, int64, string, NativeConversationSnapshot) (NativeConversationRecord, bool, error)
+	Delete(context.Context, int64, string, int64) (NativeConversationRecord, bool, error)
+}
+
+type NativeConversationSyncService struct {
+	repo NativeConversationSyncRepository
+}
+
+func NewNativeConversationSyncService(repo NativeConversationSyncRepository) *NativeConversationSyncService {
+	return &NativeConversationSyncService{repo: repo}
+}
+
+func (s *NativeConversationSyncService) Get(ctx context.Context, userID int64, id string) (NativeConversationRecord, error) {
+	return s.repo.Get(ctx, userID, id)
+}
+
+func (s *NativeConversationSyncService) List(ctx context.Context, userID int64, cursor string, limit int) ([]NativeConversationRecord, string, error) {
+	return s.repo.List(ctx, userID, cursor, limit)
+}
+
+func (s *NativeConversationSyncService) Put(ctx context.Context, userID int64, id string, expectedRevision int64, branchFrom string, snapshot NativeConversationSnapshot) (NativeConversationRecord, bool, error) {
+	if !validNativeConversationSnapshot(snapshot) {
+		return NativeConversationRecord{}, false, ErrNativeConversationInvalid
+	}
+	return s.repo.Put(ctx, userID, id, expectedRevision, branchFrom, snapshot)
+}
+
+func (s *NativeConversationSyncService) Delete(ctx context.Context, userID int64, id string, expectedRevision int64) (NativeConversationRecord, bool, error) {
+	return s.repo.Delete(ctx, userID, id, expectedRevision)
+}
+
+func validNativeConversationSnapshot(snapshot NativeConversationSnapshot) bool {
+	if snapshot.Version != 1 || len(snapshot.Messages) > 20_000 || len(snapshot.Files) > 64 || len(snapshot.Citations) > 200 ||
+		len(snapshot.Title) == 0 || !utf8.ValidString(snapshot.Title) || utf8.RuneCountInString(snapshot.Title) > 200 || !json.Valid(mustJSON(snapshot)) {
+		return false
+	}
+	for _, message := range snapshot.Messages {
+		if (message.Role != "user" && message.Role != "assistant") || len(message.Text) > 128<<10 ||
+			message.ID == "" || len(message.ID) > 64 || message.TurnID == "" || len(message.TurnID) > 64 || message.CreatedAt.IsZero() {
+			return false
+		}
+	}
+	for _, file := range snapshot.Files {
+		if !validNativeConversationUUID(file.VersionID) || file.Name == "" || len(file.Name) > 255 || len(file.MIME) > 128 ||
+			(file.State != "synced" && file.State != "local_unavailable") {
+			return false
+		}
+		if file.State == "synced" && (!validNativeConversationUUID(file.ResourceID) || !validNativeConversationUUID(file.CloudVersionID) || !validNativeConversationHash(file.SHA256) || file.Bytes <= 0) {
+			return false
+		}
+		if file.State == "local_unavailable" && (file.ResourceID != "" || file.CloudVersionID != "" || file.SHA256 != "") {
+			return false
+		}
+	}
+	for _, citation := range snapshot.Citations {
+		if len(citation.Title) > 500 || !utf8.ValidString(citation.Title) || len(citation.URL) > 2048 || !utf8.ValidString(citation.URL) {
+			return false
+		}
+		if citation.URL != "" {
+			parsed, err := url.Parse(citation.URL)
+			if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validNativeConversationUUID(value string) bool {
+	if len(value) != 36 || value != stringLower(value) {
+		return false
+	}
+	id, err := uuid.Parse(value)
+	return err == nil && id.Version() == 4 && id.String() == value
+}
+
+func validNativeConversationHash(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func stringLower(value string) string {
+	return strings.ToLower(value)
+}
+
+func mustJSON(value any) []byte {
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded) > NativeConversationSnapshotMaxBytes {
+		return nil
+	}
+	return encoded
+}

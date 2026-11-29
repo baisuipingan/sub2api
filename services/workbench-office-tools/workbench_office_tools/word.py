@@ -6,7 +6,6 @@ import re
 import zipfile
 
 from lxml import etree
-from docx import Document
 
 from .files import OfficeError, checked_zip, file_name, integer, object_list, plain_text
 
@@ -149,6 +148,8 @@ def replace_nodes(nodes: list, old: str, new: str, allowance: list[int]) -> int:
 
 
 def create_docx(args: dict, output: Path) -> tuple[dict, str]:
+    from docx import Document
+
     name = file_name(args.get("name") or "文档.docx", ".docx")
     title = plain_text(args.get("title") or "")
     body = args.get("paragraphs", [])

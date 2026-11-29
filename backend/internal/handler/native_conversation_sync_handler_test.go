@@ -1,0 +1,168 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+type nativeConversationMemoryRepo struct {
+	mu      sync.Mutex
+	records map[int64]map[string]service.NativeConversationRecord
+}
+
+func newNativeConversationMemoryRepo() *nativeConversationMemoryRepo {
+	return &nativeConversationMemoryRepo{records: make(map[int64]map[string]service.NativeConversationRecord)}
+}
+
+func (r *nativeConversationMemoryRepo) Get(_ context.Context, userID int64, id string) (service.NativeConversationRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record, ok := r.records[userID][id]
+	if !ok {
+		return service.NativeConversationRecord{}, service.ErrNativeConversationNotFound
+	}
+	return record, nil
+}
+
+func (r *nativeConversationMemoryRepo) List(context.Context, int64, string, int) ([]service.NativeConversationRecord, string, error) {
+	return nil, "", nil
+}
+
+func (r *nativeConversationMemoryRepo) Put(_ context.Context, userID int64, id string, expected int64, parent string, snapshot service.NativeConversationSnapshot) (service.NativeConversationRecord, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.records[userID] == nil {
+		r.records[userID] = make(map[string]service.NativeConversationRecord)
+	}
+	current, exists := r.records[userID][id]
+	if exists && (current.Deleted || current.Revision != expected) {
+		return current, true, nil
+	}
+	if !exists && expected != 0 {
+		return service.NativeConversationRecord{}, false, service.ErrNativeConversationNotFound
+	}
+	now := time.Now().UTC()
+	revision := int64(1)
+	if exists {
+		revision = current.Revision + 1
+		now = current.CreatedAt
+	}
+	record := service.NativeConversationRecord{ID: id, Title: snapshot.Title, Revision: revision, BranchFrom: parent,
+		Snapshot: &snapshot, CreatedAt: now, UpdatedAt: time.Now().UTC()}
+	r.records[userID][id] = record
+	return record, false, nil
+}
+
+func (r *nativeConversationMemoryRepo) Delete(_ context.Context, userID int64, id string, expected int64) (service.NativeConversationRecord, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current, ok := r.records[userID][id]
+	if !ok {
+		return service.NativeConversationRecord{}, false, service.ErrNativeConversationNotFound
+	}
+	if current.Deleted {
+		return current, false, nil
+	}
+	if current.Revision != expected {
+		return current, true, nil
+	}
+	current.Revision++
+	current.Title = "Deleted"
+	current.Snapshot = nil
+	current.Deleted = true
+	current.UpdatedAt = time.Now().UTC()
+	r.records[userID][id] = current
+	return current, false, nil
+}
+
+func nativeConversationSyncRouter(repo service.NativeConversationSyncRepository, userID int64) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	h := NewNativeConversationSyncHandler(service.NewNativeConversationSyncService(repo))
+	router.Use(func(c *gin.Context) {
+		if userID > 0 {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: userID})
+		}
+		c.Next()
+	})
+	router.GET("/workbench/native-conversations/:id", h.Get)
+	router.PUT("/workbench/native-conversations/:id", h.Put)
+	router.DELETE("/workbench/native-conversations/:id", h.Delete)
+	return router
+}
+
+func nativeConversationSyncRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestNativeConversationSyncEnforcesOwnerRevisionAndTombstone(t *testing.T) {
+	id := uuid.NewString()
+	repo := newNativeConversationMemoryRepo()
+	owner := nativeConversationSyncRouter(repo, 7)
+	other := nativeConversationSyncRouter(repo, 8)
+	snapshot := service.NativeConversationSnapshot{Version: 1, Title: "私人历史", Messages: []service.NativeConversationMessage{{
+		ID: "message-1", TurnID: "turn-1", Role: "user", Text: "hello", CreatedAt: time.Now().UTC(),
+	}}}
+	encoded, err := json.Marshal(map[string]any{"expected_revision": 0, "snapshot": snapshot})
+	require.NoError(t, err)
+	created := nativeConversationSyncRequest(owner, http.MethodPut, "/workbench/native-conversations/"+id, string(encoded))
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+	require.Equal(t, "no-store", created.Header().Get("Cache-Control"))
+	require.Contains(t, created.Body.String(), `"revision":1`)
+
+	hidden := nativeConversationSyncRequest(other, http.MethodGet, "/workbench/native-conversations/"+id, "")
+	require.Equal(t, http.StatusNotFound, hidden.Code, hidden.Body.String())
+	require.NotContains(t, hidden.Body.String(), "私人历史")
+
+	stale := nativeConversationSyncRequest(owner, http.MethodPut, "/workbench/native-conversations/"+id, string(encoded))
+	require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+	require.Contains(t, stale.Body.String(), `"revision":1`)
+
+	staleDelete := nativeConversationSyncRequest(owner, http.MethodDelete, "/workbench/native-conversations/"+id, `{"expected_revision":0}`)
+	require.Equal(t, http.StatusConflict, staleDelete.Code, staleDelete.Body.String())
+	require.Contains(t, staleDelete.Body.String(), `"revision":1`)
+
+	updated := snapshot
+	updated.Title = "更新后的标题"
+	body, err := json.Marshal(map[string]any{"expected_revision": 1, "snapshot": updated})
+	require.NoError(t, err)
+	changed := nativeConversationSyncRequest(owner, http.MethodPut, "/workbench/native-conversations/"+id, string(body))
+	require.Equal(t, http.StatusOK, changed.Code, changed.Body.String())
+	require.Contains(t, changed.Body.String(), `"revision":2`)
+
+	deleted := nativeConversationSyncRequest(owner, http.MethodDelete, "/workbench/native-conversations/"+id, `{"expected_revision":2}`)
+	require.Equal(t, http.StatusOK, deleted.Code, deleted.Body.String())
+	require.Contains(t, deleted.Body.String(), `"deleted":true`)
+	require.NotContains(t, deleted.Body.String(), "更新后的标题")
+
+	resurrection := nativeConversationSyncRequest(owner, http.MethodPut, "/workbench/native-conversations/"+id, string(body))
+	require.Equal(t, http.StatusConflict, resurrection.Code, resurrection.Body.String())
+}
+
+func TestNativeConversationSyncRejectsUnknownSensitiveFieldsAndAnonymousRequests(t *testing.T) {
+	id := uuid.NewString()
+	router := nativeConversationSyncRouter(newNativeConversationMemoryRepo(), 7)
+	unknown := nativeConversationSyncRequest(router, http.MethodPut, "/workbench/native-conversations/"+id,
+		`{"expected_revision":0,"snapshot":{"version":1,"title":"x","messages":[],"files":[],"api_key":"secret"}}`)
+	require.Equal(t, http.StatusBadRequest, unknown.Code, unknown.Body.String())
+
+	anonymous := nativeConversationSyncRouter(newNativeConversationMemoryRepo(), 0)
+	unauthorized := nativeConversationSyncRequest(anonymous, http.MethodGet, "/workbench/native-conversations/"+id, "")
+	require.Equal(t, http.StatusUnauthorized, unauthorized.Code, unauthorized.Body.String())
+}
