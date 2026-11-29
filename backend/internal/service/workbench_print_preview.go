@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-var ErrOfficePrintPreview = errors.New("office print preview render failed")
+var (
+	ErrOfficePrintPreview         = errors.New("office print preview render failed")
+	ErrOfficePrintPreviewDisabled = errors.New("office print preview is disabled")
+)
 
 type WorkbenchPrintPreview struct {
 	Status       string     `json:"status"`
@@ -23,7 +26,7 @@ func workbenchPrintKey(original string) string {
 }
 
 func (s *OfficeAgentService) HasPrintPreview(ctx context.Context) bool {
-	if s == nil || !s.cfg.Enabled || s.resources == nil || !s.remoteOfficeConfigured(ctx) {
+	if s == nil || !s.cfg.Enabled || s.resources == nil || !s.LegacyExecutionEnabled(ctx) || !s.remoteOfficeConfigured(ctx) {
 		return false
 	}
 	status, err := s.ChatStatus(ctx)
@@ -32,7 +35,7 @@ func (s *OfficeAgentService) HasPrintPreview(ctx context.Context) bool {
 
 func (s *OfficeAgentService) PreparePrintPreview(ctx context.Context, userID int64, versionID string, retry bool) (*WorkbenchPrintPreview, error) {
 	if !s.HasPrintPreview(ctx) {
-		return nil, ErrOfficeDisabled
+		return nil, ErrOfficePrintPreviewDisabled
 	}
 	v, err := s.resources.repo.GetResourceVersion(ctx, userID, versionID, true)
 	if err != nil {

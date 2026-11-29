@@ -83,6 +83,25 @@ func RegisterUserRoutes(
 			authenticated.GET("/hahacode/search/settings", h.HaHaSearch.Status)
 		}
 		registerOfficeChatRoutes(authenticated, h)
+		if h.NativeConversationSync != nil {
+			nativeConversations := authenticated.Group("/workbench/native-conversations", panelRateLimiter.Heavy())
+			nativeConversations.GET("", h.NativeConversationSync.List)
+			nativeConversations.GET("/:id", h.NativeConversationSync.Get)
+			nativeConversations.PUT("/:id", h.NativeConversationSync.Put)
+			nativeConversations.DELETE("/:id", h.NativeConversationSync.Delete)
+		}
+		if h.NativeOperationPayload != nil {
+			payloads := authenticated.Group("/workbench/native-operation-payloads", panelRateLimiter.Heavy())
+			payloads.DELETE("/:operation_id", h.NativeOperationPayload.Delete)
+		}
+		if h.BrowserModel != nil {
+			models := authenticated.Group("/workbench/model-operations/:operation_id")
+			models.POST("", h.BrowserModel.Submit)
+			models.GET("", h.BrowserModel.Get)
+			models.GET("/events", h.BrowserModel.Events)
+			models.POST("/cancel", h.BrowserModel.Cancel)
+			models.DELETE("", h.BrowserModel.Forget)
+		}
 
 		// API Key管理
 		keys := authenticated.Group("/keys")

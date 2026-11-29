@@ -3,8 +3,13 @@
 package web
 
 import (
+	"io"
+	"io/fs"
+	"mime"
 	"net/http"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -12,10 +17,18 @@ import (
 // immutable caching without relying on a reverse proxy to classify paths.
 const staticAssetsCacheControl = "public, max-age=31536000, immutable"
 
+const officeWorkerCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+
+var officeRuntimeAssetPath = regexp.MustCompile(`^assets/native-office-[0-9a-f]{16}/[^/]+\.(mjs|wasm|zip|whl|json|txt)$`)
+var officeWorkerAssetPath = regexp.MustCompile(`^assets/native-office\.worker-[A-Za-z0-9_-]{8}\.js$`)
+
 // isFingerprintedEmbeddedAssetPath reports whether a cleaned URL path refers to
 // a Vite asset whose filename contains the default eight-character build hash.
 func isFingerprintedEmbeddedAssetPath(cleanPath string) bool {
 	cleanPath = strings.TrimPrefix(cleanPath, "/")
+	if officeRuntimeAssetPath.MatchString(cleanPath) {
+		return true
+	}
 	if !strings.HasPrefix(cleanPath, "assets/") {
 		return false
 	}
@@ -40,6 +53,57 @@ func isFingerprintedEmbeddedAssetPath(cleanPath string) bool {
 		}
 		return false
 	}
+	return true
+}
+
+func applyOfficeWorkerHeaders(header http.Header, cleanPath string) {
+	if officeWorkerAssetPath.MatchString(cleanPath) {
+		header.Set("Content-Security-Policy", officeWorkerCSP)
+	}
+}
+
+func isOfficeAsset(cleanPath string) bool {
+	return officeWorkerAssetPath.MatchString(cleanPath) || officeRuntimeAssetPath.MatchString(strings.TrimSuffix(cleanPath, ".gz"))
+}
+
+func acceptOfficeGzip(value string) bool {
+	for _, encoding := range strings.Split(value, ",") {
+		name, parameters, _ := strings.Cut(encoding, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		if parameters == "" {
+			return true
+		}
+		key, quality, _ := strings.Cut(parameters, "=")
+		weight, err := strconv.ParseFloat(strings.TrimSpace(quality), 64)
+		return strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && weight > 0 && weight <= 1
+	}
+	return false
+}
+
+func serveCompressedOfficeAsset(w http.ResponseWriter, r *http.Request, dist fs.FS, asset string) bool {
+	extension := path.Ext(asset)
+	if !officeRuntimeAssetPath.MatchString(asset) || (extension != ".wasm" && extension != ".mjs" && extension != ".json") {
+		return false
+	}
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptOfficeGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
+		return false
+	}
+	file, err := dist.Open(asset + ".gz")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	reader, seekable := file.(io.ReadSeeker)
+	if err != nil || !seekable {
+		return false
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Content-Type", mime.TypeByExtension(extension))
+	http.ServeContent(w, r, path.Base(asset), info.ModTime(), reader)
 	return true
 }
 

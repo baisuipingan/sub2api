@@ -16,6 +16,8 @@ import (
 type WorkbenchChatStatus struct {
 	OfficeFileExtensions  []string `json:"office_file_extensions,omitempty"`
 	BrowserDriven         bool     `json:"browser_driven"`
+	BrowserNativeEnabled  bool     `json:"browser_native_enabled"`
+	AgentGroupID          int64    `json:"agent_group_id,omitempty"`
 	Enabled               bool     `json:"enabled"`
 	HistoryAvailable      bool     `json:"history_available"`
 	OfficeEnabled         bool     `json:"office_enabled"`
@@ -26,6 +28,8 @@ type WorkbenchChatStatus struct {
 	UploadsEnabled        bool     `json:"uploads_enabled"`
 	MaxFileBytes          int64    `json:"max_file_bytes"`
 	MaxFiles              int      `json:"max_files"`
+	BrowserMaxModelCalls  int      `json:"browser_max_model_calls,omitempty"`
+	BrowserMaxToolCalls   int      `json:"browser_max_tool_calls,omitempty"`
 }
 type WorkbenchChatModel struct {
 	Protocol                   workbenchProtocol `json:"protocol,omitempty"`
@@ -63,6 +67,13 @@ type WorkbenchChatModelCatalog struct {
 func (s *OfficeAgentService) BindResourcePin(pin func(context.Context, int64, string) error) {
 	s.pinInputs = pin
 }
+
+// LegacyExecutionEnabled keeps persisted server-side runs readable while the
+// configured HaHaCode workbench uses the browser-native execution path.
+func (s *OfficeAgentService) LegacyExecutionEnabled(context.Context) bool {
+	return s.settings == nil && s.Enabled()
+}
+
 func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatus, error) {
 	result := WorkbenchChatStatus{MaxFileBytes: 24 << 20, MaxFiles: 8}
 	if s.settings == nil {
@@ -72,16 +83,25 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 	if e != nil {
 		return result, e
 	}
-	result.Enabled = s.Enabled() && cfg.ChatEnabled && cfg.AgentGroupID > 0
+	result.BrowserNativeEnabled = cfg.ChatEnabled && cfg.BrowserNativeEnabled && cfg.AgentGroupID > 0
+	result.Enabled = false
+	result.BrowserMaxModelCalls, result.BrowserMaxToolCalls = cfg.browserRunLimits()
+	if result.BrowserNativeEnabled {
+		result.AgentGroupID = cfg.AgentGroupID
+	}
 	result.BrowserDriven = result.Enabled
-	result.OfficeEnabled = result.Enabled && cfg.OfficeEnabled
+	result.OfficeEnabled = (result.Enabled || result.BrowserNativeEnabled) && cfg.OfficeEnabled
 	if result.OfficeEnabled {
-		result.OfficeFileExtensions = []string{".docx", ".md", ".txt", ".csv", ".json", ".py", ".drawio"}
-		if s.remoteOfficeConfigured(ctx) {
-			result.OfficeFileExtensions = append(result.OfficeFileExtensions, ".xlsx", ".pptx", ".zip")
+		if result.BrowserNativeEnabled {
+			result.OfficeFileExtensions = []string{".docx", ".xlsx", ".pptx", ".zip", ".md", ".txt", ".csv", ".json", ".png", ".jpg", ".jpeg"}
+		} else {
+			result.OfficeFileExtensions = []string{".docx", ".md", ".txt", ".csv", ".json", ".py", ".drawio"}
+			if s.remoteOfficeConfigured(ctx) {
+				result.OfficeFileExtensions = append(result.OfficeFileExtensions, ".xlsx", ".pptx", ".zip")
+			}
 		}
 	}
-	result.SearchAllowed = result.Enabled && cfg.SearchEnabled
+	result.SearchAllowed = (result.Enabled || result.BrowserNativeEnabled) && cfg.SearchEnabled
 	if result.SearchAllowed {
 		if s.search != nil {
 			search, err := s.search.Status(ctx)
@@ -99,14 +119,14 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 	return result, nil
 }
 func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatModelCatalog, error) {
-	if s.settings == nil || !s.Enabled() {
+	if s.settings == nil {
 		return nil, ErrOfficeDisabled
 	}
 	cfg, rawCatalog, err := s.settings.readWorkbenchPolicy(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.ChatEnabled || cfg.AgentGroupID <= 0 {
+	if !cfg.ChatEnabled || cfg.AgentGroupID <= 0 || (!s.Enabled() && !cfg.BrowserNativeEnabled) {
 		return nil, ErrOfficeDisabled
 	}
 	g, err := s.workbenchAgentGroup(ctx, cfg.AgentGroupID)
@@ -465,6 +485,13 @@ func (s *OfficeAgentService) SubmitChat(ctx context.Context, user int64, convers
 		AgentConfigRevision: catalog.agentConfigRevision, ProfileCatalogDigest: catalog.profileCatalogDigest,
 	})
 	return run, e
+}
+
+func (s *OfficeAgentService) EnsureLegacyChatExecution(ctx context.Context) error {
+	if !s.LegacyExecutionEnabled(ctx) {
+		return ErrOfficeDisabled
+	}
+	return nil
 }
 
 // The gateway owns user RPM, concurrency and billing for each model call.

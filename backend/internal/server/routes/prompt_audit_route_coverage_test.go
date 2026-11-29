@@ -54,6 +54,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/hahacode/search":          {"hahacode_search_handler.go"},
 	}
 	excluded := map[string]string{
+		"/hahacode/read":             "bounded read-only fetch with no model dispatch",
 		"/messages/count_tokens":     "tokenization only; it does not execute a model request",
 		"/images/batches/:id/cancel": "control-plane cancellation with no user prompt",
 		"/stt":                       "speech transcription is not a text-generation prompt",

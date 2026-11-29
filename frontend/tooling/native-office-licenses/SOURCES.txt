@@ -1,0 +1,24 @@
+HaHaCode Browser Office runtime
+
+Pyodide 314.0.8, Mozilla Public License 2.0
+https://github.com/pyodide/pyodide/tree/314.0.8
+See LICENSE-Pyodide.txt.
+
+Python 3.14.2 and bundled standard library
+https://github.com/python/cpython/tree/v3.14.2
+See LICENSE-CPython.txt.
+
+License notices for lxml, Pillow, typing-extensions, python-docx, python-pptx,
+defusedxml and XlsxWriter are inside the distributed wheel files. The
+licenses for openpyxl and et-xmlfile are included with these assets.
+
+Pinned sources
+https://pypi.org/project/openpyxl/3.1.5/
+https://pypi.org/project/et-xmlfile/2.0.0/
+https://pypi.org/project/defusedxml/0.7.1/
+https://pypi.org/project/lxml/6.1.3/
+https://pypi.org/project/Pillow/12.2.0/
+https://pypi.org/project/typing-extensions/4.15.0/
+https://pypi.org/project/python-docx/1.2.0/
+https://pypi.org/project/python-pptx/1.0.2/
+https://pypi.org/project/XlsxWriter/3.3.1/

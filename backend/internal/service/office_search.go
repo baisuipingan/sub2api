@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,7 +13,6 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
-	"golang.org/x/net/html"
 )
 
 var (
@@ -23,6 +21,7 @@ var (
 	errWorkbenchWebReadURLInvalid   = errors.New("the web read URL is invalid")
 	errWorkbenchWebReadContentType  = errors.New("the web page content type is unsupported")
 	errWorkbenchWebReadTooLarge     = errors.New("the web page exceeds its read limit")
+	errWorkbenchWebReadBody         = errors.New("the web page could not be read")
 )
 
 type workbenchWebPageStatus int
@@ -86,75 +85,19 @@ func (s *OfficeAgentService) ReadWeb(ctx context.Context, lease OfficeRunLease, 
 	}
 	input, _ := json.Marshal(map[string]string{"tool": "web_read", "url": raw})
 	return s.officeNetworkTool(ctx, lease, id, "web_read", input, func(call context.Context) (any, error) {
-		req, e := http.NewRequestWithContext(call, http.MethodGet, raw, nil)
-		if e != nil {
-			return nil, e
-		}
-		req.Header.Set("User-Agent", "HaHaCode-Workbench/1.0")
-		req.Header.Set("Accept", "text/html,text/plain")
-		resp, e := officeWebClient.Do(req)
-		if e != nil {
-			return nil, e
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != 200 {
+		page, err := readPublicWebPage(call, raw)
+		if err != nil {
 			if !lease.Run.BrowserDriven {
-				return nil, fmt.Errorf("page status %d", resp.StatusCode)
-			}
-			return nil, workbenchWebPageStatus(resp.StatusCode)
-		}
-		contentType := resp.Header.Get("Content-Type")
-		if !strings.HasPrefix(contentType, "text/html") && !strings.HasPrefix(contentType, "text/plain") {
-			if !lease.Run.BrowserDriven {
-				return nil, ErrOfficeInvalid
-			}
-			return nil, errWorkbenchWebReadContentType
-		}
-		body, e := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
-		if !lease.Run.BrowserDriven && (e != nil || len(body) > 2<<20) {
-			return nil, ErrOfficeBudgetExceeded
-		}
-		if e != nil {
-			return nil, e
-		}
-		if len(body) > 2<<20 {
-			return nil, errWorkbenchWebReadTooLarge
-		}
-		text := string(body)
-		if strings.HasPrefix(contentType, "text/html") {
-			var out strings.Builder
-			tokenizer := html.NewTokenizer(strings.NewReader(text))
-			skip := 0
-			for {
-				kind := tokenizer.Next()
-				if kind == html.ErrorToken {
-					break
-				}
-				token := tokenizer.Token()
-				if kind == html.StartTagToken && (token.Data == "script" || token.Data == "style" || token.Data == "noscript") {
-					skip++
-				}
-				if kind == html.EndTagToken && (token.Data == "script" || token.Data == "style" || token.Data == "noscript") {
-					skip = max(0, skip-1)
-				}
-				if kind == html.TextToken && skip == 0 {
-					t := strings.TrimSpace(token.Data)
-					if t != "" {
-						_, _ = out.WriteString(t)
-						_ = out.WriteByte('\n')
-					}
-					if out.Len() > 64<<10 {
-						break
-					}
+				switch {
+				case errors.Is(err, errWorkbenchWebReadContentType):
+					return nil, ErrOfficeInvalid
+				case errors.Is(err, errWorkbenchWebReadTooLarge), errors.Is(err, errWorkbenchWebReadBody):
+					return nil, ErrOfficeBudgetExceeded
 				}
 			}
-			text = out.String()
+			return nil, err
 		}
-		runes := []rune(text)
-		if len(runes) > 16000 {
-			text = string(runes[:16000])
-		}
-		return map[string]any{"url": resp.Request.URL.String(), "text": text}, nil
+		return page, nil
 	})
 }
 func (s *OfficeAgentService) officeNetworkTool(ctx context.Context, lease OfficeRunLease, id, tool string, input json.RawMessage, call func(context.Context) (any, error)) (json.RawMessage, error) {

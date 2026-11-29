@@ -33,15 +33,16 @@
       />
 
       <nav class="chat-module-nav" aria-label="工作台功能">
-        <button v-if="chatStore.status?.enabled" type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
+        <button v-if="native || chatStore.status?.enabled" type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
           <Icon name="edit" size="sm" /><span v-if="!collapsed">新建对话</span><span v-else class="sr-only">新建对话</span>
         </button>
-        <RouterLink v-if="chatStore.status?.files_enabled" to="/workbench/files" class="chat-nav-link" :title="collapsed ? '我的文件' : undefined" @click="closeMobile(false)">
+        <RouterLink v-if="!native && chatStore.status?.files_enabled" to="/workbench/files" class="chat-nav-link" :title="collapsed ? '我的文件' : undefined" @click="closeMobile(false)">
           <Icon name="inbox" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchFiles') }}</span>
         </RouterLink>
       </nav>
 
-      <ConversationList v-if="!collapsed && (chatStore.status?.enabled || chatStore.status?.history_available)" :show-new-button="false" />
+      <div v-if="native && !collapsed" class="chat-history-spacer"><slot name="history" :close="() => closeMobile(false)" /></div>
+      <ConversationList v-else-if="!native && !collapsed && (chatStore.status?.enabled || chatStore.status?.history_available)" :show-new-button="false" />
       <div v-else class="chat-history-spacer" />
 
       <footer class="chat-sidebar-footer">
@@ -107,7 +108,7 @@
       <header class="chat-mobile-header" :inert="mobileOpen && !desktop">
         <button ref="mobileTriggerRef" type="button" class="chat-nav-icon" aria-label="打开工作台导航" :aria-expanded="mobileOpen" :aria-controls="sidebarId" @click="openMobile"><Icon name="menu" size="md" /></button>
         <span>对话助手</span>
-        <button v-if="chatStore.status?.enabled" type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
+        <button v-if="native || chatStore.status?.enabled" type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
       </header>
       <main ref="mainRef" class="chat-layout-main" :inert="mobileOpen && !desktop" tabindex="-1"><slot /></main>
     </div>
@@ -134,6 +135,8 @@ import ConversationList from '@/components/workbench/chat/ConversationList.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
+const props = defineProps<{ native?: boolean }>()
+const emit = defineEmits<{ newConversation: [] }>()
 const route = useRoute(), router = useRouter()
 const appStore = useAppStore(), authStore = useAuthStore(), chatStore = useWorkbenchChatStore()
 const ticketStore = useTicketStore()
@@ -180,7 +183,15 @@ function toggleTheme() {
   document.documentElement.classList.toggle('dark', isDark.value)
   localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
 }
-async function newConversation() { await chatStore.newConversation(); closeMobile(false); await router.push('/workbench/chat'); mainRef.value?.focus() }
+async function newConversation() {
+  closeMobile(false)
+  if (props.native) emit('newConversation')
+  else {
+    await chatStore.newConversation()
+    await router.push('/workbench/chat')
+  }
+  mainRef.value?.focus()
+}
 async function openMobile() { mobileOpen.value = true; await nextTick(); closeButtonRef.value?.focus() }
 function closeMobile(restoreFocus = true) {
   if (!mobileOpen.value) return

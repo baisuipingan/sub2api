@@ -14,7 +14,8 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     beforeEnter: async to => {
       const status = await workbenchChatApi.status().catch(() => undefined)
       let path = workspaceDefault('console', 'personal', useAuthStore().isAdmin)
-      if (status?.enabled || status?.history_available) path = '/workbench/chat'
+      if (status?.browser_native_enabled) path = '/workbench/native'
+      else if (status?.enabled || status?.history_available) path = '/workbench/chat'
       else if (status?.files_enabled) path = '/workbench/files'
       return { path, query: to.query, hash: to.hash, replace: true }
     },
@@ -23,6 +24,17 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     path: '/workbench/chat/:conversationId?',
     name: 'WorkbenchChat',
     component: () => import('@/views/user/WorkbenchChatView.vue'),
+    meta: { ...userMeta, title: 'Chat', titleKey: 'nav.workbenchChat' },
+    beforeEnter: async to => {
+      if (to.params.conversationId || to.query.history === '1') return
+      const status = await workbenchChatApi.status().catch(() => undefined)
+      if (status?.browser_native_enabled) return { name: 'NativeWorkbenchChat', replace: true }
+    },
+  },
+  {
+    path: '/workbench/native/:conversationId?',
+    name: 'NativeWorkbenchChat',
+    component: () => import('@/views/user/NativeWorkbenchChatView.vue'),
     meta: { ...userMeta, title: 'Chat', titleKey: 'nav.workbenchChat' },
   },
   {
@@ -48,12 +60,6 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     name: 'AdminWorkbenchFiles',
     component: () => import('@/views/admin/workbench/WorkbenchResourcesView.vue'),
     meta: { ...adminMeta, title: 'User Files', titleKey: 'nav.workbenchAdminFiles' },
-  },
-  {
-    path: '/admin/workbench/office-nodes',
-    name: 'AdminWorkbenchOfficeNodes',
-    component: () => import('@/views/admin/workbench/WorkbenchOfficeNodesView.vue'),
-    meta: { ...adminMeta, title: 'Office Compute Nodes', titleKey: 'nav.workbenchOfficeNodes' },
   },
   {
     path: '/admin/workbench/settings',

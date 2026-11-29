@@ -1,0 +1,167 @@
+import { refreshAuthTokens } from '@/api/tokenRefresh'
+import { buildApiUrl } from '@/api/url'
+import { safeFileName, sha256 } from './files'
+import type { NativeCloudFile, NativeCloudUpload } from './types'
+
+const resources = '/workbench/chat/resources'
+// Matches the existing OfficeResourceMaxBytes server limit for this API.
+const maxCloudBytes = 24 * 1024 * 1024
+
+export interface NativeCloudResource extends NativeCloudFile {
+  name: string
+  mime: string
+  createdAt: string
+}
+
+export interface NativeCloudDownload {
+  versionId: string
+  name: string
+  mime: string
+  createdAt?: string
+  bytes?: number
+  sha256?: string
+}
+
+type WireResource = {
+  id: string
+  version_id: string
+  bytes: number
+  sha256: string
+  name: string
+  mime: string
+  created_at: string
+}
+
+function resourceFromWire(value: WireResource): NativeCloudResource {
+  if (!value?.id || !value.version_id || !Number.isSafeInteger(value.bytes) || value.bytes <= 0 ||
+      value.bytes > maxCloudBytes || !/^[a-f0-9]{64}$/.test(value.sha256)) {
+    throw new Error('云端返回的文件信息有误')
+  }
+  return {
+    resourceId: value.id, versionId: value.version_id, bytes: value.bytes, sha256: value.sha256,
+    name: safeFileName(value.name), mime: value.mime, createdAt: value.created_at,
+  }
+}
+
+function accountId(token: string): string {
+  try {
+    const payload = token.split('.')[1]
+    const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as { user_id?: number }
+    return Number.isSafeInteger(claims.user_id) ? String(claims.user_id) : ''
+  } catch {
+    return ''
+  }
+}
+
+export function createWorkbenchAccountRequest(userId: string | number) {
+  function accessToken(): string {
+    const token = localStorage.getItem('auth_token') || ''
+    // Fence account changes across tabs before a file is transmitted. The server validates the token signature.
+    if (accountId(token) !== String(userId)) throw new Error('登录账号已改变，请重新打开工作区')
+    return token
+  }
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const send = (token: string) => {
+      const headers = new Headers(init.headers)
+      headers.set('Authorization', `Bearer ${token}`)
+      headers.set('Accept', 'application/json')
+      return fetch(buildApiUrl(path), { ...init, headers, cache: 'no-store', redirect: 'error' })
+    }
+    const token = accessToken()
+    let response = await send(token)
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => {})
+      init.signal?.throwIfAborted()
+      accessToken()
+      await refreshAuthTokens({ failedAccessToken: token })
+      init.signal?.throwIfAborted()
+      response = await send(accessToken())
+    }
+    const payload = await response.json().catch(() => undefined) as { code: number; data: T; message?: string } | undefined
+    if (!response.ok || payload?.code !== 0) {
+      throw Object.assign(new Error(payload?.message || `文件请求失败（${response.status}）`), {
+        status: response.status, data: payload?.data,
+      })
+    }
+    accessToken()
+    return payload.data
+  }
+
+  return { request, assertAccount: accessToken }
+}
+
+/** Instantiate in the authenticated window. File sync uses the logged-in account's JWT. */
+export function createNativeCloudFiles(userId: string | number): {
+  upload: NativeCloudUpload
+  list: (cursor?: string, signal?: AbortSignal) => Promise<{ files: NativeCloudResource[]; nextCursor?: string }>
+  download: (resource: NativeCloudDownload, signal?: AbortSignal) => Promise<File>
+  delete: (resourceId: string, signal?: AbortSignal) => Promise<void>
+} {
+  const { request, assertAccount } = createWorkbenchAccountRequest(userId)
+
+  return {
+    async upload(file, idempotencyKey, signal) {
+      if (file.size <= 0 || file.size > maxCloudBytes) throw new Error('云端单文件大小须在 24 MiB 以内')
+      const body = new FormData()
+      body.append('file', file)
+      return resourceFromWire(await request<WireResource>(resources, {
+        method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body, signal,
+      }))
+    },
+
+    async list(cursor, signal) {
+      const query = new URLSearchParams({ limit: '40' })
+      if (cursor) query.set('cursor', cursor)
+      const page = await request<{ items: WireResource[]; next_cursor?: string }>(`${resources}?${query}`, { signal })
+      return { files: page.items.map(resourceFromWire), nextCursor: page.next_cursor }
+    },
+
+    async download(resource, signal) {
+      const grant = await request<{ url: string }>(`${resources}/${encodeURIComponent(resource.versionId)}/access`, { signal })
+      const url = new URL(grant.url)
+      const sameOriginHTTP = url.protocol === 'http:' && url.origin === location.origin
+      if ((url.protocol !== 'https:' && !sameOriginHTTP) || url.username || url.password) {
+        throw new Error('云端文件下载地址有误')
+      }
+      if (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > maxCloudBytes)) {
+        throw new Error('云端文件大小有误')
+      }
+      const response = await fetch(url, {
+        signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error',
+      })
+      if (!response.ok || !response.body) throw new Error(`云端文件下载失败（${response.status}）`)
+      const chunks: Uint8Array[] = []
+      const reader = response.body.getReader()
+      let length = 0
+      try {
+        while (true) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          length += chunk.value.length
+          if (length > (resource.bytes ?? maxCloudBytes)) throw new Error('云端文件大小与声明不符')
+          chunks.push(chunk.value)
+        }
+      } finally {
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+      const file = new File(chunks, safeFileName(resource.name), {
+        type: resource.mime, lastModified: resource.createdAt ? Date.parse(resource.createdAt) : undefined,
+      })
+      if ((resource.bytes !== undefined && length !== resource.bytes) ||
+          (resource.sha256 && await sha256(await file.arrayBuffer()) !== resource.sha256)) throw new Error('云端文件内容校验失败')
+      assertAccount()
+      return file
+    },
+
+    async delete(resourceId, signal) {
+      try {
+        await request(`${resources}/${encodeURIComponent(resourceId)}`, { method: 'DELETE', signal })
+      } catch (error) {
+        if ((error as { status?: number })?.status !== 404) throw error
+        assertAccount()
+      }
+    },
+  }
+}

@@ -110,6 +110,7 @@ type HaHaSearchOperation struct {
 
 type HaHaSearchRepository interface {
 	Get(ctx context.Context, userID int64, operationID string) (*HaHaSearchOperation, error)
+	PurgeOperation(ctx context.Context, userID int64, operationID string) error
 	Reserve(ctx context.Context, input HaHaSearchInput, price float64, expiresAt time.Time) (*HaHaSearchOperation, bool, error)
 	Finish(ctx context.Context, userID int64, operationID string, results []websearch.SearchResult, failure string) (*HaHaSearchOperation, error)
 	Expire(ctx context.Context, limit int) ([]int64, error)
@@ -287,6 +288,39 @@ func (s *HaHaSearchService) Get(ctx context.Context, userID int64, operationID s
 		return nil, ErrHaHaSearchInvalid
 	}
 	return s.repo.Get(ctx, userID, id.String())
+}
+
+// PurgeOperation removes retained query and result content without changing search settlement records.
+func (s *HaHaSearchService) PurgeOperation(ctx context.Context, userID, apiKeyID int64, operationID string) error {
+	if userID <= 0 || apiKeyID <= 0 {
+		return ErrHaHaSearchKey
+	}
+	id, err := uuid.Parse(operationID)
+	if err != nil || id == uuid.Nil {
+		return ErrHaHaSearchInvalid
+	}
+	operation, err := s.repo.Get(ctx, userID, id.String())
+	if err != nil {
+		if errors.Is(err, ErrHaHaSearchNotFound) {
+			return nil
+		}
+		return err
+	}
+	if operation.APIKeyID != apiKeyID {
+		return ErrHaHaSearchNotFound
+	}
+	return s.repo.PurgeOperation(ctx, userID, id.String())
+}
+
+func (s *HaHaSearchService) PurgeOperationForUser(ctx context.Context, userID int64, operationID string) error {
+	if userID <= 0 {
+		return ErrHaHaSearchKey
+	}
+	id, err := uuid.Parse(operationID)
+	if err != nil || id == uuid.Nil {
+		return ErrHaHaSearchInvalid
+	}
+	return s.repo.PurgeOperation(ctx, userID, id.String())
 }
 
 func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (*HaHaSearchOperation, error) {

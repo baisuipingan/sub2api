@@ -139,15 +139,58 @@ describe('WorkbenchSettingsView', () => {
 
     await wrapper.get('#office_enabled').trigger('click')
     expect(wrapper.get('#chat_enabled').attributes('aria-checked')).toBe('true')
-    expect(wrapper.get('#files_enabled').attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('#browser_native_enabled').attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('#files_enabled').attributes('aria-checked')).toBe('false')
     await wrapper.get('#files_enabled').trigger('click')
-    expect(wrapper.get('#office_enabled').attributes('aria-checked')).toBe('false')
-    await wrapper.get('#office_enabled').trigger('click')
+    expect(wrapper.get('#office_enabled').attributes('aria-checked')).toBe('true')
+    await wrapper.get('#files_enabled').trigger('click')
+    expect(wrapper.get('#office_enabled').attributes('aria-checked')).toBe('true')
     await wrapper.get('#search_enabled').trigger('click')
     await wrapper.get('#chat_enabled').trigger('click')
     expect(wrapper.get('#office_enabled').attributes('aria-checked')).toBe('false')
     expect(wrapper.get('#search_enabled').attributes('aria-checked')).toBe('false')
+    expect(wrapper.get('#files_enabled').attributes('aria-checked')).toBe('false')
+  })
+
+  it('requires browser-native execution for chat and offers direct repair actions', async () => {
+    mocks.getConfig.mockResolvedValueOnce({ ...structuredClone(base), chat_enabled: true })
+    const wrapper = await mountSettings()
+    const save = wrapper.get('[data-testid="workbench-access-save"]')
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('admin.workbenchSettings.browserNativeRequired')
+    expect(save.attributes('disabled')).toBeDefined()
+    const enable = wrapper.findAll('button').find(button => button.text() === 'admin.workbenchSettings.enableBrowserNative')
+    await enable?.trigger('click')
+    expect(wrapper.get('#chat_enabled').attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('#browser_native_enabled').attributes('aria-checked')).toBe('true')
+    expect(save.attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      chat_enabled: true,
+      browser_native_enabled: true,
+    }))
+  })
+
+  it('turning off browser-native execution also disables chat-dependent features', async () => {
+    mocks.getConfig.mockResolvedValueOnce({
+      ...structuredClone(base),
+      chat_enabled: true,
+      browser_native_enabled: true,
+      search_enabled: true,
+      office_enabled: true,
+      files_enabled: true,
+    })
+    const wrapper = await mountSettings()
+    await wrapper.get('#browser_native_enabled').trigger('click')
+
+    expect(wrapper.get('#browser_native_enabled').attributes('aria-checked')).toBe('false')
+    expect(wrapper.get('#chat_enabled').attributes('aria-checked')).toBe('false')
+    expect(wrapper.get('#search_enabled').attributes('aria-checked')).toBe('false')
+    expect(wrapper.get('#office_enabled').attributes('aria-checked')).toBe('false')
     expect(wrapper.get('#files_enabled').attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).toContain('admin.workbenchSettings.browserNativeDisabledNotice')
   })
 
   it('uses shared pickers, shows model aliases, and saves supported and existing values through step-up', async () => {
@@ -173,6 +216,8 @@ describe('WorkbenchSettingsView', () => {
     expect(mocks.updateConfig).toHaveBeenCalledWith({
       ...base,
       agent_group_id: 4,
+      browser_max_model_calls: 24,
+      browser_max_tool_calls: 64,
       models: [
         { id: 'routed-model', display_name: 'Updated Alias', default_reasoning: 'medium', default_max_output_tokens: 10000 },
         { id: 'another-model', default_reasoning: 'legacy-effort' },
@@ -182,12 +227,46 @@ describe('WorkbenchSettingsView', () => {
     expect(mocks.refreshPublicSettings).toHaveBeenCalledWith(true)
   })
 
+  it('shows and validates the browser run model and tool budgets', async () => {
+    mocks.getConfig.mockResolvedValueOnce({ ...structuredClone(base), chat_enabled: true, browser_native_enabled: true })
+    const wrapper = await mountSettings()
+    const modelCalls = wrapper.get('#workbench-browser-model-calls')
+    const toolCalls = wrapper.get('#workbench-browser-tool-calls')
+    expect((modelCalls.element as HTMLInputElement).value).toBe('24')
+    expect((toolCalls.element as HTMLInputElement).value).toBe('64')
+
+    await modelCalls.setValue('65')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('admin.workbenchSettings.browserRunBudgetInvalid')
+
+    await modelCalls.setValue('32')
+    await toolCalls.setValue('96')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      browser_max_model_calls: 32,
+      browser_max_tool_calls: 96,
+    }))
+  })
+
   it('explains when the selected group cannot route a configured model', async () => {
     mocks.updateConfig.mockRejectedValueOnce({ reason: 'WORKBENCH_MODEL_UNAVAILABLE', message: 'model unavailable' })
     const wrapper = await mountSettings()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.text()).toContain('admin.workbenchSettings.saveModelUnavailable')
+  })
+
+  it('shows a specific backend error when the server rejects chat without browser-native execution', async () => {
+    mocks.updateConfig.mockRejectedValueOnce({ reason: 'WORKBENCH_BROWSER_NATIVE_REQUIRED', message: 'browser native required' })
+    const wrapper = await mountSettings()
+    await wrapper.get('#chat_enabled').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.workbenchSettings.browserNativeRequired')
+    expect(mocks.updateConfig).toHaveBeenCalledOnce()
   })
 
   it('previews and saves the global cap independently of official model limits and restrictive overrides', async () => {
@@ -344,7 +423,7 @@ describe('WorkbenchSettingsView', () => {
   })
 
   it('preserves an unavailable group, requires a replacement to enable chat, and clears a removed default model', async () => {
-    mocks.getConfig.mockResolvedValue({ ...structuredClone(base), chat_enabled: true, agent_group_id: 99 })
+    mocks.getConfig.mockResolvedValue({ ...structuredClone(base), chat_enabled: true, browser_native_enabled: true, agent_group_id: 99 })
     const wrapper = await mountSettings()
     const save = wrapper.get('[data-testid="workbench-access-save"]')
     expect(save.attributes('disabled')).toBeDefined()

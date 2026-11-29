@@ -32,10 +32,10 @@ export function buildApiUrl(path: string): string {
 export function buildGatewayUrl(path: string): string {
   const suffix = normalizePath(path)
   try {
-    const origin =
-      typeof window === 'undefined'
-        ? new URL(getAPIBaseURL()).origin
-        : new URL(getAPIBaseURL(), window.location.origin).origin
+    const pageOrigin = typeof globalThis.location === 'undefined' ? undefined : globalThis.location.origin
+    const origin = pageOrigin
+      ? new URL(getAPIBaseURL(), pageOrigin).origin
+      : new URL(getAPIBaseURL()).origin
     return `${origin}${suffix}`
   } catch {
     return suffix

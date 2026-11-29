@@ -826,6 +826,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
+			service.MarkBrowserModelUpstreamAttempt(c.Request.Context())
 			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
 		}()
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
@@ -862,7 +863,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, res.UpstreamModel)
-			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
+			requestCtx := c.Request.Context()
+			h.submitOpenAIUsageRecordTask(requestCtx, res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
 					APIKey:             apiKey,
@@ -882,6 +884,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					CyberBlocked:       cyberBlocked,
 					NativeCompactionV2: nativeV2,
 				}); err != nil {
+					service.MarkBrowserModelSettlementFailed(requestCtx)
 					logger.L().With(
 						zap.String("component", "handler.openai_gateway.responses"),
 						zap.Int64("user_id", subject.UserID),
@@ -939,7 +942,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
-					if !failoverErr.ShouldRetryNextAccount() {
+					if !service.BrowserModelMayFailover(c.Request.Context(), failoverErr) || !failoverErr.ShouldRetryNextAccount() {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -3579,6 +3582,21 @@ func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, tas
 
 func (h *OpenAIGatewayHandler) submitOpenAIUsageRecordTask(parent context.Context, result *service.OpenAIForwardResult, task service.UsageRecordTask) {
 	service.MarkWorkbenchGatewayUsage(parent, result)
+	if service.IsBrowserModelGatewayRequest(parent) && task != nil {
+		// Commit usage before a recoverable Responses operation publishes its
+		// terminal receipt. Queue overflow cannot drop this model usage task.
+		task, _ = wrapUsageRecordTaskContext(parent, task)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				service.MarkBrowserModelSettlementFailed(parent)
+				logger.L().Error("openai.browser_model_usage_panic", zap.Any("panic", recovered))
+			}
+		}()
+		task(ctx)
+		return
+	}
 	// Money-critical bills never drop on pool overflow: media, search surcharge, voice.
 	if result != nil && (result.ImageCount > 0 || result.VideoCount > 0 ||
 		result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil) {

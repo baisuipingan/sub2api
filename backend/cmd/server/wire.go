@@ -126,6 +126,8 @@ func provideCleanup(
 	ticketAttachments *service.TicketAttachmentService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	haHaSearch *service.HaHaSearchService,
+	browserModel *service.BrowserModelOperations,
+	nativeWebRead *service.NativeWebReadService,
 	officeResources *service.OfficeResourcesService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
@@ -141,6 +143,16 @@ func provideCleanup(
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if browserModel != nil {
+			if err := browserModel.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] BrowserModelOperations stopped with error: %v", err)
+			}
+		}
+		if nativeWebRead != nil {
+			if err := nativeWebRead.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] NativeWebRead stopped with error: %v", err)
+			}
+		}
 
 		type cleanupStep struct {
 			name string

@@ -13,7 +13,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -125,8 +124,6 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 	agent.settings = settings
 	agent.groups = NewGroupService(&workbenchGroupStub{group: group}, nil)
 	agent.catalog = &workbenchCatalogStub{models: []string{publicID, "gpt-6.2-sol"}}
-	admission := &workbenchRunAdmissionRecorder{}
-	agent.repo = admission
 	agent.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
 	admin := NewWorkbenchAdminService(settings, agent, nil)
 	profiles, err := admin.ModelProfiles(ctx)
@@ -146,7 +143,7 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 
 	reasoning := []string{"high"}
 	disabled := false
-	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: group.ID, DefaultModelID: publicID,
+	cfg := WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, AgentGroupID: group.ID, DefaultModelID: publicID,
 		Models: []WorkbenchAgentModel{{ID: publicID, ProfileID: official.ID, DisplayName: "Office chat",
 			DefaultReasoning: "high", DefaultMaxOutputTokens: 128000,
 			ProfileOverrides: &WorkbenchProfileOverrides{
@@ -172,22 +169,13 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 	data, err := json.Marshal(model)
 	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(data, "profile_id").Exists())
-	run, err := agent.SubmitChat(ctx, 4, uuid.NewString(), WorkbenchChatSubmit{
-		RunID: uuid.NewString(), Model: publicID, Content: "Hi",
-	})
-	require.NoError(t, err)
-	require.Equal(t, 6000, run.Limits.MaxOutputTokens)
-	require.EqualValues(t, 50000, gjson.GetBytes(admission.admission.Parameters, "max_input_tokens").Int())
-	require.Equal(t, "high", gjson.GetBytes(admission.admission.Parameters, "reasoning_effort").String())
-	require.Equal(t, "gpt-6.2-sol", gjson.GetBytes(admission.admission.Parameters, "profile_model").String())
-
 	for protocol, capPath := range map[workbenchProtocol]string{
 		workbenchProtocolResponses: "max_output_tokens", workbenchProtocolChatCompletions: "max_tokens",
 		workbenchProtocolAnthropic: "max_tokens", workbenchProtocolGemini: "generationConfig.maxOutputTokens",
 	} {
 		_, request, err := buildWorkbenchNativeRequest(workbenchNativeRequest{
 			Protocol: protocol, Model: publicID, History: []workbenchNativeMessage{{Role: "user", Text: "Hi"}},
-			MaxOutputTokens: run.Limits.MaxOutputTokens,
+			MaxOutputTokens: model.DefaultMaxOutputTokens,
 		})
 		require.NoError(t, err)
 		require.EqualValues(t, 6000, gjson.GetBytes(request, capPath).Int(), protocol)

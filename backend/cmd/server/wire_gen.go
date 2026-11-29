@@ -207,6 +207,17 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	promptService := securityaudit.NewPromptService(configManager, postgreSQLRepository, redisPayloadStore, openAICompatibleScanner, atomicMetrics)
 	coordinator := securityaudit.NewCoordinator(legacyEngine, promptService)
 	haHaSearchHandler := handler.NewHaHaSearchHandler(haHaSearchService, coordinator)
+	browserModelOperationRepository := repository.NewBrowserModelOperationRepository(db)
+	browserModelOperations := service.ProvideBrowserModelOperations(browserModelOperationRepository)
+	browserModelOperationHandler := handler.NewBrowserModelOperationHandler(browserModelOperations, apiKeyService, settingService, configConfig)
+	nativeConversationSyncRepository := repository.NewNativeConversationSyncRepository(db)
+	nativeConversationSyncService := service.NewNativeConversationSyncService(nativeConversationSyncRepository)
+	nativeConversationSyncHandler := handler.NewNativeConversationSyncHandler(nativeConversationSyncService)
+	nativeWebReadRepository := repository.NewNativeWebReadRepository(db)
+	nativeWebReadService := service.ProvideNativeWebReadService(nativeWebReadRepository, settingService)
+	nativeWebReadHandler := handler.NewNativeWebReadHandler(nativeWebReadService)
+	nativeOperationPayloadService := service.NewNativeOperationPayloadService(haHaSearchService, nativeWebReadService)
+	nativeOperationPayloadHandler := handler.NewNativeOperationPayloadHandler(nativeOperationPayloadService)
 	officeAgentRepository := repository.NewOfficeAgentRepository(db)
 	groupService := service.NewGroupService(groupRepository, apiKeyAuthCacheInvalidator)
 	officeResourcesRepository := repository.NewOfficeResourcesRepository(db)
@@ -354,7 +365,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageHandler := handler.ProvideBatchImageHandler(batchImagePublicService, batchImageDownloadService, batchImageCleanupService, openAIGatewayHandler)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
 	openAIQuotaAutoResetService := service.ProvideOpenAIQuotaAutoResetService(accountRepository, openAIQuotaService, rateLimitService, idempotencyCoordinator, auditLogService, settingService, leaderLockCache)
-	handlers := handler.ProvideHandlers(authHandler, userHandler, mcpoAuthHandler, apiKeyHandler, usageHandler, redeemHandler, subscriptionHandler, announcementHandler, ticketHandler, haHaSearchHandler, officeAgentHandler, officeResourcesHandler, channelMonitorUserHandler, channelMonitorV2Handler, adminHandlers, gatewayHandler, openAIGatewayHandler, handlerSettingHandler, totpHandler, passkeyHandler, handlerPaymentHandler, paymentWebhookHandler, availableChannelHandler, modelPlazaHandler, asyncImageHandler, batchImageHandler, idempotencyCoordinator, idempotencyCleanupService, openAIQuotaAutoResetService)
+	handlers := handler.ProvideHandlers(authHandler, userHandler, mcpoAuthHandler, apiKeyHandler, usageHandler, redeemHandler, subscriptionHandler, announcementHandler, ticketHandler, haHaSearchHandler, browserModelOperationHandler, nativeConversationSyncHandler, nativeWebReadHandler, nativeOperationPayloadHandler, officeAgentHandler, officeResourcesHandler, channelMonitorUserHandler, channelMonitorV2Handler, adminHandlers, gatewayHandler, openAIGatewayHandler, handlerSettingHandler, totpHandler, passkeyHandler, handlerPaymentHandler, paymentWebhookHandler, availableChannelHandler, modelPlazaHandler, asyncImageHandler, batchImageHandler, idempotencyCoordinator, idempotencyCleanupService, openAIQuotaAutoResetService)
 	jwtAuthMiddleware := middleware.NewJWTAuthMiddleware(authService, userService, settingService, auditLogService)
 	optionalJWTAuthMiddleware := middleware.NewOptionalJWTAuthMiddleware(authService, userService, settingService, auditLogService)
 	adminAuthMiddleware := middleware.NewAdminAuthMiddleware(authService, userService, settingService, auditLogService)
@@ -382,7 +393,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, ticketAttachmentService, paymentOrderExpiryService, haHaSearchService, officeResourcesService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, ticketAttachmentService, paymentOrderExpiryService, haHaSearchService, browserModelOperations, nativeWebReadService, officeResourcesService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
 	application := &Application{
 		Server:        httpServer,
 		PromptAudit:   promptService,
@@ -464,6 +475,8 @@ func provideCleanup(
 	ticketAttachments *service.TicketAttachmentService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	haHaSearch *service.HaHaSearchService,
+	browserModel *service.BrowserModelOperations,
+	nativeWebRead *service.NativeWebReadService,
 	officeResources *service.OfficeResourcesService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
@@ -479,6 +492,16 @@ func provideCleanup(
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if browserModel != nil {
+			if err := browserModel.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] BrowserModelOperations stopped with error: %v", err)
+			}
+		}
+		if nativeWebRead != nil {
+			if err := nativeWebRead.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] NativeWebRead stopped with error: %v", err)
+			}
+		}
 
 		type cleanupStep struct {
 			name string

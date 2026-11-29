@@ -41,7 +41,8 @@ RUN --mount=type=cache,id=sub2api-pnpm-store,target=/root/.local/share/pnpm/stor
 # Copy only that subtree to keep the build dependency minimal.
 COPY frontend/ ./
 COPY docs/legal/ /app/docs/legal/
-RUN pnpm run build
+COPY services/workbench-office-tools/workbench_office_tools/*.py /app/services/workbench-office-tools/workbench_office_tools/
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm run build
 
 # -----------------------------------------------------------------------------
 # Stage 2: Backend Builder

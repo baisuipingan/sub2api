@@ -287,7 +287,7 @@ func (s *OfficeAgentService) advanceBrowserOperation(ctx context.Context, repo w
 	if err != nil {
 		return false, err
 	}
-	if !status.Enabled {
+	if !status.Enabled && !status.BrowserNativeEnabled {
 		return false, s.failBrowserStep(ctx, lease, "WORKBENCH_DISABLED", "对话功能暂时关闭。")
 	}
 	if run.SearchEnabled && !status.SearchEnabled {

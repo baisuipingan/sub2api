@@ -1,0 +1,310 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+const (
+	BrowserModelMaxRequestBytes = 2 << 20
+	browserModelMaxReplayBytes  = 4 << 20
+	browserModelCallTimeout     = 5 * time.Minute
+	browserModelMaxActive       = 12
+)
+
+var (
+	ErrBrowserModelNotFound = infraerrors.NotFound("MODEL_OPERATION_NOT_FOUND", "Model operation not found")
+	ErrBrowserModelConflict = infraerrors.Conflict("MODEL_OPERATION_CONFLICT", "This operation ID is bound to another request")
+	ErrBrowserModelCapacity = infraerrors.TooManyRequests("MODEL_OPERATION_CAPACITY", "Model operations are busy. Retry with the same operation ID.")
+	ErrBrowserModelKey      = infraerrors.Forbidden("MODEL_OPERATION_KEY_UNAVAILABLE", "Select an API key owned by your account in an OpenAI Responses group")
+)
+
+type BrowserModelStatus string
+
+const (
+	BrowserModelRunning   BrowserModelStatus = "running"
+	BrowserModelSucceeded BrowserModelStatus = "succeeded"
+	BrowserModelFailed    BrowserModelStatus = "failed"
+	BrowserModelCancelled BrowserModelStatus = "cancelled"
+	BrowserModelUnknown   BrowserModelStatus = "unknown"
+)
+
+type BrowserModelReceipt struct {
+	OperationID      string             `json:"operation_id"`
+	RequestID        string             `json:"request_id"`
+	Status           BrowserModelStatus `json:"status"`
+	HTTPStatus       int                `json:"http_status,omitempty"`
+	ErrorCode        string             `json:"error_code,omitempty"`
+	Retryable        bool               `json:"retryable"`
+	RetryAfterMillis int64              `json:"retry_after_ms,omitempty"`
+	LastEventID      int                `json:"last_event_id"`
+	ReplayExpired    bool               `json:"replay_expired"`
+	CancelRequested  bool               `json:"cancel_requested"`
+	APIKeyID         int64              `json:"-"`
+	Digest           []byte             `json:"-"`
+	Events           string             `json:"-"`
+}
+
+type BrowserModelOperationRepository interface {
+	Get(ctx context.Context, userID int64, operationID string, includeEvents bool) (BrowserModelReceipt, error)
+	Admit(ctx context.Context, userID, groupID int64, receipt BrowserModelReceipt) (BrowserModelReceipt, bool, error)
+	Dispatch(ctx context.Context, userID int64, receipt BrowserModelReceipt) (bool, error)
+	Cancel(ctx context.Context, userID int64, receipt BrowserModelReceipt, purge bool) (BrowserModelReceipt, error)
+	Finish(ctx context.Context, userID int64, receipt BrowserModelReceipt) (BrowserModelReceipt, error)
+	Cleanup(ctx context.Context) (int64, error)
+}
+
+type browserModelKey struct {
+	userID int64
+	id     string
+}
+
+type BrowserModelOperations struct {
+	repo  BrowserModelOperationRepository
+	ctx   context.Context
+	stop  context.CancelFunc
+	slots chan struct{}
+	mu    sync.Mutex
+	live  map[browserModelKey]*browserModelStream
+	wg    sync.WaitGroup
+}
+
+func ProvideBrowserModelOperations(repo BrowserModelOperationRepository) *BrowserModelOperations {
+	ctx, stop := context.WithCancel(context.Background())
+	s := &BrowserModelOperations{repo: repo, ctx: ctx, stop: stop, slots: make(chan struct{}, browserModelMaxActive), live: make(map[browserModelKey]*browserModelStream)}
+	s.wg.Go(s.cleanup)
+	return s
+}
+
+func (s *BrowserModelOperations) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	s.stop()
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *BrowserModelOperations) cleanup() {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+		for ctx.Err() == nil {
+			n, err := s.repo.Cleanup(ctx)
+			if err != nil && ctx.Err() == nil {
+				slog.Error("browser model replay cleanup failed", "error", err)
+			}
+			if n < 100 || err != nil {
+				break
+			}
+		}
+		cancel()
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func browserModelRequestID(userID int64, id string) string {
+	digest := sha256.Sum256(fmt.Appendf(nil, "browser-model:%d:%s", userID, id))
+	return "hahacode-model-" + hex.EncodeToString(digest[:20])
+}
+
+func checkBrowserModelDigest(prior, requested BrowserModelReceipt) error {
+	// A cancellation tombstone can be created before a delayed POST arrives.
+	if prior.APIKeyID != 0 && (prior.APIKeyID != requested.APIKeyID || !bytes.Equal(prior.Digest, requested.Digest)) {
+		return ErrBrowserModelConflict
+	}
+	return nil
+}
+
+// Start commits ownership of one model call before invoking the gateway. The
+// supplied function must only capture request values independent of Gin.
+func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, groupID int64, id string, body []byte,
+	dispatch func(context.Context, http.ResponseWriter)) (BrowserModelReceipt, error) {
+	digest := sha256.Sum256(body)
+	requested := BrowserModelReceipt{OperationID: id, APIKeyID: keyID, RequestID: browserModelRequestID(userID, id), Digest: digest[:]}
+	prior, err := s.repo.Get(ctx, userID, id, false)
+	if err == nil {
+		return prior, checkBrowserModelDigest(prior, requested)
+	}
+	if !errors.Is(err, ErrBrowserModelNotFound) {
+		return prior, err
+	}
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		return prior, ErrBrowserModelCapacity
+	}
+	// User cancellation and redeploys can race admission. Never make a
+	// second upstream attempt for a row whose outcome is uncertain.
+	prior, created, err := s.repo.Admit(ctx, userID, groupID, requested)
+	if err != nil || !created {
+		<-s.slots
+		if err == nil {
+			err = checkBrowserModelDigest(prior, requested)
+		}
+		return prior, err
+	}
+	key := browserModelKey{userID: userID, id: id}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		<-s.slots
+		return prior, ErrBrowserModelCapacity
+	}
+	callCtx, cancel := context.WithTimeout(s.ctx, browserModelCallTimeout)
+	stream := newBrowserModelStream(prior, cancel)
+	s.live[key] = stream
+	s.wg.Go(func() {
+		defer cancel()
+		defer func() { <-s.slots }()
+		defer func() {
+			s.mu.Lock()
+			delete(s.live, key)
+			s.mu.Unlock()
+		}()
+		s.run(callCtx, key, groupID, stream, dispatch)
+	})
+	return prior, nil
+}
+
+func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, groupID int64, stream *browserModelStream,
+	dispatch func(context.Context, http.ResponseWriter)) {
+	writer := newBrowserModelWriter(stream)
+	outcome := workbenchGatewayOutcome{browserModel: true}
+	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, stream.receipt.RequestID)
+	ctx = context.WithValue(ctx, ctxkey.WorkbenchGroupID, groupID)
+	ctx = context.WithValue(ctx, ctxkey.WorkbenchNativeResponses, true)
+	ctx = context.WithValue(ctx, ctxkey.WorkbenchGatewayOutcome, &outcome)
+	// Check the durable cancellation fence before dispatch, then observe
+	// cancellations submitted against any instance while the gateway runs.
+	mayDispatch, checkErr := s.repo.Dispatch(ctx, key.userID, BrowserModelReceipt{OperationID: key.id, RequestID: writer.requestID})
+	switch {
+	case checkErr != nil:
+		writer.receipt = BrowserModelReceipt{Status: BrowserModelUnknown, ErrorCode: "MODEL_OPERATION_STATUS_UNAVAILABLE"}
+	case !mayDispatch:
+		writer.receipt = BrowserModelReceipt{Status: BrowserModelUnknown, ErrorCode: "MODEL_OPERATION_INTERRUPTED"}
+	default:
+		stopWatch := make(chan struct{})
+		go s.watchCancellation(ctx, key, stream, stopWatch)
+		func() {
+			defer close(stopWatch)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.Error("browser model gateway panic", "request_id", writer.requestID)
+					writer.receipt = BrowserModelReceipt{Status: BrowserModelUnknown, ErrorCode: "MODEL_OPERATION_INTERRUPTED"}
+				}
+			}()
+			dispatch(ctx, writer)
+		}()
+	}
+	result := writer.result(ctx, outcome)
+	storeCtx, stopStore := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopStore()
+	stored, err := s.repo.Finish(storeCtx, key.userID, result)
+	if err != nil {
+		// A lost database acknowledgement can still have committed. Check the
+		// receipt before retrying the idempotent status transition.
+		stored, err = s.repo.Get(storeCtx, key.userID, key.id, true)
+		if err == nil && stored.Status == BrowserModelRunning {
+			stored, err = s.repo.Finish(storeCtx, key.userID, result)
+		}
+	}
+	if err != nil {
+		slog.Error("browser model receipt persistence failed", "request_id", result.RequestID, "error", err)
+		result.Status, result.ErrorCode, result.Retryable = BrowserModelUnknown, "MODEL_OPERATION_RESULT_UNCONFIRMED", false
+		stream.finish(result, "")
+		return
+	}
+	if stored.ReplayExpired || stored.Status != result.Status || stored.LastEventID != result.LastEventID {
+		stream.finish(stored, "")
+		return
+	}
+	stream.finish(stored, writer.committedTerminal)
+}
+
+func (s *BrowserModelOperations) watchCancellation(ctx context.Context, key browserModelKey, stream *browserModelStream, done <-chan struct{}) {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-tick.C:
+			check, stop := context.WithTimeout(ctx, time.Second)
+			prior, err := s.repo.Get(check, key.userID, key.id, false)
+			stop()
+			if err == nil && prior.CancelRequested {
+				stream.markCancelled(prior.ReplayExpired)
+				stream.cancel()
+				return
+			}
+		}
+	}
+}
+
+func (s *BrowserModelOperations) Get(ctx context.Context, userID int64, id string) (BrowserModelReceipt, error) {
+	if stream := s.stream(userID, id); stream != nil {
+		receipt, _, _ := stream.eventsAfter(math.MaxInt)
+		return receipt, nil
+	}
+	return s.repo.Get(ctx, userID, id, false)
+}
+
+func (s *BrowserModelOperations) Cancel(ctx context.Context, userID int64, id string, purge bool) (BrowserModelReceipt, error) {
+	receipt, err := s.repo.Cancel(ctx, userID, BrowserModelReceipt{OperationID: id, RequestID: browserModelRequestID(userID, id)}, purge)
+	if err == nil {
+		if stream := s.stream(userID, id); stream != nil {
+			stream.markCancelled(purge)
+			stream.cancel()
+		}
+	}
+	return receipt, err
+}
+
+func (s *BrowserModelOperations) stream(userID int64, id string) *browserModelStream {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live[browserModelKey{userID: userID, id: id}]
+}
+
+// Events returns a snapshot and an optional local wakeup notification. A nil
+// notification with a running receipt comes from a different instance.
+func (s *BrowserModelOperations) Events(ctx context.Context, userID int64, id string, after int) (BrowserModelReceipt, string, <-chan struct{}, error) {
+	if stream := s.stream(userID, id); stream != nil {
+		receipt, events, changed := stream.eventsAfter(after)
+		return receipt, events, changed, nil
+	}
+	receipt, err := s.repo.Get(ctx, userID, id, true)
+	events := receipt.Events
+	// Replay is newline-delimited SSE with our own consecutive id headers.
+	for index := 0; index < after && events != ""; index++ {
+		_, events, _ = strings.Cut(events, "\n\n")
+	}
+	receipt.Events = ""
+	return receipt, events, nil, err
+}

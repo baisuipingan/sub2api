@@ -38,6 +38,7 @@ func RegisterGatewayRoutes(
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
 		"/v1/hahacode/search":             true,
+		"/v1/hahacode/read":               true,
 		"/v1/embeddings":                  true,
 		"/backend-api/codex/alpha/search": true,
 	}
@@ -209,6 +210,12 @@ func RegisterGatewayRoutes(
 		gateway.GET("/hahacode/search/settings", h.HaHaSearch.Status)
 		gateway.POST("/hahacode/search", h.HaHaSearch.GatewaySearch)
 		gateway.GET("/hahacode/search/:id", h.HaHaSearch.GatewayGet)
+		gateway.DELETE("/hahacode/search/:id", h.HaHaSearch.GatewayDelete)
+	}
+	if h.NativeWebRead != nil {
+		gateway.POST("/hahacode/read", h.NativeWebRead.Submit)
+		gateway.GET("/hahacode/read/:operation_id", h.NativeWebRead.Get)
+		gateway.DELETE("/hahacode/read/:operation_id", h.NativeWebRead.Delete)
 	}
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)

@@ -880,6 +880,7 @@ func ProvideAPIKeyService(
 
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
+	wire.Bind(new(NativeWebReadSettings), new(*SettingService)),
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,
@@ -902,6 +903,10 @@ var ProviderSet = wire.NewSet(
 	ProvideAnnouncementService,
 	ProvideTicketService,
 	ProvideHaHaSearchService,
+	ProvideBrowserModelOperations,
+	NewNativeConversationSyncService,
+	ProvideNativeWebReadService,
+	NewNativeOperationPayloadService,
 	ProvideOfficeAgentService,
 	ProvideOfficeResourcesService,
 	NewWorkbenchAdminService,

@@ -58,6 +58,16 @@ func (r *haHaSearchTestRepository) Get(context.Context, int64, string) (*HaHaSea
 	return r.op, nil
 }
 
+func (r *haHaSearchTestRepository) PurgeOperation(_ context.Context, userID int64, operationID string) error {
+	if r.op == nil || r.op.UserID != userID || r.op.OperationID != operationID {
+		return ErrHaHaSearchNotFound
+	}
+	r.op.Query = ""
+	r.op.Results = nil
+	r.op.PayloadPurged = true
+	return nil
+}
+
 func (r *haHaSearchTestRepository) Reserve(_ context.Context, in HaHaSearchInput, price float64, _ time.Time) (*HaHaSearchOperation, bool, error) {
 	r.op = &HaHaSearchOperation{UserID: in.UserID, APIKeyID: in.APIKeyID, OperationID: in.OperationID, Query: in.Query,
 		Limit: in.Limit, Provider: in.Provider, PriceUSD: price, Status: HaHaSearchRunning}
@@ -131,6 +141,24 @@ func TestHaHaSearchAuditsBothCallersBeforeReservation(t *testing.T) {
 	require.Equal(t, "Search blocked by prompt audit", projection.Detail.ErrorMessage)
 	require.Equal(t, 2, checks)
 	require.Nil(t, repo.op)
+}
+
+func TestHaHaSearchPurgeRemovesQueryAndResultsButKeepsSettlement(t *testing.T) {
+	operationID := uuid.NewString()
+	repository := &haHaSearchTestRepository{op: &HaHaSearchOperation{
+		UserID: 1, APIKeyID: 2, OperationID: operationID, Status: HaHaSearchSucceeded,
+		Query: "private query", Results: []websearch.SearchResult{{URL: "https://example.com", Title: "private result"}}, PriceUSD: .03,
+	}}
+	service := NewHaHaSearchService(repository, &haHaSearchTestSettings{}, haHaSearchTestEncryptor{}, nil, nil)
+	require.NoError(t, service.PurgeOperation(context.Background(), 1, 2, operationID))
+	receipt, err := service.Get(context.Background(), 1, operationID)
+	require.NoError(t, err)
+	require.Empty(t, receipt.Query)
+	require.Empty(t, receipt.Results)
+	require.True(t, receipt.PayloadPurged)
+	require.Equal(t, .03, receipt.PriceUSD)
+	require.Equal(t, HaHaSearchSucceeded, receipt.Status)
+	require.ErrorIs(t, service.PurgeOperation(context.Background(), 1, 3, operationID), ErrHaHaSearchNotFound)
 }
 
 func TestHaHaSearchReplayPreservesQuoteAndFiltersLinks(t *testing.T) {

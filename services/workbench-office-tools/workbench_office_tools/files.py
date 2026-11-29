@@ -12,6 +12,7 @@ import zipfile
 
 MAX_FILE = 24 * 1024 * 1024
 MAX_EXPANDED = 128 * 1024 * 1024
+MAX_XLSX_EXPANDED = 64 * 1024 * 1024
 MAX_ZIP_FILES = 64
 MAX_OFFICE_PARTS = 10_000
 MAX_TEXT = 32_000
@@ -93,6 +94,7 @@ def checked_zip(source: Path, extension: str) -> Iterator[zipfile.ZipFile]:
                 raise OfficeError("压缩包文件数量超过处理上限。", "FILE_TOO_LARGE")
             total = 0
             names = set()
+            expanded_limit = MAX_XLSX_EXPANDED if extension == ".xlsx" else MAX_EXPANDED
             for entry in entries:
                 name = verify_member_name(entry)
                 normalized = unicodedata.normalize("NFC", name).casefold()
@@ -100,7 +102,7 @@ def checked_zip(source: Path, extension: str) -> Iterator[zipfile.ZipFile]:
                     raise OfficeError("压缩包包含重名文件。")
                 names.add(normalized)
                 total += entry.file_size
-                if total > MAX_EXPANDED:
+                if total > expanded_limit:
                     raise OfficeError("压缩包解压后超过处理上限。", "FILE_TOO_LARGE")
                 if extension != ".zip" and (
                     "vbaproject" in normalized or "/activex/" in normalized

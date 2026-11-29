@@ -96,6 +96,8 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // ticketAttachments
 		nil, // paymentOrderExpiry
 		nil, // haHaSearch
+		nil, // browserModel
+		nil, // nativeWebRead
 		nil, // officeResources
 		nil, // channelMonitorRunner
 		nil, // channelMonitorV2Aggregator

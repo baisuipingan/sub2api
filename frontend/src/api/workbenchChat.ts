@@ -10,6 +10,9 @@ export const workbenchChatApi = {
   async createConversation(id: string, title: string) { return (await apiClient.post<ChatConversation>(`${base}/conversations`, { id, title })).data },
   async renameConversation(id: string, title: string) { return (await apiClient.patch<ChatConversation>(`${base}/conversations/${segment(id)}`, { title })).data },
   async deleteConversation(id: string) { await apiClient.delete(`${base}/conversations/${segment(id)}`) },
+  async deleteNativeOperationPayload(id: string) {
+    await apiClient.delete(`/workbench/native-operation-payloads/${segment(id)}`)
+  },
   async history(id: string, before_seq?: number) { return (await apiClient.get<ChatHistory>(`${base}/conversations/${segment(id)}/messages`, { params: { before_seq } })).data },
   async submit(id: string, body: ChatSubmit) { return (await apiClient.post<ChatRun>(`${base}/conversations/${segment(id)}/runs`, body)).data },
   async run(id: string) { return (await apiClient.get<ChatRun>(`${base}/runs/${segment(id)}`)).data },

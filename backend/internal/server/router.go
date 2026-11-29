@@ -135,6 +135,9 @@ func registerRoutes(
 	if h.OfficeAgent != nil {
 		h.OfficeAgent.BindGatewayRouter(r)
 	}
+	if h.BrowserModel != nil {
+		h.BrowserModel.BindGatewayRouter(r)
+	}
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, settingService, panelRateLimiter, redisClient)
 
 	handler.RegisterPageRoutes(v1, cfg.Pricing.DataDir, gin.HandlerFunc(jwtAuth), gin.HandlerFunc(adminAuth), settingService)

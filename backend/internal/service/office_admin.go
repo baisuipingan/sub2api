@@ -159,5 +159,5 @@ func (s *OfficeAgentService) AdminResourceAccess(ctx context.Context, version, v
 	if s.resources == nil {
 		return nil, ErrOfficeDisabled
 	}
-	return s.resources.access(ctx, owner, version, variant)
+	return s.resources.access(ctx, owner, version, variant, s.LegacyExecutionEnabled(ctx))
 }

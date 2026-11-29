@@ -120,10 +120,17 @@ func (s *OfficeResourcesService) storage(ctx context.Context, endpoint, region, 
 }
 
 func (s *OfficeResourcesService) Access(ctx context.Context, userID int64, id string) (*OfficeResourceAccess, error) {
-	return s.access(ctx, userID, id, "")
+	return s.access(ctx, userID, id, "", true)
 }
 
-func (s *OfficeResourcesService) access(ctx context.Context, userID int64, id, variant string) (*OfficeResourceAccess, error) {
+// AccessWithoutPrintPreview keeps the user's original file URL and safe previews
+// such as local image thumbnails, but does not issue a new URL for a saved DOCX
+// print-render PDF.
+func (s *OfficeResourcesService) AccessWithoutPrintPreview(ctx context.Context, userID int64, id string) (*OfficeResourceAccess, error) {
+	return s.access(ctx, userID, id, "", false)
+}
+
+func (s *OfficeResourcesService) access(ctx context.Context, userID int64, id, variant string, allowPrintPreview bool) (*OfficeResourceAccess, error) {
 	v, err := s.repo.GetResourceVersion(ctx, userID, id, true)
 	if err != nil {
 		return nil, err
@@ -134,7 +141,8 @@ func (s *OfficeResourcesService) access(ctx context.Context, userID int64, id, v
 	if err != nil {
 		return nil, err
 	}
-	hasPreview := v.PreviewKey != "" && v.PreviewKey != workbenchPrintKey(v.ObjectKey)
+	printPreview := v.PreviewKey != "" && v.PreviewKey == workbenchPrintKey(v.ObjectKey)
+	hasPreview := v.PreviewKey != "" && (!printPreview || allowPrintPreview)
 	result := &OfficeResourceAccess{ExpiresAt: time.Now().Add(10 * time.Minute), PreviewKind: v.PreviewKind}
 	if variant != "preview" || !hasPreview {
 		result.URL, err = store.PresignGet(ctx, v.ObjectKey, 10*time.Minute)
@@ -142,11 +150,11 @@ func (s *OfficeResourcesService) access(ctx context.Context, userID int64, id, v
 			return nil, err
 		}
 	}
-	if v.PreviewKey == workbenchPrintKey(v.ObjectKey) {
+	if printPreview && !allowPrintPreview {
 		result.PreviewKind = "unsupported"
 	}
 	result.CanRenderPrintPreview = strings.EqualFold(path.Ext(v.Name), ".docx") &&
-		(v.PreviewKey == "" || v.PreviewKey == workbenchPrintKey(v.ObjectKey))
+		(v.PreviewKey == "" || printPreview) && allowPrintPreview
 	if variant != "original" && hasPreview {
 		result.PreviewURL, err = store.PresignGet(ctx, v.PreviewKey, 10*time.Minute)
 		if err != nil {

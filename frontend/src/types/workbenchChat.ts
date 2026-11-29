@@ -4,12 +4,16 @@ export interface ChatStatus {
   enabled: boolean
   history_available?: boolean
   browser_driven?: boolean
+  browser_native_enabled?: boolean
+  agent_group_id?: number
   office_file_extensions?: string[]
   files_enabled?: boolean
   office_enabled?: boolean
   search_allowed?: boolean
   search_enabled?: boolean
   search_price_per_1000_usd?: number
+  browser_max_model_calls?: number
+  browser_max_tool_calls?: number
   uploads_enabled?: boolean
   max_file_bytes?: number
   max_files?: number
