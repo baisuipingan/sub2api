@@ -1,18 +1,27 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from './auth'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
-import type { NativeCheckPoint, NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
+import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
 
 export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const auth = useAuthStore()
   const sessionId = ref('')
   const accountId = ref<number>()
   const busy = ref(false)
-  const checkpoint = shallowRef<NativeCheckPoint>()
+  const checkpoint = shallowRef<NativePresentedCheckPoint>()
   const output = ref('')
-  const tools = ref<Extract<NativeWorkerEvent, { type: 'tool' }>[]>([])
+  const liveTools = shallowRef(new Map<string, NativeToolActivity>())
+  const turns = computed(() => (checkpoint.value?.turns ?? []).map(turn => {
+    if (!liveTools.value.size || !busy.value) return turn
+    const items = turn.items.map(item => {
+      if (item.kind !== 'tool' || item.state !== 'pending') return item
+      return liveTools.value.get(item.id) ?? item
+    })
+    return { ...turn, items, references: activityReferences(items) }
+  }))
   const error = ref('')
   let worker: Worker | undefined
   const idleWaiters = new Set<() => void>()
@@ -50,7 +59,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
       switch (data.type) {
         case 'state': checkpoint.value = data.checkpoint; output.value = ''; break
         case 'delta': output.value = data.message ? output.value + data.message : ''; break
-        case 'tool': tools.value = [...tools.value.filter(tool => tool.id !== data.id), data]; break
+        case 'tool': liveTools.value = new Map(liveTools.value).set(data.activity.id, data.activity); break
         case 'error': error.value = data.message; break
         case 'refresh-auth':
           void (async () => {
@@ -87,7 +96,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     busy.value = true
     checkpoint.value = undefined
     output.value = ''
-    tools.value = []
+    liveTools.value = new Map()
     error.value = ''
     send({ type: 'run', input })
   }
@@ -115,5 +124,5 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     })
   }
   function steer(text: string) { send({ type: 'steer', text }) }
-  return { sessionId, accountId, busy, checkpoint, output, tools, error, start, stop, stopAndWait, steer }
+  return { sessionId, accountId, busy, checkpoint, turns, output, error, start, stop, stopAndWait, steer }
 })

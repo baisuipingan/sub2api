@@ -1,6 +1,7 @@
 import type { Message } from '@earendil-works/pi-ai'
 import type { ChatModel } from '@/types/workbenchChat'
 import type { NativeModelOperation } from './modelTransport'
+import type { NativePresentedCheckPoint, NativeToolActivity } from './presentation'
 
 export interface NativeRunPolicy {
   model: ChatModel
@@ -19,6 +20,29 @@ export interface NativeRunInput {
   policy: NativeRunPolicy
   prompt?: string
   files?: string[]
+  replaceRunId?: string
+}
+
+export interface NativeAttachmentLabel {
+  versionId: string
+  name: string
+}
+
+export interface NativeTurnMetadata {
+  runId?: string
+  attachments?: NativeAttachmentLabel[]
+  completedAt?: number
+}
+
+export interface NativeReplacedTurn {
+  messageIndex: number
+  runId: string
+  policy: NativeRunPolicy
+  messages: Message[]
+  metadata: NativeTurnMetadata
+  modelCalls: number
+  toolCalls: number
+  activeFileIds?: string[]
 }
 
 export interface NativeCheckPoint {
@@ -32,6 +56,8 @@ export interface NativeCheckPoint {
   modelCalls: number
   toolCalls: number
   activeFileIds?: string[]
+  turnsByMessage?: Record<number, NativeTurnMetadata>
+  replacedTurn?: NativeReplacedTurn
   error?: string
 }
 
@@ -42,9 +68,9 @@ export type NativeWorkerCommand =
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
 
 export type NativeWorkerEvent =
-  | { type: 'state'; checkpoint: NativeCheckPoint }
+  | { type: 'state'; checkpoint: NativePresentedCheckPoint }
   | { type: 'delta'; message: string }
-  | { type: 'tool'; id: string; name: string; finished: boolean; failed?: boolean }
+  | { type: 'tool'; activity: NativeToolActivity }
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }
   | { type: 'idle' }

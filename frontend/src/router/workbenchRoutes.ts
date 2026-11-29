@@ -20,11 +20,6 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/workbench/chat/:conversationId?',
-    meta: userMeta,
-    redirect: () => ({ path: '/workbench/native', query: {}, hash: '' }),
-  },
-  {
     path: '/workbench/native/:conversationId?',
     name: 'NativeWorkbenchChat',
     component: () => import('@/views/user/NativeWorkbenchChatView.vue'),
@@ -41,11 +36,6 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     name: 'AdminWorkbench',
     component: () => import('@/views/admin/workbench/WorkbenchOverviewView.vue'),
     meta: { ...adminMeta, title: 'Workbench Overview', titleKey: 'nav.workbenchOverview' },
-  },
-  {
-    path: '/admin/workbench/chat',
-    meta: adminMeta,
-    redirect: () => ({ path: '/admin/workbench', query: {}, hash: '' }),
   },
   {
     path: '/admin/workbench/files',

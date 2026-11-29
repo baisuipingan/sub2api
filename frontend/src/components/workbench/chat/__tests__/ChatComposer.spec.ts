@@ -176,6 +176,21 @@ describe('Workbench composer controls', () => {
     expect(document.activeElement).toBe(trigger.element)
   })
 
+  it('opens the native workspace files through the attachment menu', async () => {
+    const wrapper = composer({ workspaceFilesEnabled: true })
+    await wrapper.get('button[aria-label="添加附件"]').trigger('click')
+    await flushPromises()
+
+    const option = [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
+      .find(button => button.textContent?.includes('从我的文件选取'))
+    expect(option).toBeDefined()
+    option?.click()
+    await flushPromises()
+
+    expect(wrapper.emitted('openWorkspaceFiles')).toEqual([[]])
+    expect(document.querySelector('[role=menu]')).toBeNull()
+  })
+
   it('explains unavailable search and does not submit an active search request as plain chat', async () => {
     const reason = '工作台搜索供应商尚未就绪，请联系管理员。'
     const wrapper = composer({ searchEnabled: false, searchUnavailableReason: reason, webSearch: true })

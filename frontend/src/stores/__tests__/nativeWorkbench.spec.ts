@@ -16,6 +16,9 @@ class TestWorker {
     TestWorker.instance = this
   }
 
+  terminate() {}
+
+
   emit(data: NativeWorkerEvent) {
     this.onmessage?.(new MessageEvent('message', { data }))
   }
@@ -68,4 +71,36 @@ describe('browser workbench account ownership', () => {
       token: renewedUserId === 1 ? renewed : undefined,
     }))
   })
+})
+
+it('updates parallel tools in place and leaves committed activity projected after a run settles', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance
+  const first = { kind: 'tool', id: 'tool-1', label: '联网搜索', state: 'pending', preview: 'query', sources: [] } as const
+  const second = { kind: 'tool', id: 'tool-2', label: '读取网页', state: 'pending', preview: 'https://example.test', sources: [] } as const
+  const sources = [{ url: 'https://example.test', title: 'Example' }]
+  const frame = (state: 'running' | 'completed'): NativeWorkerEvent => ({
+    type: 'state',
+    checkpoint: {
+      version: 1, status: state, runId: 'run', policy: input.policy, messages: [], modelCalls: 1, toolCalls: 2,
+      turns: [{
+        id: 'turn', user: { role: 'user', content: 'Find a source', timestamp: 1 }, attachments: [],
+        items: state === 'running' ? [{ ...first, sources: [] }, { ...second, sources: [] }]
+          : [{ ...first, state: 'done', sources }, { ...second, state: 'done', sources: [] }],
+        references: state === 'completed' ? sources : [],
+      }],
+    },
+  })
+  worker?.emit(frame('running'))
+  worker?.emit({ type: 'tool', activity: { ...second, state: 'running', sources: [] } })
+  worker?.emit({ type: 'tool', activity: { ...first, state: 'done', sources } })
+  expect(store.turns[0]?.items.map(item => item.kind === 'tool' && [item.id, item.state])).toEqual([
+    ['tool-1', 'done'], ['tool-2', 'running'],
+  ])
+  expect(store.turns[0]?.references).toEqual(sources)
+  worker?.emit(frame('completed'))
+  worker?.emit({ type: 'idle' })
+  expect(store.busy).toBe(false)
+  expect(store.turns[0]?.items.map(item => item.kind === 'tool' && item.state)).toEqual(['done', 'done'])
 })

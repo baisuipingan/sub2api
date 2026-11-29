@@ -2,12 +2,12 @@ import { runAgentLoopContinue, runToolCall } from '@earendil-works/pi-agent-core
 import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, StreamFn } from '@earendil-works/pi-agent-core'
 import type { Message, Model, ToolResultMessage } from '@earendil-works/pi-ai'
 import { openNativeWorkspace, type NativeSessionLease } from './workspace'
-import { cancelModelOperation, createModelFetch } from './modelTransport'
+import { cancelModelOperation, createModelFetch, type NativeModelFailure } from './modelTransport'
 import type { NativeCheckPoint, NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
 import { localTools } from './tools'
 import { streamNativeResponses } from './responses'
 import { BrowserOfficeClient } from './office/client'
-import { projectCheckpoint } from './presentation'
+import { projectCheckpoint, projectToolActivity, restoreReplacedTurn, toolActivityID, type NativeToolActivity } from './presentation'
 import { buildGatewayUrl } from '@/api/url'
 import { estimateContextTokens, makeUserMessage } from './images'
 
@@ -100,22 +100,39 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   if (!resuming && previous && ['running', 'interrupted'].includes(previous.status)) {
     throw new Error('请继续或停止这条未完成的任务。')
   }
+  const previousMessages = previous?.messages ?? []
+  const boundary = replacementBoundary(previous, input.replaceRunId, resuming)
   const policy = resuming && previous ? previous.policy : input.policy
   const runInput = { ...input, policy }
-  const checkpoint: NativeCheckPoint = resuming && previous
+  let checkpoint: NativeCheckPoint = resuming && previous
     ? { ...previous, status: 'running', error: undefined }
     : {
         version: 1, runId: crypto.randomUUID(), status: 'running', policy,
-        messages: [...(previous?.messages ?? [])], modelCalls: 0, toolCalls: 0,
+        messages: previousMessages.slice(0, boundary), modelCalls: 0, toolCalls: 0,
+        modelOperationIds: [...(previous?.modelOperationIds ?? [])],
+        turnsByMessage: Object.fromEntries(Object.entries(previous?.turnsByMessage ?? {})
+          .filter(([index]) => Number(index) < boundary)),
       }
-  const activeFileIds = (await lease.listFiles()).map(file => file.id)
+  if (previous && input.replaceRunId) {
+    checkpoint.replacedTurn = {
+      messageIndex: boundary, runId: previous.runId, policy: previous.policy,
+      messages: previous.messages.slice(boundary), metadata: previous.turnsByMessage![boundary]!,
+      modelCalls: previous.modelCalls, toolCalls: previous.toolCalls, activeFileIds: previous.activeFileIds,
+    }
+  }
+  const attachedVersions = new Map((await lease.listFiles()).map(file => [file.id, file]))
+  const activeFileIds = [...attachedVersions.keys()]
   for (const id of input.files ?? []) {
     await lease.attachFile(id)
     if (!activeFileIds.includes(id)) activeFileIds.push(id)
   }
+  if (input.files?.length) {
+    for (const item of await lease.listFiles()) attachedVersions.set(item.id, item)
+  }
+  const fileNames = new Map([...attachedVersions].map(([id, file]) => [id, file.name]))
   const save = async () => {
     await lease.saveCheckpoint(checkpoint)
-    post({ type: 'state', checkpoint: projectCheckpoint(checkpoint) })
+    post({ type: 'state', checkpoint: projectCheckpoint(checkpoint, [...fileNames].map(([id, name]) => ({ id, name }))) })
   }
   const signal = task.stop.signal
   const office = new BrowserOfficeClient()
@@ -166,20 +183,47 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       }
     },
   }
-  const stream: StreamFn = (_model, context, options) => streamNativeResponses(model, context, options, createModelFetch({
-    sessionToken: task.token,
-    sessionId: input.sessionId,
-    refreshToken: failedToken => refreshSessionToken(task, input.userId, failedToken),
-    pending: checkpoint.pending,
-    async save(operation) {
-      if (checkpoint.pending?.id !== operation.id) checkpoint.modelCalls++
-      checkpoint.pending = operation
-      checkpoint.modelOperationIds ??= []
-      if (!checkpoint.modelOperationIds.includes(operation.id)) checkpoint.modelOperationIds.push(operation.id)
-      await lease.saveCheckpoint(checkpoint)
-    },
-    onOperation(id) { task.operation = id },
-  }))
+  let modelFailure: NativeModelFailure | undefined
+  const stream: StreamFn = (_model, context, options) => {
+    modelFailure = undefined
+    return streamNativeResponses(model, context, options, createModelFetch({
+      sessionToken: task.token,
+      sessionId: input.sessionId,
+      refreshToken: failedToken => refreshSessionToken(task, input.userId, failedToken),
+      pending: checkpoint.pending,
+      async save(operation) {
+        if (checkpoint.pending?.id !== operation.id) checkpoint.modelCalls++
+        checkpoint.pending = operation
+        checkpoint.modelOperationIds ??= []
+        if (!checkpoint.modelOperationIds.includes(operation.id)) checkpoint.modelOperationIds.push(operation.id)
+        await lease.saveCheckpoint(checkpoint)
+      },
+      onOperation(id) { task.operation = id },
+      onFailure(failure) { modelFailure = failure },
+    }))
+  }
+
+  function recordFailure(error?: string) {
+    const failure = modelFailure?.operationId === checkpoint.pending?.id ? modelFailure : undefined
+    const rejected = failure?.kind === 'permanent' && (failure.phase === 'admission' || failure.phase === 'receipt')
+    if (rejected || failure?.kind === 'cancelled') {
+      checkpoint.pending = undefined
+      task.operation = undefined
+    }
+    checkpoint.status = signal.aborted || failure?.kind === 'cancelled' ? 'stopped' : checkpoint.pending ? 'interrupted' : 'failed'
+    checkpoint.error = signal.aborted ? undefined : failure?.message || error
+  }
+
+  function updateTool(callId: string, state: NativeToolActivity['state'], result?: Pick<ToolResultMessage, 'details' | 'content' | 'durationMs'>) {
+    const messageIndex = lastMessageIndex(checkpoint.messages, 'assistant')
+    const message = checkpoint.messages[messageIndex]
+    if (message?.role !== 'assistant') return
+    const partIndex = message.content.findIndex(part => part.type === 'toolCall' && part.id === callId)
+    const call = message.content[partIndex]
+    if (call?.type !== 'toolCall') return
+    const activity = projectToolActivity(toolActivityID(messageIndex, partIndex), call, fileNames, state, result)
+    post({ type: 'tool', activity })
+  }
 
   async function event(event: AgentEvent) {
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
@@ -191,8 +235,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       const message = event.message
       if (message.role === 'assistant') {
         if (message.stopReason === 'error' || message.stopReason === 'aborted') {
-          checkpoint.status = signal.aborted ? 'stopped' : (checkpoint.pending ? 'interrupted' : 'failed')
-          checkpoint.error = message.errorMessage
+          recordFailure(message.errorMessage)
           await save()
           return
         }
@@ -207,26 +250,46 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       await save()
     } else if (event.type === 'turn_end' && event.message.role === 'assistant' && event.message.stopReason !== 'length') {
       checkpoint.messages.push(...event.toolResults)
+      if (event.toolResults.length) {
+        for (const item of await lease.listFiles()) fileNames.set(item.id, item.name)
+      }
       await save()
     }
-    if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-      post({ type: 'tool', id: event.toolCallId, name: event.toolName, finished: event.type === 'tool_execution_end',
-        ...(event.type === 'tool_execution_end' ? { failed: event.isError } : {}) })
+    if (event.type === 'tool_execution_start') updateTool(event.toolCallId, 'running')
+    if (event.type === 'tool_execution_end') {
+      updateTool(event.toolCallId, signal.aborted ? 'stopped' : event.isError ? 'failed' : 'done', {
+        content: event.result.content, details: event.result.details, durationMs: event.durationMs,
+      })
     }
   }
 
-  if (!resuming) checkpoint.messages.push({ role: 'user', content: input.prompt ?? '', timestamp: Date.now() })
-  await save()
+  if (!resuming) {
+    const index = checkpoint.messages.length
+    const attachments = (input.files ?? []).flatMap(versionId => {
+      const name = fileNames.get(versionId)
+      return name ? [{ versionId, name }] : []
+    })
+    checkpoint.turnsByMessage ??= {}
+    checkpoint.turnsByMessage[index] = { runId: checkpoint.runId, attachments }
+    checkpoint.messages.push({ role: 'user', content: input.prompt ?? '', timestamp: Date.now() })
+  }
+  let saved = false
   try {
+    if (!checkpoint.replacedTurn || resuming) {
+      await save()
+      saved = true
+    }
     if (!resuming) {
       const imageFiles: File[] = []
-      const versions = new Map((await lease.listFiles()).map(item => [item.id, item]))
       for (const id of input.files ?? []) {
-        const metadata = versions.get(id)
+        const metadata = attachedVersions.get(id)
         if (metadata?.mime.startsWith('image/')) imageFiles.push(await lease.readFile(id))
       }
-      checkpoint.messages[checkpoint.messages.length - 1] = await makeUserMessage(input.prompt ?? '', imageFiles, signal)
+      const index = checkpoint.messages.length - 1
+      const timestamp = checkpoint.messages[index]!.timestamp
+      checkpoint.messages[index] = { ...await makeUserMessage(input.prompt ?? '', imageFiles, signal), timestamp }
       await save()
+      saved = true
     }
     const tail = checkpoint.messages[checkpoint.messages.length - 1]
     if (resuming && tail?.role === 'assistant') {
@@ -236,27 +299,68 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         const recovered: ToolResultMessage[] = []
         for (const call of calls) {
           signal.throwIfAborted()
+          updateTool(call.id, 'running')
           const outcome = await runToolCall(call, { ...config, tools, context, assistantMessage: tail, signal })
-          recovered.push({ role: 'toolResult', toolCallId: call.id, toolName: call.name,
-            content: outcome.result.content, isError: outcome.isError, timestamp: Date.now() })
+          const result: ToolResultMessage = { role: 'toolResult', toolCallId: call.id, toolName: call.name,
+            content: outcome.result.content, details: outcome.result.details, durationMs: outcome.durationMs,
+            isError: outcome.isError, timestamp: Date.now() }
+          updateTool(call.id, signal.aborted ? 'stopped' : result.isError ? 'failed' : 'done', result)
+          recovered.push(result)
         }
         checkpoint.messages.push(...recovered)
+        for (const item of await lease.listFiles()) fileNames.set(item.id, item.name)
         await save()
       } else {
         checkpoint.status = tail.stopReason === 'length' ? 'partial' : 'completed'
-        await save()
+        await settleTurn()
         return
       }
     }
     await runAgentLoopContinue({ messages: [system, ...checkpoint.messages], tools }, config, event, signal, stream)
     if (checkpoint.status === 'running') checkpoint.status = signal.aborted ? 'stopped' : 'completed'
   } catch (error) {
-    checkpoint.status = signal.aborted ? 'stopped' : (checkpoint.pending ? 'interrupted' : 'failed')
-    checkpoint.error = signal.aborted ? undefined : errorText(error)
+    if (!saved && checkpoint.replacedTurn) throw error
+    recordFailure(errorText(error))
   } finally {
     office.dispose()
   }
-  await save()
+  await settleTurn()
+
+  async function settleTurn() {
+    if (checkpoint.status !== 'running' && checkpoint.status !== 'interrupted') {
+      const index = lastMessageIndex(checkpoint.messages, 'user')
+      if (index >= 0) {
+        checkpoint.turnsByMessage ??= {}
+        checkpoint.turnsByMessage[index] = { ...checkpoint.turnsByMessage[index], completedAt: Date.now() }
+      }
+      if (checkpoint.replacedTurn && checkpoint.status !== 'completed') {
+        const message = checkpoint.error ?? '重新生成未完成，已恢复原回复。'
+        const restored = restoreReplacedTurn(checkpoint)
+        if (restored) checkpoint = restored
+        await save()
+        post({ type: 'error', message })
+        return
+      }
+      checkpoint.replacedTurn = undefined
+    }
+    await save()
+  }
+}
+
+function lastMessageIndex(messages: Message[], role: Message['role']) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role === role) return index
+  }
+  return -1
+}
+
+function replacementBoundary(previous: NativeCheckPoint | undefined, replaceRunId: string | undefined, resuming: boolean): number {
+  if (!replaceRunId) return previous?.messages.length ?? 0
+  if (previous?.status === 'completed' && previous.runId === replaceRunId && !resuming) {
+    const index = lastMessageIndex(previous.messages, 'user')
+    if (index >= 0 && previous.turnsByMessage?.[index]?.runId === replaceRunId) return index
+  }
+  throw new Error('这条回复已更新，请重新打开对话后再试。')
 }
 
 function fitContext(messages: AgentMessage[], policy: NativeRunInput['policy']): AgentMessage[] {
