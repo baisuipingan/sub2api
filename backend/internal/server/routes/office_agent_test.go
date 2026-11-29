@@ -14,9 +14,10 @@ import (
 func TestWorkbenchExposesFileAndModelCatalogRoutesWithoutLegacyConversations(t *testing.T) {
 	router := gin.New()
 	handlers := &handler.Handlers{
-		Admin:           &handler.AdminHandlers{Workbench: &admin.WorkbenchHandler{}},
-		OfficeAgent:     &handler.OfficeAgentHandler{},
-		OfficeResources: &handler.OfficeResourcesHandler{},
+		Admin:                  &handler.AdminHandlers{Workbench: &admin.WorkbenchHandler{}},
+		OfficeAgent:            &handler.OfficeAgentHandler{},
+		OfficeResources:        &handler.OfficeResourcesHandler{},
+		NativeConversationSync: &handler.NativeConversationSyncHandler{},
 	}
 	registerOfficeChatRoutes(router.Group("/api/v1"), handlers)
 	registerWorkbenchAdminRoutes(router.Group("/api/v1/admin"), handlers, func(c *gin.Context) { c.Next() }, nil)
@@ -41,6 +42,8 @@ func TestWorkbenchExposesFileAndModelCatalogRoutesWithoutLegacyConversations(t *
 		http.MethodDelete + " /api/v1/workbench/chat/resources/:resource_id",
 		http.MethodGet + " /api/v1/admin/workbench/storage-usage",
 		http.MethodGet + " /api/v1/admin/workbench/chat/resources",
+		http.MethodGet + " /api/v1/admin/workbench/chat/conversations",
+		http.MethodGet + " /api/v1/admin/workbench/chat/conversations/:id",
 		http.MethodPost + " /api/v1/admin/workbench/chat/resources/:version_id/access",
 	} {
 		require.True(t, registered[route], "%s is missing", route)

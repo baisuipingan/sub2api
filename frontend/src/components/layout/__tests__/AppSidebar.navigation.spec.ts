@@ -95,8 +95,10 @@ describe('workspace sidebar navigation', () => {
     expect(personal.get('a[href="/workbench/files"]').text()).toBe('nav.workbenchFiles')
     expect(sidebar.find('a[href="/workbench/image"]').exists()).toBe(false)
 
-    expect(management.find('a[href="/admin/workbench/chat"]').exists()).toBe(false)
     expect(management.get('a[href="/admin/workbench"]').classes()).toContain('sidebar-link-active')
+    await management.get('a[href="/admin/workbench/chat"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/admin/workbench/chat')
     await personal.get('a[href="/workbench/native"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/workbench/native')

@@ -2,6 +2,7 @@ import type { Message } from '@earendil-works/pi-ai'
 import type { ChatModel } from '@/types/workbenchChat'
 import type { NativeModelOperation } from './modelTransport'
 import type { NativePresentedCheckPoint, NativeToolActivity } from './presentation'
+import type { NativeContextState } from './context'
 
 export interface NativeRunPolicy {
   model: ChatModel
@@ -33,6 +34,8 @@ export interface NativeTurnMetadata {
   attachments?: NativeAttachmentLabel[]
   completedAt?: number
   steeringMessageIndexes?: number[]
+  deliveryVersionIds?: string[]
+  modelOperationIds?: string[]
 }
 
 export interface NativeReplacedTurn {
@@ -44,6 +47,8 @@ export interface NativeReplacedTurn {
   modelCalls: number
   toolCalls: number
   activeFileIds?: string[]
+  context?: NativeContextState
+  contextNeedsRebase?: boolean
 }
 
 export interface NativeCheckPoint {
@@ -59,6 +64,8 @@ export interface NativeCheckPoint {
   activeFileIds?: string[]
   turnsByMessage?: Record<number, NativeTurnMetadata>
   replacedTurn?: NativeReplacedTurn
+  context?: NativeContextState
+  contextNeedsRebase?: boolean
   error?: string
 }
 

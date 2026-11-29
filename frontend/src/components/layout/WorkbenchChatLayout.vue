@@ -44,12 +44,6 @@
         <RouterLink v-if="authStore.isAdmin" to="/admin/workbench" class="chat-nav-link chat-admin-entry" :title="collapsed ? t('nav.workbenchManagement') : undefined" @click="closeMobile(false)">
           <Icon name="cog" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchManagement') }}</span>
         </RouterLink>
-        <dl v-if="!collapsed && authStore.user" class="chat-balance rounded-xl bg-gray-50 text-center dark:bg-dark-800">
-          <dt class="text-xs font-medium text-gray-500 dark:text-dark-300">{{ t('common.availableBalance') }}</dt>
-          <dd class="chat-balance-amount mt-0.5 text-xl font-semibold leading-7 tabular-nums text-gray-900 dark:text-gray-100">
-            {{ formatCurrency(authStore.user.balance) }}
-          </dd>
-        </dl>
         <SubscriptionProgressMini v-if="!collapsed && subscriptionEnabled" class="flex justify-end" placement="top" />
         <div class="chat-global-actions">
           <AnnouncementBell v-if="authStore.user" />
@@ -69,11 +63,26 @@
             @click="accountOpen = !accountOpen"
             @keydown.down.prevent="openAccountMenu"
           >
-            <Icon name="user" size="sm" />
-            <span :class="{ 'sr-only': collapsed }">{{ t('common.userMenu') }}</span>
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-primary-600 text-sm font-medium text-white" aria-hidden="true">
+              <img v-if="avatarUrl" :src="avatarUrl" alt="" class="h-full w-full object-cover" />
+              <span v-else>{{ accountName.slice(0, 2).toUpperCase() }}</span>
+            </span>
+            <span v-if="!collapsed" class="flex min-w-0 flex-1 flex-col text-left">
+              <span class="truncate font-medium">{{ accountName }}</span>
+              <span class="truncate text-xs text-gray-500 dark:text-dark-400">{{ t(`admin.users.roles.${authStore.user.role}`) }}</span>
+            </span>
             <span v-if="ticketStore.userUnreadCount > 0" class="chat-account-dot" aria-hidden="true" />
+            <Icon v-if="!collapsed" name="more" size="sm" class="shrink-0 text-gray-400" />
           </button>
           <div v-if="accountOpen" :id="accountLinksId" class="dropdown chat-account-links" @keydown="onAccountLinksKeydown">
+            <div class="chat-account-identity border-b border-gray-100 px-4 py-3 dark:border-dark-700">
+              <div class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ accountName }}</div>
+              <div class="truncate text-xs text-gray-500 dark:text-dark-400">{{ authStore.user.email }}</div>
+            </div>
+            <dl class="border-b border-gray-100 px-4 py-2 dark:border-dark-700">
+              <dt class="text-xs text-gray-500 dark:text-dark-400">{{ t('common.availableBalance') }}</dt>
+              <dd class="text-sm font-semibold tabular-nums text-primary-600 dark:text-primary-400">{{ formatCurrency(authStore.user.balance) }}</dd>
+            </dl>
             <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="dropdown-item" @click="closeAccountLink">
               <Icon name="book" size="sm" />{{ t('nav.docs') }}
             </a>
@@ -91,6 +100,14 @@
             <RouterLink to="/profile" class="dropdown-item" @click="closeAccountLink">
               <Icon name="user" size="sm" />{{ t('nav.profile') }}
             </RouterLink>
+            <RouterLink to="/keys" class="dropdown-item" @click="closeAccountLink">
+              <Icon name="key" size="sm" />{{ t('nav.apiKeys') }}
+            </RouterLink>
+            <div v-if="contactInfo" class="chat-account-support flex items-start gap-2 border-y border-gray-100 px-4 py-2.5 text-xs text-gray-500 dark:border-dark-700 dark:text-dark-400">
+              <Icon name="chatBubble" size="sm" class="shrink-0" />
+              <span class="shrink-0">{{ t('common.contactSupport') }}</span>
+              <span class="min-w-0 font-medium text-gray-700 dark:text-gray-300">{{ contactInfo }}</span>
+            </div>
             <button type="button" class="dropdown-item w-full text-red-600 dark:text-red-400" @click="handleLogout">
               <Icon name="arrowRight" size="sm" />{{ t('nav.logout') }}
             </button>
@@ -149,6 +166,9 @@ const closeButtonRef = ref<HTMLButtonElement | null>(null), mobileTriggerRef = r
 const isDark = ref(document.documentElement.classList.contains('dark'))
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const docUrl = computed(() => sanitizeUrl(appStore.docUrl || ''))
+const contactInfo = computed(() => appStore.contactInfo)
+const accountName = computed(() => authStore.user?.username || authStore.user?.email?.split('@')[0] || '')
+const avatarUrl = computed(() => authStore.user?.avatar_url?.trim() || '')
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const subscriptionEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
 const consoleDestination = computed(() => {
@@ -303,12 +323,12 @@ html.dark .workbench-chat-layout {
 .chat-history-spacer { flex:1; min-height:0; }
 .chat-sidebar-footer { display:flex; flex-shrink:0; flex-direction:column; gap:8px; border-top:.5px solid var(--chat-nav-border); padding-top:8px; }
 .chat-global-actions { display:flex; align-items:center; justify-content:space-between; gap:2px; }
-.chat-balance { min-width:0; padding:8px 10px; }
-.chat-balance-amount { overflow-wrap:anywhere; }
 .chat-account-menu { position:relative; }
 .chat-account-trigger { position:relative; width:100%; }
-.chat-account-links { inset:auto auto calc(100% + 4px) 0; min-width:10rem; }
-.chat-account-dot { margin-left:auto; width:6px; height:6px; border-radius:50%; background:#ef4444; }
+.chat-account-links { inset:auto auto calc(100% + 4px) 0; width:max(100%,14rem); max-width:calc(100vw - 24px); max-height:calc(100dvh - 84px); overflow-y:auto; }
+.chat-account-identity { line-height:1.4; }
+.chat-account-support { overflow-wrap:anywhere; }
+.chat-account-dot { flex-shrink:0; width:6px; height:6px; border-radius:50%; background:#ef4444; }
 .chat-ticket-unread { margin-left:auto; color:#ef4444; font-size:12px; }
 .chat-main-column { display:flex; flex:1; min-width:0; min-height:0; height:100dvh; flex-direction:column; }
 .chat-layout-main { flex:1; min-width:0; min-height:0; overflow:hidden; outline:none; }

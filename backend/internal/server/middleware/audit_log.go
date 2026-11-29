@@ -112,6 +112,8 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
+	"GET /api/v1/admin/workbench/chat/conversations/:id":         "admin.workbench.chat.messages.read",
+	"GET /api/v1/admin/workbench/chat/conversations":             "admin.workbench.chat.list.read",
 	"GET /api/v1/admin/workbench/chat/runs/:id/messages":         "admin.workbench.chat.messages.read",
 	"GET /api/v1/admin/workbench/chat/runs/:id/tools/:operation": "admin.workbench.chat.tool.read",
 	"GET /api/v1/admin/tickets/:id":                              "admin.tickets.detail.read",
@@ -168,6 +170,9 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 // These routes accept private user content or file data. Record the action
 // without reading the body, so uploads reach their own limits and deadlines.
 var auditPrivateBodyRoutes = map[string]struct{}{
+	"POST /api/v1/workbench/native-conversations/:id/turns": {},
+	"PATCH /api/v1/workbench/native-conversations/:id":      {},
+	"POST /api/v1/workbench/native-conversations/:id/files": {},
 	"POST /api/v1/announcements/read-all":                   {},
 	"POST /api/v1/tickets":                                  {},
 	"POST /api/v1/tickets/:id/messages":                     {},

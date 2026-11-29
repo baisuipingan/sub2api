@@ -172,6 +172,7 @@ export default {
     workbenchChat: '对话助手',
     workbenchFiles: '我的文件',
     workbenchOverview: '运行概览',
+    workbenchAdminConversations: '对话记录',
     platformManagement: '平台管理',
     workbenchManagement: '工作台管理',
     myCreations: '我的创作',

@@ -172,6 +172,7 @@ export default {
     workbenchChat: 'Chat Assistant',
     workbenchFiles: 'My Files',
     workbenchOverview: 'Overview',
+    workbenchAdminConversations: 'Conversation history',
     platformManagement: 'Platform Management',
     workbenchManagement: 'Workbench Management',
     myCreations: 'My Creations',

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { NativeCheckPoint } from '../../protocol'
-import { projectNativeCheckpoint } from '../conversationSync'
+import { completedConversationTurn, nativeJSONBytes, type NativeConversationTurn } from '../conversationRecord'
+import { projectNativeCheckpoint, projectPreviouslySyncedFiles, restoreConversationCheckpoint, selectedConversationTurns } from '../conversationSync'
+import { safeFileName } from '../files'
+import type { NativeFileVersion } from '../types'
 
 function checkpoint(overrides: Partial<NativeCheckPoint> = {}): NativeCheckPoint {
   return {
@@ -46,5 +49,79 @@ describe('projectNativeCheckpoint', () => {
 
   it('refuses to publish a checkpoint while an upstream model request is pending', () => {
     expect(() => projectNativeCheckpoint(checkpoint(), 'title', [])).toThrow()
+  })
+
+  it('includes only older files with a cloud identity when migrating a browser conversation', () => {
+    const file = (id: string): NativeFileVersion => ({
+      id, resourceId: id, name: `${id}.txt`, mime: 'text/plain', bytes: 8, sha256: 'a'.repeat(64),
+      source: 'generated', createdAt: new Date(1).toISOString(), inLibrary: false,
+    })
+    const migrated = projectPreviouslySyncedFiles([
+      file('local-draft'),
+      file('uploaded'),
+      { ...file('older-cloud-file'), legacy: { resourceId: 'old-resource', versionId: 'old-version' } },
+    ], [
+      { versionId: 'local-draft', status: 'pending', operationId: 'pending' },
+      { versionId: 'uploaded', status: 'synced', operationId: 'synced', cloud: {
+        resourceId: 'confirmed-resource', versionId: 'confirmed-version', bytes: 8, sha256: 'a'.repeat(64),
+      } },
+    ])
+    expect(migrated).toMatchObject([
+      { version_id: 'uploaded', state: 'synced', name: 'uploaded.txt', cloud_version_id: 'confirmed-version' },
+      { version_id: 'older-cloud-file', state: 'synced', name: 'older-cloud-file.txt', cloud_version_id: 'old-version' },
+    ])
+  })
+})
+
+describe('native conversation rounds', () => {
+  const turnId = 'a98a415c-c5ec-447c-929d-9ebc12e14df9'
+  const originalId = '2294478c-87ad-4b19-a485-07f59f829909'
+  const fileId = 'e2cc177d-ec2f-448e-95b7-4c891b59686e'
+  const pendingFile = { version_id: fileId, name: '交付.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', state: 'pending' as const }
+  const previous: NativeConversationTurn = {
+    id: originalId, status: 'completed',
+    messages: [{ id: 'message-1', turn_id: originalId, role: 'user', text: '旧问题', created_at: new Date(1).toISOString() }],
+    context: { v: 1, context: { version: 1 } },
+  }
+
+  it('submits only the settled replacement, includes its true parent, and omits raw private state', () => {
+    const local = checkpoint({ runId: turnId, pending: undefined, turnsByMessage: { 1: { runId: turnId, attachments: [{ versionId: fileId, name: pendingFile.name }] } } })
+    const turn = completedConversationTurn(local, { promptIndex: 1, replaceRunId: originalId, deliveryVersionIds: [fileId] },
+      [pendingFile], { revision: 4, head: originalId, contextVersion: 'native-v1' })
+    expect(turn).toMatchObject({ id: turnId, replace_turn_id: originalId, parent_turn_id: undefined,
+      output_version_ids: [fileId], attachment_version_ids: [fileId], context_version: 'native-v1',
+      messages: [expect.objectContaining({ text: '完成工作' }), expect.objectContaining({ text: '已完成报告' })],
+    })
+    expect(JSON.stringify(turn)).not.toMatch(/PRIVATE|usage|thinking/)
+    expect(completedConversationTurn({ ...local, status: 'interrupted' }, { promptIndex: 1 }, [], { revision: 0 })).toBeUndefined()
+  })
+
+  it('replays the selected version, updates its delivery, and restores ordered model context', () => {
+    const local = checkpoint({ runId: turnId, pending: undefined, turnsByMessage: { 1: { runId: turnId } } })
+    const turn = completedConversationTurn(local, { promptIndex: 1, replaceRunId: originalId, deliveryVersionIds: [fileId], replay: {
+      v: 1, context: { version: 1, fromTurnId: turnId },
+      messages: [{ role: 'user', timestamp: 2, content: '完成工作' }, { role: 'assistant', timestamp: 3, model: 'gpt-5', api: 'openai-responses',
+        provider: 'openai', stopReason: 'stop', content: [{ type: 'text', text: '已完成报告' }] }],
+    } }, [pendingFile], { revision: 4, head: originalId })!
+    const ready = { ...pendingFile, state: 'synced' as const, cloud_version_id: 'cloud-version' }
+    const changes = [
+      { revision: 1, kind: 'turn' as const, turn: previous },
+      { revision: 3, kind: 'turn' as const, turn },
+      { revision: 4, kind: 'files' as const, turn_id: turnId, files: [ready] },
+    ]
+    expect(selectedConversationTurns(changes)).toEqual([{ ...turn, files: [ready] }])
+    const resolve = (id?: string) => id === 'gpt-5' ? local.policy : undefined
+    const replay = restoreConversationCheckpoint(changes, undefined, resolve)
+    expect(replay).toMatchObject({ runId: turnId, policy: local.policy, contextNeedsRebase: false,
+      context: { version: 1, fromTurnId: turnId }, turnsByMessage: { 0: { runId: turnId, deliveryVersionIds: [fileId] } },
+    })
+    expect(replay?.messages.map(message => message.role)).toEqual(['user', 'assistant'])
+  })
+
+  it('keeps file extensions and bounds payload size as measured by Go JSON encoding', () => {
+    const name = safeFileName('长文件名好'.repeat(90) + '.xlsx')
+    expect(name.endsWith('.xlsx')).toBe(true)
+    expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(240)
+    expect(nativeJSONBytes({ text: '<\u2028>' })).toEqual(new TextEncoder().encode('{"text":"\\u003c\\u2028\\u003e"}').length)
   })
 })

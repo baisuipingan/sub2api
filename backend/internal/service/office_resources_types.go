@@ -23,29 +23,36 @@ var (
 // Object keys and targets are internal metadata. Clients receive only opaque
 // resource/version identifiers and short-lived, owner-authorized access URLs.
 type OfficeResource struct {
-	ID              string    `json:"id"`
-	VersionID       string    `json:"version_id"`
-	ParentVersionID string    `json:"parent_version_id,omitempty"`
-	Name            string    `json:"name"`
-	MIME            string    `json:"mime"`
-	Bytes           int64     `json:"bytes"`
-	SHA256          string    `json:"sha256"`
-	PreviewKind     string    `json:"preview_kind"`
-	Source          string    `json:"source"`
-	Role            string    `json:"role"`
-	CreatedAt       time.Time `json:"created_at"`
-	UserID          int64     `json:"-"`
-	State           string    `json:"-"`
-	PublicationID   string    `json:"-"`
-	RunID           string    `json:"-"`
-	Endpoint        string    `json:"-"`
-	Region          string    `json:"-"`
-	Bucket          string    `json:"-"`
-	ObjectKey       string    `json:"-"`
-	PreviewKey      string    `json:"-"`
-	PreviewMIME     string    `json:"-"`
-	PreviewBytes    int64     `json:"-"`
-	PreviewSHA256   string    `json:"-"`
+	ID              string                `json:"id"`
+	VersionID       string                `json:"version_id"`
+	ParentVersionID string                `json:"parent_version_id,omitempty"`
+	Name            string                `json:"name"`
+	MIME            string                `json:"mime"`
+	Bytes           int64                 `json:"bytes"`
+	SHA256          string                `json:"sha256"`
+	PreviewKind     string                `json:"preview_kind"`
+	Source          string                `json:"source"`
+	Role            string                `json:"role"`
+	CreatedAt       time.Time             `json:"created_at"`
+	UserID          int64                 `json:"-"`
+	State           string                `json:"-"`
+	PublicationID   string                `json:"-"`
+	RunID           string                `json:"-"`
+	Endpoint        string                `json:"-"`
+	Region          string                `json:"-"`
+	Bucket          string                `json:"-"`
+	ObjectKey       string                `json:"-"`
+	PreviewKey      string                `json:"-"`
+	PreviewMIME     string                `json:"-"`
+	PreviewBytes    int64                 `json:"-"`
+	PreviewSHA256   string                `json:"-"`
+	Delivery        *NativeOfficeDelivery `json:"-"`
+}
+
+type NativeOfficeDelivery struct {
+	ConversationID string
+	TurnID         string
+	LocalVersionID string
 }
 
 type OfficeWorkspaceFile struct {

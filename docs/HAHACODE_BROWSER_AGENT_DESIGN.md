@@ -1,6 +1,6 @@
 # HaHaCode 浏览器原生 Agent
 
-工作台在浏览器执行整轮任务。Vue 接收用户操作并展示进度，Agent Worker 用 Pi 管理模型和工具循环。服务器接收单次模型请求、联网工具请求及用户主动同步的数据。Office Worker 在本机处理文档。
+工作台在浏览器执行整轮任务。Vue 接收用户操作并展示进度，Agent Worker 用 Pi 管理模型和工具循环。服务器处理单次模型请求、联网工具请求和账号数据同步。Office Worker 在本机处理文档。
 
 ```mermaid
 flowchart TD
@@ -10,16 +10,16 @@ flowchart TD
     A <-->|"文件字节"| F["OPFS 或 IndexedDB"]
     A -->|"登录态 · 单次模型操作"| G["Sub2API 网关 · Agent专用 Key"]
     A -->|"登录态 · 搜索或公开网页读取"| T["独立联网工具 API"]
-    UI -->|"用户主动开启同步"| S["会话与文件 API"]
-    S --> D["PostgreSQL · 会话快照"]
-    S --> R["私有对象存储 · 文件副本"]
+    UI <-->|"版本校验、逐轮同步、文件交付"| S["会话与文件 API"]
+    S --> D["PostgreSQL · 会话与版本历史"]
+    S --> R["私有对象存储 · 已交付文件"]
 ```
 
 ## 执行与呈现
 
 - Vue 通过应用级 Store 启动 Agent Worker，接收文字增量、阶段、工具事件和持久化后的会话状态。执行过程使用来自 MiloRouter 的折叠交互，摘要展开后可查看本轮每个工具及其结果。聊天与文件组件沿用同一套 Vue 界面。
 - Agent Worker 取得会话级 Web Lock，保存用户消息、模型设置和检查点。Pi 的 `runAgentLoopContinue` 驱动后续调用，工具按注册规则执行。恢复时用本机工具回执找回已完成操作，按原调用顺序补齐结果后再续调。停止会中断 Worker 当前任务并尝试取消已提交的模型操作。
-- 工作台当前选用目录中的 Responses 路由。模型档案提供上下文、工具和视觉能力、推理选项及输出策略。前端使用站内路由 ID 发请求，界面显示别名。上下文超过预算时，Worker 从较新的完整用户轮次开始组成请求，完整会话仍保存在本机。
+- 工作台当前选用目录中的 Responses 路由。模型档案提供上下文、工具和视觉能力、推理选项及输出策略。前端使用站内路由 ID 发请求，界面显示别名。Worker 在预算临界时将较早的完整轮次压缩成摘录，并保留最近的工具调用与结果。压缩位置随会话同步，用户仍可翻阅历史消息。
 - 每轮模型和工具调用预算分别默认 24 次和 64 次，管理员可在后台调整到最多 64 次和 128 次。账户权限、余额、网关限额及私有存储配额由服务器执行。
 
 [Vue 页面](../frontend/src/views/user/NativeWorkbenchChatView.vue) · [应用级 Store](../frontend/src/stores/nativeWorkbench.ts) · [Agent Worker](../frontend/src/workbench-native/agent.worker.ts) · [Pi Agent 循环](https://github.com/earendil-works/pi/blob/356d346e48a8c88f59e92981b20ffe30245cc39f/packages/agent/src/agent-loop.ts) · [Pi Responses 适配器](https://github.com/earendil-works/pi/blob/356d346e48a8c88f59e92981b20ffe30245cc39f/packages/ai/src/api/openai-responses.ts)
@@ -45,8 +45,10 @@ flowchart TD
 ## 本地文件与账号同步
 
 - 会话和检查点默认存于账号分区的 IndexedDB。文件内容优先用 OPFS，浏览器不支持或写入出错时使用 IndexedDB。文件版本有摘要、大小和父版本。删除会话时清理本地检查点、工具回执和无其他引用的文件版本。
-- 用户可单独开启账号会话同步。同步快照保存已提交的文本、引用及文件清单，执行中的检查点留在本机。并发编辑保留独立分支。删除标记防止旧设备重新创建已删会话，离线请求联网后重试。
-- 用户主动上传的云文件是独立资源。会话删除后仍可从个人文件库访问，也可在那里单独删除。对象存储使用鉴权后签发的访问链接。云端 DOCX 可直接读取原件，在浏览器生成沙箱阅读预览，原文件可下载。
+- 每轮完成时，Worker 在同一个 IndexedDB 事务中提交最终检查点和待同步操作。打开会话时先显示本机历史，再按云端版本增量拉取。离线写入联网后按原操作 ID 补传。双端从同一历史同时续写时保留独立分支，删除标记阻止旧设备复活已删会话。
+- 支持重放的 Responses 轮次保存有序模型消息、工具调用与对应结果。换浏览器时恢复最新可用的上下文和压缩位置。包含本机草稿或无法安全重放的内容时，Worker 以可见历史恢复。上游提示缓存命中由模型服务决定。
+- 启用私有存储后，会话附件和 Agent 交付的最终文件按原版本上传，草稿与中间文件留在本机。新浏览器按需鉴权下载，并核对大小和摘要。会话删除后清理专属交付文件，共用分支和个人文件库继续保有其引用。
+- 管理员通过「工作台 → 对话记录」查看账号的可见轮次和已有用量记录。读取会话受二次验证保护，并写入审计记录。
 - Office Worker 通过 Pyodide 执行固定文档操作，直接复用 Word、Excel、PPT 的纯文档处理。运行时和格式依赖按需加载。固定样本涵盖中文 DOCX、XLSX、PPTX 的生成、定点修改和重读。完整 Excel 重算、打印级 Word 分页、大型文件与实体手机仍是独立验证范围。
 
 [文件工作区](../frontend/src/workbench-native/workspace/index.ts) · [会话同步](../frontend/src/workbench-native/workspace/conversationSync.ts) · [云文件](../frontend/src/workbench-native/workspace/cloud.ts) · [Office Worker](../frontend/src/workbench-native/office/native-office.worker.ts) · [云文件预览](../frontend/src/components/workbench/chat/ResourcePreview.vue)

@@ -4,15 +4,20 @@ import {
   type ReceiptRecord, type Store,
 } from './database'
 import { deleteBytes, pruneVersions, publicVersion, readVerifiedBytes, safeFileName, sessionReferences, sha256, stageFile, verifyBytes } from './files'
+import { completedConversationTurn, conversationTitle, type NativeConversationBase, type NativeConversationChange,
+  type NativeConversationFile, type NativeConversationMutation, type NativeConversationRecord,
+  type NativeConversationTurn, type NativeStoredChange, type NativeStoredConversation, type NativeSyncedConversation } from './conversationRecord'
+import type { NativeCheckPoint } from '../protocol'
 import {
   NativeWorkspaceBusyError, NativeWorkspaceConflictError,
-  type NativeCloudUpload, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
-  type NativeFileVersion, type NativeProgressCommit, type NativeSession, type NativeWorkspaceChange,
+  type NativeCloudFile, type NativeCloudUpload, type NativeCompletedTurn, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
+  type NativeFileVersion, type NativeProgressCommit, type NativeSession, type NativeTurnDelivery, type NativeWorkspaceChange,
 } from './types'
 
 export * from './types'
 
 const fileStores: Store[] = ['resources', 'versions', 'references', 'sync', 'fileBytes']
+const conversationStores: Store[] = ['conversationState', 'conversationChanges', 'conversationOutbox', 'conversationDeliveries']
 
 type SessionRecord = NativeSession & { legacy?: { state: 'staging' | 'imported' } }
 type RetiredSessionRecord = { id: string; legacy?: true }
@@ -42,6 +47,8 @@ export interface NativeSessionLease {
   detachFile(versionId: string): Promise<void>
   listFiles(): Promise<NativeFileVersion[]>
   readFile(versionId: string): Promise<File>
+  listConversationFiles(): Promise<NativeConversationFile[]>
+  hydrateRemoteFile(version: NativeFileVersion, blob: Blob): Promise<NativeFileVersion>
 }
 
 export async function openNativeWorkspace(userId: string | number): Promise<NativeWorkspace> {
@@ -105,9 +112,401 @@ export class NativeWorkspace {
     this.db.close()
   }
 
+  conversationState(sessionId: string): Promise<NativeStoredConversation | undefined> {
+    return this.tx(['conversationState'], 'readonly', tx => readRecord(tx.objectStore('conversationState'), sessionId))
+  }
+
+  listConversationChanges(sessionId: string): Promise<NativeStoredChange[]> {
+    return this.tx(['conversationChanges'], 'readonly', tx => readRecords(tx.objectStore('conversationChanges').index('session'), sessionId))
+  }
+
+  listConversationOutbox(sessionId?: string): Promise<NativeConversationMutation[]> {
+    return this.tx(['conversationOutbox'], 'readonly', async tx => {
+      const store = tx.objectStore('conversationOutbox')
+      const items = await readRecords<NativeConversationMutation>(sessionId ? store.index('session') : store, sessionId)
+      return items.sort((a, b) => a.sequence - b.sequence)
+    })
+  }
+
+  async updateConversationHeader(record: NativeConversationRecord): Promise<void> {
+    await this.tx(['conversationState', 'sessions', 'retiredSessions', 'conversationOutbox'], 'readwrite', async tx => {
+      const state = await this.readConversationState(tx, record.id)
+      if (state.deleted || (state.remote?.revision ?? 0) > record.revision) return
+      if (await readRecord(tx.objectStore('retiredSessions'), record.id)) return
+      tx.objectStore('conversationState').put({ ...state, remote: record })
+      const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
+      const previous = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
+      if (record.deleted || previous?.legacy) return
+      tx.objectStore('sessions').put({
+        id: record.id, title: pending.length && previous ? previous.title : record.title,
+        createdAt: record.created_at, updatedAt: pending.length && previous ? previous.updatedAt : record.updated_at,
+      })
+    })
+    this.emit({ type: 'conversation-sync', sessionId: record.id })
+  }
+
+  async applyConversationChanges(
+    record: NativeConversationRecord,
+    changes: readonly NativeConversationChange[],
+    materialize: (entries: NativeStoredChange[], legacy: NativeSyncedConversation | undefined) => NativeCheckPoint | undefined,
+    options: { baseRevision: number; oldestBefore?: number; keepOlder?: boolean; legacy?: NativeSyncedConversation },
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const committed = await this.withSessionLock(record.id, locked => this.tx([
+      'sessions', 'retiredSessions', 'checkpoints', 'references', 'versions', ...conversationStores,
+    ], 'readwrite', async tx => {
+      const state = await this.readConversationState(tx, record.id)
+      if (state.deleted || state.revision !== options.baseRevision || await readRecord(tx.objectStore('retiredSessions'), record.id)) return false
+      const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
+      if (pending.some(item => item.kind !== 'rename')) return false
+      const current = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), record.id)
+      const previous = current?.value as NativeCheckPoint | undefined
+      if (previous?.status === 'running' || previous?.status === 'interrupted') return false
+      const store = tx.objectStore('conversationChanges')
+      if (options.baseRevision === 0 && !options.keepOlder) {
+        for (const key of await readKeys(store.index('session'), record.id)) store.delete(key)
+      }
+      for (const change of changes) store.put({ ...change, sessionId: record.id })
+      const entries = await readRecords<NativeStoredChange>(store.index('session'), record.id)
+      const legacy = options.legacy ?? state.legacy
+      const value = materialize(entries, legacy)
+      if (value && (previous?.runId !== record.head_turn_id || options.keepOlder || (previous?.messages.length ?? 0) < value.messages.length)) {
+        const merged = previous ? this.mergeConversationHistory(previous, value, changes) : value
+        const files = await sessionReferences(tx, record.id)
+        merged.activeFileIds = files.map(file => file.versionId)
+        merged.modelOperationIds = [...new Set([...(previous?.modelOperationIds ?? []), ...(merged.modelOperationIds ?? [])])]
+        tx.objectStore('checkpoints').put({ sessionId: record.id, value: merged })
+      }
+      const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
+      const title = pending.some(item => item.kind === 'rename') && session ? session.title : record.title
+      tx.objectStore('sessions').put({ id: record.id, title, createdAt: record.created_at, updatedAt: record.updated_at })
+      const head = entries.find(entry => entry.kind === 'turn' && entry.turn.id === record.head_turn_id)
+      const localHead = {
+        revision: record.revision, head: record.head_turn_id, contextVersion: record.context_version,
+        parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
+      }
+      tx.objectStore('conversationState').put({ sessionId: record.id, remote: record, revision: record.revision,
+        oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId })
+      locked.throwIfAborted()
+      return true
+    }), signal)
+    if (committed) this.emit({ type: 'conversation-sync', sessionId: record.id })
+    return committed
+  }
+
+  async copyLegacyConversation(id: string, checkpoint: NativeCheckPoint, title: string): Promise<NativeSession | undefined> {
+    const branch = await this.withSessionLock(id, () => this.tx(['sessions', 'checkpoints', 'references', 'conversationState'], 'readwrite', async tx => {
+      const origin = await this.readConversationState(tx, id)
+      const value = (await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), id))?.value as NativeCheckPoint | undefined
+      if (origin.deleted || !value || value.runId !== checkpoint.runId || value.status === 'running' || value.status === 'interrupted') return
+      const sessions = tx.objectStore('sessions')
+      if (origin.legacyCopyId) return readRecord<NativeSession>(sessions, origin.legacyCopyId)
+      const sessionId = crypto.randomUUID()
+      const time = new Date().toISOString()
+      const copy = { id: sessionId, title: conversationTitle(`${title}（本机旧版本）`), createdAt: time, updatedAt: time }
+      sessions.add(copy)
+      const references = await sessionReferences(tx, id)
+      for (const { versionId } of references) tx.objectStore('references').put({ sessionId, versionId })
+      tx.objectStore('checkpoints').put({ sessionId, value: checkpoint })
+      tx.objectStore('conversationState').put({ ...origin, legacyCopyId: sessionId })
+      return copy
+    }))
+    if (branch) this.emit({ type: 'session', sessionId: branch.id })
+    return branch
+  }
+
+  private mergeConversationHistory(
+    previous: NativeCheckPoint, next: NativeCheckPoint, changes: readonly NativeConversationChange[],
+  ): NativeCheckPoint {
+    const turns = changes.filter(change => change.kind === 'turn').map(change => change.turn)
+    const priorBoundary = Object.entries(previous.turnsByMessage ?? {}).find(([, turn]) => turn.runId === previous.runId)
+    const nextBoundary = Object.entries(next.turnsByMessage ?? {}).find(([, turn]) => turn.runId === previous.runId)
+    if (!priorBoundary || !nextBoundary) return next
+    const priorLast = Number(priorBoundary[0])
+    const nextLast = Number(nextBoundary[0])
+    const priorFirstId = Object.values(previous.turnsByMessage ?? {})[0]?.runId
+    const before = Number(Object.entries(next.turnsByMessage ?? {}).find(([, turn]) => turn.runId === priorFirstId)?.[0] ?? 0)
+    if (!turns.length && before === 0) return previous
+    const nextAfter = Math.min(...Object.keys(next.turnsByMessage ?? {}).map(Number).filter(index => index > nextLast), next.messages.length)
+    if (priorLast >= previous.messages.length || before > nextLast) return next
+    const mapping = (source: NativeCheckPoint, max: number, min: number, offset: number) => Object.entries(source.turnsByMessage ?? {})
+      .filter(([index]) => Number(index) >= min && Number(index) < max)
+      .map(([index, turn]) => [Number(index) + offset, { ...turn,
+        steeringMessageIndexes: turn.steeringMessageIndexes?.map(index => index + offset),
+      }] as const)
+    const incoming = next.runId !== previous.runId
+    return {
+      ...(incoming ? next : previous),
+      messages: [...next.messages.slice(0, before), ...previous.messages, ...next.messages.slice(nextAfter)],
+      turnsByMessage: Object.fromEntries([
+        ...mapping(next, before, 0, 0), ...mapping(previous, previous.messages.length, 0, before),
+        ...mapping(next, next.messages.length, nextAfter, before + previous.messages.length - nextAfter),
+      ]),
+      contextNeedsRebase: incoming ? next.contextNeedsRebase || previous.contextNeedsRebase : previous.contextNeedsRebase,
+    }
+  }
+
+  async enqueueConversationRename(sessionId: string, title: string): Promise<void> {
+    await this.tx(['sessions', 'conversationState', 'conversationOutbox'], 'readwrite', async tx => {
+      const session = await this.requireSession(tx, sessionId)
+      const state = await this.readConversationState(tx, sessionId)
+      if (state.deleted) throw new Error('此会话已删除')
+      const name = conversationTitle(title)
+      tx.objectStore('sessions').put({ ...session, title: name, updatedAt: new Date().toISOString() })
+      const outbox = tx.objectStore('conversationOutbox')
+      const items = await readRecords<NativeConversationMutation>(outbox.index('session'), sessionId)
+      if (!state.remote && !items.some(item => item.kind === 'turn' || item.kind === 'legacy')) return
+      for (const item of items) if (item.kind === 'rename' && item.baseRevision === undefined) outbox.delete(item.operationId)
+      outbox.add({ kind: 'rename', sessionId, operationId: crypto.randomUUID(), sequence: this.nextConversationSequence(items), title: name } satisfies NativeConversationMutation)
+    })
+    this.emit({ type: 'conversation-outbox', sessionId })
+  }
+
+  async queueLegacyConversation(sessionId: string, snapshot: NativeSyncedConversation, revision = 0): Promise<boolean> {
+    return this.tx(['conversationState', 'conversationOutbox'], 'readwrite', async tx => {
+      const state = await this.readConversationState(tx, sessionId)
+      const outbox = tx.objectStore('conversationOutbox')
+      const items = await readRecords<NativeConversationMutation>(outbox.index('session'), sessionId)
+      if (state.deleted || (state.remote?.revision ?? 0) !== revision || (revision > 0 && state.revision >= revision) || items.length) return false
+      outbox.add({ kind: 'legacy', sessionId, operationId: crypto.randomUUID(), snapshot, baseRevision: revision, sequence: 1 } satisfies NativeConversationMutation)
+      return true
+    })
+  }
+
+  async queueLegacyTurns(sessionId: string, checkpoint: NativeCheckPoint, title: string, turns: NativeConversationTurn[]): Promise<boolean> {
+    if (!turns.length) return false
+    return this.withSessionLock(sessionId, () => this.tx(['conversationState', 'conversationOutbox', 'checkpoints'], 'readwrite', async tx => {
+      const state = await this.readConversationState(tx, sessionId)
+      const outbox = tx.objectStore('conversationOutbox')
+      const queued = await readRecords(outbox.index('session'), sessionId)
+      const saved = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId)
+      if (state.deleted || state.remote || queued.length || (saved?.value as NativeCheckPoint | undefined)?.runId !== checkpoint.runId) return false
+      let parent: string | undefined
+      for (const [index, entry] of turns.entries()) {
+        const turn = { ...entry, parent_turn_id: parent }
+        outbox.add({ kind: 'turn', sessionId, operationId: turn.id, sequence: index + 1, baseRevision: 0,
+          baseHead: parent, baseContextVersion: parent ? 'native-v1' : undefined, title, turn } satisfies NativeConversationMutation)
+        parent = turn.id
+      }
+      tx.objectStore('conversationState').put({ ...state, localHead: { revision: 0, head: parent,
+        parent: turns.at(-2)?.id, contextVersion: 'native-v1' } } satisfies NativeStoredConversation)
+      return true
+    }))
+  }
+
+  async updatePendingConversationMutation(entry: NativeConversationMutation) {
+    await this.tx(['conversationOutbox'], 'readwrite', async tx => {
+      const store = tx.objectStore('conversationOutbox')
+      if (await readRecord(store, entry.operationId)) store.put(entry)
+    })
+    if (entry.blockedReason) this.emit({ type: 'conversation-sync', sessionId: entry.sessionId })
+  }
+
+  async retryConversationMutations(sessionId: string): Promise<void> {
+    await this.tx(['conversationOutbox'], 'readwrite', async tx => {
+      const store = tx.objectStore('conversationOutbox')
+      const entries = await readRecords<NativeConversationMutation>(store.index('session'), sessionId)
+      for (const entry of entries) if (entry.blockedReason) store.put({ ...entry, blockedReason: undefined })
+    })
+  }
+
+  async acknowledgeConversationMutation(entry: NativeConversationMutation, record: NativeConversationRecord, revision: number): Promise<void> {
+    await this.withSessionLock(entry.sessionId, () => this.tx(['sessions', 'checkpoints', 'references', ...conversationStores], 'readwrite', async tx => {
+      const outbox = tx.objectStore('conversationOutbox')
+      if (!await readRecord(outbox, entry.operationId)) return
+      const origin = await this.readConversationState(tx, entry.sessionId)
+      if (origin.deleted || record.deleted) return
+      const branch = record.id !== entry.sessionId
+      const destination = branch ? await this.readConversationState(tx, record.id) : origin
+      const turnEntry = entry.kind === 'turn' ? entry : undefined
+      const turn = turnEntry?.turn
+      // Keep exact bytes and receipts available until the canonical branch
+      // takes ownership of its file references.
+      if (branch && turn) {
+        const items = await readRecords<NativeConversationMutation>(outbox.index('session'), entry.sessionId)
+        const descendants = new Set([turn.id])
+        let branchHead = turn
+        for (const item of items.sort((a, b) => a.sequence - b.sequence)) {
+          if (item.kind !== 'turn' || item.operationId === entry.operationId || !item.baseHead || !descendants.has(item.baseHead)) continue
+          descendants.add(item.turn.id)
+          branchHead = item.turn
+          outbox.put({ ...item, sessionId: record.id, baseRevision: record.revision })
+        }
+        tx.objectStore('sessions').put({ id: record.id, title: record.title, createdAt: record.created_at, updatedAt: record.updated_at })
+        const files = await sessionReferences(tx, entry.sessionId)
+        for (const { versionId } of files) tx.objectStore('references').put({ sessionId: record.id, versionId })
+        const checkpoint = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), entry.sessionId)
+        if (checkpoint) {
+          tx.objectStore('checkpoints').put({ ...checkpoint, sessionId: record.id })
+          tx.objectStore('checkpoints').delete(entry.sessionId)
+        }
+        const deliveries = tx.objectStore('conversationDeliveries')
+        for (const item of await readRecords<NativeTurnDelivery>(deliveries.index('session'), entry.sessionId)) {
+          if (!descendants.has(item.turnId)) continue
+          deliveries.delete([item.sessionId, item.turnId, item.versionId])
+          deliveries.put({ ...item, sessionId: record.id, cloudSessionId: item.turnId === turn.id ? record.id : undefined })
+        }
+        tx.objectStore('conversationState').put({ ...origin, localHead: undefined, movedTo: record.id })
+        destination.localHead = {
+          revision, head: branchHead.id, contextVersion: branchHead.context_version ?? record.context_version,
+          parent: branchHead.parent_turn_id,
+        }
+      }
+      if (turn && !branch) {
+        const deliveries = tx.objectStore('conversationDeliveries')
+        for (const item of await readRecords<NativeTurnDelivery>(deliveries.index('session'), entry.sessionId)) {
+          if (item.turnId === turn.id) deliveries.put({ ...item, cloudSessionId: record.id })
+        }
+      }
+      const changes = tx.objectStore('conversationChanges')
+      if (turn) changes.put({ sessionId: record.id, revision, kind: 'turn', turn } satisfies NativeStoredChange)
+      else if (entry.kind === 'rename') changes.put({ sessionId: record.id, revision, kind: 'rename', title: entry.title } satisfies NativeStoredChange)
+      const remaining = await readRecords<NativeConversationMutation>(outbox.index('session'), record.id)
+      if (turn) {
+        for (const item of remaining) {
+          if (item.kind === 'turn' && item.baseHead === turn.id) {
+            outbox.put({ ...item, baseRevision: revision, baseContextVersion: turn.context_version ?? turnEntry?.baseContextVersion })
+          }
+        }
+      } else if (entry.kind === 'legacy') {
+        for (const item of remaining) {
+          if (item.kind === 'turn' && !item.baseHead && item.baseRevision === entry.baseRevision) {
+            outbox.put({ ...item, baseRevision: revision })
+          }
+        }
+      }
+      const head = destination.localHead
+      tx.objectStore('conversationState').put({
+        ...destination, remote: (destination.remote?.revision ?? 0) > record.revision ? destination.remote : record,
+        // A metadata update or unknown revisions between the used base and
+        // this ACK still need to be read through the changes endpoint.
+        revision: entry.kind === 'legacy' || revision === destination.revision + 1 ? revision : destination.revision,
+        legacy: entry.kind === 'legacy' ? entry.snapshot : destination.legacy,
+        localHead: head ? { ...head, revision: Math.max(revision, head.revision) } : undefined,
+      })
+      if (!remaining.some(item => item.operationId !== entry.operationId && item.kind === 'rename')) {
+        const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
+        if (session) tx.objectStore('sessions').put({ ...session, title: record.title, updatedAt: record.updated_at })
+      }
+      outbox.delete(entry.operationId)
+    }))
+    this.emit({ type: 'conversation-sync', sessionId: entry.sessionId })
+    if (record.id !== entry.sessionId) this.emit({ type: 'conversation-sync', sessionId: record.id })
+  }
+
+  async deleteConversation(sessionId: string, revision?: number): Promise<void> {
+    await this.withSessionLock(sessionId, signal => this.releaseSession(sessionId, signal, { revision }))
+    this.emit({ type: 'deleted', sessionId })
+    this.emit({ type: 'conversation-outbox', sessionId })
+    this.emit({ type: 'files' })
+  }
+
+  async acceptConversationDeletion(record: NativeConversationRecord): Promise<void> {
+    await this.tx(['conversationState', 'conversationOutbox', 'conversationDeliveries'], 'readwrite', async tx => {
+      tx.objectStore('conversationState').put({ sessionId: record.id, remote: record, revision: record.revision, deleted: true } satisfies NativeStoredConversation)
+      await this.clearConversationPending(tx, record.id)
+    })
+    this.emit({ type: 'deleted', sessionId: record.id })
+    await this.withSessionLock(record.id, signal => this.releaseSession(record.id, signal, { remote: record }))
+    this.emit({ type: 'files' })
+  }
+
+  private async readConversationState(tx: IDBTransaction, sessionId: string): Promise<NativeStoredConversation> {
+    return await readRecord<NativeStoredConversation>(tx.objectStore('conversationState'), sessionId) ?? { sessionId, revision: 0 }
+  }
+
+  private nextConversationSequence(items: NativeConversationMutation[]): number {
+    return Math.max(0, ...items.map(item => item.sequence)) + 1
+  }
+
+  private async clearConversationPending(tx: IDBTransaction, sessionId: string): Promise<void> {
+    for (const name of ['conversationOutbox', 'conversationDeliveries']) {
+      const store = tx.objectStore(name)
+      for (const key of await readKeys(store.index('session'), sessionId)) store.delete(key)
+    }
+  }
+
+  async listConversationFiles(sessionId: string): Promise<NativeConversationFile[]> {
+    return this.tx(['conversationState', 'conversationChanges', 'conversationOutbox'], 'readonly', async tx => {
+      const state = await this.readConversationState(tx, sessionId)
+      if (state.deleted) return []
+      const entries = await readRecords<NativeStoredChange>(tx.objectStore('conversationChanges').index('session'), sessionId)
+      const mutations = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), sessionId)
+      const files = new Map((state.legacy?.files ?? []).map(file => [file.version_id, file]))
+      const add = (entries?: NativeConversationFile[]) => {
+        for (const file of entries ?? []) {
+          const current = files.get(file.version_id)
+          if (current?.state !== 'synced' || file.state === 'synced') files.set(file.version_id, file)
+        }
+      }
+      for (const item of entries) if (item.kind !== 'rename') add(item.kind === 'files' ? item.files : item.turn.files)
+      for (const item of mutations) if (item.kind === 'turn') add(item.turn.files)
+      return [...files.values()]
+    })
+  }
+
+  listPendingDeliveries(): Promise<NativeTurnDelivery[]> {
+    return this.tx(['conversationDeliveries', 'conversationState'], 'readonly', async tx => {
+      const deliveries = await readRecords<NativeTurnDelivery>(tx.objectStore('conversationDeliveries'))
+      const pending: NativeTurnDelivery[] = []
+      for (const entry of deliveries) {
+        if (entry.status === 'pending' && entry.cloudSessionId && !(await this.readConversationState(tx, entry.cloudSessionId)).deleted) pending.push(entry)
+      }
+      return pending
+    })
+  }
+
+  rememberDeliveryUpload(entry: NativeTurnDelivery, cloud: NativeCloudFile): Promise<void> {
+    return this.updateDelivery(entry, cloud, 'pending')
+  }
+
+  markDeliveryUploaded(entry: NativeTurnDelivery, cloud: NativeCloudFile): Promise<void> {
+    return this.updateDelivery(entry, cloud, 'synced')
+  }
+
+  private async updateDelivery(entry: NativeTurnDelivery, cloud: NativeCloudFile, status: NativeTurnDelivery['status']): Promise<void> {
+    await this.tx(['conversationDeliveries'], 'readwrite', async tx => {
+      const store = tx.objectStore('conversationDeliveries')
+      const current = await readRecord<NativeTurnDelivery>(store, [entry.sessionId, entry.turnId, entry.versionId])
+      if (current?.operationId !== entry.operationId || current.status === 'synced') return
+      store.put({ ...current, cloud, status })
+    })
+    if (status === 'synced') this.emit({ type: 'conversation-sync', sessionId: entry.cloudSessionId ?? entry.sessionId })
+  }
+
+  async commitRemoteFile(version: NativeFileVersion, blob: Blob, sessionId: string, signal = this.lifetime.signal): Promise<NativeFileVersion> {
+    const result = await this.withFiles('exclusive', signal, async () => {
+      const bytes = await blob.arrayBuffer()
+      await verifyBytes(bytes, version)
+      const existing = await this.getFileVersion(version.id)
+      if (existing && (existing.sha256 !== version.sha256 || existing.bytes !== version.bytes)) throw new NativeWorkspaceConflictError()
+      const file: FileVersionRecord = existing ?? { ...version, name: safeFileName(version.name), ownerSessionId: sessionId }
+      if (!existing && this.directory) await stageFile(this.directory, file, blob, signal)
+      try {
+        await this.tx(['sessions', 'conversationState', ...fileStores], 'readwrite', async tx => {
+          await this.requireSession(tx, sessionId)
+          if ((await this.readConversationState(tx, sessionId)).deleted) throw new Error('此会话已删除')
+          tx.objectStore('references').put({ sessionId, versionId: file.id })
+          if (existing) return
+          tx.objectStore('versions').add(file)
+          const resources = tx.objectStore('resources')
+          if (!await readRecord(resources, file.resourceId)) resources.put({ id: file.resourceId, head: file.id })
+          if (!this.directory) tx.objectStore('fileBytes').add(bytes, file.id)
+          signal.throwIfAborted()
+        })
+      } catch (error) {
+        if (!existing) await deleteBytes(this.directory, [file.id])
+        throw error
+      }
+      return publicVersion(file)
+    })
+    this.emit({ type: 'files', sessionId })
+    return result
+  }
+
   async createSession(title: string, id: string = crypto.randomUUID()): Promise<NativeSession> {
-    const session = await this.tx(['sessions', 'retiredSessions'], 'readwrite', async tx => {
-      if (await readRecord(tx.objectStore('retiredSessions'), id)) throw new Error('此会话已删除')
+    const session = await this.tx(['sessions', 'retiredSessions', 'conversationState'], 'readwrite', async tx => {
+      if (await readRecord(tx.objectStore('retiredSessions'), id) || (await this.readConversationState(tx, id)).deleted) throw new Error('此会话已删除')
       const sessions = tx.objectStore('sessions')
       const existing = await readRecord<SessionRecord>(sessions, id)
       if (existing?.legacy) throw new Error('此会话已删除')
@@ -122,16 +521,20 @@ export class NativeWorkspace {
   }
 
   listSessions(): Promise<NativeSession[]> {
-    return this.tx(['sessions'], 'readonly', async tx => {
+    return this.tx(['sessions', 'conversationState'], 'readonly', async tx => {
       const sessions = await readRecords<SessionRecord>(tx.objectStore('sessions'))
-      return sessions.filter(session => !session.legacy).map(publicSession)
+      const states = await readRecords<NativeStoredConversation>(tx.objectStore('conversationState'))
+      const deleted = new Set(states.filter(state => state.deleted).map(state => state.sessionId))
+      return sessions.filter(session => !session.legacy && !deleted.has(session.id)).map(publicSession)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
     })
   }
 
   async getSession(sessionId: string): Promise<NativeSession | undefined> {
-    const session = await this.tx(['sessions'], 'readonly', tx => readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId))
-    return session && !session.legacy ? publicSession(session) : undefined
+    return this.tx(['sessions', 'conversationState'], 'readonly', async tx => {
+      const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
+      return session && !session.legacy && !(await this.readConversationState(tx, sessionId)).deleted ? publicSession(session) : undefined
+    })
   }
 
   async legacySessionIds(): Promise<Set<string>> {
@@ -186,9 +589,18 @@ export class NativeWorkspace {
     this.emit({ type: 'files' })
   }
 
-  private releaseSession(sessionId: string, signal: AbortSignal): Promise<void> {
+  private releaseSession(sessionId: string, signal: AbortSignal, conversation?: { revision?: number; remote?: NativeConversationRecord }): Promise<void> {
     return this.withFiles('exclusive', signal, async () => {
-      const removed = await this.tx(['sessions', 'retiredSessions', 'checkpoints', 'receipts', ...fileStores], 'readwrite', async tx => {
+      const removed = await this.tx(['sessions', 'retiredSessions', 'checkpoints', 'receipts', ...fileStores, ...conversationStores], 'readwrite', async tx => {
+        const state = await this.readConversationState(tx, sessionId)
+        await this.clearConversationPending(tx, sessionId)
+        const changes = tx.objectStore('conversationChanges')
+        for (const key of await readKeys(changes.index('session'), sessionId)) changes.delete(key)
+        const revision = conversation?.remote?.revision ?? conversation?.revision ?? state.remote?.revision ?? 0
+        tx.objectStore('conversationState').put({ sessionId, deleted: true, revision, remote: conversation?.remote } satisfies NativeStoredConversation)
+        if (conversation && !conversation.remote) {
+          tx.objectStore('conversationOutbox').put({ kind: 'delete', sessionId, operationId: crypto.randomUUID(), sequence: 1, baseRevision: revision } satisfies NativeConversationMutation)
+        }
         const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
         if (!session) return []
         const versions = tx.objectStore('versions')
@@ -217,9 +629,9 @@ export class NativeWorkspace {
   }
 
   async loadCheckpoint<T>(sessionId: string): Promise<T | undefined> {
-    return this.tx(['sessions', 'checkpoints'], 'readonly', async tx => {
+    return this.tx(['sessions', 'checkpoints', 'conversationState'], 'readonly', async tx => {
       const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
-      if (session?.legacy) return undefined
+      if (session?.legacy || (await this.readConversationState(tx, sessionId)).deleted) return undefined
       const checkpoint = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId)
       return checkpoint?.value as T | undefined
     })
@@ -425,6 +837,8 @@ export class NativeWorkspace {
       detachFile: async versionId => { await this.setReference(sessionId, versionId, false, signal) },
       listFiles: () => { signal.throwIfAborted(); return this.listFiles(sessionId) },
       readFile: versionId => this.readFile(versionId, signal),
+      listConversationFiles: () => { signal.throwIfAborted(); return this.listConversationFiles(sessionId) },
+      hydrateRemoteFile: (version, bytes) => this.commitRemoteFile(version, bytes, sessionId, signal),
     }
   }
 
@@ -436,14 +850,55 @@ export class NativeWorkspace {
 
   private async commitProgress(sessionId: string, progress: NativeProgressCommit, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
-    await this.tx(['sessions', 'checkpoints', 'receipts'], 'readwrite', async tx => {
+    const additional: Store[] = progress.completedTurn ? ['conversationOutbox', 'conversationDeliveries', 'versions', 'sync', 'references'] : []
+    const queued = await this.tx(['sessions', 'checkpoints', 'receipts', 'conversationState', ...additional], 'readwrite', async tx => {
       const session = await this.requireSession(tx, sessionId)
+      const state = await this.readConversationState(tx, sessionId)
+      if (state.deleted) throw new Error('此会话已删除')
       if ('checkpoint' in progress) this.putCheckpoint(tx, session, progress.checkpoint)
       for (const receipt of progress.receipts ?? []) await this.putReceipt(tx, sessionId, 'tool', receipt.id, receipt.value)
       for (const request of progress.remoteRequests ?? []) await this.putReceipt(tx, sessionId, 'remote', request.id, request.value)
+      const added = progress.completedTurn && progress.checkpoint && await this.enqueueCompletedTurn(tx, session,
+        progress.checkpoint as NativeCheckPoint, progress.completedTurn, state)
       signal.throwIfAborted()
+      return Boolean(added)
     })
     this.emit({ type: 'checkpoint', sessionId })
+    if (queued) this.emit({ type: 'conversation-outbox', sessionId })
+  }
+
+  private async enqueueCompletedTurn(tx: IDBTransaction, session: NativeSession, checkpoint: NativeCheckPoint,
+    completed: NativeCompletedTurn, state: NativeStoredConversation): Promise<boolean> {
+    const outbox = tx.objectStore('conversationOutbox')
+    if (state.localHead?.head === checkpoint.runId || await readRecord(outbox, checkpoint.runId)) return false
+    const localBase: NativeConversationBase = state.localHead ?? { revision: state.revision }
+    const attachments = checkpoint.turnsByMessage?.[completed.promptIndex]?.attachments?.map(item => item.versionId) ?? []
+    const fileIds = [...new Set([...attachments, ...(completed.deliveryVersionIds ?? [])])].slice(0, 64)
+    const files: NativeConversationFile[] = []
+    const intents: NativeTurnDelivery[] = []
+    for (const versionId of fileIds) {
+      if (!await readRecord(tx.objectStore('references'), [session.id, versionId])) continue
+      const local = await readRecord<FileVersionRecord>(tx.objectStore('versions'), versionId)
+      if (!local) continue
+      const sync = await readRecord<FileSyncRecord>(tx.objectStore('sync'), versionId)
+      const cloud = sync?.status === 'synced' ? sync.cloud : undefined
+      files.push({ version_id: versionId, state: cloud ? 'synced' : 'pending', name: safeFileName(local.name), mime: local.mime,
+        bytes: local.bytes, sha256: local.sha256, source: local.source,
+        resource_id: cloud?.resourceId, cloud_version_id: cloud?.versionId })
+      if (!cloud) intents.push({ sessionId: session.id, turnId: checkpoint.runId, versionId, file: publicVersion(local),
+        operationId: crypto.randomUUID(), status: 'pending' })
+    }
+    const turn = completedConversationTurn(checkpoint, completed, files, localBase)
+    if (!turn) return false
+    const items = await readRecords<NativeConversationMutation>(outbox.index('session'), session.id)
+    outbox.add({ kind: 'turn', sessionId: session.id, operationId: turn.id, sequence: this.nextConversationSequence(items),
+      baseRevision: localBase.revision, baseHead: localBase.head, baseContextVersion: localBase.contextVersion,
+      title: conversationTitle(session.title), turn } satisfies NativeConversationMutation)
+    for (const item of intents) tx.objectStore('conversationDeliveries').add(item)
+    tx.objectStore('conversationState').put({ ...state, localHead: {
+      revision: localBase.revision, head: turn.id, parent: turn.parent_turn_id, contextVersion: turn.context_version ?? localBase.contextVersion,
+    } } satisfies NativeStoredConversation)
+    return true
   }
 
   private async commitFile(input: NativeFileCommit, signal: AbortSignal, sessionId?: string): Promise<NativeFileVersion> {
