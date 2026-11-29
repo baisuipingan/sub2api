@@ -88,20 +88,6 @@ func (h *BrowserModelOperationHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, errBrowserModelDisabled)
 		return
 	}
-	keyCredential := c.GetHeader("X-API-Key")
-	if keyCredential == "" || len(keyCredential) > service.MaxAPIKeyCredentialBytes {
-		response.ErrorFrom(c, service.ErrBrowserModelKey)
-		return
-	}
-	key, err := h.keys.GetByKey(ctx, keyCredential)
-	if errors.Is(err, service.ErrAPIKeyNotFound) ||
-		(err == nil && !browserModelKeyAllowed(key, userID, cfg.AgentGroupID)) {
-		response.ErrorFrom(c, service.ErrBrowserModelKey)
-		return
-	}
-	if response.ErrorFrom(c, err) {
-		return
-	}
 	// The worker sends plain JSON. Bound its length before checking the model
 	// or storing an admission fence. The nested route applies the ordinary
 	// gateway ingress budget as well.
@@ -125,17 +111,18 @@ func (h *BrowserModelOperationHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, errBrowserModelRoute)
 		return
 	}
-	dispatch := h.browserModelDispatch(c.Request, keyCredential, body)
-	if _, err := h.ops.Start(ctx, userID, key.ID, *key.GroupID, id, body, dispatch); response.ErrorFrom(c, err) {
+	key, err := h.keys.GetWorkbenchKey(ctx, userID, cfg.AgentGroupID)
+	if errors.Is(err, service.ErrOfficeRouteChanged) {
+		err = errBrowserModelRoute
+	}
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	dispatch := h.browserModelDispatch(c.Request, key.Key, body)
+	if _, err := h.ops.Start(ctx, userID, key.ID, cfg.AgentGroupID, id, body, dispatch); response.ErrorFrom(c, err) {
 		return
 	}
 	h.writeEvents(c, userID, id, 0)
-}
-
-func browserModelKeyAllowed(key *service.APIKey, userID, workbenchGroupID int64) bool {
-	return key != nil && key.UserID == userID && key.Purpose != service.APIKeyPurposeWorkbench && key.GroupID != nil && *key.GroupID > 0 &&
-		*key.GroupID == workbenchGroupID && key.Group != nil &&
-		(key.Group.Platform == service.PlatformOpenAI || key.Group.Platform == service.PlatformComposite)
 }
 
 func browserModelRequestModel(body []byte) (string, error) {

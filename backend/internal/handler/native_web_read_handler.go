@@ -17,8 +17,8 @@ import (
 const nativeWebReadMaxRequestBytes = 8 << 10
 
 type nativeWebReadAPI interface {
-	Submit(ctx context.Context, userID, keyID int64, purpose, operationID, rawURL string) (service.NativeWebReadReceipt, error)
-	Get(ctx context.Context, userID, keyID int64, purpose, operationID string) (service.NativeWebReadReceipt, error)
+	Submit(ctx context.Context, userID, keyID, workbenchGroupID int64, purpose, operationID, rawURL string) (service.NativeWebReadReceipt, error)
+	Get(ctx context.Context, userID, keyID, workbenchGroupID int64, purpose, operationID string) (service.NativeWebReadReceipt, error)
 	Purge(ctx context.Context, userID, keyID int64, purpose, operationID string) error
 }
 
@@ -35,8 +35,8 @@ type nativeWebReadRequest struct {
 
 func (h *NativeWebReadHandler) Submit(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	key, ok := middleware.GetAPIKeyFromContext(c)
-	if !ok || key == nil {
+	key, groupID := webToolRequestKey(c)
+	if key == nil {
 		response.Unauthorized(c, "API key required")
 		return
 	}
@@ -61,7 +61,7 @@ func (h *NativeWebReadHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrNativeWebReadInvalid)
 		return
 	}
-	receipt, err := h.reads.Submit(c.Request.Context(), key.UserID, key.ID, key.Purpose, request.OperationID, request.URL)
+	receipt, err := h.reads.Submit(c.Request.Context(), key.UserID, key.ID, groupID, key.Purpose, request.OperationID, request.URL)
 	if response.ErrorFrom(c, err) {
 		return
 	}
@@ -74,12 +74,12 @@ func (h *NativeWebReadHandler) Submit(c *gin.Context) {
 
 func (h *NativeWebReadHandler) Get(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	key, ok := middleware.GetAPIKeyFromContext(c)
-	if !ok || key == nil {
+	key, groupID := webToolRequestKey(c)
+	if key == nil {
 		response.Unauthorized(c, "API key required")
 		return
 	}
-	receipt, err := h.reads.Get(c.Request.Context(), key.UserID, key.ID, key.Purpose, c.Param("operation_id"))
+	receipt, err := h.reads.Get(c.Request.Context(), key.UserID, key.ID, groupID, key.Purpose, c.Param("operation_id"))
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, receipt)
 	}

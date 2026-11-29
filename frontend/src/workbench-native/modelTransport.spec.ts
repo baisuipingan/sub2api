@@ -8,6 +8,7 @@ import {
   type NativeModelOperation,
   type NativeModelTransport,
 } from './modelTransport'
+import { streamNativeResponses } from './responses'
 
 const originalID = '7b28f62e-9649-4d4b-afca-1d0de2129e44'
 const retryIDs = [
@@ -45,7 +46,7 @@ function makeTransport(overrides: Partial<NativeModelTransport> = {}) {
   const active: string[] = []
   const failures: NativeModelFailure[] = []
   const transport: NativeModelTransport = {
-    key: 'sk-user-key', sessionToken: 'jwt-old', sessionId: 'session-123',
+    sessionToken: 'jwt-old', sessionId: 'session-123',
     async save(operation) { saved.push({ ...operation }) },
     onOperation(id) { active.push(id) },
     onFailure(value) { failures.push(value) },
@@ -80,11 +81,11 @@ describe('browser-native model transport', () => {
     vi.unstubAllGlobals()
   })
 
-  it('authenticates a model call with the selected key and conversation ID', async () => {
+  it('authenticates a model call with the login session and conversation ID', async () => {
     const { transport } = makeTransport()
     const requests = installFetch(request => {
       expect(request.method).toBe('POST')
-      expect(request.headers.get('X-API-Key')).toBe('sk-user-key')
+      expect(request.headers.has('X-API-Key')).toBe(false)
       expect(request.headers.get('Authorization')).toBe('Bearer jwt-old')
       expect(request.headers.get('X-Workbench-Session-ID')).toBe('session-123')
       return sse(responseText())
@@ -98,6 +99,26 @@ describe('browser-native model transport', () => {
     expect(body).toContain('response.output_text.delta')
     expect(body).toContain('response.completed')
     expect(requests).toHaveLength(1)
+  })
+
+  it('starts the Pi Responses stream without receiving a provider API key', async () => {
+    const { transport } = makeTransport()
+    const requests = installFetch(() => sse(event(1, {
+      type: 'response.completed',
+      response: { id: 'resp_1', status: 'completed', output: [] },
+    })))
+    const result = await streamNativeResponses({
+      id: 'gpt-6.2-sol', name: 'Fixture', api: 'openai-responses', provider: 'openai',
+      baseUrl: 'https://api.example/v1', reasoning: false, input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000, maxTokens: 8_192,
+    }, { messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }, undefined, createModelFetch(transport)).result()
+
+    expect(result.stopReason).toBe('stop')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url).toContain('/api/v1/workbench/model-operations/')
+    expect(requests[0].headers.get('Authorization')).toBe('Bearer jwt-old')
+    expect(requests[0].headers.has('X-API-Key')).toBe(false)
   })
 
   it('reattaches after a truncated stream using the last complete server event ID', async () => {

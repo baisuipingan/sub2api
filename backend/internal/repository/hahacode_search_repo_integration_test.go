@@ -64,6 +64,50 @@ func TestHaHaSearchWorkbenchReservationRespectsCurrentGrant(t *testing.T) {
 	assertHaHaSearchBalance(t, run.UserID, 1, 0)
 }
 
+func TestHaHaSearchBrowserReservationRequiresManagedKeyAndNativeMode(t *testing.T) {
+	ctx := t.Context()
+	user, managedKey, group := testManagedBrowserModelOwner(t)
+	ordinaryKey := mustCreateApiKey(t, testEntClient(t), &service.APIKey{
+		UserID: user.ID, GroupID: &group.ID, Key: "sk-" + uuid.NewString(), Name: "ordinary",
+	})
+	preserveWorkbenchSetting(t)
+	settings := NewSettingRepository(testEntClient(t))
+	cfg := service.WorkbenchConfig{ChatEnabled: true, SearchEnabled: true, AgentGroupID: group.ID}
+	setConfig := func() {
+		raw, err := json.Marshal(cfg)
+		require.NoError(t, err)
+		require.NoError(t, settings.Set(ctx, service.SettingKeyWorkbenchConfig, string(raw)))
+	}
+	setConfig()
+
+	search := NewHaHaSearchRepository(integrationDB)
+	input := service.HaHaSearchInput{UserID: user.ID, APIKeyID: managedKey.ID, OperationID: uuid.NewString(),
+		Query: "test", Limit: 5, Provider: "brave", WorkbenchGroupID: group.ID}
+	expires := time.Now().Add(time.Minute)
+	_, _, err := search.Reserve(ctx, input, 0.12, expires)
+	require.ErrorIs(t, err, service.ErrHaHaSearchUnavailable)
+
+	cfg.BrowserNativeEnabled = true
+	setConfig()
+	input.APIKeyID = ordinaryKey.ID
+	_, _, err = search.Reserve(ctx, input, 0.12, expires)
+	require.ErrorIs(t, err, service.ErrHaHaSearchKey)
+	input.APIKeyID, input.WorkbenchGroupID = managedKey.ID, 0
+	_, _, err = search.Reserve(ctx, input, 0.12, expires)
+	require.ErrorIs(t, err, service.ErrHaHaSearchKey)
+	assertHaHaSearchBalance(t, user.ID, 1, 0)
+
+	input.WorkbenchGroupID = group.ID
+	receipt, created, err := search.Reserve(ctx, input, 0.12, expires)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, managedKey.ID, receipt.APIKeyID)
+	assertHaHaSearchBalance(t, user.ID, 0.88, 0.12)
+	_, err = search.Finish(ctx, user.ID, input.OperationID, nil, "SEARCH_CANCELLED")
+	require.NoError(t, err)
+	assertHaHaSearchBalance(t, user.ID, 1, 0)
+}
+
 func TestHaHaSearchReservationCaptureAndReplay(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)

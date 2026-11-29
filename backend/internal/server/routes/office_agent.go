@@ -59,21 +59,6 @@ func registerOfficeChatRoutes(authenticated *gin.RouterGroup, h *handler.Handler
 	}
 	c.GET("/status", h.OfficeAgent.ChatStatus)
 	c.GET("/models", h.OfficeAgent.ChatModels)
-	c.GET("/conversations", h.OfficeAgent.Conversations)
-	c.POST("/conversations", h.OfficeAgent.CreateConversation)
-	c.PATCH("/conversations/:conversation", h.OfficeAgent.RenameConversation)
-	c.DELETE("/conversations/:conversation", h.OfficeAgent.DeleteConversation)
-	c.GET("/conversations/:conversation/messages", h.OfficeAgent.ConversationMessages)
-	c.POST("/conversations/:conversation/runs", h.OfficeAgent.SubmitChat)
-	c.GET("/runs/:id", h.OfficeAgent.ChatRun)
-	c.POST("/runs/:id/advance", h.OfficeAgent.ChatAdvance)
-	c.DELETE("/runs/:id", h.OfficeAgent.ChatCancel)
-	c.GET("/runs/:id/events", h.OfficeAgent.Stream)
-	c.GET("/runs/:id/operations", h.OfficeAgent.ChatOperations)
-	c.GET("/runs/:id/tools", h.OfficeAgent.ChatToolSummaries)
-	c.GET("/runs/:id/tools/:operation", h.OfficeAgent.ChatToolDetail)
-	c.POST("/runs/:id/input", h.OfficeAgent.Input)
-	c.POST("/runs/:id/select", h.OfficeAgent.SelectAnswer)
 }
 
 func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware, limiter *middleware.PanelRateLimiter) {
@@ -92,13 +77,9 @@ func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, s
 	workbench.GET("/office-storage", h.Admin.Workbench.GetStorage)
 	workbench.PUT("/office-storage", verify, h.Admin.Workbench.UpdateStorage)
 	workbench.POST("/office-storage/test", limiter.Heavy(), verify, h.Admin.Workbench.TestStorage)
+	workbench.GET("/storage-usage", limiter.Heavy(), h.OfficeAgent.AdminStorageUsage)
 
 	chat := workbench.Group("/chat")
-	chat.GET("/overview", limiter.Heavy(), h.OfficeAgent.AdminOverview)
-	chat.GET("/runs", limiter.Heavy(), h.OfficeAgent.AdminRuns)
-	chat.GET("/runs/:id", limiter.Heavy(), h.OfficeAgent.AdminRun)
-	chat.GET("/runs/:id/messages", limiter.Heavy(), h.OfficeAgent.AdminRunMessages)
-	chat.GET("/runs/:id/tools/:operation", limiter.Heavy(), h.OfficeAgent.AdminToolDetail)
 	chat.GET("/resources", limiter.Heavy(), h.OfficeAgent.AdminResources)
 	chat.POST("/resources/:version_id/access", limiter.Heavy(), verify, h.OfficeAgent.AdminResourceAccess)
 }

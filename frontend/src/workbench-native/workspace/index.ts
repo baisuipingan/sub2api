@@ -7,15 +7,14 @@ import { deleteBytes, pruneVersions, publicVersion, readVerifiedBytes, safeFileN
 import {
   NativeWorkspaceBusyError, NativeWorkspaceConflictError,
   type NativeCloudUpload, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
-  type NativeFileVersion, type NativeLegacyProgress, type NativeProgressCommit, type NativeSession, type NativeWorkspaceChange,
+  type NativeFileVersion, type NativeProgressCommit, type NativeSession, type NativeWorkspaceChange,
 } from './types'
 
 export * from './types'
 
 const fileStores: Store[] = ['resources', 'versions', 'references', 'sync', 'fileBytes']
-const legacyVersionPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 
-type SessionRecord = NativeSession & { legacy?: { state: 'staging' } | { state: 'imported'; record: unknown } }
+type SessionRecord = NativeSession & { legacy?: { state: 'staging' | 'imported' } }
 type FileSyncRecord = Omit<NativeFileSync, 'status'> & { status: NativeFileSync['status'] | 'cancelled' }
 
 function activeSync(record: FileSyncRecord): record is NativeFileSync {
@@ -39,7 +38,6 @@ export interface NativeSessionLease {
   commitProgress(progress: NativeProgressCommit): Promise<void>
   commitFile(input: NativeFileCommit): Promise<NativeFileVersion>
   attachFile(versionId: string): Promise<void>
-  attachLegacyFile(versionId: string): Promise<NativeFileVersion | undefined>
   detachFile(versionId: string): Promise<void>
   listFiles(): Promise<NativeFileVersion[]>
   readFile(versionId: string): Promise<File>
@@ -156,46 +154,6 @@ export class NativeWorkspace {
     })
     this.emit({ type: 'deleted', sessionId })
     this.emit({ type: 'files' })
-  }
-
-  async getLegacyImport<T>(sessionId: string): Promise<{ session: NativeSession; record: T } | undefined> {
-    const session = await this.tx(['sessions'], 'readonly', tx => readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId))
-    if (session?.legacy?.state === 'imported') return { session: publicSession(session), record: session.legacy.record as T }
-  }
-
-  async importLegacySession<T>(
-    source: NativeSession,
-    prepare: (lease: NativeSessionLease) => Promise<NativeLegacyProgress<T>>,
-    signal?: AbortSignal,
-  ): Promise<{ session: NativeSession; record: T; reused: boolean }> {
-    return this.withSessionLock(source.id, async locked => {
-      const sessions = await this.tx(['sessions', 'retiredSessions'], 'readwrite', async tx => {
-        if (await readRecord(tx.objectStore('retiredSessions'), source.id)) throw new Error('此会话的本机副本已删除')
-        const store = tx.objectStore('sessions')
-        const existing = await readRecord<SessionRecord>(store, source.id)
-        if (existing && !existing.legacy) throw new Error('存在同 ID 的本机工作台会话')
-        if (!existing) store.add({ ...source, legacy: { state: 'staging' } })
-        return existing
-      })
-      if (sessions?.legacy?.state === 'imported') {
-        return { session: publicSession(sessions), record: sessions.legacy.record as T, reused: true }
-      }
-
-      try {
-        const imported = await prepare(this.lease(source.id, locked))
-        locked.throwIfAborted()
-        await this.tx(['sessions', 'checkpoints'], 'readwrite', async tx => {
-          tx.objectStore('checkpoints').put({ sessionId: source.id, value: imported.checkpoint })
-          tx.objectStore('sessions').put({ ...source, legacy: { state: 'imported', record: imported.record } })
-        })
-        this.emit({ type: 'session', sessionId: source.id })
-        this.emit({ type: 'files', sessionId: source.id })
-        return { session: source, record: imported.record, reused: false }
-      } catch (error) {
-        if (!this.lifetime.signal.aborted) await this.releaseSession(source.id, false, this.lifetime.signal)
-        throw error
-      }
-    }, signal)
   }
 
   private releaseSession(sessionId: string, retire: boolean, signal: AbortSignal): Promise<void> {
@@ -428,7 +386,6 @@ export class NativeWorkspace {
       commitProgress: commit,
       commitFile: input => this.commitFile(input, signal, sessionId),
       attachFile: async versionId => { await this.setReference(sessionId, versionId, true, signal) },
-      attachLegacyFile: versionId => this.setReference(sessionId, versionId, true, signal, true),
       detachFile: async versionId => { await this.setReference(sessionId, versionId, false, signal) },
       listFiles: () => { signal.throwIfAborted(); return this.listFiles(sessionId) },
       readFile: versionId => this.readFile(versionId, signal),
@@ -456,7 +413,6 @@ export class NativeWorkspace {
   private async commitFile(input: NativeFileCommit, signal: AbortSignal, sessionId?: string): Promise<NativeFileVersion> {
     return this.withFiles('exclusive', signal, async () => {
       const name = safeFileName(input.name)
-      if (input.legacy && (!sessionId || !legacyVersionPattern.test(input.legacy.versionId))) throw new Error('旧文件版本标识有误')
       const content = await input.blob.arrayBuffer()
       const checksum = await sha256(content)
       signal.throwIfAborted()
@@ -472,33 +428,19 @@ export class NativeWorkspace {
             return publicVersion(version)
           }
         }
-        if (input.legacy) {
-          const imported = await readRecord<FileVersionRecord>(tx.objectStore('versions'), input.legacy.versionId)
-          if (imported && (imported.legacy?.resourceId !== input.legacy.resourceId || imported.sha256 !== checksum)) {
-            throw new NativeWorkspaceConflictError()
-          }
-          if (imported) return publicVersion(imported)
-        }
         if (input.resourceId || input.parentVersionId) {
           if (!input.resourceId || !input.parentVersionId) throw new NativeWorkspaceConflictError()
           const resource = await readRecord<FileResourceRecord>(tx.objectStore('resources'), input.resourceId)
           if (resource?.head !== input.parentVersionId) throw new NativeWorkspaceConflictError()
         }
       })
-      if (existing) {
-        if (sessionId && input.legacy) await this.tx(['sessions', 'references'], 'readwrite', async tx => {
-          await this.requireSession(tx, sessionId)
-          signal.throwIfAborted()
-          tx.objectStore('references').put({ sessionId, versionId: existing.id })
-        })
-        return existing
-      }
+      if (existing) return existing
 
       const version: FileVersionRecord = {
-        id: input.legacy?.versionId ?? crypto.randomUUID(), resourceId: input.resourceId ?? crypto.randomUUID(), parentVersionId: input.parentVersionId,
+        id: crypto.randomUUID(), resourceId: input.resourceId ?? crypto.randomUUID(), parentVersionId: input.parentVersionId,
         name, mime: input.blob.type, bytes: input.blob.size, sha256: checksum,
         source: input.source ?? 'generated', createdAt: new Date().toISOString(),
-        inLibrary: sessionId === undefined, ownerSessionId: sessionId, legacy: input.legacy,
+        inLibrary: sessionId === undefined, ownerSessionId: sessionId,
       }
       const published = publicVersion(version)
       try {
@@ -529,27 +471,21 @@ export class NativeWorkspace {
     })
   }
 
-  private async setReference(sessionId: string, versionId: string, attach: boolean, signal: AbortSignal, legacy = false): Promise<NativeFileVersion | undefined> {
-    const file = await this.withFiles('exclusive', signal, async () => {
-      const change = await this.tx(['sessions', ...fileStores], 'readwrite', async tx => {
+  private async setReference(sessionId: string, versionId: string, attach: boolean, signal: AbortSignal): Promise<void> {
+    await this.withFiles('exclusive', signal, async () => {
+      const deleted = await this.tx(['sessions', ...fileStores], 'readwrite', async tx => {
         await this.requireSession(tx, sessionId)
-        const version = legacy
-          ? await readRecord<FileVersionRecord>(tx.objectStore('versions'), versionId)
-          : await this.requireVersion(tx, versionId)
-        if (!version || (legacy && !version.legacy)) return
+        const version = await this.requireVersion(tx, versionId)
         const references = tx.objectStore('references')
         if (attach) references.put({ sessionId, versionId })
         else references.delete([sessionId, versionId])
-        const deleted = attach ? [] : await pruneVersions(tx, new Set([version.resourceId]))
+        const removed = attach ? [] : await pruneVersions(tx, new Set([version.resourceId]))
         signal.throwIfAborted()
-        return { version: publicVersion(version), deleted }
+        return removed
       })
-      if (!change) return
-      await deleteBytes(this.directory, change.deleted)
-      return change.version
+      await deleteBytes(this.directory, deleted)
     })
-    if (file) this.emit({ type: 'files', sessionId })
-    return file
+    this.emit({ type: 'files', sessionId })
   }
 
   private async visibleFile(tx: IDBTransaction, file: FileVersionRecord): Promise<boolean> {

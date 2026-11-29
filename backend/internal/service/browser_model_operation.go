@@ -29,7 +29,7 @@ var (
 	ErrBrowserModelNotFound = infraerrors.NotFound("MODEL_OPERATION_NOT_FOUND", "Model operation not found")
 	ErrBrowserModelConflict = infraerrors.Conflict("MODEL_OPERATION_CONFLICT", "This operation ID is bound to another request")
 	ErrBrowserModelCapacity = infraerrors.TooManyRequests("MODEL_OPERATION_CAPACITY", "Model operations are busy. Retry with the same operation ID.")
-	ErrBrowserModelKey      = infraerrors.Forbidden("MODEL_OPERATION_KEY_UNAVAILABLE", "Select an API key owned by your account in an OpenAI Responses group")
+	ErrBrowserModelKey      = infraerrors.Forbidden("MODEL_OPERATION_KEY_UNAVAILABLE", "The managed workbench API key is unavailable")
 )
 
 type BrowserModelStatus string

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -33,23 +34,28 @@ type haHaSearchRequest struct {
 }
 
 func (h *HaHaSearchHandler) GatewaySearch(c *gin.Context) {
-	key, ok := middleware.GetAPIKeyFromContext(c)
-	if !ok || key == nil {
+	key, groupID := webToolRequestKey(c)
+	if key == nil {
 		response.Unauthorized(c, "API key required")
 		return
+	}
+	if groupID > 0 {
+		const workbenchSearchMaxRequestBytes = 8 << 10
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, workbenchSearchMaxRequestBytes)
 	}
 	var req haHaSearchRequest
 	if c.ShouldBindJSON(&req) != nil {
 		response.ErrorFrom(c, service.ErrHaHaSearchInvalid)
 		return
 	}
-	if req.APIKeyID != 0 && req.APIKeyID != key.ID {
+	if req.APIKeyID != 0 && (groupID > 0 || req.APIKeyID != key.ID) {
 		response.ErrorFrom(c, service.ErrHaHaSearchKey)
 		return
 	}
 	op, err := h.search.Search(c.Request.Context(), service.HaHaSearchInput{
 		UserID: key.UserID, APIKeyID: key.ID, OperationID: req.OperationID, Query: req.Query,
 		Limit: req.Limit, Provider: req.Provider, ExpectedPriceUSD: req.ExpectedPriceUSD,
+		WorkbenchGroupID: groupID,
 	})
 	if response.ErrorFrom(c, err) {
 		return
@@ -85,13 +91,17 @@ func checkSecurityAuditHaHaSearch(ctx context.Context, coordinator *securityaudi
 }
 
 func (h *HaHaSearchHandler) GatewayGet(c *gin.Context) {
-	key, ok := middleware.GetAPIKeyFromContext(c)
-	if !ok || key == nil {
+	key, groupID := webToolRequestKey(c)
+	if key == nil {
 		response.Unauthorized(c, "API key required")
 		return
 	}
-	op, err := h.search.Get(c.Request.Context(), key.UserID, c.Param("id"))
-	if err == nil && key.ID != op.APIKeyID {
+	operationID := c.Param("id")
+	if groupID > 0 {
+		operationID = c.Param("operation_id")
+	}
+	op, err := h.search.Get(c.Request.Context(), key.UserID, operationID)
+	if err == nil && (key.ID != op.APIKeyID || (groupID > 0 && op.WorkbenchRunID != "")) {
 		err = service.ErrHaHaSearchNotFound
 	}
 	if err == nil && op.PayloadPurged {

@@ -19,6 +19,7 @@ type fakeNativeWebReadAPI struct {
 	got       service.NativeWebReadReceipt
 	userID    int64
 	keyID     int64
+	groupID   int64
 	purpose   string
 	operation string
 	url       string
@@ -26,13 +27,13 @@ type fakeNativeWebReadAPI struct {
 	purged    bool
 }
 
-func (fake *fakeNativeWebReadAPI) Submit(_ context.Context, userID, keyID int64, purpose, operationID, pageURL string) (service.NativeWebReadReceipt, error) {
-	fake.userID, fake.keyID, fake.purpose, fake.operation, fake.url = userID, keyID, purpose, operationID, pageURL
+func (fake *fakeNativeWebReadAPI) Submit(_ context.Context, userID, keyID, groupID int64, purpose, operationID, pageURL string) (service.NativeWebReadReceipt, error) {
+	fake.userID, fake.keyID, fake.groupID, fake.purpose, fake.operation, fake.url = userID, keyID, groupID, purpose, operationID, pageURL
 	return fake.submitted, nil
 }
 
-func (fake *fakeNativeWebReadAPI) Get(_ context.Context, userID, keyID int64, purpose, operationID string) (service.NativeWebReadReceipt, error) {
-	fake.userID, fake.keyID, fake.purpose, fake.operation = userID, keyID, purpose, operationID
+func (fake *fakeNativeWebReadAPI) Get(_ context.Context, userID, keyID, groupID int64, purpose, operationID string) (service.NativeWebReadReceipt, error) {
+	fake.userID, fake.keyID, fake.groupID, fake.purpose, fake.operation = userID, keyID, groupID, purpose, operationID
 	return fake.got, fake.getErr
 }
 
@@ -56,6 +57,7 @@ func TestNativeWebReadHandlerUsesAuthenticatedOrdinaryKeyAndAsyncEnvelope(t *tes
 	require.Equal(t, http.StatusAccepted, response.Code)
 	require.EqualValues(t, 4, fake.userID)
 	require.EqualValues(t, 9, fake.keyID)
+	require.Zero(t, fake.groupID)
 	require.Equal(t, "", fake.purpose)
 	require.Equal(t, "https://example.com", fake.url)
 	var envelope serviceResponseEnvelope
@@ -99,6 +101,7 @@ func TestNativeWebReadHandlerPollsOnlyTheAuthenticatedKey(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.EqualValues(t, 4, fake.userID)
 	require.EqualValues(t, 9, fake.keyID)
+	require.Zero(t, fake.groupID)
 	require.Equal(t, "ordinary", fake.purpose)
 	require.Equal(t, "b2ca5ed7-14c5-478a-a4f7-7463cba8c711", fake.operation)
 	var envelope serviceResponseEnvelope
@@ -127,4 +130,70 @@ func TestNativeWebReadHandlerPurgesOnlyTheAuthenticatedKeyPayload(t *testing.T) 
 type serviceResponseEnvelope struct {
 	Code int            `json:"code"`
 	Data map[string]any `json:"data"`
+}
+
+type testWorkbenchWebToolConfig struct{ config service.WorkbenchConfig }
+
+func (s testWorkbenchWebToolConfig) GetWorkbenchConfig(context.Context) (*service.WorkbenchConfig, error) {
+	return &s.config, nil
+}
+
+type testWorkbenchWebToolKey func(userID, groupID int64) (*service.APIKey, error)
+
+func (f testWorkbenchWebToolKey) GetWorkbenchKey(_ context.Context, userID, groupID int64) (*service.APIKey, error) {
+	return f(userID, groupID)
+}
+
+func TestWorkbenchWebReadBindsManagedKeyToAuthenticatedUserAndConfig(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const operationID = "b2ca5ed7-14c5-478a-a4f7-7463cba8c711"
+	fake := &fakeNativeWebReadAPI{
+		submitted: service.NativeWebReadReceipt{OperationID: operationID, Status: service.NativeWebReadRunning},
+		got:       service.NativeWebReadReceipt{OperationID: operationID, Status: service.NativeWebReadSucceeded, Text: "article"},
+	}
+	handler := &NativeWebReadHandler{reads: fake}
+	settings := &testWorkbenchWebToolConfig{config: service.WorkbenchConfig{
+		ChatEnabled: true, BrowserNativeEnabled: true, SearchEnabled: true, AgentGroupID: 11,
+	}}
+	calls := 0
+	keys := testWorkbenchWebToolKey(func(userID, groupID int64) (*service.APIKey, error) {
+		require.EqualValues(t, 4, userID)
+		require.EqualValues(t, 11, groupID)
+		calls++
+		return &service.APIKey{ID: 9, UserID: userID, Purpose: service.APIKeyPurposeWorkbench, GroupID: &groupID}, nil
+	})
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "Bearer test-jwt" {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 4})
+		}
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 20, UserID: 25})
+	})
+	group := router.Group("/workbench/read", workbenchWebToolAuth(settings, keys, service.ErrNativeWebReadDisabled))
+	group.POST("", handler.Submit)
+	group.GET("/:operation_id", handler.Get)
+	for _, test := range []struct {
+		method, path, body string
+		authenticated      bool
+		status             int
+	}{
+		{http.MethodGet, "/workbench/read/" + operationID, "", false, http.StatusUnauthorized},
+		{http.MethodPost, "/workbench/read", `{"operation_id":"` + operationID + `","url":"https://example.com"}`, true, http.StatusAccepted},
+		{http.MethodGet, "/workbench/read/" + operationID, "", true, http.StatusOK},
+	} {
+		request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+		if test.authenticated {
+			request.Header.Set("Authorization", "Bearer test-jwt")
+		}
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		require.Equal(t, test.status, recorder.Code, recorder.Body.String())
+		require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+	}
+	require.Equal(t, 2, calls)
+	require.EqualValues(t, 4, fake.userID)
+	require.EqualValues(t, 9, fake.keyID)
+	require.EqualValues(t, 11, fake.groupID)
+	require.Equal(t, service.APIKeyPurposeWorkbench, fake.purpose)
+	require.Equal(t, operationID, fake.operation)
 }

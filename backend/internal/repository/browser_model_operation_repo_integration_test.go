@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -26,9 +28,18 @@ func testBrowserModelOwner(t *testing.T) (*service.User, *service.APIKey, *servi
 	return user, key, group
 }
 
+func testManagedBrowserModelOwner(t *testing.T) (*service.User, *service.APIKey, *service.Group) {
+	t.Helper()
+	user, key, group := testBrowserModelOwner(t)
+	_, err := testEntClient(t).APIKey.UpdateOneID(key.ID).SetPurpose(service.APIKeyPurposeWorkbench).Save(t.Context())
+	require.NoError(t, err)
+	key.Purpose = service.APIKeyPurposeWorkbench
+	return user, key, group
+}
+
 func TestBrowserModelOperationConcurrentAdmissionReplayAndForget(t *testing.T) {
 	ctx := context.Background()
-	user, key, group := testBrowserModelOwner(t)
+	user, key, group := testManagedBrowserModelOwner(t)
 	repo := NewBrowserModelOperationRepository(integrationDB)
 	ops := service.ProvideBrowserModelOperations(repo)
 	t.Cleanup(func() {
@@ -117,16 +128,62 @@ func TestBrowserModelOperationCancelBeforeAdmissionAndManagedKeyFence(t *testing
 	receipt, err = operationsStartWithKey(ctx, ops, user, key, group, id, dispatch)
 	require.NoError(t, err)
 	require.Equal(t, service.BrowserModelCancelled, receipt.Status)
-	_, err = integrationDB.ExecContext(ctx, `UPDATE api_keys SET purpose='workbench' WHERE id=$1`, key.ID)
-	require.NoError(t, err)
 	_, err = operationsStartWithKey(ctx, ops, user, key, group, uuid.NewString(), dispatch)
+	require.ErrorIs(t, err, service.ErrBrowserModelKey)
+	otherUser, managed, otherGroup := testManagedBrowserModelOwner(t)
+	_, err = operationsStartWithKey(ctx, ops, user, managed, otherGroup, uuid.NewString(), dispatch)
+	require.ErrorIs(t, err, service.ErrBrowserModelKey)
+	_, err = operationsStartWithKey(ctx, ops, otherUser, managed, group, uuid.NewString(), dispatch)
 	require.ErrorIs(t, err, service.ErrBrowserModelKey)
 	require.Zero(t, calls.Load())
 }
 
+func TestBrowserModelManagedKeyIsIssuedOnceAndCannotBeReassignedByUser(t *testing.T) {
+	ctx := t.Context()
+	user, regular, group := testBrowserModelOwner(t)
+	preserveWorkbenchSetting(t)
+	client := testEntClient(t)
+	keyRepo := NewAPIKeyRepository(client, integrationDB)
+	keys := service.NewAPIKeyService(keyRepo, nil, nil, nil, nil, nil, &config.Config{})
+	cfg, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, AgentGroupID: group.ID})
+	require.NoError(t, err)
+	require.NoError(t, NewSettingRepository(client).Set(ctx, service.SettingKeyWorkbenchConfig, string(cfg)))
+
+	type result struct {
+		key *service.APIKey
+		err error
+	}
+	results := make(chan result, 8)
+	var wg sync.WaitGroup
+	for i := 0; i < cap(results); i++ {
+		wg.Go(func() {
+			key, err := keys.GetWorkbenchKey(ctx, user.ID, group.ID)
+			results <- result{key, err}
+		})
+	}
+	wg.Wait()
+	close(results)
+	first := <-results
+	require.NoError(t, first.err)
+	require.NotEqual(t, regular.ID, first.key.ID, "a regular key with the same name cannot be used")
+	for issued := range results {
+		require.NoError(t, issued.err)
+		require.Equal(t, first.key.ID, issued.key.ID)
+		require.Equal(t, first.key.Key, issued.key.Key)
+	}
+	authKey, err := keyRepo.GetByKeyForAuth(ctx, first.key.Key)
+	require.NoError(t, err)
+	require.Equal(t, service.APIKeyPurposeWorkbench, authKey.Purpose)
+	require.Equal(t, "Agent专用", authKey.Name)
+	otherGroupID := group.ID + 1
+	_, err = keys.Update(ctx, first.key.ID, user.ID, service.UpdateAPIKeyRequest{GroupID: &otherGroupID})
+	require.ErrorIs(t, err, service.ErrInsufficientPerms)
+	require.ErrorIs(t, keys.Delete(ctx, first.key.ID, user.ID), service.ErrInsufficientPerms)
+}
+
 func TestBrowserModelOperationExpiryAndInFlightCancellation(t *testing.T) {
 	ctx := context.Background()
-	user, key, group := testBrowserModelOwner(t)
+	user, key, group := testManagedBrowserModelOwner(t)
 	repo := NewBrowserModelOperationRepository(integrationDB)
 	ops := service.ProvideBrowserModelOperations(repo)
 	defer func() { require.NoError(t, ops.Stop(ctx)) }()

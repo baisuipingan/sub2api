@@ -3,6 +3,7 @@ import { ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from './auth'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
 import type { NativeCheckPoint, NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 
 export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const auth = useAuthStore()
@@ -40,6 +41,8 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   function start(input: NativeRunInput) {
     if (busy.value) throw new Error('请先完成当前标签页正在运行的任务。')
     if (auth.user?.id !== input.userId) throw new Error('登录账号已改变，请重新打开工作台。')
+    assertWorkbenchAccountToken(input.userId)
+    assertWorkbenchAccountToken(input.userId, input.sessionToken)
     worker ??= new Worker(new URL('../workbench-native/agent.worker.ts', import.meta.url), { type: 'module' })
     const current = worker
     current.onmessage = ({ data }: MessageEvent<NativeWorkerEvent>) => {
@@ -54,8 +57,12 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
             let token: string | undefined
             try {
               if (auth.user?.id === data.userId) {
+                assertWorkbenchAccountToken(data.userId)
                 const response = await refreshAuthTokens({ failedAccessToken: data.failedToken })
-                if (auth.user?.id === data.userId) token = response.access_token
+                if (auth.user?.id === data.userId) {
+                  assertWorkbenchAccountToken(data.userId)
+                  token = assertWorkbenchAccountToken(data.userId, response.access_token)
+                }
               }
             } catch { /* The Agent will surface a recoverable authentication error. */ }
             if (worker === current) current.postMessage({ type: 'refresh-auth-result', requestId: data.requestId, userId: data.userId, token })

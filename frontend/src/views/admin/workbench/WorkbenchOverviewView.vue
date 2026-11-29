@@ -3,45 +3,48 @@
     <div class="space-y-5" :aria-busy="loading" data-testid="workbench-overview">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-xl font-semibold text-gray-900 dark:text-white">{{ t('admin.workbench.overviewTitle') }}</h2>
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="w-36 sm:w-40">
-            <Select :model-value="days" :options="periodOptions" :aria-label="t('admin.workbench.period')" @update:model-value="days = Number($event) as WorkbenchDays" />
-          </div>
-          <button type="button" class="btn btn-secondary" :disabled="loading" @click="load">
-            <Icon name="refresh" class="mr-1.5" :class="{ 'animate-spin': loading }" />{{ t('common.refresh') }}
-          </button>
-        </div>
+        <button type="button" class="btn btn-secondary" :disabled="loading" @click="load">
+          <Icon name="refresh" class="mr-1.5" :class="{ 'animate-spin': loading }" />{{ t('common.refresh') }}
+        </button>
       </div>
 
       <LoadingSpinner v-if="loading" />
-      <template v-else>
-        <WorkbenchChatOverview v-if="chat" :overview="chat" />
-        <p v-else class="card p-4 text-sm text-red-600 dark:text-red-400" role="alert">{{ t('admin.workbench.overview.chatLoadFailed') }}</p>
-
-      </template>
+      <section v-else-if="storage" class="card p-4 sm:p-5" aria-labelledby="workbench-storage-usage">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="workbench-storage-usage" class="font-semibold text-gray-900 dark:text-white">{{ t('admin.workbench.overview.officeFiles') }}</h3>
+          <RouterLink to="/admin/workbench/files" class="text-sm text-primary-600 hover:underline dark:text-primary-400">
+            {{ t('admin.workbench.overview.userFiles') }}
+          </RouterLink>
+        </div>
+        <dl class="mt-3 grid grid-cols-2 gap-4">
+          <div>
+            <dt class="text-xs text-gray-500 dark:text-dark-400">{{ t('admin.workbench.overview.availableFiles') }}</dt>
+            <dd class="mt-1 text-lg font-semibold tabular-nums">{{ storage.resource_count.toLocaleString(locale) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-gray-500 dark:text-dark-400">{{ t('admin.workbench.overview.fileStorage') }}</dt>
+            <dd class="mt-1 break-words text-lg font-semibold tabular-nums">{{ formatBytes(storage.used_bytes, 1) }}</dd>
+          </div>
+        </dl>
+      </section>
+      <p v-else class="card p-4 text-sm text-red-600 dark:text-red-400" role="alert">{{ t('admin.workbench.overview.storageLoadFailed') }}</p>
     </div>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
-import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import { getWorkbenchChatOverview, type WorkbenchChatOverview as ChatOverview, type WorkbenchDays } from '@/api/admin/workbench'
-import WorkbenchChatOverview from './WorkbenchChatOverview.vue'
+import { getWorkbenchStorageUsage, type WorkbenchStorageUsage } from '@/api/admin/workbench'
+import { formatBytes } from '@/utils/format'
 
-const { t } = useI18n()
-const days = ref<WorkbenchDays>(7)
-const chat = ref<ChatOverview>()
+const { t, locale } = useI18n()
+const storage = ref<WorkbenchStorageUsage>()
 const loading = ref(true)
 let controller: AbortController | undefined
-
-const periodOptions = computed(() => ([7, 30, 90] as const).map(value => ({
-  value, label: t('admin.workbench.days', { days: value }),
-})))
 
 async function load() {
   controller?.abort()
@@ -49,15 +52,15 @@ async function load() {
   controller = request
   loading.value = true
   try {
-    const result = await getWorkbenchChatOverview(days.value, request.signal)
-    if (!request.signal.aborted) chat.value = result
+    const result = await getWorkbenchStorageUsage(request.signal)
+    if (!request.signal.aborted) storage.value = result
   } catch {
-    if (!request.signal.aborted) chat.value = undefined
+    if (!request.signal.aborted) storage.value = undefined
   } finally {
     if (!request.signal.aborted) loading.value = false
   }
 }
 
-watch(days, load, { immediate: true })
+onMounted(load)
 onBeforeUnmount(() => controller?.abort())
 </script>

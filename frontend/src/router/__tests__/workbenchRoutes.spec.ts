@@ -5,8 +5,9 @@ import { workbenchRoutes } from '../workbenchRoutes'
 const { status, auth } = vi.hoisted(() => ({ status: vi.fn(), auth: { isAdmin: false } }))
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { status } }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
-vi.mock('@/views/user/WorkbenchChatView.vue', () => ({ default: {} }))
+vi.mock('@/views/user/NativeWorkbenchChatView.vue', () => ({ default: {} }))
 vi.mock('@/views/user/WorkbenchFilesView.vue', () => ({ default: {} }))
+vi.mock('@/views/admin/workbench/WorkbenchOverviewView.vue', () => ({ default: {} }))
 
 function createWorkbenchRouter() {
   return createRouter({
@@ -22,10 +23,9 @@ describe('Workbench navigation', () => {
   })
 
   it.each([
-    [{ enabled: true, files_enabled: true }, '/workbench/chat'],
-    [{ enabled: false, history_available: true, files_enabled: false }, '/workbench/chat'],
-    [{ enabled: false, files_enabled: true }, '/workbench/files'],
-    [{ enabled: false, files_enabled: false }, '/dashboard'],
+    [{ browser_native_enabled: true, files_enabled: true }, '/workbench/native'],
+    [{ browser_native_enabled: false, files_enabled: true }, '/workbench/files'],
+    [{ browser_native_enabled: false, files_enabled: false }, '/dashboard'],
   ])('opens the allowed section with the requested query and hash', async (flags, path) => {
     status.mockResolvedValue(flags)
     const router = createWorkbenchRouter()
@@ -35,12 +35,22 @@ describe('Workbench navigation', () => {
 
   it('keeps user and administrator workbench navigation in their own workspace', () => {
     const router = createWorkbenchRouter()
-    expect(router.resolve('/workbench/chat/123').meta).toMatchObject({
+    expect(router.resolve('/workbench/native/123').meta).toMatchObject({
       requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal',
     })
     expect(router.resolve('/admin/workbench/settings').meta).toMatchObject({
       requiresAuth: true, requiresAdmin: true, workspaceArea: 'workbench', workspaceContext: 'admin',
     })
+  })
+
+  it.each([
+    ['/workbench/chat?history=1', '/workbench/native'],
+    ['/workbench/chat/old-id?history=1#message', '/workbench/native'],
+    ['/admin/workbench/chat?run=old-id', '/admin/workbench'],
+  ])('opens the current landing page for bookmarks to %s', async (bookmark, destination) => {
+    const router = createWorkbenchRouter()
+    await router.push(bookmark)
+    expect(router.currentRoute.value.fullPath).toBe(destination)
   })
 
   it('returns to the console when the status cannot be loaded', async () => {
@@ -52,7 +62,7 @@ describe('Workbench navigation', () => {
 
   it('returns administrators to their personal console when the workbench is disabled', async () => {
     auth.isAdmin = true
-    status.mockResolvedValue({ enabled: false, files_enabled: false })
+    status.mockResolvedValue({ browser_native_enabled: false, files_enabled: false })
     const router = createWorkbenchRouter()
     await router.push('/workbench?source=nav#section')
     expect(router.currentRoute.value.fullPath).toBe('/keys?source=nav#section')

@@ -175,7 +175,6 @@ export default {
     platformManagement: 'Platform Management',
     workbenchManagement: 'Workbench Management',
     myCreations: 'My Creations',
-    workbenchChatRuns: 'Conversations',
     workbenchOfficeNodes: 'Office Nodes',
     workbenchSettings: 'Workbench Settings',
     workbenchAdminFiles: 'User Files',

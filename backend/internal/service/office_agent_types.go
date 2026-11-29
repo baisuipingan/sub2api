@@ -236,7 +236,6 @@ type OfficeEventSnapshotRepository interface {
 // OfficeChatRepository groups conversation/recovery capabilities separately from
 // the original run/operation journal and its focused test fixtures.
 type OfficeChatRepository interface {
-	HasConversations(context.Context, int64) (bool, error)
 	MessagePage(context.Context, int64, string, int64) ([]OfficeMessage, []OfficeRun, bool, int64, error)
 	ListConversationPage(context.Context, int64, string, int) ([]OfficeConversation, string, error)
 	RenameConversation(context.Context, int64, string, string) (*OfficeConversation, error)

@@ -1,29 +1,12 @@
-import { describe, it, expect, vi } from 'vitest'
-vi.mock('@/api/client', () => ({ apiClient: {}, buildApiUrl: (p: string) => p }))
-vi.mock('@/api/tokenRefresh', () => ({ refreshAuthTokens: vi.fn() }))
-import { createChatEventDecoder } from '@/api/workbenchChat'
+import { describe, it, expect } from 'vitest'
 import { clarification, runArtifacts, runErrorMessage, taskItems, toolItems } from '../chatPresentation'
 import type { ChatEvent, ChatRun } from '@/types/workbenchChat'
 const event = (sequence: number, type: string, payload: Record<string, unknown>): ChatEvent => ({ id: `e${sequence}`, run_id: 'run', sequence, type, payload, created_at: '2026-11-19T00:00:00Z' })
 const run: ChatRun = { id: 'run', conversation_id: 'conversation', model: 'gpt', status: 'running', created_at: '', updated_at: '' }
-describe('workbench durable event framing and presentation', () => {
+describe('workbench event presentation', () => {
   it('explains interrupted execution consistently even when the server detail is English', () => {
     expect(runErrorMessage({ status: 'needs_confirmation', error_code: 'RECOVERY_CONFIRMATION_REQUIRED', error_message: 'Automatic replay is disabled' })).toContain('为避免重复计费')
     expect(runErrorMessage({ status: 'failed', error_message: '模型拒绝了这个请求' })).toBe('模型拒绝了这个请求')
-  })
-  it('reassembles split CRLF frames and ignores heartbeat comments', () => {
-    const accept = vi.fn(), decode = createChatEventDecoder(accept)
-    const one = event(1, 'assistant.delta', { text: '中文' })
-    const serialized = JSON.stringify(one)
-    decode(`: heartbeat\r\n\r\nevent: office\r\ndata: ${serialized.slice(0, 60)}`)
-    expect(accept).not.toHaveBeenCalled()
-    decode(`${serialized.slice(60)}\r\n\r\n`)
-    expect(accept).toHaveBeenCalledTimes(1)
-    expect(accept).toHaveBeenCalledWith(one)
-  })
-  it('rejects a truncated non-heartbeat frame instead of losing the cursor silently', () => {
-    const decode = createChatEventDecoder(vi.fn())
-    expect(() => decode('data: {"partial":true}', true)).toThrow('意外中断')
   })
   it('keeps real tool identity and stops its spinner after a cancelled run', () => {
     const events = [event(1, 'tool.started', { operation_id: 'op', title: '读取文档' })]

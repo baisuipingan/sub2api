@@ -15,11 +15,10 @@ import (
 
 type WorkbenchChatStatus struct {
 	OfficeFileExtensions  []string `json:"office_file_extensions,omitempty"`
-	BrowserDriven         bool     `json:"browser_driven"`
+	BrowserDriven         bool     `json:"-"`
 	BrowserNativeEnabled  bool     `json:"browser_native_enabled"`
 	AgentGroupID          int64    `json:"agent_group_id,omitempty"`
-	Enabled               bool     `json:"enabled"`
-	HistoryAvailable      bool     `json:"history_available"`
+	Enabled               bool     `json:"-"`
 	OfficeEnabled         bool     `json:"office_enabled"`
 	SearchAllowed         bool     `json:"search_allowed"`
 	SearchEnabled         bool     `json:"search_enabled"`

@@ -31,6 +31,10 @@ type OfficeAdminOverview struct {
 	OfficeTools        string              `json:"office_tools"`
 	OfficeNodes        *OfficeNodeOverview `json:"office_nodes,omitempty"`
 }
+type OfficeAdminStorageUsage struct {
+	UsedBytes     int64 `json:"used_bytes"`
+	ResourceCount int64 `json:"resource_count"`
+}
 type OfficeAdminRun struct {
 	OfficeRun
 	UserEmail    string  `json:"user_email"`
@@ -97,6 +101,7 @@ type OfficeAdminResourcePage struct {
 }
 type OfficeAdminRepository interface {
 	AdminOverview(context.Context, int) (*OfficeAdminOverview, error)
+	AdminStorageUsage(context.Context) (OfficeAdminStorageUsage, error)
 	AdminRuns(context.Context, OfficeAdminFilter) (*OfficeAdminRunPage, error)
 	AdminRun(context.Context, string) (*OfficeAdminRunDetail, error)
 	AdminRunMessages(context.Context, string, int64) (*OfficeAdminRunMessages, error)

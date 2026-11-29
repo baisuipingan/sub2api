@@ -1,6 +1,30 @@
 package service
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestAPIKeyAuthSnapshotPreservesManagedPurpose(t *testing.T) {
+	svc := &APIKeyService{}
+	key := &APIKey{ID: 1, Key: "fixture", Purpose: APIKeyPurposeWorkbench, User: &User{ID: 2}}
+	snapshot := svc.snapshotFromAPIKey(t.Context(), key)
+	payload, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	var cached APIKeyAuthSnapshot
+	require.NoError(t, json.Unmarshal(payload, &cached))
+	restored, ok, err := svc.applyAuthCacheEntry(key.Key, &APIKeyAuthCacheEntry{Snapshot: &cached})
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, APIKeyPurposeWorkbench, restored.Purpose)
+
+	cached.Version = 28
+	_, ok, err = svc.applyAuthCacheEntry(key.Key, &APIKeyAuthCacheEntry{Snapshot: &cached})
+	require.NoError(t, err)
+	require.False(t, ok)
+}
 
 func TestAPIKeyService_RejectsV10AuthSnapshotWithoutModelAllowlist(t *testing.T) {
 	groupID := int64(9)

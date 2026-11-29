@@ -5,9 +5,10 @@ import type { NativeRunInput } from './protocol'
 import { BrowserOfficeClient } from './office/client'
 import { describeOfficeAction, officeAttachmentIDs, OFFICE_FILE_BYTES } from './office/protocol'
 import { browserOfficeTools } from './office/tools'
-import { buildGatewayUrl } from '@/api/url'
+import { buildApiUrl } from '@/api/url'
 
 type ToolResult = AgentToolResult<Record<string, unknown>>
+type WorkbenchFetch = (path: string, init: RequestInit) => Promise<Response>
 
 export function toolValue(value: Record<string, unknown>): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value).slice(0, 24_000) }], details: value }
@@ -31,7 +32,10 @@ async function externalID(lease: NativeSessionLease, operation: string, kind: Re
   return id
 }
 
-export function localTools(lease: NativeSessionLease, input: NativeRunInput, runId: string, activeFileIds: string[], office: BrowserOfficeClient): AgentTool[] {
+export function localTools(
+  lease: NativeSessionLease, input: NativeRunInput, runId: string, activeFileIds: string[],
+  office: BrowserOfficeClient, request: WorkbenchFetch,
+): AgentTool[] {
   const allowedFile = (id: string) => {
     if (!activeFileIds.includes(id)) throw new Error('这个文件未添加到当前会话。')
     return lease.readFile(id)
@@ -88,7 +92,7 @@ export function localTools(lease: NativeSessionLease, input: NativeRunInput, run
         const operation = assistantOperation(runId, toolCallId)
         const cached = await lease.getReceipt<ToolResult>(operation)
         if (cached) return cached
-        const result = await searchPublicWeb(input.key, args.query, await externalID(lease, operation, 'search'), input.policy.searchPrice, signal)
+        const result = await searchPublicWeb(request, args.query, await externalID(lease, operation, 'search'), input.policy.searchPrice, signal)
         await lease.saveReceipt(operation, result)
         return result
       },
@@ -102,7 +106,7 @@ export function localTools(lease: NativeSessionLease, input: NativeRunInput, run
         const operation = assistantOperation(runId, toolCallId)
         const cached = await lease.getReceipt<ToolResult>(operation)
         if (cached) return cached
-        const result = await readPublicPage(input.key, args.url, await externalID(lease, operation, 'read'), signal)
+        const result = await readPublicPage(request, args.url, await externalID(lease, operation, 'read'), signal)
         await lease.saveReceipt(operation, result)
         return result
       },
@@ -176,10 +180,10 @@ interface SearchResult {
   error_code?: string
 }
 
-async function searchPublicWeb(key: string, query: string, operationId: string, price?: number, signal?: AbortSignal): Promise<ToolResult> {
-  const endpoint = buildGatewayUrl('/v1/hahacode/search')
-  const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }
-  const reply = await fetch(endpoint, {
+async function searchPublicWeb(request: WorkbenchFetch, query: string, operationId: string, price?: number, signal?: AbortSignal): Promise<ToolResult> {
+  const endpoint = buildApiUrl('/workbench/search')
+  const headers = { 'Content-Type': 'application/json' }
+  const reply = await request(endpoint, {
     method: 'POST', headers, signal,
     body: JSON.stringify({ query, operation_id: operationId, expected_price_usd: price, limit: 5 }),
   })
@@ -187,16 +191,16 @@ async function searchPublicWeb(key: string, query: string, operationId: string, 
   for (let attempt = 0; result.status === 'running' && attempt < 15; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 1_000))
     signal?.throwIfAborted()
-    result = await readSearch(await fetch(`${endpoint}/${operationId}`, { headers, signal }))
+    result = await readSearch(await request(`${endpoint}/${operationId}`, { signal }))
   }
   if (result.status !== 'succeeded') throw new Error(result.error_code ? `搜索未完成（${result.error_code}）。` : '搜索还在进行，请稍后继续。')
   return toolValue({ results: result.results ?? [] })
 }
 
-async function readPublicPage(key: string, url: string, operationId: string, signal?: AbortSignal): Promise<ToolResult> {
-  const endpoint = buildGatewayUrl('/v1/hahacode/read')
-  const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }
-  const reply = await fetch(endpoint, {
+async function readPublicPage(request: WorkbenchFetch, url: string, operationId: string, signal?: AbortSignal): Promise<ToolResult> {
+  const endpoint = buildApiUrl('/workbench/read')
+  const headers = { 'Content-Type': 'application/json' }
+  const reply = await request(endpoint, {
     method: 'POST', headers, signal,
     body: JSON.stringify({ operation_id: operationId, url }),
   })
@@ -204,7 +208,7 @@ async function readPublicPage(key: string, url: string, operationId: string, sig
   for (let attempt = 0; result.status === 'running' && attempt < 30; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 1_000))
     signal?.throwIfAborted()
-    result = await readPageReceipt(await fetch(`${endpoint}/${operationId}`, { headers, signal }))
+    result = await readPageReceipt(await request(`${endpoint}/${operationId}`, { signal }))
   }
   if (result.status !== 'succeeded') throw new Error(result.error_code ? `网页读取未完成（${result.error_code}）。` : '网页读取还在进行，请稍后继续。')
   return toolValue({ url: result.url, text: result.text })

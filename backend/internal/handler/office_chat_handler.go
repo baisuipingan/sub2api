@@ -23,23 +23,12 @@ func officeUser(c *gin.Context) (int64, bool) {
 	return subject.UserID, true
 }
 func (h *OfficeAgentHandler) ChatStatus(c *gin.Context) {
-	userID, ok := officeUser(c)
-	if !ok {
+	if _, ok := officeUser(c); !ok {
 		return
 	}
 	status, e := h.service.ChatStatus(c.Request.Context())
 	if officeHandlerError(c, e) {
 		return
-	}
-	if !status.Enabled {
-		repo, err := h.service.ChatRepository()
-		if officeHandlerError(c, err) {
-			return
-		}
-		status.HistoryAvailable, err = repo.HasConversations(c.Request.Context(), userID)
-		if officeHandlerError(c, err) {
-			return
-		}
 	}
 	response.Success(c, status)
 }

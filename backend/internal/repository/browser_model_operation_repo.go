@@ -45,13 +45,13 @@ func (r *browserModelOperationRepository) Get(ctx context.Context, userID int64,
 }
 
 func (r *browserModelOperationRepository) Admit(ctx context.Context, userID, groupID int64, receipt service.BrowserModelReceipt) (service.BrowserModelReceipt, bool, error) {
-	// The gateway authentication cache does not carry key purpose. Enforce the
-	// ordinary-key restriction and the selected group against the current row.
+	// Bind admission to the authenticated user's managed key and its current group.
 	created, err := scanBrowserModelReceipt(r.db.QueryRowContext(ctx, `INSERT INTO hahacode_browser_model_operations
 		(user_id,operation_id,api_key_id,body_digest,request_id,status,abandon_at)
 		SELECT k.user_id,$2::uuid,k.id,$4,$5,'running',NOW()+INTERVAL '6 minutes' FROM api_keys k
-		WHERE k.user_id=$1 AND k.id=$3 AND k.group_id=$6 AND k.deleted_at IS NULL AND k.purpose <> 'workbench'
-		ON CONFLICT DO NOTHING RETURNING `+browserModelReceiptColumns, userID, receipt.OperationID, receipt.APIKeyID, receipt.Digest, receipt.RequestID, groupID), false)
+		WHERE k.user_id=$1 AND k.id=$3 AND k.group_id=$6 AND k.deleted_at IS NULL AND k.purpose=$7
+		ON CONFLICT DO NOTHING RETURNING `+browserModelReceiptColumns, userID, receipt.OperationID, receipt.APIKeyID,
+		receipt.Digest, receipt.RequestID, groupID, service.APIKeyPurposeWorkbench), false)
 	if !errors.Is(err, service.ErrBrowserModelNotFound) {
 		return created, err == nil, err
 	}

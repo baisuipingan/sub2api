@@ -42,7 +42,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
-import { chatError } from '@/stores/workbenchChat'
+import { chatError } from '@/utils/workbenchChatError'
 import type { ChatToolArtifact, ChatToolDetail, ChatToolStatus } from '@/types/workbenchChat'
 import { formatSearchCharge } from '@/utils/workbenchUSD'
 

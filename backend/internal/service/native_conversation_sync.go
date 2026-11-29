@@ -25,6 +25,7 @@ type NativeConversationMessage struct {
 	TurnID    string    `json:"turn_id"`
 	Role      string    `json:"role"`
 	Text      string    `json:"text"`
+	Model     string    `json:"model,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

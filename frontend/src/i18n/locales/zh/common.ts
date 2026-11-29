@@ -175,7 +175,6 @@ export default {
     platformManagement: '平台管理',
     workbenchManagement: '工作台管理',
     myCreations: '我的创作',
-    workbenchChatRuns: '对话记录',
     workbenchOfficeNodes: '办公节点',
     workbenchSettings: '工作台配置',
     workbenchAdminFiles: '用户文件',

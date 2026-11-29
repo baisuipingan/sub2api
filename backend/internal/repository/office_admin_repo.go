@@ -69,8 +69,24 @@ FROM runs CROSS JOIN models CROSS JOIN searches`, o.Since, o.Until).
 	if e != nil {
 		return nil, e
 	}
+	storage, e := adminStorageUsage(ctx, tx)
+	if e != nil {
+		return nil, e
+	}
+	o.UsedBytes, o.ResourceCount = storage.UsedBytes, storage.ResourceCount
+	return o, tx.Commit()
+}
+
+func (r *officeAgentRepository) AdminStorageUsage(ctx context.Context) (service.OfficeAdminStorageUsage, error) {
+	return adminStorageUsage(ctx, r.db)
+}
+
+func adminStorageUsage(ctx context.Context, queryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (service.OfficeAdminStorageUsage, error) {
+	var storage service.OfficeAdminStorageUsage
 	// Count the ready files visible in the admin file list. Storage also includes earlier versions and snapshots.
-	e = tx.QueryRowContext(ctx, `SELECT
+	err := queryer.QueryRowContext(ctx, `SELECT
     (SELECT COUNT(*) FROM office_resources r JOIN office_resource_versions v ON v.id=r.latest_version_id
       JOIN users u ON u.id=r.user_id WHERE r.source IN ('upload','generated')
       AND r.deleted_at IS NULL AND v.state='ready' AND u.deleted_at IS NULL),
@@ -78,11 +94,8 @@ FROM runs CROSS JOIN models CROSS JOIN searches`, o.Since, o.Until).
       JOIN office_resources r ON r.id=v.resource_id JOIN users u ON u.id=r.user_id
       WHERE u.deleted_at IS NULL) +
     (SELECT COALESCE(SUM(s.byte_size),0) FROM office_workspace_snapshots s JOIN users u ON u.id=s.user_id
-      WHERE u.deleted_at IS NULL)`).Scan(&o.ResourceCount, &o.UsedBytes)
-	if e != nil {
-		return nil, e
-	}
-	return o, tx.Commit()
+      WHERE u.deleted_at IS NULL)`).Scan(&storage.ResourceCount, &storage.UsedBytes)
+	return storage, err
 }
 
 // officeAdminRunJSON excludes credentials and implementation-only dispatch fields.

@@ -81,6 +81,14 @@ func RegisterUserRoutes(
 
 		if h.HaHaSearch != nil {
 			authenticated.GET("/hahacode/search/settings", h.HaHaSearch.Status)
+			search := authenticated.Group("/workbench/search", h.APIKey.WorkbenchWebToolAuth(settingService, service.ErrHaHaSearchUnavailable))
+			search.POST("", h.HaHaSearch.GatewaySearch)
+			search.GET("/:operation_id", h.HaHaSearch.GatewayGet)
+		}
+		if h.NativeWebRead != nil {
+			read := authenticated.Group("/workbench/read", h.APIKey.WorkbenchWebToolAuth(settingService, service.ErrNativeWebReadDisabled))
+			read.POST("", h.NativeWebRead.Submit)
+			read.GET("/:operation_id", h.NativeWebRead.Get)
 		}
 		registerOfficeChatRoutes(authenticated, h)
 		if h.NativeConversationSync != nil {

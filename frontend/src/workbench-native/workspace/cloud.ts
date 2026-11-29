@@ -53,13 +53,15 @@ function accountId(token: string): string {
   }
 }
 
+export function assertWorkbenchAccountToken(userId: string | number, token = localStorage.getItem('auth_token') || '') {
+  // The server validates the token signature. This check keeps data from the
+  // current workspace from being sent using another tab's session.
+  if (accountId(token) !== String(userId)) throw new Error('登录账号已改变，请重新打开工作区')
+  return token
+}
+
 export function createWorkbenchAccountRequest(userId: string | number) {
-  function accessToken(): string {
-    const token = localStorage.getItem('auth_token') || ''
-    // Fence account changes across tabs before a file is transmitted. The server validates the token signature.
-    if (accountId(token) !== String(userId)) throw new Error('登录账号已改变，请重新打开工作区')
-    return token
-  }
+  const accessToken = () => assertWorkbenchAccountToken(userId)
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const send = (token: string) => {

@@ -166,3 +166,19 @@ func TestNativeConversationSyncRejectsUnknownSensitiveFieldsAndAnonymousRequests
 	unauthorized := nativeConversationSyncRequest(anonymous, http.MethodGet, "/workbench/native-conversations/"+id, "")
 	require.Equal(t, http.StatusUnauthorized, unauthorized.Code, unauthorized.Body.String())
 }
+
+func TestNativeConversationSyncPreservesBrowserAssistantModel(t *testing.T) {
+	router := nativeConversationSyncRouter(newNativeConversationMemoryRepo(), 7)
+	path := "/workbench/native-conversations/" + uuid.NewString()
+	body := `{"expected_revision":0,"snapshot":{"version":1,"title":"你好","messages":[
+		{"id":"message-0-1","turn_id":"turn-0-1","role":"user","text":"你好","created_at":"1970-01-01T00:00:00.001Z"},
+		{"id":"message-1-2","turn_id":"turn-0-1","role":"assistant","text":"你好，有什么可以帮你？","model":"gpt-6.2-sol","created_at":"1970-01-01T00:00:00.002Z"}
+	],"files":[]}}`
+	created := nativeConversationSyncRequest(router, http.MethodPut, path, body)
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+	require.Contains(t, created.Body.String(), `"model":"gpt-6.2-sol"`)
+
+	reloaded := nativeConversationSyncRequest(router, http.MethodGet, path, "")
+	require.Equal(t, http.StatusOK, reloaded.Code, reloaded.Body.String())
+	require.Contains(t, reloaded.Body.String(), `"model":"gpt-6.2-sol"`)
+}

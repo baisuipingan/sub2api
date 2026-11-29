@@ -87,7 +87,7 @@ func (r *fakeNativeWebReadRepository) PurgeForUser(_ context.Context, userID int
 	return nil
 }
 
-func (r *fakeNativeWebReadRepository) Admit(_ context.Context, userID, keyID int64, operationID string, digest []byte) (NativeWebReadReceipt, bool, error) {
+func (r *fakeNativeWebReadRepository) Admit(_ context.Context, userID, keyID, _ int64, operationID string, digest []byte) (NativeWebReadReceipt, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.active {
@@ -136,7 +136,7 @@ func TestNativeWebReadValidatesURLKeyAndOperationID(t *testing.T) {
 		{name: "oversized URL", id: valid, url: "https://example.com/" + strings.Repeat("a", NativeWebReadMaxURLBytes), want: ErrNativeWebReadInvalid},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := service.Submit(context.Background(), 10, 20, test.purpose, test.id, test.url)
+			_, err := service.Submit(context.Background(), 10, 20, 0, test.purpose, test.id, test.url)
 			require.ErrorIs(t, err, test.want)
 		})
 	}
@@ -148,13 +148,13 @@ func TestNativeWebReadPurgePreservesReceiptButRemovesPageContent(t *testing.T) {
 	svc := nativeWebReadTestService(t, repo, fakeNativeWebReadSettings{config: enabledNativeWebReadConfig()})
 	id := uuid.NewString()
 	digest := sha256.Sum256([]byte("https://example.com"))
-	_, _, err := repo.Admit(context.Background(), 4, 9, id, digest[:])
+	_, _, err := repo.Admit(context.Background(), 4, 9, 0, id, digest[:])
 	require.NoError(t, err)
 	_, err = repo.Finish(context.Background(), 4, 9, id, digest[:],
 		NativeWebReadReceipt{Status: NativeWebReadSucceeded, URL: "https://example.com", Text: "private page"})
 	require.NoError(t, err)
 	require.NoError(t, svc.Purge(context.Background(), 4, 9, "", id))
-	result, err := svc.Get(context.Background(), 4, 9, "", id)
+	result, err := svc.Get(context.Background(), 4, 9, 0, "", id)
 	require.NoError(t, err)
 	require.Equal(t, NativeWebReadSucceeded, result.Status)
 	require.Empty(t, result.URL)
@@ -171,27 +171,27 @@ func TestNativeWebReadReceiptBindsUserKeyAndURL(t *testing.T) {
 		return workbenchWebPage{URL: raw, Text: "article"}, nil
 	}
 	id := uuid.NewString()
-	initial, err := service.Submit(context.Background(), 7, 9, "", id, "https://example.com/article")
+	initial, err := service.Submit(context.Background(), 7, 9, 0, "", id, "https://example.com/article")
 	require.NoError(t, err)
 	require.Equal(t, NativeWebReadRunning, initial.Status)
 
 	wait, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	require.NoError(t, service.Wait(wait))
-	finished, err := service.Get(context.Background(), 7, 9, "", id)
+	finished, err := service.Get(context.Background(), 7, 9, 0, "", id)
 	require.NoError(t, err)
 	require.Equal(t, NativeWebReadSucceeded, finished.Status)
 	require.Equal(t, "article", finished.Text)
 
-	replayed, err := service.Submit(context.Background(), 7, 9, "", id, "https://example.com/article")
+	replayed, err := service.Submit(context.Background(), 7, 9, 0, "", id, "https://example.com/article")
 	require.NoError(t, err)
 	require.Equal(t, NativeWebReadSucceeded, replayed.Status)
 	require.EqualValues(t, 1, calls.Load())
-	_, err = service.Submit(context.Background(), 7, 9, "", id, "https://example.com/other")
+	_, err = service.Submit(context.Background(), 7, 9, 0, "", id, "https://example.com/other")
 	require.ErrorIs(t, err, ErrNativeWebReadConflict)
-	_, err = service.Get(context.Background(), 8, 9, "", id)
+	_, err = service.Get(context.Background(), 8, 9, 0, "", id)
 	require.ErrorIs(t, err, ErrNativeWebReadNotFound)
-	_, err = service.Get(context.Background(), 7, 10, "", id)
+	_, err = service.Get(context.Background(), 7, 10, 0, "", id)
 	require.ErrorIs(t, err, ErrNativeWebReadNotFound)
 	require.Equal(t, 1, repository.finishes)
 }
@@ -202,7 +202,7 @@ func TestNativeWebReadRequiresCurrentFeatureGateButCanReplayExistingOperation(t 
 	pageURL := "https://example.com/article"
 	id := uuid.NewString()
 	digest := sha256.Sum256([]byte(pageURL))
-	prior, created, err := repository.Admit(context.Background(), 7, 9, id, digest[:])
+	prior, created, err := repository.Admit(context.Background(), 7, 9, 0, id, digest[:])
 	require.NoError(t, err)
 	require.True(t, created)
 	_, err = repository.Finish(context.Background(), 7, 9, id, digest[:], NativeWebReadReceipt{
@@ -214,10 +214,10 @@ func TestNativeWebReadRequiresCurrentFeatureGateButCanReplayExistingOperation(t 
 		t.Fatal("a replay must not fetch the page again")
 		return workbenchWebPage{}, nil
 	}
-	replayed, err := service.Submit(context.Background(), 7, 9, "", id, pageURL)
+	replayed, err := service.Submit(context.Background(), 7, 9, 0, "", id, pageURL)
 	require.NoError(t, err)
 	require.Equal(t, NativeWebReadSucceeded, replayed.Status)
-	_, err = service.Submit(context.Background(), 7, 9, "", uuid.NewString(), pageURL)
+	_, err = service.Submit(context.Background(), 7, 9, 0, "", uuid.NewString(), pageURL)
 	require.ErrorIs(t, err, ErrNativeWebReadDisabled)
 	require.Equal(t, NativeWebReadRunning, prior.Status)
 }

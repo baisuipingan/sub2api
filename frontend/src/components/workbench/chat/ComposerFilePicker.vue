@@ -26,7 +26,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { workbenchChatApi } from '@/api/workbenchChat'
-import { chatError } from '@/stores/workbenchChat'
+import { chatError } from '@/utils/workbenchChatError'
 import { acceptsChatAttachment, type ChatArtifact, type ChatResource } from '@/types/workbenchChat'
 const props = withDefaults(defineProps<{ show: boolean; attachments: ChatResource[]; maxFiles?: number; attachmentExtensions?: string[] }>(), { maxFiles: 10 })
 const emit = defineEmits<{ close: []; select: [files: ChatResource[]] }>()
