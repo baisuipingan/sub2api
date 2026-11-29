@@ -26,7 +26,14 @@ export function safeFileName(name: string): string {
   if (!clean || clean === '.' || clean === '..' || /[/\\]/.test(clean) || hasControlCharacter) {
     throw new Error('请输入有效的文件名')
   }
-  return clean
+  const encoder = new TextEncoder()
+  if (encoder.encode(clean).length <= 240) return clean
+  const dot = clean.lastIndexOf('.')
+  const extension = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : ''
+  const base = extension ? clean.slice(0, dot) : clean
+  const limit = 240 - encoder.encode(extension).length
+  const shortened = new TextDecoder().decode(encoder.encode(base).subarray(0, limit)).replace(/\uFFFD$/, '').trimEnd()
+  return shortened + extension
 }
 
 export async function readVerifiedBytes(directory: FileSystemDirectoryHandle, version: NativeFileVersion): Promise<ArrayBuffer> {

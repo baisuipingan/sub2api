@@ -5,6 +5,9 @@ import { refreshAuthTokens } from '@/api/tokenRefresh'
 import type { NativeRunInput, NativeRunPhase, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
+import { openNativeWorkspace } from '@/workbench-native/workspace'
+import { createNativeConversationSync } from '@/workbench-native/workspace/conversationSync'
+import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
 
 export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const auth = useAuthStore()
@@ -29,6 +32,29 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const error = ref('')
   let worker: Worker | undefined
   const idleWaiters = new Set<() => void>()
+
+  async function publishFinishedTurn(userId: number | undefined) {
+    if (!userId || userId !== auth.user?.id) return
+    const controller = new AbortController()
+    const unwatch = watch(() => auth.user?.id, id => { if (id !== userId) controller.abort() }, { flush: 'sync' })
+    try {
+      const workspace = await openNativeWorkspace(userId)
+      const sync = createNativeConversationSync(userId, workspace)
+      const abort = () => sync.close()
+      controller.signal.addEventListener('abort', abort, { once: true })
+      try {
+        controller.signal.throwIfAborted()
+        await sync.flush()
+        controller.signal.throwIfAborted()
+        await createNativeDeliveries(userId, workspace).flush({ signal: controller.signal })
+      } finally {
+        controller.signal.removeEventListener('abort', abort)
+        sync.close()
+        workspace.close()
+      }
+    } catch { /* The account-scoped outbox remains available for the next sync. */ }
+    finally { unwatch() }
+  }
 
   function finishWorker(current: Worker, interrupted = false) {
     if (worker !== current) return
@@ -99,6 +125,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
           break
         case 'idle':
           finishWorker(current)
+          if (checkpoint.value && !['running', 'interrupted'].includes(checkpoint.value.status)) void publishFinishedTurn(accountId.value)
           break
       }
     }

@@ -72,6 +72,20 @@ func (h *NativeConversationSyncHandler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Query("view") == "sync" {
+		record, err := h.service.Summary(c.Request.Context(), userID, id)
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		etag := strconv.Quote(strconv.FormatInt(record.Revision, 10))
+		c.Header("ETag", etag)
+		if service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), etag) {
+			c.Status(http.StatusNotModified)
+			return
+		}
+		response.Success(c, record)
+		return
+	}
 	record, err := h.service.Get(c.Request.Context(), userID, id)
 	if response.ErrorFrom(c, err) {
 		return
@@ -133,7 +147,7 @@ func (h *NativeConversationSyncHandler) Delete(c *gin.Context) {
 	var input nativeConversationDeleteRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || input.ExpectedRevision < 0 {
+	if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF || input.ExpectedRevision < 0 {
 		response.ErrorFrom(c, service.ErrNativeConversationInvalid)
 		return
 	}
@@ -146,4 +160,88 @@ func (h *NativeConversationSyncHandler) Delete(c *gin.Context) {
 		return
 	}
 	response.Success(c, record)
+}
+
+func (h *NativeConversationSyncHandler) Changes(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	after, afterErr := strconv.ParseInt(c.DefaultQuery("after_revision", "0"), 10, 64)
+	before, beforeErr := strconv.ParseInt(c.DefaultQuery("before_revision", "0"), 10, 64)
+	through, throughErr := strconv.ParseInt(c.DefaultQuery("through_revision", "0"), 10, 64)
+	tail, tailErr := strconv.ParseBool(c.DefaultQuery("tail", "false"))
+	limit, limitErr := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	if afterErr != nil || beforeErr != nil || throughErr != nil || tailErr != nil || limitErr != nil {
+		response.ErrorFrom(c, service.ErrNativeConversationInvalid)
+		return
+	}
+	result, err := h.service.Changes(c.Request.Context(), userID, id, service.NativeConversationChangeQuery{
+		After: after, Before: before, Through: through, Tail: tail, Limit: limit,
+	})
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, result)
+	}
+}
+
+func (h *NativeConversationSyncHandler) AppendTurn(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	var input service.NativeConversationAppend
+	if !decodeNativeConversationMutation(c, &input, service.NativeConversationMutationMaxBytes) {
+		return
+	}
+	result, conflict, err := h.service.Append(c.Request.Context(), userID, id, input)
+	writeNativeConversationMutation(c, result, conflict, err)
+}
+
+func (h *NativeConversationSyncHandler) Rename(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	var input service.NativeConversationRename
+	if !decodeNativeConversationMutation(c, &input, 4096) {
+		return
+	}
+	result, conflict, err := h.service.Rename(c.Request.Context(), userID, id, input)
+	writeNativeConversationMutation(c, result, conflict, err)
+}
+
+func decodeNativeConversationMutation(c *gin.Context, input any, maxBytes int64) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(input) != nil || decoder.Decode(new(any)) != io.EOF {
+		response.ErrorFrom(c, service.ErrNativeConversationInvalid)
+		return false
+	}
+	return true
+}
+
+func writeNativeConversationMutation(c *gin.Context, result service.NativeConversationMutation, conflict bool, err error) {
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	if conflict {
+		c.JSON(http.StatusConflict, response.Response{
+			Code: http.StatusConflict, Reason: "NATIVE_CONVERSATION_CONFLICT",
+			Message: "Native conversation changed on another device", Data: result.Conversation,
+		})
+		return
+	}
+	response.Success(c, result)
 }

@@ -139,7 +139,16 @@ func (h *OfficeResourcesHandler) Upload(c *gin.Context) {
 		officeResourceHTTPError(c, service.ErrOfficeResourceTooLarge)
 		return
 	}
-	v, err := h.resources.Upload(c.Request.Context(), user, header.Filename, data, c.GetHeader("Idempotency-Key"))
+	var v *service.OfficeResource
+	if delivery := (service.NativeOfficeDelivery{
+		ConversationID: c.GetHeader("X-Workbench-Conversation-ID"),
+		TurnID:         c.GetHeader("X-Workbench-Turn-ID"),
+		LocalVersionID: c.GetHeader("X-Workbench-File-Version-ID"),
+	}); delivery != (service.NativeOfficeDelivery{}) {
+		v, err = h.resources.UploadNativeDelivery(c.Request.Context(), user, header.Filename, data, delivery)
+	} else {
+		v, err = h.resources.Upload(c.Request.Context(), user, header.Filename, data, c.GetHeader("Idempotency-Key"))
+	}
 	if officeResourceHTTPError(c, err) {
 		return
 	}

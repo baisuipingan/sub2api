@@ -34,6 +34,9 @@ it('saves steering on its original turn and restores that turn if regeneration f
   const worker = new EventTarget()
   let saved: NativeCheckPoint | undefined
   const events: Array<{ event: NativeWorkerEvent; at: NativeCheckPoint | undefined }> = []
+  const commitProgress = vi.fn(async ({ checkpoint }: { checkpoint: NativeCheckPoint }) => {
+    saved = structuredClone(checkpoint)
+  })
   vi.stubGlobal('self', Object.assign(worker, {
     postMessage: (event: NativeWorkerEvent) => events.push({ event, at: saved }),
   }))
@@ -44,6 +47,9 @@ it('saves steering on its original turn and restores that turn if regeneration f
       listFiles: async () => [],
       loadCheckpoint: async () => saved && structuredClone(saved),
       saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+      listRemoteRequests: async () => [],
+      listConversationFiles: async () => [],
+      commitProgress,
     }),
   })
   const first = createAssistantMessageEventStream()
@@ -68,6 +74,13 @@ it('saves steering on its original turn and restores that turn if regeneration f
   const ack = events.find(({ event }) => event.type === 'steering-saved')
   expect(ack?.event).toEqual({ type: 'steering-saved', id: 'steering-command' })
   expect(ack?.at?.messages[2]).toMatchObject({ role: 'user', content: '补充要求' })
+  expect(commitProgress).toHaveBeenCalledOnce()
+  expect(commitProgress).toHaveBeenCalledWith(expect.objectContaining({
+    completedTurn: expect.objectContaining({
+      promptIndex: 0,
+      replay: expect.objectContaining({ messages: expect.arrayContaining([expect.objectContaining({ role: 'user', content: '补充要求' })]) }),
+    }),
+  }))
 
   const completed = saved
   events.length = 0
@@ -76,4 +89,5 @@ it('saves steering on its original turn and restores that turn if regeneration f
   expect(streamNativeResponses).toHaveBeenCalledTimes(3)
   expect(events.some(({ event }) => event.type === 'error' && event.message === '模型暂不可用')).toBe(true)
   expect(saved).toEqual(completed)
+  expect(commitProgress).toHaveBeenCalledOnce()
 })

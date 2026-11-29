@@ -112,7 +112,7 @@ func (r *officeResourcesRepository) ListResources(ctx context.Context, userID in
 			return nil, "", service.ErrOfficeInvalid
 		}
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resources r JOIN office_resource_versions v ON v.id=r.latest_version_id WHERE r.user_id=$1 AND r.source IN ('upload','generated') AND r.deleted_at IS NULL AND v.state='ready' AND ($2::timestamptz IS NULL OR (r.created_at,r.id)<($2,$3::uuid)) ORDER BY r.created_at DESC,r.id DESC LIMIT $4`, userID, officeNullableTime(c.At), officeNullableUUID(c.ID), limit+1)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resources r JOIN office_resource_versions v ON v.id=r.latest_version_id WHERE r.user_id=$1 AND r.source IN ('upload','generated') AND NOT r.hahacode_delivery AND r.deleted_at IS NULL AND v.state='ready' AND ($2::timestamptz IS NULL OR (r.created_at,r.id)<($2,$3::uuid)) ORDER BY r.created_at DESC,r.id DESC LIMIT $4`, userID, officeNullableTime(c.At), officeNullableUUID(c.ID), limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -215,6 +215,13 @@ func (r *officeResourcesRepository) ReserveVersion(ctx context.Context, in servi
 	if err = officeRequireActiveUser(ctx, tx, in.UserID); err != nil {
 		return nil, err
 	}
+	if in.Delivery != nil {
+		if existing, err := findNativeDeliveryResource(ctx, tx, in); err != nil {
+			return nil, err
+		} else if existing != nil {
+			return existing, tx.Commit()
+		}
+	}
 	old, e := scanOfficeResource(tx.QueryRowContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resource_versions v JOIN office_resources r ON r.id=v.resource_id WHERE v.user_id=$1 AND v.publication_id=$2 AND r.deleted_at IS NULL`, in.UserID, in.PublicationID))
 	if e == nil {
 		if old.SHA256 != in.SHA256 || old.Name != in.Name || old.Bytes != in.Bytes || old.MIME != in.MIME || old.RunID != in.RunID || old.ParentVersionID != in.ParentVersionID || old.PreviewBytes != in.PreviewBytes || old.PreviewSHA256 != in.PreviewSHA256 || old.PreviewMIME != in.PreviewMIME || old.State == "deleting" || (in.ParentVersionID != "" && in.ID != old.ID) {
@@ -230,7 +237,7 @@ func (r *officeResourcesRepository) ReserveVersion(ctx context.Context, in servi
 		if err = officeResourceQuota(ctx, tx, in.UserID, in.Bytes+in.PreviewBytes, 1); err != nil {
 			return nil, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source) VALUES($1,$2,$3)`, in.ID, in.UserID, in.Source)
+		_, err = tx.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,hahacode_delivery) VALUES($1,$2,$3,$4)`, in.ID, in.UserID, in.Source, in.Delivery != nil)
 	} else {
 		var latest string
 		err = tx.QueryRowContext(ctx, `SELECT COALESCE(latest_version_id::text,'') FROM office_resources WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, in.UserID, in.ID).Scan(&latest)
@@ -250,6 +257,12 @@ func (r *officeResourcesRepository) ReserveVersion(ctx context.Context, in servi
 	_, err = tx.ExecContext(ctx, `INSERT INTO office_resource_versions(id,user_id,resource_id,parent_version_id,run_id,publication_id,name,mime,byte_size,sha256,state,storage_endpoint,storage_region,storage_bucket,object_key,preview_key,preview_mime,preview_bytes,preview_kind,preview_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13,$14,$15,$16,$17,$18,$19)`, in.VersionID, in.UserID, in.ID, officeNullableUUID(in.ParentVersionID), officeNullableUUID(in.RunID), in.PublicationID, in.Name, in.MIME, in.Bytes, in.SHA256, in.Endpoint, in.Region, in.Bucket, in.ObjectKey, in.PreviewKey, in.PreviewMIME, in.PreviewBytes, in.PreviewKind, in.PreviewSHA256)
 	if err != nil {
 		return nil, officeDBError(err)
+	}
+	if in.Delivery != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE hahacode_browser_conversation_file_refs SET resource_id=$5,cloud_version_id=$6
+			WHERE user_id=$1 AND conversation_id=$2 AND turn_id=$3 AND local_version_id=$4`, in.UserID, in.Delivery.ConversationID, in.Delivery.TurnID, in.Delivery.LocalVersionID, in.ID, in.VersionID); err != nil {
+			return nil, err
+		}
 	}
 	in.State = "pending"
 	return &in, tx.Commit()
@@ -377,6 +390,13 @@ func (r *officeResourcesRepository) DeleteResource(ctx context.Context, userID i
 	defer func() { _ = tx.Rollback() }()
 	if err = officeLockUser(ctx, tx, userID); err != nil {
 		return err
+	}
+	var inUse bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs WHERE user_id=$1 AND resource_id=$2)`, userID, id).Scan(&inUse); err != nil {
+		return err
+	}
+	if inUse {
+		return service.ErrOfficeConflict
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE office_resources SET deleted_at=COALESCE(deleted_at,NOW()) WHERE user_id=$1 AND id=$2`, userID, id)
 	if err != nil {

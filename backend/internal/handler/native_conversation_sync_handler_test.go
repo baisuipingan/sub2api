@@ -36,6 +36,24 @@ func (r *nativeConversationMemoryRepo) Get(_ context.Context, userID int64, id s
 	return record, nil
 }
 
+func (r *nativeConversationMemoryRepo) GetNativeConversationSummary(ctx context.Context, userID int64, id string) (service.NativeConversationRecord, error) {
+	record, err := r.Get(ctx, userID, id)
+	record.Snapshot = nil
+	return record, err
+}
+
+func (r *nativeConversationMemoryRepo) NativeConversationChanges(context.Context, int64, string, service.NativeConversationChangeQuery) (service.NativeConversationChanges, error) {
+	return service.NativeConversationChanges{}, nil
+}
+
+func (r *nativeConversationMemoryRepo) AppendNativeConversationTurn(context.Context, int64, string, service.NativeConversationAppend) (service.NativeConversationMutation, bool, error) {
+	return service.NativeConversationMutation{}, false, nil
+}
+
+func (r *nativeConversationMemoryRepo) RenameNativeConversation(context.Context, int64, string, service.NativeConversationRename) (service.NativeConversationMutation, bool, error) {
+	return service.NativeConversationMutation{}, false, nil
+}
+
 func (r *nativeConversationMemoryRepo) List(context.Context, int64, string, int) ([]service.NativeConversationRecord, string, error) {
 	return nil, "", nil
 }
@@ -98,9 +116,48 @@ func nativeConversationSyncRouter(repo service.NativeConversationSyncRepository,
 		c.Next()
 	})
 	router.GET("/workbench/native-conversations/:id", h.Get)
+	router.GET("/workbench/native-conversations/:id/changes", h.Changes)
+	router.POST("/workbench/native-conversations/:id/turns", h.AppendTurn)
+	router.PATCH("/workbench/native-conversations/:id", h.Rename)
 	router.PUT("/workbench/native-conversations/:id", h.Put)
 	router.DELETE("/workbench/native-conversations/:id", h.Delete)
 	return router
+}
+
+func TestNativeConversationRoundSyncConditionalRead(t *testing.T) {
+	id := uuid.NewString()
+	repo := newNativeConversationMemoryRepo()
+	path := "/workbench/native-conversations/" + id
+	owner := nativeConversationSyncRouter(repo, 7)
+	created := nativeConversationSyncRequest(owner, http.MethodPut, path, `{"expected_revision":0,"snapshot":{"version":1,"title":"标题","messages":[],"files":[]}}`)
+	require.Equal(t, http.StatusOK, created.Code)
+	summary := nativeConversationSyncRequest(owner, http.MethodGet, path+"?view=sync", "")
+	require.Equal(t, http.StatusOK, summary.Code)
+	require.Contains(t, summary.Body.String(), "标题")
+	require.NotContains(t, summary.Body.String(), "snapshot")
+	require.Equal(t, `"1"`, summary.Header().Get("ETag"))
+
+	request := httptest.NewRequest(http.MethodGet, path+"?view=sync", nil)
+	request.Header.Set("If-None-Match", `W/"1"`)
+	recorder := httptest.NewRecorder()
+	owner.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusNotModified, recorder.Code)
+	require.Empty(t, recorder.Body.String())
+
+	recorder = httptest.NewRecorder()
+	nativeConversationSyncRouter(repo, 8).ServeHTTP(recorder, request.Clone(t.Context()))
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+	require.Empty(t, recorder.Header().Get("ETag"))
+}
+
+func TestNativeConversationRoundSyncRejectsUnknownMutationFields(t *testing.T) {
+	path := "/workbench/native-conversations/" + uuid.NewString()
+	router := nativeConversationSyncRouter(newNativeConversationMemoryRepo(), 7)
+	response := nativeConversationSyncRequest(router, http.MethodPost, path+"/turns",
+		`{"operation_id":"80f09a92-c4a7-4652-8aeb-163fe7c0eb19","base_revision":0,"turn":{"token":"private"}}`)
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	response = nativeConversationSyncRequest(router, http.MethodGet, path+"/changes?after_revision=2&tail=true", "")
+	require.Equal(t, http.StatusBadRequest, response.Code)
 }
 
 func nativeConversationSyncRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {

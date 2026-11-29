@@ -183,6 +183,17 @@ func officeImagePreview(data []byte) ([]byte, string, error) {
 }
 
 func (s *OfficeResourcesService) Upload(ctx context.Context, userID int64, name string, data []byte, operationID string) (*OfficeResource, error) {
+	return s.upload(ctx, userID, name, data, operationID, nil)
+}
+
+func (s *OfficeResourcesService) UploadNativeDelivery(ctx context.Context, userID int64, name string, data []byte, delivery NativeOfficeDelivery) (*OfficeResource, error) {
+	if !validNativeConversationUUID(delivery.ConversationID) || !validNativeConversationUUID(delivery.TurnID) || !validNativeConversationUUID(delivery.LocalVersionID) {
+		return nil, ErrOfficeInvalid
+	}
+	return s.upload(ctx, userID, name, data, delivery.ConversationID+"/"+delivery.TurnID+"/"+delivery.LocalVersionID, &delivery)
+}
+
+func (s *OfficeResourcesService) upload(ctx context.Context, userID int64, name string, data []byte, operationID string, delivery *NativeOfficeDelivery) (*OfficeResource, error) {
 	mime, kind, err := validateOfficeFile(name, data)
 	if err != nil {
 		return nil, err
@@ -201,7 +212,10 @@ func (s *OfficeResourcesService) Upload(ctx context.Context, userID int64, name 
 	if len(operationID) > 128 || strings.ContainsAny(operationID, "\n\r") {
 		return nil, ErrOfficeInvalid
 	}
-	resource := OfficeResource{ID: uuid.NewString(), VersionID: uuid.NewString(), UserID: userID, Name: name, MIME: mime, Bytes: int64(len(data)), SHA256: officeResourceHash(data), PreviewKind: kind, Source: "upload", PublicationID: "upload:" + officeResourceHash([]byte(operationID)), PreviewBytes: int64(len(preview)), PreviewMIME: previewMIME, PreviewSHA256: officeResourceHash(preview)}
+	resource := OfficeResource{ID: uuid.NewString(), VersionID: uuid.NewString(), UserID: userID, Name: name, MIME: mime, Bytes: int64(len(data)), SHA256: officeResourceHash(data), PreviewKind: kind, Source: "upload", PublicationID: "upload:" + officeResourceHash([]byte(operationID)), PreviewBytes: int64(len(preview)), PreviewMIME: previewMIME, PreviewSHA256: officeResourceHash(preview), Delivery: delivery}
+	if delivery != nil {
+		resource.PublicationID = "native-delivery:" + officeResourceHash([]byte(operationID))
+	}
 	return s.persistVersion(ctx, resource, nil, data, preview)
 }
 

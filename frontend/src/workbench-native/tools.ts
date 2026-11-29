@@ -1,11 +1,13 @@
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core'
-import { int, obj, opt, str } from '@earendil-works/pi-schema'
+import { arr, int, obj, opt, str } from '@earendil-works/pi-schema'
 import type { NativeSessionLease } from './workspace'
 import type { NativeRunInput } from './protocol'
 import { BrowserOfficeClient } from './office/client'
 import { describeOfficeAction, officeAttachmentIDs, OFFICE_FILE_BYTES } from './office/protocol'
 import { browserOfficeTools } from './office/tools'
 import { buildApiUrl } from '@/api/url'
+import { downloadNativeCloudFile } from './workspace/cloud'
+import { remoteDeliveryVersion } from './workspace/deliveries'
 
 type ToolResult = AgentToolResult<Record<string, unknown>>
 type WorkbenchFetch = (path: string, init: RequestInit) => Promise<Response>
@@ -35,10 +37,23 @@ async function externalID(lease: NativeSessionLease, operation: string, kind: Re
 export function localTools(
   lease: NativeSessionLease, input: NativeRunInput, runId: string, activeFileIds: string[],
   office: BrowserOfficeClient, request: WorkbenchFetch,
+  deliverFiles?: (versionIds: string[]) => Promise<void>,
 ): AgentTool[] {
-  const allowedFile = (id: string) => {
-    if (!activeFileIds.includes(id)) throw new Error('这个文件未添加到当前会话。')
-    return lease.readFile(id)
+  const allowedFile = async (id: string, signal?: AbortSignal) => {
+    if (activeFileIds.includes(id)) return lease.readFile(id)
+    const remote = (await lease.listConversationFiles()).find(file => file.version_id === id)
+    if (!remote) throw new Error('这个文件未添加到当前会话。')
+    const version = remoteDeliveryVersion(remote)
+    const access = await request(buildApiUrl(`/workbench/chat/resources/${encodeURIComponent(remote.cloud_version_id!)}/access`), { signal })
+    if (!access.ok) throw new Error(`无法打开云端文件（${access.status}）。`)
+    const grant = await access.json() as { data?: { url?: string } }
+    if (!grant.data?.url) throw new Error('云端文件下载地址有误。')
+    const downloaded = await downloadNativeCloudFile({
+      versionId: remote.cloud_version_id!, name: version.name, mime: version.mime, bytes: version.bytes, sha256: version.sha256,
+    }, grant.data.url, signal)
+    await lease.hydrateRemoteFile(version, downloaded)
+    if (!activeFileIds.includes(id)) activeFileIds.push(id)
+    return downloaded
   }
   const listSchema = obj({})
   const readSchema = obj({ version_id: str(), offset: opt(int({ minimum: 0 })) })
@@ -47,15 +62,19 @@ export function localTools(
     name: 'list_workspace_files', label: '查看对话文件', description: 'List files attached to or generated in the current conversation.',
     parameters: listSchema, replay: 'safe',
     async execute() {
-      const files = (await lease.listFiles()).map(({ id, name, mime, bytes }) => ({ version_id: id, name, mime, bytes }))
-      return toolValue({ files })
+      const files = new Map((await lease.listFiles()).map(({ id, name, mime, bytes }) => [id, { version_id: id, name, mime, bytes, availability: 'local' }]))
+      for (const file of await lease.listConversationFiles()) {
+        if (!files.has(file.version_id)) files.set(file.version_id, { version_id: file.version_id, name: file.name, mime: file.mime,
+          bytes: file.bytes ?? 0, availability: file.state === 'synced' ? 'cloud' : 'unavailable' })
+      }
+      return toolValue({ files: [...files.values()] })
     },
   }
   const readText: AgentTool<typeof readSchema> = {
     name: 'read_text', label: '读取文件', description: 'Read one section of a TXT, Markdown, CSV or JSON file attached to this conversation.',
     parameters: readSchema, replay: 'safe',
-    async execute(_id, args) {
-      const file = await allowedFile(args.version_id)
+    async execute(_id, args, signal) {
+      const file = await allowedFile(args.version_id, signal)
       if (!/\.(txt|md|csv|json)$/i.test(file.name) || file.size > 8 * 1024 * 1024) {
         throw new Error('请选择 8 MiB 以内的 TXT、Markdown、CSV 或 JSON 文件。')
       }
@@ -83,6 +102,27 @@ export function localTools(
     },
   }
   const tools: AgentTool[] = [listFiles, readText, writeText]
+  if (deliverFiles) {
+    const parameters = obj({ version_ids: arr(str(), { minItems: 1, maxItems: 16 }) })
+    const deliver: AgentTool<typeof parameters> = {
+      name: 'deliver_files', label: '交付最终文件',
+      description: 'Choose the finished file versions to deliver with your final answer. Pass the exact version IDs returned by workspace tools. Leave drafts and intermediate files in the workspace.',
+      parameters, executionMode: 'sequential', replay: 'safe',
+      async execute(_id, args, signal) {
+        signal?.throwIfAborted()
+        const byID = new Map((await lease.listFiles()).map(file => [file.id, file]))
+        const files = [...new Set(args.version_ids)].map(id => {
+          const file = byID.get(id)
+          if (!file || !activeFileIds.includes(id)) throw new Error('请选择已添加到当前会话的文件版本。')
+          return { version_id: file.id, name: file.name }
+        })
+        const ids = files.map(file => file.version_id)
+        await deliverFiles(ids)
+        return toolValue({ delivered_version_ids: ids, files })
+      },
+    }
+    tools.push(deliver)
+  }
   if (input.policy.webSearch) {
     const schema = obj({ query: str() })
     const search: AgentTool<typeof schema> = {
@@ -129,9 +169,9 @@ export function localTools(
             return cached
           }
           const sourceId = action.source && typeof args.version_id === 'string' ? args.version_id : undefined
-          const source = sourceId ? await allowedFile(sourceId) : undefined
+          const source = sourceId ? await allowedFile(sourceId, signal) : undefined
           const attachmentVersions = officeAttachmentIDs({ action: tool.name, args })
-          const attachmentFiles = await Promise.all(attachmentVersions.map(id => allowedFile(id)))
+          const attachmentFiles = await Promise.all(attachmentVersions.map(id => allowedFile(id, signal)))
           const totalBytes = (source?.size ?? 0) + attachmentFiles.reduce((total, file) => total + file.size, 0)
           if (totalBytes > OFFICE_FILE_BYTES) throw new Error('单次办公操作最多处理 24 MiB 文件，请拆分后再试。')
           const attachments = Object.fromEntries(await Promise.all(attachmentVersions.map(async (version, index) => {

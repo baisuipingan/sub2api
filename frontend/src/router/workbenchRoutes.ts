@@ -38,6 +38,12 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     meta: { ...adminMeta, title: 'Workbench Overview', titleKey: 'nav.workbenchOverview' },
   },
   {
+    path: '/admin/workbench/chat',
+    name: 'AdminWorkbenchChat',
+    component: () => import('@/views/admin/workbench/WorkbenchChatRunsView.vue'),
+    meta: { ...adminMeta, title: 'Conversation History', titleKey: 'nav.workbenchAdminConversations' },
+  },
+  {
     path: '/admin/workbench/files',
     name: 'AdminWorkbenchFiles',
     component: () => import('@/views/admin/workbench/WorkbenchResourcesView.vue'),

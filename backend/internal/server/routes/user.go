@@ -92,10 +92,14 @@ func RegisterUserRoutes(
 		}
 		registerOfficeChatRoutes(authenticated, h)
 		if h.NativeConversationSync != nil {
-			nativeConversations := authenticated.Group("/workbench/native-conversations", panelRateLimiter.Heavy())
+			nativeConversations := authenticated.Group("/workbench/native-conversations")
 			nativeConversations.GET("", h.NativeConversationSync.List)
 			nativeConversations.GET("/:id", h.NativeConversationSync.Get)
-			nativeConversations.PUT("/:id", h.NativeConversationSync.Put)
+			nativeConversations.GET("/:id/changes", panelRateLimiter.Heavy(), h.NativeConversationSync.Changes)
+			nativeConversations.POST("/:id/turns", panelRateLimiter.Heavy(), h.NativeConversationSync.AppendTurn)
+			nativeConversations.POST("/:id/files", h.NativeConversationSync.FileReady)
+			nativeConversations.PATCH("/:id", h.NativeConversationSync.Rename)
+			nativeConversations.PUT("/:id", panelRateLimiter.Heavy(), h.NativeConversationSync.Put)
 			nativeConversations.DELETE("/:id", h.NativeConversationSync.Delete)
 		}
 		if h.NativeOperationPayload != nil {

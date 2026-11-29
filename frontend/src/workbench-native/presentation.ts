@@ -34,6 +34,7 @@ export interface NativePresentedTurn {
   attachments: NativeAttachmentLabel[]
   items: NativeTurnItem[]
   references: NativeActivitySource[]
+  deliveryVersionIds?: string[]
   durationMs?: number
 }
 
@@ -45,6 +46,7 @@ const toolLabels = new Map(Object.entries({
   list_workspace_files: '查看对话文件',
   read_text: '读取文本',
   write_text: '生成文本文件',
+  deliver_files: '交付最终文件',
   web_search: '联网搜索',
   web_read: '读取网页',
   create_docx: '新建 Word 文档',
@@ -132,7 +134,7 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
     const page = line(details.text) ? source({ url: details.url || input, title: details.title, snippet: details.text }) : undefined
     return { text: line(details.text, 480), sources: page ? [page] : [] }
   }
-  if (name === 'list_workspace_files') {
+  if (name === 'list_workspace_files' || name === 'deliver_files') {
     if (!Array.isArray(details.files)) return { text: '', sources: [] }
     const files = details.files
     const names = files.slice(0, 6).map(file => line(object(file).name, 100)).filter(Boolean)
@@ -259,7 +261,8 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       }
       finishTurn()
       current = { id: `turn-${messageIndex}`, runId: metadata?.runId, user,
-        attachments: metadata?.attachments ?? [], items: [], references: [] }
+        attachments: metadata?.attachments ?? [], items: [], references: [],
+        ...(metadata?.deliveryVersionIds ? { deliveryVersionIds: metadata.deliveryVersionIds } : {}) }
       turns.push(current)
       calls = new Map()
       endedAt = 0
@@ -319,5 +322,6 @@ export function restoreReplacedTurn(checkpoint: NativeCheckPoint): NativeCheckPo
     pending: undefined, error: undefined, replacedTurn: undefined, status: 'completed',
     runId: turn.runId, policy: turn.policy, messages: [...earlier, ...turn.messages], turnsByMessage,
     modelCalls: turn.modelCalls, toolCalls: turn.toolCalls, activeFileIds: turn.activeFileIds,
+    context: turn.context, contextNeedsRebase: turn.contextNeedsRebase,
   }
 }

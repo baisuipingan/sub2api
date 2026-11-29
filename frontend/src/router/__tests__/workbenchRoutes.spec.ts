@@ -46,12 +46,13 @@ describe('Workbench navigation', () => {
     expect(router.resolve('/admin/workbench/settings').meta).toMatchObject({
       requiresAuth: true, requiresAdmin: true, workspaceArea: 'workbench', workspaceContext: 'admin',
     })
+    expect(router.resolve('/admin/workbench/chat').name).toBe('AdminWorkbenchChat')
+    expect(router.resolve('/admin/workbench/chat').meta.requiresAdmin).toBe(true)
   })
 
   it.each([
     '/workbench/chat?history=1',
     '/workbench/chat/old-id?history=1#message',
-    '/admin/workbench/chat?run=old-id',
   ])('shows the standard not-found page for retired URL %s', async (bookmark) => {
     const router = createWorkbenchRouter()
     await router.push(bookmark)

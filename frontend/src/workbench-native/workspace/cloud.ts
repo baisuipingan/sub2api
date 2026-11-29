@@ -22,6 +22,38 @@ export interface NativeCloudDownload {
   sha256?: string
 }
 
+export async function downloadNativeCloudFile(resource: NativeCloudDownload, accessURL: string, signal?: AbortSignal): Promise<File> {
+  const url = new URL(accessURL)
+  const sameOriginHTTP = url.protocol === 'http:' && url.origin === location.origin
+  if ((url.protocol !== 'https:' && !sameOriginHTTP) || url.username || url.password) throw new Error('云端文件下载地址有误')
+  if (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > maxCloudBytes)) {
+    throw new Error('云端文件大小有误')
+  }
+  const response = await fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error' })
+  if (!response.ok || !response.body) throw new Error(`云端文件下载失败（${response.status}）`)
+  const chunks: Uint8Array[] = []
+  const reader = response.body.getReader()
+  let length = 0
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      length += chunk.value.length
+      if (length > (resource.bytes ?? maxCloudBytes)) throw new Error('云端文件大小与声明不符')
+      chunks.push(chunk.value)
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+  const file = new File(chunks, safeFileName(resource.name), {
+    type: resource.mime, lastModified: resource.createdAt ? Date.parse(resource.createdAt) : undefined,
+  })
+  if ((resource.bytes !== undefined && length !== resource.bytes) ||
+      (resource.sha256 && await sha256(await file.arrayBuffer()) !== resource.sha256)) throw new Error('云端文件内容校验失败')
+  return file
+}
+
 type WireResource = {
   id: string
   version_id: string
@@ -63,7 +95,7 @@ export function assertWorkbenchAccountToken(userId: string | number, token = loc
 export function createWorkbenchAccountRequest(userId: string | number) {
   const accessToken = () => assertWorkbenchAccountToken(userId)
 
-  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function sendRequest(path: string, init: RequestInit): Promise<Response> {
     const send = (token: string) => {
       const headers = new Headers(init.headers)
       headers.set('Authorization', `Bearer ${token}`)
@@ -80,22 +112,39 @@ export function createWorkbenchAccountRequest(userId: string | number) {
       init.signal?.throwIfAborted()
       response = await send(accessToken())
     }
-    const payload = await response.json().catch(() => undefined) as { code: number; data: T; message?: string } | undefined
+    accessToken()
+    return response
+  }
+
+  async function decode<T>(response: Response): Promise<T> {
+    const payload = await response.json().catch(() => undefined) as { code: number; data: T; message?: string; reason?: string; error?: { message?: string; code?: string } } | undefined
     if (!response.ok || payload?.code !== 0) {
-      throw Object.assign(new Error(payload?.message || `文件请求失败（${response.status}）`), {
-        status: response.status, data: payload?.data,
+      throw Object.assign(new Error(payload?.message || payload?.error?.message || `工作台请求失败（${response.status}）`), {
+        status: response.status, data: payload?.data, reason: payload?.reason || payload?.error?.code,
       })
     }
     accessToken()
     return payload.data
   }
 
-  return { request, assertAccount: accessToken }
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return decode<T>(await sendRequest(path, init))
+  }
+
+  async function requestIfChanged<T>(path: string, revision: number, signal?: AbortSignal): Promise<T | undefined> {
+    const headers = revision > 0 ? { 'If-None-Match': `"${revision}"` } : undefined
+    const response = await sendRequest(path, { signal, headers })
+    if (response.status === 304) return
+    return decode<T>(response)
+  }
+
+  return { request, requestIfChanged, assertAccount: accessToken }
 }
 
 /** Instantiate in the authenticated window. File sync uses the logged-in account's JWT. */
 export function createNativeCloudFiles(userId: string | number): {
   upload: NativeCloudUpload
+  uploadDelivery: (file: File, identity: { sessionId: string; turnId: string; versionId: string }, signal?: AbortSignal) => Promise<NativeCloudResource>
   list: (cursor?: string, signal?: AbortSignal) => Promise<{ files: NativeCloudResource[]; nextCursor?: string }>
   download: (resource: NativeCloudDownload, signal?: AbortSignal) => Promise<File>
   delete: (resourceId: string, signal?: AbortSignal) => Promise<void>
@@ -112,6 +161,18 @@ export function createNativeCloudFiles(userId: string | number): {
       }))
     },
 
+    async uploadDelivery(file, identity, signal) {
+      if (file.size <= 0 || file.size > maxCloudBytes) throw new Error('云端单文件大小须在 24 MiB 以内')
+      const body = new FormData()
+      body.append('file', file)
+      const headers = {
+        'X-Workbench-Conversation-ID': identity.sessionId,
+        'X-Workbench-Turn-ID': identity.turnId,
+        'X-Workbench-File-Version-ID': identity.versionId,
+      }
+      return resourceFromWire(await request<WireResource>(resources, { method: 'POST', headers, body, signal }))
+    },
+
     async list(cursor, signal) {
       const query = new URLSearchParams({ limit: '40' })
       if (cursor) query.set('cursor', cursor)
@@ -121,38 +182,7 @@ export function createNativeCloudFiles(userId: string | number): {
 
     async download(resource, signal) {
       const grant = await request<{ url: string }>(`${resources}/${encodeURIComponent(resource.versionId)}/access`, { signal })
-      const url = new URL(grant.url)
-      const sameOriginHTTP = url.protocol === 'http:' && url.origin === location.origin
-      if ((url.protocol !== 'https:' && !sameOriginHTTP) || url.username || url.password) {
-        throw new Error('云端文件下载地址有误')
-      }
-      if (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > maxCloudBytes)) {
-        throw new Error('云端文件大小有误')
-      }
-      const response = await fetch(url, {
-        signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error',
-      })
-      if (!response.ok || !response.body) throw new Error(`云端文件下载失败（${response.status}）`)
-      const chunks: Uint8Array[] = []
-      const reader = response.body.getReader()
-      let length = 0
-      try {
-        while (true) {
-          const chunk = await reader.read()
-          if (chunk.done) break
-          length += chunk.value.length
-          if (length > (resource.bytes ?? maxCloudBytes)) throw new Error('云端文件大小与声明不符')
-          chunks.push(chunk.value)
-        }
-      } finally {
-        await reader.cancel().catch(() => {})
-        reader.releaseLock()
-      }
-      const file = new File(chunks, safeFileName(resource.name), {
-        type: resource.mime, lastModified: resource.createdAt ? Date.parse(resource.createdAt) : undefined,
-      })
-      if ((resource.bytes !== undefined && length !== resource.bytes) ||
-          (resource.sha256 && await sha256(await file.arrayBuffer()) !== resource.sha256)) throw new Error('云端文件内容校验失败')
+      const file = await downloadNativeCloudFile(resource, grant.url, signal)
       assertAccount()
       return file
     },

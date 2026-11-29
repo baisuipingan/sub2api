@@ -40,6 +40,10 @@ func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, s
 	workbench.GET("/storage-usage", limiter.Heavy(), h.OfficeAgent.AdminStorageUsage)
 
 	chat := workbench.Group("/chat")
+	if h.NativeConversationSync != nil {
+		chat.GET("/conversations", limiter.Heavy(), verify, h.NativeConversationSync.AdminList)
+		chat.GET("/conversations/:id", limiter.Heavy(), verify, h.NativeConversationSync.AdminDetail)
+	}
 	chat.GET("/resources", limiter.Heavy(), h.OfficeAgent.AdminResources)
 	chat.POST("/resources/:version_id/access", limiter.Heavy(), verify, h.OfficeAgent.AdminResourceAccess)
 }

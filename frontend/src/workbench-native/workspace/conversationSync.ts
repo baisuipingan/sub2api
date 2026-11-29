@@ -1,607 +1,528 @@
-import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
-import type { NativeCheckPoint, NativeRunPolicy } from '../protocol'
+import type { Message } from '@earendil-works/pi-ai'
+import { readRecords } from './database'
+import { safeFileName } from './files'
+import { restoreNativeReplayTurn } from '../context'
+import type { NativeCheckPoint, NativeRunPolicy, NativeTurnMetadata } from '../protocol'
+import type { NativePresentedTurn } from '../presentation'
 import { createWorkbenchAccountRequest } from './cloud'
-import type { NativeWorkspace } from './index'
-import { NativeWorkspaceBusyError, type NativeFileSync, type NativeSession } from './types'
+import {
+  conversationTitle, legacyTextTurn, nativeJSONBytes, publishableStates, syntheticAssistant, visibleText, type NativeConversationChange,
+  type NativeConversationMutation, type NativeConversationMutationResult, type NativeConversationPage,
+  type NativeConversationRecord, type NativeConversationTurn, type NativeSyncedConversation,
+  type NativeSyncedMessage,
+} from './conversationRecord'
+import type { NativeSessionLease, NativeWorkspace } from './index'
+import { NativeWorkspaceBusyError } from './types'
 
+export type { NativeConversationFile, NativeConversationMutationResult, NativeConversationRecord, NativeSyncedFile } from './conversationRecord'
 const endpoint = '/workbench/native-conversations'
-const databaseVersion = 1
-const maximumBytes = 2 * 1024 * 1024
-const publishableStates = new Set<NativeCheckPoint['status']>(['completed', 'partial', 'stopped', 'failed'])
+const pageSize = 20
+const legacySnapshotLimit = 2 * 1024 * 1024
 
-class NativeConversationNotCommittedError extends Error {}
+export type NativeConversationSyncStatus = 'local_only' | 'pending' | 'synced' | 'offline' | 'deleted'
 
-export interface NativeSyncedMessage {
-  id: string
-  turn_id: string
-  role: 'user' | 'assistant'
-  text: string
-  model?: string
-  created_at: string
-}
-
-export interface NativeSyncedFile {
-  version_id: string
-  state: 'synced' | 'local_unavailable'
-  resource_id?: string
-  cloud_version_id?: string
-  name: string
-  mime: string
-  bytes?: number
-  sha256?: string
-}
-
-export interface NativeSyncedConversation {
-  version: 1
-  title: string
-  messages: NativeSyncedMessage[]
-  files: NativeSyncedFile[]
-  citations?: { title: string; url?: string }[]
-}
-
-export interface NativeConversationRecord {
-  id: string
-  title: string
-  revision: number
-  branch_from?: string
-  snapshot?: NativeSyncedConversation
-  deleted: boolean
-  created_at: string
-  updated_at: string
-}
-
-export type NativeConversationSyncStatus = 'local_only' | 'pending' | 'synced' | 'conflict' | 'deleted'
-
-interface Outbox {
-  kind: 'put' | 'delete'
-  snapshot?: NativeSyncedConversation
-  expectedRevision: number
-  branchFrom?: string
-}
-
-interface NativeDeleteResult {
-  deleted: boolean
-  revision: number
-  updatedAt: string
-}
-
-interface LocalSyncState {
-  id: string
-  status: NativeConversationSyncStatus
-  revision: number
-  branchFrom?: string
-  outbox?: Outbox
-  remotePending?: NativeConversationRecord
-  fileManifests?: NativeSyncedFile[]
-  updatedAt: string
-}
-
-interface SyncDatabase extends IDBDatabase {}
-interface APIError extends Error { status?: number; data?: NativeConversationRecord }
-type SyncRecordResult = NativeConversationRecord & { conflict?: boolean }
-
-function idbValue<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-}
-
-function openSyncDatabase(userId: string): Promise<SyncDatabase> {
-  const request = indexedDB.open(`hahacode-native-conversation-sync-${userId}`, databaseVersion)
-  request.onupgradeneeded = () => request.result.createObjectStore('conversations', { keyPath: 'id' })
-  return idbValue(request)
-}
-
-async function transact<T>(db: SyncDatabase, mode: IDBTransactionMode, work: (store: IDBObjectStore) => Promise<T>): Promise<T> {
-  const tx = db.transaction('conversations', mode)
-  const complete = new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve()
-    tx.onabort = () => reject(tx.error || new DOMException('同步记录事务失败', 'AbortError'))
-  })
-  void complete.catch(() => {})
-  try {
-    const value = await work(tx.objectStore('conversations'))
-    await complete
-    return value
-  } catch (error) {
-    try { tx.abort() } catch { /* The transaction has already finished. */ }
-    await complete.catch(() => {})
-    throw error
-  }
-}
-
-function normalizeText(message: Message): string | undefined {
-  if (message.role === 'user') {
-    if (typeof message.content === 'string') return message.content
-    return message.content.filter(part => part.type === 'text').map(part => part.text).join('')
-  }
-  if (message.role === 'assistant' && (message.stopReason === 'stop' || message.stopReason === 'length')) {
-    return message.content.filter(part => part.type === 'text').map(part => part.text).join('')
-  }
-}
-
-export function projectNativeCheckpoint(checkpoint: NativeCheckPoint, title: string, files: NativeSyncedFile[]): NativeSyncedConversation {
-  if (!publishableStates.has(checkpoint.status) || checkpoint.pending) {
-    throw new NativeConversationNotCommittedError('只有已提交完成的对话内容可以同步')
-  }
-
+export function projectNativeCheckpoint(
+  checkpoint: NativeCheckPoint, title: string, files: NativeSyncedConversation['files'],
+): NativeSyncedConversation {
+  if (!publishableStates.has(checkpoint.status) || checkpoint.pending) throw new Error('只有已提交完成的对话内容可以同步')
   let turn = -1
   let turnTimestamp = 0
   const messages: NativeSyncedMessage[] = []
-  for (let index = 0; index < checkpoint.messages.length; index++) {
-    const source = checkpoint.messages[index]!
+  for (const [index, source] of checkpoint.messages.entries()) {
     if (source.role !== 'user' && source.role !== 'assistant') continue
-    const text = normalizeText(source as Message)
+    const text = visibleText(source)
     const timestamp = Number.isFinite(source.timestamp) && source.timestamp > 0 ? source.timestamp : Date.now()
     if (typeof text !== 'string' || !text.trim()) continue
-    if (source.role === 'user') {
-      turn++
-      turnTimestamp = timestamp
-    }
+    if (source.role === 'user') { turn++; turnTimestamp = timestamp }
     if (turn < 0) continue
-    messages.push({
-      id: `message-${index}-${Math.floor(timestamp)}`,
-      turn_id: `turn-${turn}-${Math.floor(turnTimestamp)}`,
-      role: source.role,
-      text,
-      ...(source.role === 'assistant' ? { model: (source as AssistantMessage).model } : {}),
-      created_at: new Date(timestamp).toISOString(),
-    })
+    messages.push({ id: `message-${index}-${Math.floor(timestamp)}`,
+      turn_id: `turn-${turn}-${Math.floor(turnTimestamp)}`, role: source.role, text: text.split('\0').join(''),
+      ...(source.role === 'assistant' ? { model: source.model } : {}), created_at: new Date(timestamp).toISOString() })
   }
-    if (!messages.some(message => message.role === 'user')) throw new NativeConversationNotCommittedError('这条对话还没有可同步的用户消息')
-  return { version: 1, title: title.slice(0, 200) || '新对话', messages, files }
+  if (!messages.some(message => message.role === 'user')) throw new Error('这条对话还没有可同步的用户消息')
+  return { version: 1, title: conversationTitle(title), messages, files }
 }
 
-function checkpointFromSnapshot(snapshot: NativeSyncedConversation, policy?: NativeRunPolicy): NativeCheckPoint {
-  let model = policy?.model.id || ''
-  for (let index = snapshot.messages.length - 1; index >= 0; index--) {
-    const message = snapshot.messages[index]
-    if (message?.role === 'assistant' && message.model) { model = message.model; break }
-  }
-  const resolvedPolicy = policy ?? {
-    model: { id: model, display_name: '已同步的历史模型', protocol: 'responses' as const },
-    reasoning: '', webSearch: false, office: false,
-    maxModelCalls: 24, maxToolCalls: 64,
-  }
-  const messages: Message[] = snapshot.messages.map(message => message.role === 'user'
+function publicMessages(turn: NativeConversationTurn, fallbackModel: string): Message[] {
+  return turn.messages.map(message => message.role === 'user'
     ? { role: 'user', content: message.text, timestamp: Date.parse(message.created_at) }
-    : ({
-        role: 'assistant', content: [{ type: 'text', text: message.text }],
-        api: 'openai-responses', provider: 'openai', model: message.model || model,
-        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        stopReason: 'stop', timestamp: Date.parse(message.created_at),
-      } as AssistantMessage))
+    : syntheticAssistant(message, fallbackModel))
+}
+
+function legacyTurns(legacy: NativeSyncedConversation | undefined): NativeConversationTurn[] {
+  const turns = new Map<string, NativeConversationTurn>()
+  for (const message of legacy?.messages ?? []) {
+    const turn = turns.get(message.turn_id) ?? { id: message.turn_id, status: 'completed', messages: [] }
+    turn.messages.push(message)
+    turns.set(turn.id, turn)
+  }
+  return [...turns.values()]
+}
+
+function equivalentLegacySnapshot(value: unknown, snapshot: NativeSyncedConversation) {
+  if (!value || typeof value !== 'object') return false
+  const previous = value as NativeSyncedConversation
+  if (previous.title !== snapshot.title || previous.messages.length !== snapshot.messages.length || previous.files.length !== snapshot.files.length) return false
+  return previous.messages.every((item, index) => {
+    const candidate = snapshot.messages[index]
+    return candidate && item.id === candidate.id && item.turn_id === candidate.turn_id && item.role === candidate.role &&
+      item.text === candidate.text && (item.model || '') === (candidate.model || '') && Date.parse(item.created_at) === Date.parse(candidate.created_at)
+  }) && previous.files.every((file, index) => {
+    const candidate = snapshot.files[index]
+    return candidate && ['version_id', 'state', 'resource_id', 'cloud_version_id', 'name', 'mime', 'bytes', 'sha256'].every(key =>
+      Reflect.get(file, key) === Reflect.get(candidate, key))
+  })
+}
+
+export function selectedConversationTurns(entries: readonly NativeConversationChange[]): NativeConversationTurn[] {
+  const turns = new Map<string, NativeConversationTurn>()
+  for (const entry of entries) {
+    if (entry.kind === 'turn') {
+      if (entry.turn.replace_turn_id) turns.delete(entry.turn.replace_turn_id)
+      turns.set(entry.turn.id, entry.turn)
+    } else if (entry.kind === 'files') {
+      const turn = turns.get(entry.turn_id)
+      if (!turn) continue
+      const byVersion = new Map((turn.files ?? []).map(file => [file.version_id, file]))
+      for (const file of entry.files) byVersion.set(file.version_id, file)
+      turns.set(turn.id, { ...turn, files: [...byVersion.values()] })
+    }
+  }
+  return [...turns.values()]
+}
+
+export function restoreConversationCheckpoint(
+  changes: readonly NativeConversationChange[],
+  legacy?: NativeSyncedConversation,
+  resolvePolicy?: (modelId?: string) => NativeRunPolicy | undefined,
+): NativeCheckPoint | undefined {
+  const turns = [...legacyTurns(legacy), ...selectedConversationTurns(changes)]
+  const latest = turns.at(-1)
+  if (!latest) return
+  const previousModel = latest.policy?.model ?? [...latest.messages].reverse().find(message => message.role === 'assistant')?.model
+  const policy = resolvePolicy?.(previousModel)
+  const model = previousModel ?? policy?.model.id ?? ''
+  const selected: NativeRunPolicy = {
+    model: policy?.model.id === model ? policy.model : { id: model, protocol: 'responses' },
+    reasoning: latest.policy?.reasoning ?? policy?.reasoning ?? '',
+    webSearch: latest.policy?.web_search ?? policy?.webSearch ?? false,
+    office: policy?.office ?? false, maxModelCalls: policy?.maxModelCalls ?? 24, maxToolCalls: policy?.maxToolCalls ?? 64,
+  }
+  const messages: Message[] = []
+  const turnsByMessage: Record<number, NativeTurnMetadata> = {}
+  const modelOperationIds = new Set<string>()
+  const latestContext = restoreNativeReplayTurn(latest.context).context
+  const fromTurnIndex = latestContext?.fromTurnId ? turns.findIndex(turn => turn.id === latestContext.fromTurnId) : 0
+  let contextNeedsRebase = false
+  for (const [index, turn] of turns.entries()) {
+    const replay = restoreNativeReplayTurn(turn.context)
+    const restored = replay.messages ?? publicMessages(turn, model)
+    if (index >= Math.max(0, fromTurnIndex) && !replay.messages) contextNeedsRebase = true
+    if (!restored.length || restored[0]?.role !== 'user') continue
+    const cursor = messages.length
+    const fileNames = new Map((turn.files ?? []).map(file => [file.version_id, file.name]))
+    turnsByMessage[cursor] = {
+      runId: turn.id,
+      attachments: (turn.attachment_version_ids ?? []).map(versionId => ({ versionId, name: fileNames.get(versionId) || '附件' })),
+      steeringMessageIndexes: restored.flatMap((message, offset) => offset > 0 && message.role === 'user' ? [cursor + offset] : []),
+      completedAt: turn.duration_ms === undefined ? undefined : restored[0].timestamp + turn.duration_ms,
+      modelOperationIds: turn.model_operation_ids,
+      deliveryVersionIds: turn.output_version_ids,
+    }
+    for (const id of turn.model_operation_ids ?? []) modelOperationIds.add(id)
+    messages.push(...restored)
+  }
   return {
-    version: 1, runId: crypto.randomUUID(), status: 'completed', policy: resolvedPolicy,
-    messages, modelCalls: 0, toolCalls: 0, activeFileIds: [],
+    version: 1, runId: latest.id, status: latest.status, policy: selected, messages, turnsByMessage,
+    modelCalls: latest.model_operation_ids?.length ?? 0, toolCalls: latest.tools?.length ?? 0,
+    modelOperationIds: [...modelOperationIds], context: latestContext, contextNeedsRebase,
   }
 }
 
-function validateRecord(record: NativeConversationRecord, includeSnapshot = true): void {
-  if (!record || !/^[a-f0-9-]{36}$/.test(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1 ||
+/** Restore the public timeline even when old executable context was compacted. */
+export function syncTurnPresentation(turns: NativePresentedTurn[], changes: readonly NativeConversationChange[]): NativePresentedTurn[] {
+  const byId = new Map(selectedConversationTurns(changes).map(turn => [turn.id, turn]))
+  return turns.map(turn => {
+    const remote = turn.runId && byId.get(turn.runId)
+    if (!remote) return turn
+    const links = (remote.citations ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url }] : [])
+    const items = turn.items.some(item => item.kind === 'tool') ? turn.items : [
+      ...(remote.tools ?? []).map(tool => ({
+        kind: 'tool' as const, id: tool.id, label: tool.title ?? tool.name, state: tool.state,
+        preview: tool.preview ?? '', durationMs: tool.duration_ms,
+        sources: (tool.sources ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url }] : []),
+      })), ...turn.items,
+    ]
+    return { ...turn, items, references: links.length ? links : turn.references }
+  })
+}
+
+interface APIError extends Error { status?: number; data?: NativeConversationRecord }
+const statusOf = (error: unknown) => (error as APIError)?.status
+
+function retryable(error: unknown) {
+  const status = statusOf(error)
+  return status === undefined || status === 408 || status === 429 || status >= 500
+}
+
+function routeFor(id: string) { return `${endpoint}/${encodeURIComponent(id)}` }
+
+function validateRecord(record: NativeConversationRecord) {
+  if (!record || !/^[0-9a-f-]{36}$/.test(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1 ||
       typeof record.deleted !== 'boolean' || typeof record.updated_at !== 'string') throw new Error('云端对话记录格式有误')
-  if (includeSnapshot && !record.deleted && (!record.snapshot || record.snapshot.version !== 1 || !Array.isArray(record.snapshot.messages))) {
-    throw new Error('云端对话快照格式有误')
-  }
 }
 
-function isTransient(error: unknown): boolean {
-  const status = (error as APIError)?.status
-  return status === undefined || status === 408 || status === 425 || status === 429 || status >= 500
+type SyncOptions = {
+  policy?: (modelId?: string) => NativeRunPolicy | undefined
+  beforeDelete?: (lease: NativeSessionLease) => Promise<void>
+  onBranch?: (original: string, branch: NativeConversationRecord) => void
+  onDeleted?: (id: string) => Promise<void>
 }
 
-function sameSnapshot(left: NativeSyncedConversation, right?: NativeSyncedConversation): boolean {
-  return Boolean(right && JSON.stringify(left) === JSON.stringify(right))
-}
-
-export function createNativeConversationSync(
-  userId: string | number,
-  workspace: NativeWorkspace,
-  options: { policy?: NativeRunPolicy; beforeDelete?: (lease: import('./index').NativeSessionLease) => Promise<void> } = {},
-) {
+export function createNativeConversationSync(userId: string | number, workspace: NativeWorkspace, options: SyncOptions = {}) {
   if (workspace.userId !== String(userId)) throw new Error('同步账号和本机工作区账号不一致')
-  const { request, assertAccount } = createWorkbenchAccountRequest(userId)
-  let databasePromise: Promise<SyncDatabase> | undefined
+  const { request, requestIfChanged, assertAccount } = createWorkbenchAccountRequest(userId)
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  let flushInFlight: Promise<void> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = 1000
+  let listCursor: string | undefined
+  let moreSessions = false
+  let queriedOldQueue: Promise<Map<string, PreviousConversationState>> | undefined
 
-  function database() {
-    assertAccount()
-    return databasePromise ??= openSyncDatabase(String(userId))
+  type PreviousConversationState = {
+    id: string
+    revision: number
+    outbox?: { kind: 'delete' | 'put'; expectedRevision: number; snapshot?: NativeSyncedConversation }
   }
 
-  async function getState(id: string): Promise<LocalSyncState | undefined> {
-    return transact(await database(), 'readonly', store => idbValue(store.get(id)))
+  function wire(body: unknown, method: string): RequestInit {
+    return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
   }
 
-  async function setState(state: LocalSyncState): Promise<void> {
-    assertAccount()
-    await transact(await database(), 'readwrite', async store => { store.put(state) })
-  }
-
-  async function listStates(legacyIDs: Set<string>): Promise<LocalSyncState[]> {
-    return transact(await database(), legacyIDs.size ? 'readwrite' : 'readonly', async store => {
-      const states = await idbValue<LocalSyncState[]>(store.getAll())
-      for (const id of legacyIDs) store.delete(id)
-      return states.filter(state => !legacyIDs.has(state.id))
+  async function acceptDeletion(record: NativeConversationRecord) {
+    await options.onDeleted?.(record.id)
+    await workspace.acceptConversationDeletion(record).catch(error => {
+      if (!(error instanceof NativeWorkspaceBusyError)) throw error
     })
   }
 
-  async function saveSnapshot(sessionId: string): Promise<{ session: NativeSession; checkpoint: NativeCheckPoint; snapshot: NativeSyncedConversation }> {
-    return workspace.withSession(sessionId, async lease => {
-      const session = await workspace.getSession(sessionId)
-      const checkpoint = await lease.loadCheckpoint<NativeCheckPoint>()
-      if (!session || !checkpoint) throw new Error('本机会话或已提交记录不存在')
-      const [files, sync] = await Promise.all([lease.listFiles(), workspace.listFileSync()])
-      const byVersion = new Map<string, NativeFileSync>(sync.map(entry => [entry.versionId, entry]))
-      const manifest: NativeSyncedFile[] = files.map(file => {
-        const cloud = byVersion.get(file.id)?.cloud
-        if (cloud && byVersion.get(file.id)?.status === 'synced') {
-          return {
-            version_id: file.id, state: 'synced' as const,
-            resource_id: cloud.resourceId, cloud_version_id: cloud.versionId,
-            name: file.name, mime: file.mime, bytes: file.bytes, sha256: file.sha256,
-          }
-        }
-        if (file.legacy) {
-          return {
-            version_id: file.id, state: 'synced' as const,
-            resource_id: file.legacy.resourceId, cloud_version_id: file.legacy.versionId,
-            name: file.name, mime: file.mime, bytes: file.bytes, sha256: file.sha256,
-          }
-        }
-        return { version_id: file.id, state: 'local_unavailable' as const, name: file.name, mime: file.mime }
-      })
-      const localState = await getState(sessionId)
-      const localVersionIDs = new Set(manifest.map(file => file.version_id))
-      for (const file of localState?.fileManifests ?? []) {
-        if (!localVersionIDs.has(file.version_id)) manifest.push(file)
-      }
-      const snapshot = projectNativeCheckpoint(checkpoint, session.title, manifest)
-      if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > maximumBytes) throw new Error('对话内容超过跨设备同步大小上限')
-      return { session, checkpoint, snapshot }
-    })
-  }
-
-  async function put(id: string, outbox: Outbox): Promise<NativeConversationRecord> {
-    assertAccount()
-    const record = await request<NativeConversationRecord>(`${endpoint}/${encodeURIComponent(id)}`, {
-      method: 'PUT', signal: undefined, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expected_revision: outbox.expectedRevision, ...(outbox.branchFrom ? { branch_from: outbox.branchFrom } : {}), snapshot: outbox.snapshot }),
-    })
-    validateRecord(record)
-    return record
-  }
-
-  async function get(id: string, signal?: AbortSignal): Promise<NativeConversationRecord> {
-    assertAccount()
-    const record = await request<NativeConversationRecord>(`${endpoint}/${encodeURIComponent(id)}`, { signal })
-    validateRecord(record)
-    return record
-  }
-
-  async function remove(id: string, expectedRevision: number): Promise<NativeConversationRecord> {
-    const record = await request<NativeConversationRecord>(`${endpoint}/${encodeURIComponent(id)}`, {
-      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_revision: expectedRevision }),
-    })
-    validateRecord(record)
-    return record
-  }
-
-  async function applyRemote(record: NativeConversationRecord): Promise<void> {
-    validateRecord(record)
-    if (record.deleted) {
-      const current = await workspace.getSession(record.id)
-      if (current) await workspace.deleteSession(record.id, options.beforeDelete)
-      await setState({ id: record.id, status: 'deleted', revision: record.revision, updatedAt: new Date().toISOString() })
-      return
+  async function list(append = false): Promise<{ more: boolean }> {
+    if (append && !moreSessions) return { more: false }
+    await migrateOldQueue()
+    const query = new URLSearchParams({ limit: '40' })
+    if (append && listCursor) query.set('cursor', listCursor)
+    const page = await request<{ items: NativeConversationRecord[]; next_cursor?: string }>(`${endpoint}?${query}`, { signal })
+    const retired = await workspace.legacySessionIds()
+    for (const record of page.items) {
+      validateRecord(record)
+      if (retired.has(record.id)) continue
+      if (record.deleted) await acceptDeletion(record)
+      else await workspace.updateConversationHeader(record)
     }
-    const current = await workspace.getSession(record.id)
-    if (!current) await workspace.createSession(record.title, record.id)
-    await workspace.withSession(record.id, async lease => {
-      lease.signal.throwIfAborted()
-      const checkpoint = checkpointFromSnapshot(record.snapshot!, options.policy)
-      checkpoint.activeFileIds = []
-      const previous = await lease.loadCheckpoint<NativeCheckPoint>()
-      if (previous && options.beforeDelete) await options.beforeDelete(lease)
-      const localFiles = await lease.listFiles()
-      const remoteVersionIDs = new Set(record.snapshot!.files.map(file => file.version_id))
-      for (const file of localFiles) if (!remoteVersionIDs.has(file.id)) await lease.detachFile(file.id)
-      const localVersions = new Set(localFiles.map(file => file.id))
-      for (const file of record.snapshot!.files) {
-        if (localVersions.has(file.version_id)) {
-          checkpoint.activeFileIds.push(file.version_id)
-          await lease.attachFile(file.version_id)
-        }
-      }
-      await lease.saveCheckpoint(checkpoint)
-    })
-    if (current?.title !== record.title) await workspace.renameSession(record.id, record.title)
-    await setState({ id: record.id, status: 'synced', revision: record.revision, branchFrom: record.branch_from,
-      fileManifests: record.snapshot!.files, updatedAt: record.updated_at })
+    listCursor = page.next_cursor
+    moreSessions = Boolean(listCursor)
+    return { more: moreSessions }
   }
 
-  async function makeConflictBranch(
-    id: string,
-    localCheckpoint: NativeCheckPoint,
-    localSnapshot: NativeSyncedConversation,
-    remote: NativeConversationRecord,
-  ): Promise<NativeSession> {
-    const localState = await getState(id)
-    const branchId = crypto.randomUUID()
-    const branch = await workspace.createSession(localSnapshot.title, branchId)
-    const branchCheckpoint = { ...localCheckpoint, runId: crypto.randomUUID(), pending: undefined, modelOperationIds: [] }
-    await workspace.withSession(branchId, async lease => {
-      await lease.saveCheckpoint(branchCheckpoint)
-      for (const file of localCheckpoint.activeFileIds ?? []) {
-        if ((await workspace.getFileVersion(file))?.id) await lease.attachFile(file)
-      }
-    })
-    await setState({
-      id: branchId, status: 'pending', revision: 0, branchFrom: id,
-      outbox: { kind: 'put', expectedRevision: 0, branchFrom: id, snapshot: localSnapshot },
-      fileManifests: localSnapshot.files,
-      updatedAt: new Date().toISOString(),
-    })
-    await applyRemote(remote)
-    if (localState && !remote.deleted) {
-      await setState({ ...localState, status: 'synced', revision: remote.revision, outbox: undefined,
-        fileManifests: remote.snapshot?.files, updatedAt: remote.updated_at })
-    }
-    return branch
+  async function readPage(id: string, query: URLSearchParams, abort: AbortSignal) {
+    query.set('limit', String(pageSize))
+    const page = await request<NativeConversationPage>(`${routeFor(id)}/changes?${query}`, { signal: abort })
+    validateRecord(page.conversation)
+    if (!Array.isArray(page.changes)) throw new Error('云端对话增量格式有误')
+    return page
   }
 
-  async function sendOutbox(id: string, outbox: Outbox): Promise<SyncRecordResult | undefined> {
+  async function open(id: string, incomingSignal?: AbortSignal): Promise<NativeConversationSyncStatus> {
+    const abort = incomingSignal ? AbortSignal.any([signal, incomingSignal]) : signal
     try {
-      return outbox.kind === 'put' ? await put(id, outbox) : await remove(id, outbox.expectedRevision)
-    } catch (error) {
-      const conflict = error as APIError
-      if (conflict.status === 409 && conflict.data) {
-        validateRecord(conflict.data)
-        return { ...conflict.data, conflict: true }
+      const oldStates = await migrateOldQueue()
+      const state = await workspace.conversationState(id)
+      if (state?.deleted) {
+        if (state.remote?.deleted) await acceptDeletion(state.remote)
+        return 'deleted'
       }
-      if (!isTransient(error)) throw error
-      throw Object.assign(new Error(error instanceof Error ? error.message : '同步请求暂时失败'), { retryable: true })
-    }
-  }
-
-  async function publish(sessionId: string): Promise<{ status: NativeConversationSyncStatus; record?: NativeConversationRecord; branch?: NativeSession }> {
-    assertAccount()
-    const currentState = await getState(sessionId)
-    if (currentState?.status === 'local_only') return { status: 'local_only' }
-    if (currentState?.status === 'deleted') return { status: 'deleted' }
-    const { checkpoint, snapshot } = await saveSnapshot(sessionId)
-    const outbox: Outbox = { kind: 'put', expectedRevision: currentState?.revision ?? 0, branchFrom: currentState?.branchFrom, snapshot }
-    await setState({ id: sessionId, status: 'pending', revision: outbox.expectedRevision, branchFrom: outbox.branchFrom, outbox, updatedAt: new Date().toISOString() })
-    let record: SyncRecordResult | undefined
-    try { record = await sendOutbox(sessionId, outbox) }
-    catch (error) {
-      if ((error as { retryable?: boolean }).retryable) return { status: 'pending' }
+      // Only send an ETag for history committed locally, never one that came
+      // just from a list response or a mutation ACK with missing revisions.
+      const remote = state?.revision
+        ? await requestIfChanged<NativeConversationRecord>(`${routeFor(id)}?view=sync`, state.revision, abort)
+        : await request<NativeConversationRecord>(`${routeFor(id)}?view=sync`, { signal: abort })
+      if (!remote) return (await workspace.listConversationOutbox(id)).length ? 'pending' : 'synced'
+      validateRecord(remote)
+      if (remote.deleted) { await acceptDeletion(remote); return 'deleted' }
+      const previous = oldStates.get(id)?.outbox
+      if (previous?.kind === 'put' && previous.snapshot) {
+        await workspace.updateConversationHeader(remote)
+        if (remote.sync_version === 1 && previous.expectedRevision === remote.revision) {
+          if (await workspace.queueLegacyConversation(id, previous.snapshot, remote.revision)) {
+            void flush().catch(() => {})
+            return 'pending'
+          }
+        } else if (!state?.revision && await workspace.loadCheckpoint<NativeCheckPoint>(id)) {
+          // A V1 operation had no idempotency ID. Preserve the on-device
+          // result when its first retry races another already-updated device.
+          const existing = await request<NativeConversationRecord>(routeFor(id), { signal: abort })
+          if ('snapshot' in existing && equivalentLegacySnapshot(existing.snapshot, previous.snapshot)) {
+            await loadChanges(id, remote, 0, undefined, abort)
+            return 'synced'
+          }
+          const local = await workspace.loadCheckpoint<NativeCheckPoint>(id)
+          if (local) await preserveOlderDivergence(id, local, previous.snapshot.title)
+        }
+      }
+      if ((await workspace.listConversationOutbox(id)).some(item => item.kind !== 'rename')) return 'pending'
+      if (remote.revision < (state?.revision ?? 0)) return 'synced'
+      // The previous V1 client may change its snapshot without emitting any
+      // round deltas. A fresh seed is needed until the first V2 change.
+      if (remote.sync_version === 1 && state?.revision && !remote.head_turn_id) {
+        const page = await readPage(id, new URLSearchParams({ tail: 'true', through_revision: String(remote.revision) }), abort)
+        if (page.conversation.deleted) { await acceptDeletion(page.conversation); return 'deleted' }
+        const applied = await workspace.applyConversationChanges(remote, page.changes,
+          (entries, legacy) => restoreConversationCheckpoint(entries, legacy, options.policy),
+          { baseRevision: state.revision, legacy: page.legacy_snapshot }, abort)
+        return applied ? 'synced' : 'offline'
+      }
+      await workspace.updateConversationHeader(remote)
+      return await loadChanges(id, remote, state?.revision ?? 0, state?.oldestBefore, abort) ? 'synced' : 'deleted'
+    } catch (error) {
+      if (abort.aborted) return 'local_only'
+      if (statusOf(error) === 404 && await workspace.getSession(id)) {
+        if ((await workspace.listConversationOutbox(id)).length) return 'pending'
+        return await migratePreviousLocalConversation(id) ? 'pending' : 'local_only'
+      }
+      if (error instanceof NativeWorkspaceBusyError || retryable(error)) return 'offline'
       throw error
     }
-    if (!record) return { status: 'pending' }
-    if (!record.conflict && !record.deleted && record.id === sessionId && record.revision === outbox.expectedRevision + 1) {
-      await setState({ id: sessionId, status: 'synced', revision: record.revision, branchFrom: record.branch_from,
-        fileManifests: snapshot.files, updatedAt: record.updated_at })
-      return { status: 'synced', record }
-    }
-    if (!record.deleted && sameSnapshot(snapshot, record.snapshot)) {
-      await setState({ id: sessionId, status: 'synced', revision: record.revision, branchFrom: record.branch_from,
-        fileManifests: record.snapshot?.files, updatedAt: record.updated_at })
-      return { status: 'synced', record }
-    }
-    const branch = await makeConflictBranch(sessionId, checkpoint, snapshot, record)
-    const branchState = await getState(branch.id)
-    if (branchState?.outbox) {
-      const branchResult = await sendOutbox(branch.id, branchState.outbox).catch(error => {
-        if ((error as { retryable?: boolean }).retryable) return undefined
-        throw error
-      })
-      if (branchResult && !branchResult.conflict && !branchResult.deleted && branchResult.revision === 1) {
-        await setState({ id: branch.id, status: 'synced', revision: branchResult.revision, branchFrom: sessionId,
-          fileManifests: snapshot.files, updatedAt: branchResult.updated_at })
-        return { status: 'conflict', record, branch }
-      }
-    }
-    return { status: 'conflict', record, branch }
   }
 
-  async function flushPending(legacyIDs?: Set<string>): Promise<void> {
-    for (const state of await listStates(legacyIDs ?? await workspace.legacySessionIds())) {
-      assertAccount()
-      if (state.status !== 'pending' || !state.outbox) continue
-      const result = await sendOutbox(state.id, state.outbox).catch(error => {
-        if ((error as { retryable?: boolean }).retryable) return undefined
-        throw error
-      })
-      if (!result) continue
-      if (state.outbox.kind === 'delete') {
-        const deletion = await deleteRemote(state.id, result.conflict ? result.revision : state.outbox.expectedRevision)
-        if (deletion.deleted) {
-          await setState({ id: state.id, status: 'deleted', revision: deletion.revision, updatedAt: deletion.updatedAt })
-        } else {
-          const outbox: Outbox = { kind: 'delete', expectedRevision: deletion.revision }
-          await setState({ ...state, status: 'pending', revision: deletion.revision, outbox, updatedAt: deletion.updatedAt })
-        }
-      } else if (!result.conflict && !result.deleted && result.revision === state.outbox.expectedRevision + 1) {
-        await setState({ id: state.id, status: 'synced', revision: result.revision, branchFrom: result.branch_from,
-          fileManifests: state.outbox.snapshot?.files, updatedAt: result.updated_at })
-      } else {
-        const local = await workspace.getSession(state.id)
-        const localCheckpoint = local ? await workspace.loadCheckpoint<NativeCheckPoint>(local.id) : undefined
-        if (!local || !localCheckpoint || state.outbox.kind !== 'put' || !state.outbox.snapshot) {
-          await setState({ ...state, status: 'conflict', revision: result.revision, remotePending: result, outbox: undefined })
-          continue
-        }
-        if (!result.deleted && sameSnapshot(state.outbox.snapshot, result.snapshot)) {
-          await setState({ id: state.id, status: 'synced', revision: result.revision, branchFrom: result.branch_from,
-            fileManifests: result.snapshot?.files, updatedAt: result.updated_at })
-          continue
-        }
-        const branch = await makeConflictBranch(state.id, localCheckpoint, state.outbox.snapshot, result)
-        const branchState = await getState(branch.id)
-        if (branchState?.outbox) {
-          try {
-            const branchResult = await put(branch.id, branchState.outbox)
-            if (!branchResult.deleted) {
-              await setState({ id: branch.id, status: 'synced', revision: branchResult.revision, branchFrom: state.id,
-                fileManifests: state.outbox.snapshot?.files, updatedAt: branchResult.updated_at })
-            }
-          } catch { /* The branch outbox remains recoverable. */ }
-        }
-      }
-    }
+  async function preserveOlderDivergence(id: string, checkpoint: NativeCheckPoint, title: string) {
+    const branch = await workspace.copyLegacyConversation(id, checkpoint, title)
+    if (!branch) return
+    const snapshot = projectNativeCheckpoint(checkpoint, branch.title, [])
+    if (nativeJSONBytes(snapshot) <= legacySnapshotLimit && !snapshot.messages.some(message => new TextEncoder().encode(message.text).length > 128 * 1024)) {
+      await workspace.queueLegacyConversation(branch.id, snapshot)
+    } else await workspace.queueLegacyTurns(branch.id, checkpoint, snapshot.title, legacyTurns(snapshot).map(turn => legacyTextTurn(turn.messages, crypto.randomUUID())))
+    void flush().catch(() => {})
   }
 
-  async function refresh(signal?: AbortSignal): Promise<NativeConversationRecord[]> {
-    assertAccount()
-    const legacyIDs = await workspace.legacySessionIds()
-    await flushPending(legacyIDs)
-    const remote: NativeConversationRecord[] = []
-    let cursor: string | undefined
-    do {
-      signal?.throwIfAborted()
-      const query = new URLSearchParams({ limit: '50' })
-      if (cursor) query.set('cursor', cursor)
-      const page = await request<{ items: NativeConversationRecord[]; next_cursor?: string }>(`${endpoint}?${query}`, { signal })
-      for (const record of page.items) {
-        validateRecord(record, false)
-        if (legacyIDs.has(record.id)) continue
-        remote.push(record)
-        const localState = await getState(record.id)
-        if (localState?.status === 'local_only' || localState?.status === 'conflict' ||
-            (localState?.status === 'pending' && (!localState.remotePending || localState.outbox))) continue
-        if (localState?.revision === record.revision && localState.status === 'synced') continue
-        const incoming = record.snapshot || record.deleted ? record : await get(record.id, signal)
-        if (incoming.deleted) {
-          try { await applyRemote(incoming) }
-          catch (error) {
-            if (!(error instanceof NativeWorkspaceBusyError)) throw error
-            await setState({ id: incoming.id, status: 'deleted', revision: incoming.revision, updatedAt: incoming.updated_at })
-          }
-          continue
-        }
-        const local = await workspace.getSession(incoming.id)
-        if (!local) {
-          await applyRemote(incoming)
-          continue
-        }
-        if (localState?.status === 'deleted') continue
-        if (localState?.status === 'synced' || localState?.remotePending) {
-          const localData = await saveSnapshot(local.id).catch(error => {
-              if (error instanceof NativeWorkspaceBusyError || error instanceof NativeConversationNotCommittedError) return undefined
-              throw error
-            })
-          if (!localData) {
-            await setState({ ...(localState ?? { id: local.id, status: 'pending' as const, revision: 0, updatedAt: new Date().toISOString() }),
-              status: 'pending', remotePending: incoming, updatedAt: new Date().toISOString() })
-            continue
-          }
-          if (!sameSnapshot(localData.snapshot, incoming.snapshot)) {
-            await makeConflictBranch(local.id, localData.checkpoint, localData.snapshot, incoming)
-            continue
-          }
-          // An equal cloud snapshot may omit the local execution transcript.
-          // Only acknowledge its revision so the browser keeps the tool history.
-          await setState({ id: incoming.id, status: 'synced', revision: incoming.revision, branchFrom: incoming.branch_from,
-            fileManifests: incoming.snapshot?.files, updatedAt: incoming.updated_at })
-          continue
-        }
-        const checkpoint = await workspace.loadCheckpoint<NativeCheckPoint>(incoming.id)
-        if (checkpoint && !localState) {
-          try {
-            const files = (await workspace.listFiles(incoming.id)).map(file => ({ version_id: file.id, state: 'local_unavailable' as const, name: file.name, mime: file.mime }))
-            const snapshot = projectNativeCheckpoint(checkpoint, local.title, files)
-            await makeConflictBranch(local.id, checkpoint, snapshot, incoming)
-          } catch (error) {
-            if (!(error instanceof NativeConversationNotCommittedError)) throw error
-            await applyRemote(incoming)
-          }
-        } else if (!localState) {
-          await applyRemote(incoming)
-        }
-      }
-      cursor = page.next_cursor
-    } while (cursor)
-    await flushPending()
-    return remote
-  }
-
-  async function deleteConversation(id: string): Promise<NativeConversationSyncStatus> {
-    assertAccount()
-    const state = await getState(id)
-    const current = await workspace.getSession(id)
-    if (!current) return synchronizeDelete(id, state)
-    let outcome: NativeConversationSyncStatus = 'deleted'
-    await workspace.deleteSession(id, async lease => {
-      if (options.beforeDelete) await options.beforeDelete(lease)
-      outcome = await synchronizeDelete(id, state)
+  async function migratePreviousLocalConversation(id: string) {
+    if ((await workspace.conversationState(id))?.deleted) return false
+    const session = await workspace.getSession(id)
+    if (!session || (await workspace.listConversationOutbox(id)).length) return false
+    const checkpoint = await workspace.loadCheckpoint<NativeCheckPoint>(id)
+    if (!checkpoint || !publishableStates.has(checkpoint.status) || checkpoint.pending) return false
+    const [files, sync] = await Promise.all([workspace.listFiles(id), workspace.listFileSync()])
+    const uploaded = new Map(sync.filter(entry => entry.status === 'synced').map(entry => [entry.versionId, entry.cloud]))
+    const selected = files.slice(0, 64).map(file => {
+      const cloud = uploaded.get(file.id)
+      const identity = cloud ? { resourceId: cloud.resourceId, versionId: cloud.versionId } : file.legacy
+      return identity ? {
+        version_id: file.id, state: 'synced' as const, name: safeFileName(file.name), mime: file.mime,
+        bytes: file.bytes, sha256: file.sha256, resource_id: identity.resourceId, cloud_version_id: identity.versionId,
+      } : { version_id: file.id, state: 'local_unavailable' as const, name: safeFileName(file.name), mime: file.mime }
     })
-    return outcome
+    const snapshot = projectNativeCheckpoint(checkpoint, session.title, selected)
+    const queued = nativeJSONBytes(snapshot) <= legacySnapshotLimit && !snapshot.messages.some(message => new TextEncoder().encode(message.text).length > 128 * 1024)
+      ? await workspace.queueLegacyConversation(id, snapshot)
+      : await workspace.queueLegacyTurns(id, checkpoint, snapshot.title, legacyTurns(snapshot).map(turn => turn.messages)
+        .map(messages => legacyTextTurn(messages, crypto.randomUUID())))
+    if (queued) void flush().catch(() => {})
+    return queued
   }
 
-  async function synchronizeDelete(id: string, initial?: LocalSyncState): Promise<NativeConversationSyncStatus> {
-    const state = initial ?? await getState(id)
-    if (state?.status === 'local_only') {
-      await setState({ ...state, status: 'deleted', outbox: undefined, updatedAt: new Date().toISOString() })
-      return 'deleted'
-    }
-    const deletion = await deleteRemote(id, state?.revision ?? 0)
-    if (deletion.deleted) {
-      await setState({ id, status: 'deleted', revision: deletion.revision, updatedAt: deletion.updatedAt })
-      return 'deleted'
-    }
-    const outbox: Outbox = { kind: 'delete', expectedRevision: deletion.revision }
-    await setState({ id, status: 'pending', revision: deletion.revision, outbox, updatedAt: deletion.updatedAt })
-    return 'pending'
-  }
-
-  async function deleteRemote(id: string, initialRevision: number): Promise<NativeDeleteResult> {
-    let expectedRevision = initialRevision
-    for (let attempt = 0; attempt < 3; attempt++) {
+  function migrateOldQueue() {
+    queriedOldQueue ??= (async () => {
+      // V1 used a separate IndexedDB. Preserve offline deletion requests so
+      // a previously deleted session is never pulled back by the new client.
+      if (typeof indexedDB.databases === 'function') {
+        const listed = await indexedDB.databases()
+        if (!listed.some(item => item.name === `hahacode-native-conversation-sync-${userId}`)) return new Map<string, PreviousConversationState>()
+      }
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const opening = indexedDB.open(`hahacode-native-conversation-sync-${userId}`)
+        opening.onsuccess = () => resolve(opening.result)
+        opening.onerror = () => reject(opening.error)
+      })
       try {
-        const record = await remove(id, expectedRevision)
-        return { deleted: true, revision: record.revision, updatedAt: record.updated_at }
-      } catch (error) {
-        const conflict = error as APIError
-        if (conflict.status === 404) {
-          return { deleted: true, revision: expectedRevision, updatedAt: new Date().toISOString() }
-        }
-        if (conflict.status === 409 && conflict.data) {
-          validateRecord(conflict.data)
-          if (conflict.data.deleted) {
-            return { deleted: true, revision: conflict.data.revision, updatedAt: conflict.data.updated_at }
+        if (!db.objectStoreNames.contains('conversations')) return new Map<string, PreviousConversationState>()
+        const retired = await workspace.legacySessionIds()
+        const states = await readRecords<PreviousConversationState>(
+          db.transaction('conversations', 'readonly').objectStore('conversations'))
+        for (const state of states) {
+          signal.throwIfAborted()
+          if (state.outbox?.kind === 'delete' && !retired.has(state.id) && !(await workspace.conversationState(state.id))?.deleted) {
+            await workspace.deleteConversation(state.id, state.outbox.expectedRevision)
           }
-          expectedRevision = conflict.data.revision
-          continue
         }
-        if (!isTransient(error)) throw error
-        break
+        return new Map(states.filter(state => !retired.has(state.id)).map(state => [state.id, state]))
+      } finally { db.close() }
+    })()
+    return queriedOldQueue
+  }
+
+  async function loadChanges(
+    id: string, remote: NativeConversationRecord, baseRevision: number, oldestBefore: number | undefined, abort: AbortSignal,
+    earlier = false,
+  ) {
+    const bound = String(remote.revision)
+    const entries: NativeConversationChange[] = []
+    let legacy: NativeSyncedConversation | undefined
+    if (!baseRevision || earlier) {
+      let before = earlier ? oldestBefore : undefined
+      for (;;) {
+        const query = new URLSearchParams({ through_revision: bound })
+        if (before) query.set('before_revision', String(before))
+        else query.set('tail', 'true')
+        const page = await readPage(id, query, abort)
+        if (page.conversation.deleted) { await acceptDeletion(page.conversation); return false }
+        entries.unshift(...page.changes)
+        legacy = page.legacy_snapshot ?? legacy
+        oldestBefore = page.previous_before_revision
+        // Pull another page only if the current replay checkpoint still
+        // depends on material earlier than the pages already loaded.
+        const last = selectedConversationTurns(entries).at(-1)
+        const replay = last ? restoreNativeReplayTurn(last.context).context : undefined
+        const floor = replay?.fromTurnId
+        if (earlier || (floor && entries.some(change => change.kind === 'turn' && change.turn.id === floor)) || !oldestBefore) break
+        if (before !== undefined && oldestBefore >= before) throw new Error('云端对话分页异常')
+        before = oldestBefore
+      }
+    } else {
+      let after = baseRevision
+      for (;;) {
+        const page = await readPage(id, new URLSearchParams({ after_revision: String(after), through_revision: bound }), abort)
+        if (page.conversation.deleted) { await acceptDeletion(page.conversation); return false }
+        entries.push(...page.changes)
+        legacy = page.legacy_snapshot ?? legacy
+        if (page.next_after_revision === undefined) break
+        if (page.next_after_revision <= after) throw new Error('云端对话分页异常')
+        after = page.next_after_revision
       }
     }
-    return { deleted: false, revision: expectedRevision, updatedAt: new Date().toISOString() }
+    const materialize = (changes: NativeConversationChange[], previous?: NativeSyncedConversation) =>
+      restoreConversationCheckpoint(changes, previous, options.policy)
+    const applied = await workspace.applyConversationChanges(remote, entries, materialize, {
+      baseRevision, oldestBefore, legacy, keepOlder: earlier,
+    }, abort)
+    if (!applied) throw new NativeWorkspaceBusyError()
+    return true
   }
 
-  async function setLocalOnly(id: string, localOnly: boolean): Promise<void> {
-    assertAccount()
-    const current = await getState(id)
-    if (current?.status === 'deleted') throw new Error('已删除的同步会话不能重新启用')
-    await setState({
-      id, status: localOnly ? 'local_only' : 'pending', revision: current?.revision ?? 0,
-      branchFrom: current?.branchFrom, outbox: undefined, updatedAt: new Date().toISOString(),
-    })
-    if (!localOnly) await publish(id)
+  async function loadEarlier(id: string): Promise<boolean> {
+    const state = await workspace.conversationState(id)
+    if (!state?.remote || !state.oldestBefore || state.deleted || !state.revision) return false
+    await loadChanges(id, { ...state.remote, revision: state.revision }, state.revision, state.oldestBefore, signal, true)
+    return Boolean((await workspace.conversationState(id))?.oldestBefore)
   }
 
-  async function status(id: string): Promise<NativeConversationSyncStatus> {
-    assertAccount()
-    return (await getState(id))?.status ?? 'local_only'
+  async function publish(entry: NativeConversationMutation) {
+    const path = routeFor(entry.sessionId)
+    const state = await workspace.conversationState(entry.sessionId)
+    try {
+      if (entry.kind === 'delete') {
+        const record = await request<NativeConversationRecord>(path, wire({ expected_revision: entry.baseRevision }, 'DELETE'))
+        await acceptDeletion(record)
+        return
+      }
+      if (entry.kind === 'legacy') {
+        const record = await request<NativeConversationRecord>(path,
+          wire({ expected_revision: entry.baseRevision, snapshot: entry.snapshot }, 'PUT'))
+        validateRecord(record)
+        await workspace.acknowledgeConversationMutation(entry, record, record.revision)
+        return
+      }
+      if (entry.kind === 'rename' && entry.baseRevision === undefined) {
+        if (!state?.remote?.revision) throw new NativeWorkspaceBusyError()
+        entry = { ...entry, baseRevision: state.remote.revision }
+        await workspace.updatePendingConversationMutation(entry)
+      }
+      const result = entry.kind === 'turn'
+        ? await request<NativeConversationMutationResult>(`${path}/turns`, wire({
+          operation_id: entry.operationId, base_revision: entry.baseRevision, base_head: entry.baseHead,
+          base_context_version: entry.baseContextVersion, title: entry.title, turn: entry.turn,
+        }, 'POST'))
+        : await request<NativeConversationMutationResult>(path, wire({
+          operation_id: entry.operationId, base_revision: entry.baseRevision, title: entry.title,
+        }, 'PATCH'))
+      validateRecord(result.conversation)
+      if (result.conversation.deleted) { await acceptDeletion(result.conversation); return }
+      await workspace.acknowledgeConversationMutation(entry, result.conversation, result.revision)
+      if (result.branched) {
+        options.onBranch?.(entry.sessionId, result.conversation)
+        await open(entry.sessionId)
+      } else if ((await workspace.conversationState(entry.sessionId))?.revision !== result.conversation.revision) {
+        await open(entry.sessionId)
+      }
+    } catch (error) {
+      const conflict = (error as APIError)?.data
+      if (statusOf(error) !== 409 || !conflict || typeof conflict.revision !== 'number') throw error
+      if (conflict.deleted) { await acceptDeletion(conflict); return }
+      if (entry.kind === 'delete' || entry.kind === 'rename') {
+        await workspace.updatePendingConversationMutation({ ...entry, baseRevision: conflict.revision })
+        if (entry.kind === 'rename') await workspace.updateConversationHeader(conflict)
+      } else if (entry.kind === 'legacy' && 'snapshot' in conflict && equivalentLegacySnapshot(conflict.snapshot, entry.snapshot)) {
+        await workspace.acknowledgeConversationMutation(entry, conflict, conflict.revision)
+        return
+      }
+      throw new NativeWorkspaceBusyError()
+    }
   }
 
-  function close(): void {
-    databasePromise?.then(db => db.close()).catch(() => {})
-    databasePromise = undefined
+  function scheduleRetry() {
+    if (retryTimer || signal.aborted) return
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      void flush().catch(() => {})
+    }, retryDelay)
+    retryDelay = Math.min(30_000, retryDelay * 2)
   }
 
-  return { publish, get, refresh, delete: deleteConversation, setLocalOnly, status, flushPending, close }
+  function flush() {
+    if (flushInFlight) return flushInFlight
+    flushInFlight = navigator.locks.request(`hahacode-native-workspace-${userId}:conversation-sync`, { signal }, async () => {
+      assertAccount()
+      await migrateOldQueue()
+      const blocked = new Set<string>()
+      let retry = false
+      let stop = false
+      while (!signal.aborted && !stop) {
+        const entries = await workspace.listConversationOutbox()
+        if (!entries.length) break
+        const entry = entries.find(item => !blocked.has(item.sessionId))
+        if (!entry) break
+        if (entry.blockedReason) { blocked.add(entry.sessionId); continue }
+        try { await publish(entry) } catch (error) {
+          blocked.add(entry.sessionId)
+          if (signal.aborted) return
+          if (error instanceof NativeWorkspaceBusyError || retryable(error)) retry = true
+          else await workspace.updatePendingConversationMutation({ ...entry, blockedReason: error instanceof Error ? error.message : '云端同步失败。' })
+          if (retryable(error) && statusOf(error) !== 429) stop = true
+        }
+      }
+      if (retry) scheduleRetry()
+      else retryDelay = 1000
+    }).finally(() => { flushInFlight = undefined })
+    return flushInFlight
+  }
+
+  async function remove(id: string) {
+    if (options.beforeDelete && await workspace.getSession(id)) {
+      await workspace.withSession(id, options.beforeDelete).catch(error => {
+        if (!retryable(error)) throw error
+      })
+    }
+    await workspace.deleteConversation(id)
+    await flush()
+  }
+
+  async function rename(id: string, title: string) {
+    await workspace.enqueueConversationRename(id, title)
+    await flush()
+  }
+
+  return { open, list, loadEarlier, flush, delete: remove, rename, close() {
+    lifetime.abort()
+    if (retryTimer) clearTimeout(retryTimer)
+  } }
 }

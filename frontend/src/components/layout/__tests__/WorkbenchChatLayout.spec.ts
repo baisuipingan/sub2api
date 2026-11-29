@@ -37,6 +37,7 @@ const app = reactive({
   backendModeEnabled: false,
   siteName: 'HaHaCode',
   siteLogo: '',
+  contactInfo: 'support@example.com',
   publicSettingsLoaded: true,
   cachedPublicSettings: { custom_menu_items: [] },
   fetchPublicSettings: vi.fn(),
@@ -61,7 +62,8 @@ async function setup(path = '/workbench/native') {
   await router.push(path)
   const pinia = createPinia()
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en: {
-    common: { availableBalance: 'Available balance', userMenu: 'User menu' },
+    common: { availableBalance: 'Available balance', userMenu: 'User menu', contactSupport: 'Contact support' },
+    admin: { users: { roles: { user: 'User', admin: 'Admin' } } },
     nav: {
       console: 'Console',
       workbench: 'Workbench',
@@ -69,6 +71,7 @@ async function setup(path = '/workbench/native') {
       switchAreaLabel: 'Workspace',
       tickets: 'Tickets',
       profile: 'Profile',
+      apiKeys: 'API keys',
       logout: 'Log out',
     },
     tickets: { unreadCount: '{count} unread tickets' },
@@ -131,6 +134,8 @@ describe('workbench ticket account menu', () => {
     const ticketLink = wrapper.get('a[href="/tickets"]')
     expect(ticketLink.get('.chat-ticket-unread').text()).toBe('4')
     expect(document.activeElement).toBe(ticketLink.element)
+    expect(wrapper.get('.chat-account-links a[href="/keys"]').text()).toBe('API keys')
+    expect(wrapper.get('.chat-account-support').text()).toContain('support@example.com')
     await ticketLink.trigger('keydown', { key: 'End' })
     expect(document.activeElement?.textContent).toContain('Log out')
     await ticketLink.trigger('keydown', { key: 'Escape' })

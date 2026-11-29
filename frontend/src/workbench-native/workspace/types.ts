@@ -48,10 +48,20 @@ export interface NativeProgressCommit {
   checkpoint?: unknown
   receipts?: ReadonlyArray<{ id: string; value: unknown }>
   remoteRequests?: ReadonlyArray<{ id: string; value: unknown }>
+  completedTurn?: NativeCompletedTurn
+}
+
+export interface NativeCompletedTurn {
+  promptIndex: number
+  replaceRunId?: string
+  replay?: unknown
+  deliveryVersionIds?: string[]
+  modelOperationIds?: string[]
+  remoteOperationIds?: string[]
 }
 
 export type NativeWorkspaceChange =
-  | { type: 'session' | 'checkpoint' | 'deleted'; sessionId: string }
+  | { type: 'session' | 'checkpoint' | 'deleted' | 'conversation-outbox' | 'conversation-sync'; sessionId: string }
   | { type: 'files'; sessionId?: string }
 
 export interface NativeCloudFile {
@@ -59,6 +69,17 @@ export interface NativeCloudFile {
   versionId: string
   bytes: number
   sha256: string
+}
+
+export interface NativeTurnDelivery {
+  sessionId: string
+  turnId: string
+  versionId: string
+  file: NativeFileVersion
+  operationId: string
+  cloudSessionId?: string
+  status: 'pending' | 'synced'
+  cloud?: NativeCloudFile
 }
 
 export interface NativeFileSync {

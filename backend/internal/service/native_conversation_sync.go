@@ -15,9 +15,11 @@ import (
 const NativeConversationSnapshotMaxBytes = 2 << 20
 
 var (
-	ErrNativeConversationNotFound = infraerrors.NotFound("NATIVE_CONVERSATION_NOT_FOUND", "Native conversation not found")
-	ErrNativeConversationInvalid  = infraerrors.BadRequest("NATIVE_CONVERSATION_INVALID", "Invalid native conversation snapshot")
-	ErrNativeConversationConflict = infraerrors.Conflict("NATIVE_CONVERSATION_CONFLICT", "Native conversation changed on another device")
+	ErrNativeConversationNotFound          = infraerrors.NotFound("NATIVE_CONVERSATION_NOT_FOUND", "Native conversation not found")
+	ErrNativeConversationInvalid           = infraerrors.BadRequest("NATIVE_CONVERSATION_INVALID", "Invalid native conversation snapshot")
+	ErrNativeConversationConflict          = infraerrors.Conflict("NATIVE_CONVERSATION_CONFLICT", "Native conversation changed on another device")
+	ErrNativeConversationOperationConflict = infraerrors.Conflict("NATIVE_CONVERSATION_OPERATION_CONFLICT", "This operation ID belongs to another conversation mutation")
+	ErrNativeConversationCapacity          = infraerrors.New(413, "NATIVE_CONVERSATION_CAPACITY", "Native conversation history limit reached")
 )
 
 type NativeConversationMessage struct {
@@ -43,6 +45,7 @@ type NativeConversationFile struct {
 	MIME           string `json:"mime"`
 	Bytes          int64  `json:"bytes,omitempty"`
 	SHA256         string `json:"sha256,omitempty"`
+	Source         string `json:"source,omitempty"`
 }
 
 type NativeConversationSnapshot struct {
@@ -54,14 +57,17 @@ type NativeConversationSnapshot struct {
 }
 
 type NativeConversationRecord struct {
-	ID         string                      `json:"id"`
-	Title      string                      `json:"title"`
-	Revision   int64                       `json:"revision"`
-	BranchFrom string                      `json:"branch_from,omitempty"`
-	Snapshot   *NativeConversationSnapshot `json:"snapshot,omitempty"`
-	Deleted    bool                        `json:"deleted"`
-	CreatedAt  time.Time                   `json:"created_at"`
-	UpdatedAt  time.Time                   `json:"updated_at"`
+	ID             string                      `json:"id"`
+	Title          string                      `json:"title"`
+	Revision       int64                       `json:"revision"`
+	HeadTurnID     string                      `json:"head_turn_id,omitempty"`
+	ContextVersion string                      `json:"context_version,omitempty"`
+	SyncVersion    int                         `json:"sync_version,omitempty"`
+	BranchFrom     string                      `json:"branch_from,omitempty"`
+	Snapshot       *NativeConversationSnapshot `json:"snapshot,omitempty"`
+	Deleted        bool                        `json:"deleted"`
+	CreatedAt      time.Time                   `json:"created_at"`
+	UpdatedAt      time.Time                   `json:"updated_at"`
 }
 
 type NativeConversationSyncRepository interface {

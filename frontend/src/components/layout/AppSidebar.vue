@@ -895,6 +895,7 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
   if (area === 'workbench') {
     return [
       { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
+      { path: '/admin/workbench/chat', label: t('nav.workbenchAdminConversations'), icon: TicketSupportIcon },
       { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: FolderIcon },
       { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
     ]

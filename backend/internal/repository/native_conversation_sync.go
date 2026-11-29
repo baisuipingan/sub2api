@@ -24,7 +24,10 @@ func validNativeConversationID(raw string) bool {
 	return err == nil && id.Version() == 4 && id.String() == strings.ToLower(raw)
 }
 
-const nativeConversationColumns = `id::text,title,revision,COALESCE(branch_from::text,''),snapshot,deleted_at,created_at,updated_at`
+const nativeConversationMetadataColumns = `id::text,title,revision,COALESCE(branch_from::text,''),deleted_at,created_at,updated_at,
+	COALESCE(head_turn_id::text,''),context_version,sync_version`
+
+const nativeConversationColumns = nativeConversationMetadataColumns + `,snapshot`
 
 func scanNativeConversation(row interface{ Scan(...any) error }, includeSnapshot bool) (service.NativeConversationRecord, error) {
 	var (
@@ -32,7 +35,12 @@ func scanNativeConversation(row interface{ Scan(...any) error }, includeSnapshot
 		payload []byte
 		deleted sql.NullTime
 	)
-	if err := row.Scan(&record.ID, &record.Title, &record.Revision, &record.BranchFrom, &payload, &deleted, &record.CreatedAt, &record.UpdatedAt); err != nil {
+	fields := []any{&record.ID, &record.Title, &record.Revision, &record.BranchFrom, &deleted, &record.CreatedAt, &record.UpdatedAt,
+		&record.HeadTurnID, &record.ContextVersion, &record.SyncVersion}
+	if includeSnapshot {
+		fields = append(fields, &payload)
+	}
+	if err := row.Scan(fields...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return record, service.ErrNativeConversationNotFound
 		}
@@ -44,7 +52,9 @@ func scanNativeConversation(row interface{ Scan(...any) error }, includeSnapshot
 		if err := json.Unmarshal(payload, &snapshot); err != nil {
 			return record, err
 		}
-		record.Snapshot = &snapshot
+		if snapshot.Version == 1 {
+			record.Snapshot = &snapshot
+		}
 	}
 	return record, nil
 }
@@ -89,14 +99,14 @@ func (r *nativeConversationSyncRepository) List(ctx context.Context, userID int6
 		err  error
 	)
 	if cursor == "" {
-		rows, err = r.db.QueryContext(ctx, `SELECT `+nativeConversationColumns+
+		rows, err = r.db.QueryContext(ctx, `SELECT `+nativeConversationMetadataColumns+
 			` FROM hahacode_browser_conversations WHERE user_id=$1 ORDER BY updated_at DESC,id DESC LIMIT $2`, userID, limit+1)
 	} else {
 		created, id, parseErr := nativeConversationCursor(cursor)
 		if parseErr != nil {
 			return nil, "", parseErr
 		}
-		rows, err = r.db.QueryContext(ctx, `SELECT `+nativeConversationColumns+
+		rows, err = r.db.QueryContext(ctx, `SELECT `+nativeConversationMetadataColumns+
 			` FROM hahacode_browser_conversations WHERE user_id=$1 AND (updated_at,id)<($2,$3) ORDER BY updated_at DESC,id DESC LIMIT $4`, userID, created, id, limit+1)
 	}
 	if err != nil {
@@ -131,9 +141,25 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
 	if err != nil || len(encoded) > service.NativeConversationSnapshotMaxBytes {
 		return service.NativeConversationRecord{}, false, service.ErrNativeConversationInvalid
 	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return service.NativeConversationRecord{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := officeLockUser(ctx, tx, userID); err != nil {
+		return service.NativeConversationRecord{}, false, err
+	}
+	var otherHistoryBytes int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(history_bytes),0) FROM hahacode_browser_conversations
+		WHERE user_id=$1 AND id<>$2 AND deleted_at IS NULL`, userID, id).Scan(&otherHistoryBytes); err != nil {
+		return service.NativeConversationRecord{}, false, err
+	}
+	if otherHistoryBytes+int64(len(encoded)) > nativeConversationOwnerMaxBytes {
+		return service.NativeConversationRecord{}, false, service.ErrNativeConversationCapacity
+	}
 	if branchFrom != "" {
 		var exists bool
-		if err = r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hahacode_browser_conversations WHERE user_id=$1 AND id=$2)`, userID, branchFrom).Scan(&exists); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hahacode_browser_conversations WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL AND sync_version=1)`, userID, branchFrom).Scan(&exists); err != nil {
 			return service.NativeConversationRecord{}, false, err
 		}
 		if !exists {
@@ -145,7 +171,7 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
 			continue
 		}
 		var exists bool
-		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM office_resource_versions v
  JOIN office_resources resource ON resource.user_id=v.user_id AND resource.id=v.resource_id
  WHERE v.user_id=$1 AND resource.id=$2 AND v.id=$3 AND v.state='ready'
@@ -157,24 +183,25 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
 			return service.NativeConversationRecord{}, false, service.ErrNativeConversationInvalid
 		}
 	}
-	query := `INSERT INTO hahacode_browser_conversations(user_id,id,title,revision,branch_from,snapshot)
- SELECT $1,$2,$3,1,NULLIF($4,'')::uuid,$5::jsonb
+	query := `INSERT INTO hahacode_browser_conversations(user_id,id,title,revision,branch_from,snapshot,history_bytes)
+ SELECT $1,$2,$3,1,NULLIF($4,'')::uuid,$5::jsonb,octet_length(($5::jsonb)::text)
  FROM users WHERE id=$1 AND deleted_at IS NULL AND status='active'
    AND ($6=0 OR EXISTS(SELECT 1 FROM hahacode_browser_conversations current WHERE current.user_id=$1 AND current.id=$2))
  ON CONFLICT (user_id,id) DO UPDATE SET
    title=EXCLUDED.title,revision=hahacode_browser_conversations.revision+1,
-   branch_from=EXCLUDED.branch_from,snapshot=EXCLUDED.snapshot,updated_at=NOW()
- WHERE $6 > 0 AND hahacode_browser_conversations.deleted_at IS NULL
+   branch_from=EXCLUDED.branch_from,snapshot=EXCLUDED.snapshot,history_bytes=EXCLUDED.history_bytes,updated_at=NOW()
+ WHERE $6 > 0 AND hahacode_browser_conversations.deleted_at IS NULL AND hahacode_browser_conversations.sync_version=1
    AND hahacode_browser_conversations.revision=$6
  RETURNING ` + nativeConversationColumns
-	record, err := scanNativeConversation(r.db.QueryRowContext(ctx, query, userID, id, snapshot.Title, branchFrom, encoded, expected), true)
+	record, err := scanNativeConversation(tx.QueryRowContext(ctx, query, userID, id, snapshot.Title, branchFrom, encoded, expected), true)
 	if err == nil {
-		return record, false, nil
+		return record, false, tx.Commit()
 	}
 	if !errors.Is(err, service.ErrNativeConversationNotFound) {
 		return service.NativeConversationRecord{}, false, err
 	}
-	current, currentErr := r.Get(ctx, userID, id)
+	current, currentErr := scanNativeConversation(tx.QueryRowContext(ctx, `SELECT `+nativeConversationColumns+`
+		FROM hahacode_browser_conversations WHERE user_id=$1 AND id=$2`, userID, id), true)
 	if currentErr != nil {
 		return service.NativeConversationRecord{}, false, currentErr
 	}
@@ -185,23 +212,48 @@ func (r *nativeConversationSyncRepository) Delete(ctx context.Context, userID in
 	if userID <= 0 || !validNativeConversationID(id) || expected < 0 {
 		return service.NativeConversationRecord{}, false, service.ErrNativeConversationInvalid
 	}
-	query := `UPDATE hahacode_browser_conversations SET
- revision=revision+1,title='Deleted',snapshot='{}'::jsonb,deleted_at=NOW(),updated_at=NOW()
- WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL AND revision=$3
- RETURNING ` + nativeConversationColumns
-	record, err := scanNativeConversation(r.db.QueryRowContext(ctx, query, userID, id, expected), false)
-	if err == nil {
-		return record, false, nil
-	}
-	if !errors.Is(err, service.ErrNativeConversationNotFound) {
-		return service.NativeConversationRecord{}, false, err
-	}
-	current, err := r.Get(ctx, userID, id)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return service.NativeConversationRecord{}, false, err
 	}
-	if current.Deleted {
-		return current, false, nil
+	defer func() { _ = tx.Rollback() }()
+	if err := officeLockUser(ctx, tx, userID); err != nil {
+		return service.NativeConversationRecord{}, false, err
 	}
-	return current, true, nil
+	current, err := lockNativeConversation(ctx, tx, userID, id)
+	if errors.Is(err, service.ErrNativeConversationNotFound) && expected == 0 {
+		if err := officeRequireActiveUser(ctx, tx, userID); err != nil {
+			return current, false, err
+		}
+		record, err := scanNativeConversation(tx.QueryRowContext(ctx, `INSERT INTO hahacode_browser_conversations
+			(user_id,id,title,snapshot,deleted_at,sync_version) VALUES ($1,$2,'Deleted','{}',NOW(),2)
+			RETURNING `+nativeConversationMetadataColumns, userID, id), false)
+		if err != nil {
+			return record, false, err
+		}
+		return record, false, tx.Commit()
+	}
+	if err != nil || current.Deleted {
+		return current, false, err
+	}
+	if current.Revision != expected {
+		return current, true, nil
+	}
+	record, err := scanNativeConversation(tx.QueryRowContext(ctx, `UPDATE hahacode_browser_conversations SET
+		revision=revision+1,title='Deleted',snapshot='{}',head_turn_id=NULL,context_version='',history_bytes=0,
+		branch_from=NULL,legacy_revision=NULL,deleted_at=NOW(),updated_at=NOW()
+		WHERE user_id=$1 AND id=$2 RETURNING `+nativeConversationMetadataColumns, userID, id), false)
+	if err != nil {
+		return record, false, err
+	}
+	if err := trashUnreferencedNativeConversationResources(ctx, tx, userID, id); err != nil {
+		return record, false, err
+	}
+	if err := purgeNativeConversationOperations(ctx, tx, userID, id); err != nil {
+		return record, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM hahacode_browser_conversation_changes WHERE user_id=$1 AND conversation_id=$2`, userID, id); err != nil {
+		return record, false, err
+	}
+	return record, false, tx.Commit()
 }
