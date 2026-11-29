@@ -69,6 +69,7 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	managed := input.WorkbenchGroupID > 0 || input.WorkbenchRunID != ""
 	browser := input.WorkbenchGroupID > 0 && input.WorkbenchRunID == ""
 	if browser {
 		if err := lockHaHaSearchWorkbenchAccess(ctx, tx, input, true); err != nil {
@@ -111,7 +112,7 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 			AND ($11 = (k.purpose=$12))
 		ON CONFLICT (user_id, operation_id) DO NOTHING
 		RETURNING `+haHaSearchOperationColumns, input.UserID, input.OperationID, input.APIKeyID, input.Query,
-		input.Limit, input.Provider, price, expiresAt, input.WorkbenchRunID, input.WorkbenchOperationID, input.WorkbenchGroupID > 0, service.APIKeyPurposeWorkbench))
+		input.Limit, input.Provider, price, expiresAt, input.WorkbenchRunID, input.WorkbenchOperationID, managed, service.APIKeyPurposeWorkbench))
 	if errors.Is(err, service.ErrHaHaSearchNotFound) {
 		existing, getErr := scanHaHaSearchRecord(tx.QueryRowContext(ctx, `SELECT `+haHaSearchOperationColumns+`
 			FROM hahacode_search_operations WHERE user_id=$1 AND operation_id=$2`, input.UserID, input.OperationID))
