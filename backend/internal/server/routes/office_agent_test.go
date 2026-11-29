@@ -27,6 +27,7 @@ func TestWorkbenchExposesFileAndModelCatalogRoutesWithoutLegacyConversations(t *
 		for _, retired := range []string{
 			"/api/v1/workbench/chat/conversations", "/api/v1/workbench/chat/runs",
 			"/api/v1/admin/workbench/chat/runs", "/api/v1/admin/workbench/chat/overview",
+			"/api/v1/workbench/chat/resources/:version_id/print-preview",
 		} {
 			require.False(t, strings.HasPrefix(route.Path, retired), "%s %s is still registered", route.Method, route.Path)
 		}
@@ -37,7 +38,6 @@ func TestWorkbenchExposesFileAndModelCatalogRoutesWithoutLegacyConversations(t *
 		http.MethodGet + " /api/v1/workbench/chat/resources",
 		http.MethodPost + " /api/v1/workbench/chat/resources",
 		http.MethodGet + " /api/v1/workbench/chat/resources/:version_id/access",
-		http.MethodPost + " /api/v1/workbench/chat/resources/:version_id/print-preview",
 		http.MethodDelete + " /api/v1/workbench/chat/resources/:resource_id",
 		http.MethodGet + " /api/v1/admin/workbench/storage-usage",
 		http.MethodGet + " /api/v1/admin/workbench/chat/resources",

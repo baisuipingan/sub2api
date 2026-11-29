@@ -77,7 +77,7 @@ describe('Workbench composer controls', () => {
     expect(wrapper.get('[aria-label="联网搜索"]').attributes('aria-describedby')).toBeUndefined()
     await wrapper.setProps({ webSearch: true })
     const price = wrapper.get('.bs-composer-search-price')
-    expect(price.text()).toMatch(/USD\s+0\.00525 \/ 次搜索/)
+    expect(price.text()).toBe('$5.25 / 千次搜索')
     expect(wrapper.get('[aria-label="关闭联网搜索"]').attributes('aria-describedby')).toBe(price.attributes('id'))
     await wrapper.setProps({ webSearch: false })
     expect(wrapper.find('.bs-composer-search-price').exists()).toBe(false)

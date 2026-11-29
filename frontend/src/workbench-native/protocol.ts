@@ -32,6 +32,7 @@ export interface NativeTurnMetadata {
   runId?: string
   attachments?: NativeAttachmentLabel[]
   completedAt?: number
+  steeringMessageIndexes?: number[]
 }
 
 export interface NativeReplacedTurn {
@@ -64,11 +65,21 @@ export interface NativeCheckPoint {
 export type NativeWorkerCommand =
   | { type: 'run'; input: NativeRunInput }
   | { type: 'stop' }
-  | { type: 'steer'; text: string }
+  | { type: 'steer'; id: string; text: string }
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
+
+export type NativeModelProgress =
+  | { kind: 'generating' }
+  | { kind: 'reconnecting' | 'retrying' | 'waiting-for-capacity'; attempt: number; limit: number }
+
+export type NativeRunPhase =
+  | NativeModelProgress
+  | { kind: 'preparing-tools' | 'executing-tools' | 'processing-results' | 'finalizing' }
 
 export type NativeWorkerEvent =
   | { type: 'state'; checkpoint: NativePresentedCheckPoint }
+  | { type: 'phase'; phase: NativeRunPhase }
+  | { type: 'steering-saved'; id: string }
   | { type: 'delta'; message: string }
   | { type: 'tool'; activity: NativeToolActivity }
   | { type: 'error'; message: string }

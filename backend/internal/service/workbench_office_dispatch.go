@@ -231,7 +231,7 @@ func (s *OfficeAgentService) officeDispatchProgress(ctx context.Context, lease O
 
 func (s *OfficeAgentService) cleanOfficeDispatches() {
 	repo, ok := s.repo.(officeDispatchRepository)
-	if !s.Enabled() || !ok {
+	if !ok || !s.cfg.Enabled || s.cfg.Validate() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

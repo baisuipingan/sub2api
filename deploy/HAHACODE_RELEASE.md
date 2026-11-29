@@ -1,6 +1,6 @@
 # HaHaCode 镜像发布
 
-在 HaHaCode 仓库提交改动，从 GitHub Actions 运行 **HaHaCode Release**，为同一官方基线的每次构建分配新的序号。构建作业按摘要拉回 Linux AMD64 镜像并核对版本和 Git 提交，运行摘要提供可部署的固定镜像引用。应用镜像发布到 `ghcr.io/baisuipingan/hahacode-sub2api`，办公工具镜像发布到 `ghcr.io/baisuipingan/hahacode-office-tools`。生产发布使用同一提交通过 CI 和安全扫描的镜像。
+在 HaHaCode 仓库提交改动，从 GitHub Actions 运行 **HaHaCode Release**，为同一官方基线的每次构建分配新的序号。构建作业按摘要拉回 Linux AMD64 镜像并核对版本和 Git 提交，运行摘要提供可部署的固定镜像引用。应用镜像发布到 `ghcr.io/baisuipingan/hahacode-sub2api`。生产发布使用同一提交通过 CI 和安全扫描的镜像。发布浏览器工作台时可以取消勾选 `office_tools`，该选项用于构建旧办公节点镜像。
 
 生产主机只负责备份、拉取镜像、切换容器和健康检查。需要在开发机排查构建时，使用下面的命令。
 
@@ -28,7 +28,7 @@ export HAHACODE_IMAGE_REPOSITORY=ghcr.io/your-org/hahacode
 ./hahacode-release.sh deploy ghcr.io/your-org/hahacode@sha256:<digest>
 ```
 
-如部署使用不同的基础文件、覆盖文件或环境文件，设置 `HAHACODE_BASE_COMPOSE`、`HAHACODE_RELEASE_COMPOSE`、`HAHACODE_ENV_FILE`。主应用的聊天和办公服务启动开关是 `OFFICE_AGENT_ENABLED`。它默认关闭，开启后还需在后台配置工作台功能、所在模型分组和私有存储。
+如部署使用不同的基础文件、覆盖文件或环境文件，设置 `HAHACODE_BASE_COMPOSE`、`HAHACODE_RELEASE_COMPOSE`、`HAHACODE_ENV_FILE`。在后台「工作台设置」开启浏览器原生对话和办公工具，选择模型分组和可用模型。启用私有云文件时配置并测试对象存储。`OFFICE_AGENT_ENABLED` 是旧节点配置，当前用于旧派发记录的定期清理。
 
 在「工作台配置 → 对话模型」管理输出预算。「跟随模型」使用上游默认，要求显式输出参数的协议按档案取值。需要统一限制时可选择「统一限制」，也可在单模型高级设置配置较低的上限。保存后对新提交的工作台对话生效。
 

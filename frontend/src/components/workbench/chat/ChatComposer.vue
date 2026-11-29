@@ -47,7 +47,7 @@ import ComposerResourceMenu from './ComposerResourceMenu.vue'
 import ComposerFilePicker from './ComposerFilePicker.vue'
 import ComposerToolTag from './ComposerToolTag.vue'
 import type { ChatModel, ChatResource } from '@/types/workbenchChat'
-import { formatWorkbenchUSD } from '@/utils/workbenchUSD'
+import { formatScaled } from '@/utils/pricing'
 import './composer.css'
 
 const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; elevated?: boolean; uploading?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[] }>(), { maxFiles: 10 })
@@ -59,7 +59,7 @@ const searchPriceId = `bs-composer-search-price-${useId()}`
 const searchPriceLabel = computed(() => {
   const price = props.searchPricePer1000Usd ?? 0
   return props.webSearch && props.searchEnabled && Number.isFinite(price) && price > 0
-    ? `${formatWorkbenchUSD(price / 1000)} / 次搜索`
+    ? `${formatScaled(price, 1)} / 千次搜索`
     : ''
 })
 const showSearchReason = ref(false)

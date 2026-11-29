@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import type { ChatArtifact, ChatModels, ChatPrintPreview, ChatResource, ChatResourceAccess, ChatStatus } from '@/types/workbenchChat'
+import type { ChatArtifact, ChatModels, ChatResource, ChatResourceAccess, ChatStatus } from '@/types/workbenchChat'
 const base = '/workbench/chat'
 const segment = (id: string) => encodeURIComponent(id)
 export const workbenchChatApi = {
@@ -12,7 +12,4 @@ export const workbenchChatApi = {
   async resources(cursor?: string) { return (await apiClient.get<{ items: ChatArtifact[]; next_cursor?: string }>(`${base}/resources`, { params: { cursor, limit: 40 } })).data },
   async deleteResource(id: string) { await apiClient.delete(`${base}/resources/${segment(id)}`) },
   async access(versionId: string, signal?: AbortSignal) { return (await apiClient.get<ChatResourceAccess>(`${base}/resources/${segment(versionId)}/access`, { signal })).data },
-  async printPreview(versionId: string, signal: AbortSignal, retry = false) {
-    return (await apiClient.post<ChatPrintPreview>(`${base}/resources/${segment(versionId)}/print-preview`, undefined, { signal, params: retry ? { retry: 1 } : undefined })).data
-  },
 }

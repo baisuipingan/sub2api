@@ -1,5 +1,6 @@
 import { normalizeResponsesStream } from './responses'
 import { buildApiUrl } from '@/api/url'
+import type { NativeModelProgress } from './protocol'
 
 export interface NativeModelOperation {
   id: string
@@ -33,6 +34,7 @@ export interface NativeModelTransport {
   onOperation(id: string): void
   refreshToken?(failedToken: string): Promise<string | undefined>
   onFailure?(failure: NativeModelFailure): void
+  onProgress?(progress: NativeModelProgress): void
 }
 
 interface Receipt {
@@ -279,6 +281,14 @@ async function newOperation(transport: NativeModelTransport, body: string, attem
   return operation
 }
 
+function reportReconnect(transport: NativeModelTransport, attempt: number) {
+  transport.onProgress?.({ kind: 'reconnecting', attempt, limit: maxStreamReconnects })
+}
+
+function reportRetry(transport: NativeModelTransport, operation: NativeModelOperation) {
+  transport.onProgress?.({ kind: 'retrying', attempt: operation.attempts + 1, limit: maxSafeModelRetries })
+}
+
 async function postOperation(
   operation: NativeModelOperation,
   transport: NativeModelTransport,
@@ -303,12 +313,14 @@ async function responseForOperation(
   let networkRetries = 0
   let admissionRetries = 0
   if (resume) {
+    reportReconnect(transport, 1)
     const receipt = await readReceipt(operation, session, transport.sessionId, signal)
     if (receipt?.status === 'running' || (receipt?.status === 'succeeded' && !receipt.replay_expired)) {
       return reopenOperation(operation, transport, session, signal)
     }
     if (receipt) {
       if (receipt.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
+        reportRetry(transport, operation)
         await delay(retryDelay(operation, receipt.retry_after_ms), signal)
         const retry = await newOperation(transport, operation.body, operation.attempts + 1)
         return responseForOperation(retry, transport, session, signal)
@@ -322,6 +334,7 @@ async function responseForOperation(
     try {
       const response = await postOperation(operation, transport, session, signal)
       if (response.ok && response.body && response.headers.get('content-type')?.includes('text/event-stream')) {
+        transport.onProgress?.({ kind: 'generating' })
         return { operation, response }
       }
       const problem = await readResponseError(response)
@@ -332,9 +345,11 @@ async function responseForOperation(
         if (error instanceof NativeModelOperationError && error.failure.phase === 'authentication') throw error
       }
       if (receipt?.status === 'running' || (receipt?.status === 'succeeded' && !receipt.replay_expired)) {
+        reportReconnect(transport, 1)
         return reopenOperation(operation, transport, session, signal)
       }
       if (receipt?.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
+        reportRetry(transport, operation)
         await response.body?.cancel().catch(() => undefined)
         await delay(retryDelay(operation, Math.max(receipt.retry_after_ms ?? 0, problem.retryAfterMillis)), signal)
         const retry = await newOperation(transport, operation.body, operation.attempts + 1)
@@ -343,6 +358,7 @@ async function responseForOperation(
       if (!receipt && retryableCodesWithoutReceipt.has(problem.code) && admissionRetries < maxAdmissionRetries) {
         await response.body?.cancel().catch(() => undefined)
         admissionRetries++
+        transport.onProgress?.({ kind: 'waiting-for-capacity', attempt: admissionRetries, limit: maxAdmissionRetries })
         await delay(retryDelay(operation, problem.retryAfterMillis), signal)
         continue
       }
@@ -354,6 +370,7 @@ async function responseForOperation(
     } catch (error) {
       signal?.throwIfAborted()
       if (error instanceof NativeModelOperationError) throw error
+      reportReconnect(transport, Math.min(networkRetries + 1, maxStreamReconnects))
       let receipt: Receipt | undefined
       try {
         receipt = await readReceipt(operation, session, transport.sessionId, signal)
@@ -364,6 +381,7 @@ async function responseForOperation(
         return reopenOperation(operation, transport, session, signal)
       }
       if (receipt?.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
+        reportRetry(transport, operation)
         await delay(retryDelay(operation, receipt.retry_after_ms), signal)
         const retry = await newOperation(transport, operation.body, operation.attempts + 1)
         return responseForOperation(retry, transport, session, signal)
@@ -387,7 +405,9 @@ async function reopenOperation(
   after = 0,
 ): Promise<{ operation: NativeModelOperation; response: Response }> {
   try {
-    return { operation, response: await openEvents(operation, after, session, transport.sessionId, signal) }
+    const response = await openEvents(operation, after, session, transport.sessionId, signal)
+    transport.onProgress?.({ kind: 'generating' })
+    return { operation, response }
   } catch (error) {
     let receipt: Receipt | undefined
     try {
@@ -396,6 +416,7 @@ async function reopenOperation(
       if (receiptError instanceof NativeModelOperationError && receiptError.failure.phase === 'authentication') throw receiptError
     }
     if (safeToRetry && receipt?.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
+      reportRetry(transport, operation)
       await delay(retryDelay(operation, receipt.retry_after_ms), signal)
       const retry = await newOperation(transport, operation.body, operation.attempts + 1)
       return responseForOperation(retry, transport, session, signal)
@@ -502,7 +523,7 @@ async function* recoverableResponseFrames(
               semanticOutputDelivered = false
               reconnects = 0
               await delay(next.delay, signal)
-            await startOperation(operation)
+              await startOperation(operation)
               continue outer
             }
             for (const frame of next.output) yield encoder.encode(frame)
@@ -540,7 +561,7 @@ async function* recoverableResponseFrames(
             semanticOutputDelivered = false
             reconnects = 0
             await delay(next.delay, signal)
-              await startOperation(operation)
+            await startOperation(operation)
             continue outer
           }
           for (const item of next.output) yield encoder.encode(item)
@@ -558,8 +579,10 @@ async function* recoverableResponseFrames(
     if (sawTerminal) return
 
     signal?.throwIfAborted()
+    if (reconnects < maxStreamReconnects) reportReconnect(transport, reconnects + 1)
     const receipt = await readReceipt(operation, session, transport.sessionId, signal)
     if (receipt?.status === 'failed' && receipt.retryable && !semanticOutputDelivered && operation.attempts < maxSafeModelRetries) {
+      reportRetry(transport, operation)
       const nextOperation = await newOperation(transport, operation.body, operation.attempts + 1)
       await delay(retryDelay(operation, receipt.retry_after_ms), signal)
       operation = nextOperation
@@ -670,6 +693,7 @@ async function handleNativeFrame(
     const receipt = await readReceipt(operation, session, transport.sessionId, signal)
     const retryIsSafe = !previousSemanticOutputDelivered && !terminalHasOutputOrUsage(event)
     if (receipt?.status === 'failed' && receipt.retryable && retryIsSafe && operation.attempts < maxSafeModelRetries) {
+      reportRetry(transport, operation)
       const retry = await newOperation(transport, operation.body, operation.attempts + 1)
       return { output: [], cursor: nextCursor, heldFrames: [], heldBytes: 0,
         semanticOutputDelivered: false, terminal: false, retryOperation: retry,

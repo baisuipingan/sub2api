@@ -119,7 +119,8 @@ describe('browser-native model transport', () => {
 
   it('reattaches after a truncated stream using the last complete server event ID', async () => {
     installUUIDs([originalID])
-    const { transport } = makeTransport()
+    const onProgress = vi.fn()
+    const { transport } = makeTransport({ onProgress })
     const requests = installFetch(request => {
       if (request.method === 'POST') return sse(event(1, { type: 'response.output_text.delta', delta: 'first-' }))
       if (request.url.includes('/events?after=1')) return sse(
@@ -141,6 +142,9 @@ describe('browser-native model transport', () => {
     expect(requests.map(request => request.method)).toEqual(['POST', 'GET', 'GET'])
     expect(requests[2]?.url).toContain('/events?after=1')
     expect(requests.every(request => request.headers.get('X-Workbench-Session-ID') === 'session-123')).toBe(true)
+    expect(onProgress.mock.calls.flat()).toEqual([
+      { kind: 'generating' }, { kind: 'reconnecting', attempt: 1, limit: 8 }, { kind: 'generating' },
+    ])
   })
 
   it('does not replay an operation after semantic output has already been emitted', async () => {
@@ -200,7 +204,8 @@ describe('browser-native model transport', () => {
   it('uses a fresh operation ID only after an explicit safe retry receipt', async () => {
     vi.useFakeTimers()
     installUUIDs([originalID, ...retryIDs])
-    const { transport, active } = makeTransport()
+    const onProgress = vi.fn()
+    const { transport, active } = makeTransport({ onProgress })
     const requests = installFetch(request => {
       if (request.method === 'POST' && request.url.endsWith(originalID)) {
         return sse(event(1, { type: 'response.failed', response: { id: 'resp_1', status: 'failed', output: [] } }))
@@ -219,6 +224,9 @@ describe('browser-native model transport', () => {
     expect(body).toContain('response.completed')
     expect(requests.filter(request => request.method === 'POST')).toHaveLength(2)
     expect(active).toContain(retryIDs[0])
+    expect(onProgress.mock.calls.flat()).toEqual([
+      { kind: 'generating' }, { kind: 'retrying', attempt: 1, limit: 5 }, { kind: 'generating' },
+    ])
   })
 
   it('reattaches the admitted request after the POST acknowledgement is lost', async () => {
@@ -241,6 +249,34 @@ describe('browser-native model transport', () => {
     expect(body).toContain('response.completed')
     expect(postCalls).toBe(1)
     expect(requests.map(request => request.method)).toEqual(['POST', 'GET', 'GET'])
+  })
+
+  it('reports capacity backoff separately and keeps the original operation ID', async () => {
+    vi.useFakeTimers()
+    installUUIDs([originalID])
+    const onProgress = vi.fn()
+    const { transport, active } = makeTransport({ onProgress })
+    let postCalls = 0
+    const requests = installFetch(request => {
+      if (request.method === 'GET') return new Response(null, { status: 404 })
+      postCalls++
+      if (postCalls === 1) {
+        return new Response(JSON.stringify({ code: 'MODEL_OPERATION_CAPACITY' }), {
+          status: 429, headers: { 'content-type': 'application/json' },
+        })
+      }
+      return sse(responseText())
+    })
+    const result = createModelFetch(transport)('', { method: 'POST', body: '{"model":"m","input":"x","store":false,"stream":true}' })
+    await vi.runAllTimersAsync()
+    expect(await (await result).text()).toContain('response.completed')
+
+    expect(requests.map(request => request.method)).toEqual(['POST', 'GET', 'POST'])
+    expect(requests.every(request => request.url.endsWith(originalID))).toBe(true)
+    expect(active).toEqual([originalID])
+    expect(onProgress.mock.calls.flat()).toEqual([
+      { kind: 'waiting-for-capacity', attempt: 1, limit: 5 }, { kind: 'generating' },
+    ])
   })
 
   it('allows exactly five explicit safe retries and reports exhaustion', async () => {

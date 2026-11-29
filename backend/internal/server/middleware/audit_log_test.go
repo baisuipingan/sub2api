@@ -154,6 +154,18 @@ func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *test
 	require.Contains(t, auditBodyOmittedRoutes, route)
 }
 
+func TestWorkbenchAuditOmitsPrivateBodies(t *testing.T) {
+	for _, route := range []string{
+		"POST /api/v1/workbench/model-operations/:operation_id",
+		"PUT /api/v1/workbench/native-conversations/:id",
+		"POST /api/v1/workbench/search",
+		"POST /api/v1/workbench/read",
+		"POST /api/v1/workbench/chat/resources",
+	} {
+		require.Contains(t, auditPrivateBodyRoutes, route)
+	}
+}
+
 func TestPrivateContentAuditSkipsRequestReadAndRecordsAdminTarget(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repository := &auditCaptureRepository{}
@@ -177,7 +189,7 @@ func TestPrivateContentAuditSkipsRequestReadAndRecordsAdminTarget(t *testing.T) 
 			require.Equal(t, body, string(actual))
 			c.Status(http.StatusNoContent)
 		})
-		concrete := strings.NewReplacer(":id", "17", ":conversation", "example").Replace(path)
+		concrete := strings.NewReplacer(":id", "17", ":operation_id", "example").Replace(path)
 		request := httptest.NewRequest(method, concrete, &privateAuditRequestBody{strings.NewReader(body)})
 		request.Header.Set("Content-Type", "application/json")
 		router.ServeHTTP(httptest.NewRecorder(), request)

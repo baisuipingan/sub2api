@@ -145,34 +145,15 @@ func (h *OfficeResourcesHandler) Upload(c *gin.Context) {
 	}
 	response.Success(c, v)
 }
-func (h *OfficeResourcesHandler) PrintPreview(c *gin.Context) {
-	user, ok := h.user(c)
-	if !ok {
-		return
-	}
-	v, err := h.agent.PreparePrintPreview(c.Request.Context(), user, c.Param("version_id"), c.Query("retry") == "1")
-	if officeResourceHTTPError(c, err) {
-		return
-	}
-	response.Success(c, v)
-}
 func (h *OfficeResourcesHandler) Access(c *gin.Context) {
 	user, ok := h.user(c)
 	if !ok {
 		return
 	}
-	allowPrintPreview := h.agent != nil && h.agent.HasPrintPreview(c.Request.Context())
-	var v *service.OfficeResourceAccess
-	var err error
-	if allowPrintPreview {
-		v, err = h.resources.Access(c.Request.Context(), user, c.Param("version_id"))
-	} else {
-		v, err = h.resources.AccessWithoutPrintPreview(c.Request.Context(), user, c.Param("version_id"))
-	}
+	v, err := h.resources.AccessWithoutPrintPreview(c.Request.Context(), user, c.Param("version_id"))
 	if officeResourceHTTPError(c, err) {
 		return
 	}
-	v.CanRenderPrintPreview = v.CanRenderPrintPreview && allowPrintPreview
 	response.Success(c, v)
 }
 func (h *OfficeResourcesHandler) Delete(c *gin.Context) {
