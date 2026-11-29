@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/google/uuid"
@@ -76,9 +79,134 @@ func TestBrowserNativeStatusDisablesLegacyExecutionAndUsesLocalOfficeTools(t *te
 	require.ErrorIs(t, err, ErrOfficeDisabled)
 }
 
+type browserNativeOfficeResourceRepo struct {
+	OfficeResourcesRepository
+	versions map[string]*OfficeResource
+}
+
+func (r *browserNativeOfficeResourceRepo) GetResourceVersion(_ context.Context, _ int64, id string, _ bool) (*OfficeResource, error) {
+	version := r.versions[id]
+	if version == nil {
+		return nil, ErrOfficeNotFound
+	}
+	copy := *version
+	return &copy, nil
+}
+
+type browserNativeOfficeNodeRepo struct {
+	workbenchOfficeNodeRepository
+	listCalls atomic.Int32
+	node      OfficeNode
+}
+
+func (r *browserNativeOfficeNodeRepo) ListOfficeNodes(context.Context) ([]OfficeNode, error) {
+	r.listCalls.Add(1)
+	return []OfficeNode{r.node}, nil
+}
+
+func (r *browserNativeOfficeNodeRepo) SaveOfficeNodeStatus(_ context.Context, node OfficeNode) (OfficeNode, error) {
+	r.node = node
+	return node, nil
+}
+
+type browserNativeOfficeAccessStore struct {
+	keys []string
+}
+
+func (*browserNativeOfficeAccessStore) Put(context.Context, string, string, []byte) error { return nil }
+func (*browserNativeOfficeAccessStore) Delete(context.Context, string) error              { return nil }
+func (s *browserNativeOfficeAccessStore) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
+	s.keys = append(s.keys, key)
+	return "https://signed.example/" + key, nil
+}
+
+func TestBrowserNativePrintPreviewIsDisabledButFileAccessRemains(t *testing.T) {
+	ctx := context.Background()
+	settings := NewSettingService(&workbenchSettingsStub{values: map[string]string{
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"office_enabled":true,"files_enabled":true,"agent_group_id":7}`,
+	}}, nil)
+	store := &browserNativeOfficeAccessStore{}
+	storage := workbenchPrivateStorageFixture(OfficeStorageSettings{
+		Source: privateStorageCustom, Endpoint: "https://store.test", Region: "auto", Bucket: "office",
+		AccessKeyID: "test", SecretAccessKey: "test-secret",
+	})
+	repo := &browserNativeOfficeResourceRepo{versions: map[string]*OfficeResource{
+		"docx-version": {
+			UserID: 7, VersionID: "docx-version", Name: "report.docx", Endpoint: "https://store.test", Region: "auto", Bucket: "office",
+			ObjectKey: "users/7/report.docx", PreviewKey: "users/7/print.pdf", PreviewMIME: "application/pdf", PreviewKind: "docx",
+		},
+		"image-version": {
+			UserID: 7, VersionID: "image-version", Name: "photo.png", Endpoint: "https://store.test", Region: "auto", Bucket: "office",
+			ObjectKey: "users/7/photo.png", PreviewKey: "users/7/photo-preview.jpg", PreviewMIME: "image/jpeg", PreviewKind: "image",
+		},
+	}}
+	resources := NewOfficeResourcesService(repo, storage, func(context.Context, *config.ImageStorageConfig) (PrivateObjectStore, error) {
+		return store, nil
+	})
+	agent := &OfficeAgentService{
+		cfg:      config.OfficeAgentConfig{Enabled: true, WorkerToken: strings.Repeat("x", 32)},
+		settings: settings, resources: resources,
+	}
+
+	require.False(t, agent.HasPrintPreview(ctx), "Native mode must not advertise or dispatch remote DOCX conversion")
+	_, err := agent.PreparePrintPreview(ctx, 7, "docx-version", true)
+	require.ErrorIs(t, err, ErrOfficePrintPreviewDisabled)
+	require.Empty(t, store.keys, "disabled preview must not issue object-store URLs")
+
+	docx, err := resources.AccessWithoutPrintPreview(ctx, 7, "docx-version")
+	require.NoError(t, err)
+	require.Equal(t, "https://signed.example/users/7/report.docx", docx.URL)
+	require.Empty(t, docx.PreviewURL, "do not issue a fresh URL for an already stored remote print PDF")
+	require.Equal(t, "unsupported", docx.PreviewKind)
+	require.False(t, docx.CanRenderPrintPreview)
+
+	image, err := resources.AccessWithoutPrintPreview(ctx, 7, "image-version")
+	require.NoError(t, err)
+	require.Equal(t, "https://signed.example/users/7/photo.png", image.URL)
+	require.Equal(t, "https://signed.example/users/7/photo-preview.jpg", image.PreviewURL,
+		"safe image previews remain accessible when remote print conversion is disabled")
+	require.Equal(t, []string{"users/7/report.docx", "users/7/photo.png", "users/7/photo-preview.jpg"}, store.keys)
+}
+
+func TestBrowserNativePeriodicOfficeNodeHealthProbeDoesNotRequestWorker(t *testing.T) {
+	var workerRequests atomic.Int32
+	previousClient := officeNodePrivateHTTP
+	officeNodePrivateHTTP = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		workerRequests.Add(1)
+		header := make(http.Header)
+		header.Set(officeNodeIdentityHeader, "office-worker")
+		return &http.Response{StatusCode: http.StatusOK, Header: header,
+			Body:    io.NopCloser(strings.NewReader(`{"node_id":"office-worker","version":"1","actions":["read_docx"],"concurrency":1}`)),
+			Request: request}, nil
+	})}
+	defer func() { officeNodePrivateHTTP = previousClient }()
+
+	settings := NewSettingService(&workbenchSettingsStub{values: map[string]string{
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"office_enabled":true,"agent_group_id":7}`,
+	}}, &config.Config{Totp: config.TotpConfig{EncryptionKeyConfigured: true}})
+	nodeID := uuid.NewString()
+	repo := &browserNativeOfficeNodeRepo{node: OfficeNode{
+		ID: nodeID, URL: "http://office-worker.example", State: OfficeNodeActive,
+		Health: OfficeNodeUnchecked, MaxConcurrent: 1, TokenEncrypted: "ENC:" + nodeID + ":" + strings.Repeat("x", 32),
+	}}
+	agent := &OfficeAgentService{
+		cfg:      config.OfficeAgentConfig{Enabled: true, WorkerToken: strings.Repeat("x", 32)},
+		settings: settings, repo: repo, officeNodeEncryptor: workbenchStorageTestEncryptor{},
+	}
+
+	agent.probeOfficeNodes()
+
+	require.Zero(t, repo.listCalls.Load(), "Native mode should stop periodic probing before loading node assignments")
+	require.Zero(t, workerRequests.Load(), "no request should reach any registered office worker")
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
 func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 	ctx := context.Background()
-	const configJSON = `{"chat_enabled":true,"agent_group_id":7,"models":[{"id":"gpt-6.2-sol","display_name":"Office model","default_max_output_tokens":4000}]}`
+	const configJSON = `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":7,"models":[{"id":"gpt-6.2-sol","display_name":"Office model","default_max_output_tokens":4000}]}`
 	settings := &workbenchSettingsStub{values: map[string]string{
 		"workbench_chat_enabled": "true", SettingKeyWorkbenchConfig: configJSON,
 	}}
@@ -124,7 +252,7 @@ func TestWorkbenchSharedModelNameAndOutputBudget(t *testing.T) {
 func TestWorkbenchResponsesOutputPolicyIsPinnedForReplay(t *testing.T) {
 	const id = "gpt-6.2-sol"
 	settings := &workbenchSettingsStub{values: map[string]string{
-		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":7,"max_output_tokens":8192,
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":7,"max_output_tokens":8192,
 			"models":[{"id":"gpt-6.2-sol","default_max_output_tokens":128000}]}`,
 	}}
 	svc, _ := officeBridgeFixture(http.NotFoundHandler())

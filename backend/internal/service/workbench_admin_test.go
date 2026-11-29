@@ -176,7 +176,7 @@ func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 		catalog: &workbenchCatalogStub{models: []string{"gpt-6.2-sol"}},
 	}
 	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), agent, nil)
-	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol",
+	cfg := WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol",
 		BrowserMaxModelCalls: WorkbenchDefaultBrowserModelCalls, BrowserMaxToolCalls: WorkbenchDefaultBrowserToolCalls,
 		Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
 	_, err := svc.UpdateConfig(ctx, cfg)
@@ -201,6 +201,29 @@ func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 	saved, err = svc.GetConfig(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "gpt-6.2-sol", saved.Models[0].ID)
+}
+
+func TestWorkbenchRejectsChatWithoutBrowserNativeExecution(t *testing.T) {
+	ctx := context.Background()
+	repo := &workbenchSettingsStub{values: map[string]string{}}
+	groups := &workbenchGroupStub{group: &Group{ID: 7, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}}
+	agent := &OfficeAgentService{
+		groups:  NewGroupService(groups, nil),
+		catalog: &workbenchCatalogStub{models: []string{"gpt-6.2-sol"}},
+	}
+	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), agent, nil)
+	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol",
+		Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
+
+	_, err := svc.UpdateConfig(ctx, cfg)
+	require.ErrorIs(t, err, ErrWorkbenchBrowserNativeRequired)
+	require.Empty(t, repo.written)
+
+	cfg.BrowserNativeEnabled = true
+	saved, err := svc.UpdateConfig(ctx, cfg)
+	require.NoError(t, err)
+	require.True(t, saved.ChatEnabled)
+	require.True(t, saved.BrowserNativeEnabled)
 }
 
 func TestBrowserNativeOfficeDoesNotRequirePrivateFileStorage(t *testing.T) {

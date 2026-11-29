@@ -48,11 +48,8 @@ var (
 )
 
 func (s *OfficeAgentService) remoteOfficeConfigured(ctx context.Context) bool {
-	if s.settings != nil {
-		cfg, err := s.settings.GetWorkbenchConfig(ctx)
-		if err != nil || cfg.BrowserNativeEnabled {
-			return false
-		}
+	if !s.LegacyExecutionEnabled(ctx) {
+		return false
 	}
 	if s.cfg.ToolsURL != "" {
 		return true

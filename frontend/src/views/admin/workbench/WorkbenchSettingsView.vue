@@ -12,6 +12,13 @@
           </div>
           <p v-if="!config && busy" role="status" class="text-sm text-gray-500 dark:text-dark-400">{{ t('common.loading') }}</p>
           <p v-if="!config && error" role="alert" class="break-words text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+          <div v-if="config?.chat_enabled && !config.browser_native_enabled" class="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-700 dark:bg-amber-950/30" role="alert">
+            <p class="text-sm text-amber-900 dark:text-amber-100">{{ t(prefix + 'browserNativeRequired') }}</p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="setFeature('browser_native_enabled', true)">{{ t(prefix + 'enableBrowserNative') }}</button>
+              <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="setFeature('chat_enabled', false)">{{ t(prefix + 'disableChatAssistant') }}</button>
+            </div>
+          </div>
           <fieldset v-if="config" class="min-w-0 space-y-5" :disabled="busy">
             <div class="grid gap-3 sm:grid-cols-2">
               <div
@@ -41,6 +48,7 @@
                 />
               </div>
             </div>
+            <p v-if="featureNotice" role="status" class="text-sm text-gray-600 dark:text-dark-300">{{ featureNotice }}</p>
             <div class="grid gap-4 sm:grid-cols-2">
               <div class="min-w-0">
                 <label for="workbench-agent-group" class="input-label">{{ t(prefix + 'agentGroup') }}</label>
@@ -191,7 +199,7 @@
             </div>
           </fieldset>
           <div class="space-y-3 border-t border-gray-100 p-5 dark:border-dark-700 sm:p-6">
-            <p v-if="error || validation" class="break-words text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : 'status'">{{ error || validation }}</p>
+            <p v-if="error || (validation && !(config?.chat_enabled && !config.browser_native_enabled))" class="break-words text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : 'status'">{{ error || validation }}</p>
             <button type="submit" data-testid="workbench-access-save" class="btn btn-primary btn-sm" :disabled="busy || profileBusy || !!validation">
               {{ busy ? t('common.saving') : t('common.save') }}
             </button>
@@ -255,6 +263,7 @@ const globalOutputDraft = ref<number | ''>('')
 const groups = ref<AdminGroup[]>([])
 const busy = ref(false)
 const error = ref('')
+const featureNotice = ref('')
 const searchConfigured = ref<boolean>()
 const modelCatalog = ref<WorkbenchModelOption[]>([])
 const catalogStatus = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
@@ -336,6 +345,7 @@ const validation = computed(() => {
   const toolCalls = value.browser_max_tool_calls ?? defaultBrowserMaxToolCalls
   if (!Number.isInteger(modelCalls) || modelCalls < 1 || modelCalls > 64 ||
       !Number.isInteger(toolCalls) || toolCalls < 1 || toolCalls > 128) return t(prefix + 'browserRunBudgetInvalid')
+  if (value.chat_enabled && !value.browser_native_enabled) return t(prefix + 'browserNativeRequired')
   if (value.search_enabled && !value.chat_enabled) return t(prefix + 'searchNeedsChat')
   if (value.office_enabled && (!value.chat_enabled || (!value.browser_native_enabled && !value.files_enabled))) return t(prefix + 'officeNeedsChatFiles')
   const ids = value.models.map(model => model.id.trim())
@@ -352,16 +362,27 @@ const validation = computed(() => {
 function setFeature(key: FeatureKey, enabled: boolean) {
   const value = config.value
   if (!value) return
+  featureNotice.value = ''
   value[key] = enabled
   if (key === 'chat_enabled' && !enabled) {
     value.browser_native_enabled = false
     value.search_enabled = false
     value.office_enabled = false
   }
-  if (key === 'browser_native_enabled' && !enabled && !value.files_enabled) value.office_enabled = false
+  if (key === 'browser_native_enabled' && !enabled) {
+    if (value.chat_enabled || value.search_enabled || value.office_enabled) {
+      featureNotice.value = t(prefix + 'browserNativeDisabledNotice')
+    }
+    value.chat_enabled = false
+    value.search_enabled = false
+    value.office_enabled = false
+  }
   if (key === 'files_enabled' && !enabled && !value.browser_native_enabled) value.office_enabled = false
-  if ((key === 'search_enabled' || key === 'office_enabled' || key === 'browser_native_enabled') && enabled) value.chat_enabled = true
-  if (key === 'office_enabled' && enabled && !value.browser_native_enabled) value.files_enabled = true
+  if (key === 'chat_enabled' && enabled) value.browser_native_enabled = true
+  if ((key === 'search_enabled' || key === 'office_enabled' || key === 'browser_native_enabled') && enabled) {
+    value.chat_enabled = true
+    value.browser_native_enabled = true
+  }
 }
 
 async function loadProfiles() {
@@ -418,7 +439,9 @@ function showError(cause: unknown) {
   } else {
     const failure = cause as { reason?: string; code?: string | number; message?: string; metadata?: { model_id?: string; field?: string } } | undefined
     const reason = failure?.reason || failure?.code
-    if (reason === 'WORKBENCH_OUTPUT_LIMIT_INVALID') {
+    if (reason === 'WORKBENCH_BROWSER_NATIVE_REQUIRED') {
+      error.value = t(prefix + 'browserNativeRequired')
+    } else if (reason === 'WORKBENCH_OUTPUT_LIMIT_INVALID') {
       error.value = t(prefix + 'globalOutputInvalid', globalOutputRange.value)
     } else if (reason === 'WORKBENCH_PROFILE_CATALOG_CHANGED') {
       error.value = t(prefix + 'profileCatalog.changed')

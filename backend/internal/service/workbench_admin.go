@@ -12,10 +12,11 @@ import (
 )
 
 var (
-	ErrWorkbenchInvalid            = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
-	ErrWorkbenchModelUnavailable   = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
-	ErrWorkbenchProfileInvalid     = infraerrors.BadRequest("WORKBENCH_PROFILE_INVALID", "A configured capability profile or restriction is invalid")
-	ErrWorkbenchOutputLimitInvalid = infraerrors.BadRequest("WORKBENCH_OUTPUT_LIMIT_INVALID", "The workbench output limit is outside the supported range")
+	ErrWorkbenchInvalid               = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
+	ErrWorkbenchBrowserNativeRequired = infraerrors.BadRequest("WORKBENCH_BROWSER_NATIVE_REQUIRED", "The chat assistant requires the browser-native workbench")
+	ErrWorkbenchModelUnavailable      = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
+	ErrWorkbenchProfileInvalid        = infraerrors.BadRequest("WORKBENCH_PROFILE_INVALID", "A configured capability profile or restriction is invalid")
+	ErrWorkbenchOutputLimitInvalid    = infraerrors.BadRequest("WORKBENCH_OUTPUT_LIMIT_INVALID", "The workbench output limit is outside the supported range")
 )
 
 type WorkbenchAdminService struct {
@@ -61,7 +62,11 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	default:
 		return nil, ErrWorkbenchOutputLimitInvalid
 	}
-	if cfg.AgentGroupID < 0 || (cfg.OfficeEnabled && (!cfg.ChatEnabled || (!cfg.BrowserNativeEnabled && !cfg.FilesEnabled))) ||
+	if cfg.ChatEnabled && !cfg.BrowserNativeEnabled {
+		return nil, ErrWorkbenchBrowserNativeRequired
+	}
+	if cfg.AgentGroupID < 0 ||
+		(cfg.OfficeEnabled && (!cfg.ChatEnabled || (!cfg.BrowserNativeEnabled && !cfg.FilesEnabled))) ||
 		((cfg.SearchEnabled || cfg.BrowserNativeEnabled) && !cfg.ChatEnabled) || len(cfg.Models) > 128 {
 		return nil, ErrWorkbenchInvalid
 	}

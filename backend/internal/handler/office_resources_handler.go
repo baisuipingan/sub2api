@@ -38,6 +38,8 @@ func officeResourceHTTPError(c *gin.Context, err error) bool {
 	}
 	status, code, message := 0, "", ""
 	switch {
+	case errors.Is(err, service.ErrOfficePrintPreviewDisabled):
+		status, code, message = http.StatusNotFound, "PRINT_PREVIEW_DISABLED", "打印版式预览已停用，可继续使用快速预览或下载原件"
 	case errors.Is(err, service.ErrOfficePrintPreview):
 		status, code, message = http.StatusUnprocessableEntity, "PRINT_PREVIEW_FAILED", "这份文档暂时无法生成打印版式，可以继续使用快速预览或下载原件"
 	case errors.Is(err, service.ErrOfficeResourceType):
@@ -159,11 +161,18 @@ func (h *OfficeResourcesHandler) Access(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, err := h.resources.Access(c.Request.Context(), user, c.Param("version_id"))
+	allowPrintPreview := h.agent != nil && h.agent.HasPrintPreview(c.Request.Context())
+	var v *service.OfficeResourceAccess
+	var err error
+	if allowPrintPreview {
+		v, err = h.resources.Access(c.Request.Context(), user, c.Param("version_id"))
+	} else {
+		v, err = h.resources.AccessWithoutPrintPreview(c.Request.Context(), user, c.Param("version_id"))
+	}
 	if officeResourceHTTPError(c, err) {
 		return
 	}
-	v.CanRenderPrintPreview = v.CanRenderPrintPreview && h.agent.HasPrintPreview(c.Request.Context())
+	v.CanRenderPrintPreview = v.CanRenderPrintPreview && allowPrintPreview
 	response.Success(c, v)
 }
 func (h *OfficeResourcesHandler) Delete(c *gin.Context) {

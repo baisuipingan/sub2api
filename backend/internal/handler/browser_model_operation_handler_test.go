@@ -31,11 +31,12 @@ func TestBrowserModelOperationRejectsServerOwnedContinuationsAndTools(t *testing
 	}
 }
 
-func TestBrowserModelOperationKeyOwnershipAndPurpose(t *testing.T) {
+func TestBrowserModelOperationKeyOwnershipPurposeAndWorkbenchGroup(t *testing.T) {
 	group := int64(10)
 	key := &service.APIKey{UserID: 1, GroupID: &group, Group: &service.Group{Platform: service.PlatformComposite}}
-	require.True(t, browserModelKeyAllowed(key, 1))
-	require.False(t, browserModelKeyAllowed(key, 2))
+	require.True(t, browserModelKeyAllowed(key, 1, 10), "the selected key is in the configured workbench group")
+	require.False(t, browserModelKeyAllowed(key, 1, 11), "same owner in a different group must be rejected")
+	require.False(t, browserModelKeyAllowed(key, 2, 10), "another owner's key must be rejected")
 	key.Purpose = service.APIKeyPurposeWorkbench
-	require.False(t, browserModelKeyAllowed(key, 1))
+	require.False(t, browserModelKeyAllowed(key, 1, 10), "the managed workbench key is not a user-selected BrowserModel key")
 }

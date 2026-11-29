@@ -143,7 +143,7 @@ func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing
 
 	reasoning := []string{"high"}
 	disabled := false
-	cfg := WorkbenchConfig{ChatEnabled: true, AgentGroupID: group.ID, DefaultModelID: publicID,
+	cfg := WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, AgentGroupID: group.ID, DefaultModelID: publicID,
 		Models: []WorkbenchAgentModel{{ID: publicID, ProfileID: official.ID, DisplayName: "Office chat",
 			DefaultReasoning: "high", DefaultMaxOutputTokens: 128000,
 			ProfileOverrides: &WorkbenchProfileOverrides{

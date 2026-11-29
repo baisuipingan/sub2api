@@ -94,7 +94,8 @@ func (h *BrowserModelOperationHandler) Submit(c *gin.Context) {
 		return
 	}
 	key, err := h.keys.GetByKey(ctx, keyCredential)
-	if errors.Is(err, service.ErrAPIKeyNotFound) || (err == nil && !browserModelKeyAllowed(key, userID)) {
+	if errors.Is(err, service.ErrAPIKeyNotFound) ||
+		(err == nil && !browserModelKeyAllowed(key, userID, cfg.AgentGroupID)) {
 		response.ErrorFrom(c, service.ErrBrowserModelKey)
 		return
 	}
@@ -131,9 +132,10 @@ func (h *BrowserModelOperationHandler) Submit(c *gin.Context) {
 	h.writeEvents(c, userID, id, 0)
 }
 
-func browserModelKeyAllowed(key *service.APIKey, userID int64) bool {
+func browserModelKeyAllowed(key *service.APIKey, userID, workbenchGroupID int64) bool {
 	return key != nil && key.UserID == userID && key.Purpose != service.APIKeyPurposeWorkbench && key.GroupID != nil && *key.GroupID > 0 &&
-		key.Group != nil && (key.Group.Platform == service.PlatformOpenAI || key.Group.Platform == service.PlatformComposite)
+		*key.GroupID == workbenchGroupID && key.Group != nil &&
+		(key.Group.Platform == service.PlatformOpenAI || key.Group.Platform == service.PlatformComposite)
 }
 
 func browserModelRequestModel(body []byte) (string, error) {
