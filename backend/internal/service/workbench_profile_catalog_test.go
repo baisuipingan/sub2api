@@ -17,7 +17,7 @@ func TestWorkbenchProfileCatalogRoundTripAndRunLimits(t *testing.T) {
 	const alias = "public-office"
 	const profileID = "gpt-6.2-sol"
 	repo := &workbenchSettingsStub{values: map[string]string{
-		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":7,"max_output_tokens":4096,"models":[{"id":"public-office","profile_id":"gpt-6.2-sol","default_reasoning":"high"}]}`,
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":7,"max_output_tokens":4096,"models":[{"id":"public-office","profile_id":"gpt-6.2-sol","default_reasoning":"high"}]}`,
 	}}
 	settings := NewSettingService(repo, nil)
 	agent, _ := officeBridgeFixture(http.NotFoundHandler())

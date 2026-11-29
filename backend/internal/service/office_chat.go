@@ -125,7 +125,7 @@ func (s *OfficeAgentService) ChatModels(ctx context.Context) (*WorkbenchChatMode
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.ChatEnabled || cfg.AgentGroupID <= 0 || (!s.Enabled() && !cfg.BrowserNativeEnabled) {
+	if !cfg.ChatEnabled || !cfg.BrowserNativeEnabled || cfg.AgentGroupID <= 0 {
 		return nil, ErrOfficeDisabled
 	}
 	g, err := s.workbenchAgentGroup(ctx, cfg.AgentGroupID)
@@ -631,8 +631,6 @@ func ProvideOfficeAgentService(repo OfficeAgentRepository, cfg *config.Config, s
 	s.officeNodeEncryptor = encryptor
 	if timingWheel != nil {
 		timingWheel.ScheduleRecurring("workbench-payload-retention", time.Minute, s.sweepWorkbenchPayloads)
-		timingWheel.ScheduleRecurring("workbench-office-node-health", 20*time.Second, s.probeOfficeNodes)
-		timingWheel.ScheduleRecurring("workbench-office-delivery", 5*time.Second, s.sweepOfficeDeliveries)
 		timingWheel.ScheduleRecurring("workbench-office-dispatch-cleanup", time.Hour, s.cleanOfficeDispatches)
 	}
 	if resources != nil {

@@ -50,6 +50,10 @@ func TestWorkbenchServerSideChatExecutionIsDisabled(t *testing.T) {
 			})
 			require.ErrorIs(t, err, ErrOfficeDisabled)
 			require.Empty(t, repo.admission.RunID)
+			if !nativeEnabled {
+				_, err = svc.ChatModels(context.Background())
+				require.ErrorIs(t, err, ErrOfficeDisabled)
+			}
 		})
 	}
 }

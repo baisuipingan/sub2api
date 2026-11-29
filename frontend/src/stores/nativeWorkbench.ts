@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from './auth'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
-import type { NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeRunInput, NativeRunPhase, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
 
@@ -11,6 +11,10 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const sessionId = ref('')
   const accountId = ref<number>()
   const busy = ref(false)
+  const phase = shallowRef<NativeRunPhase>()
+  const queuedSteering = shallowRef<{ id: string; text: string }>()
+  const steeringPending = computed(() => Boolean(queuedSteering.value))
+  const recoverableSteering = shallowRef(new Map<string, string>())
   const checkpoint = shallowRef<NativePresentedCheckPoint>()
   const output = ref('')
   const liveTools = shallowRef(new Map<string, NativeToolActivity>())
@@ -31,6 +35,14 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     current.terminate()
     worker = undefined
     busy.value = false
+    phase.value = undefined
+    const unsaved = queuedSteering.value
+    queuedSteering.value = undefined
+    if (unsaved && accountId.value === auth.user?.id) {
+      const previous = recoverableSteering.value.get(sessionId.value)
+      const text = previous ? previous + '\n\n' + unsaved.text : unsaved.text
+      recoverableSteering.value = new Map(recoverableSteering.value).set(sessionId.value, text)
+    }
     if (interrupted) {
       output.value = ''
       error.value = '浏览器任务已停止，可以从最近的检查点继续。'
@@ -40,7 +52,11 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   }
 
   watch(() => auth.user?.id, (userId, previousUserId) => {
-    if (previousUserId !== undefined && userId !== previousUserId) void stopAndWait()
+    if (previousUserId !== undefined && userId !== previousUserId) {
+      queuedSteering.value = undefined
+      recoverableSteering.value = new Map()
+      void stopAndWait()
+    }
   }, { flush: 'sync' })
 
   function send(command: NativeWorkerCommand) {
@@ -58,6 +74,10 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
       if (worker !== current) return
       switch (data.type) {
         case 'state': checkpoint.value = data.checkpoint; output.value = ''; break
+        case 'phase': phase.value = data.phase; break
+        case 'steering-saved':
+          if (queuedSteering.value?.id === data.id) queuedSteering.value = undefined
+          break
         case 'delta': output.value = data.message ? output.value + data.message : ''; break
         case 'tool': liveTools.value = new Map(liveTools.value).set(data.activity.id, data.activity); break
         case 'error': error.value = data.message; break
@@ -94,6 +114,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     sessionId.value = input.sessionId
     accountId.value = input.userId
     busy.value = true
+    phase.value = { kind: 'generating' }
     checkpoint.value = undefined
     output.value = ''
     liveTools.value = new Map()
@@ -105,7 +126,11 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   function stopAndWait(timeoutMs = 9_000): Promise<void> {
     if (!busy.value) return Promise.resolve()
     const current = worker
-    if (!current) { busy.value = false; return Promise.resolve() }
+    if (!current) {
+      busy.value = false
+      phase.value = undefined
+      return Promise.resolve()
+    }
     stop()
     return new Promise(resolve => {
       let settled = false
@@ -123,6 +148,23 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
       idleWaiters.add(finish)
     })
   }
-  function steer(text: string) { send({ type: 'steer', text }) }
-  return { sessionId, accountId, busy, checkpoint, turns, output, error, start, stop, stopAndWait, steer }
+  function steer(text: string): boolean {
+    if (!worker || !busy.value || queuedSteering.value || !text.trim() || text.length > 16_000 || accountId.value !== auth.user?.id) return false
+    const id = crypto.randomUUID()
+    worker.postMessage({ type: 'steer', id, text } satisfies NativeWorkerCommand)
+    queuedSteering.value = { id, text }
+    return true
+  }
+
+  function takeRecoverableSteering(id: string): string | undefined {
+    const pending = new Map(recoverableSteering.value)
+    const text = pending.get(id)
+    if (pending.delete(id)) recoverableSteering.value = pending
+    return text
+  }
+
+  return {
+    sessionId, accountId, busy, phase, steeringPending, recoverableSteering,
+    checkpoint, turns, output, error, start, stop, stopAndWait, steer, takeRecoverableSteering,
+  }
 })

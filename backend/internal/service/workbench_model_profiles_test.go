@@ -51,20 +51,20 @@ func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {
 	}{
 		{
 			name: "saved order and defaults",
-			config: `{"chat_enabled":true,"agent_group_id":12,"default_model_id":"deepseek-v4.1-flash",
+			config: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"default_model_id":"deepseek-v4.1-flash",
 				"models":[{"id":"gpt-6.1-sol","default_reasoning":"high"},{"id":"deepseek-v4.1-flash","default_reasoning":"low"}]}`,
 			expectedDefault: "deepseek-v4.1-flash",
 			models:          []string{preferred, "deepseek-v4.1-flash"}, efforts: []string{"high", "low"},
 		},
 		{
 			name: "lost route and incompatible reasoning",
-			config: `{"chat_enabled":true,"agent_group_id":12,"default_model_id":"not-routed",
+			config: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"default_model_id":"not-routed",
 				"models":[{"id":"not-routed"},{"id":"gpt-6.1-sol","default_reasoning":"minimal"}]}`,
 			models: []string{preferred}, efforts: []string{""},
 		},
 		{
 			name:   "empty selection does not expose all group models",
-			config: `{"chat_enabled":true,"agent_group_id":12,"models":[]}`,
+			config: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"models":[]}`,
 			models: []string{}, efforts: []string{},
 		},
 	} {
@@ -268,7 +268,7 @@ func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {
 	svc, _ := officeBridgeFixture(http.NotFoundHandler())
 	svc.settings = NewSettingService(&workbenchSettingsStub{values: map[string]string{
 		"workbench_chat_enabled": "true",
-		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"agent_group_id":12,"models":[
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"models":[
 			{"id":"gemini-4-carbon"},{"id":"carbon-office","default_reasoning":"low"},
 			{"id":"gemini-4-carbon-low"},{"id":"carbon-responses"}]}`,
 		"workbench_model_profiles_v1": `{"carbon-office":{"profile_id":"gemini-4-carbon"},"carbon-responses":{"profile_id":"gemini-4-carbon"}}`,

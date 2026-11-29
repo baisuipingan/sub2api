@@ -14,16 +14,15 @@ function search(id: string, preview: string): NativeToolActivity {
 }
 
 describe('native turn activity', () => {
-  it('groups consecutive search calls while keeping their own summaries and safe sources', async () => {
+  it('groups parallel search calls while keeping their own summaries and safe sources', () => {
     const wrapper = mount(NativeTurnActivity, {
-      props: { items: [search('first', '上海天气预报'), search('second', '上海未来七天降雨')], elapsedMs: 22100 },
+      props: { items: [search('first', '上海天气预报'), search('second', '上海未来七天降雨')] },
     })
 
-    expect(wrapper.text()).toContain('用时 22 秒')
     const groups = wrapper.findAll('.native-activity-group')
     expect(groups).toHaveLength(1)
     expect(groups[0].get('summary').text()).toContain('2 项')
-    expect(groups[0].get('summary').text()).toContain('上海天气预报')
+    expect(groups[0].get('.bs-chat-tool-group-preview').text()).toBe('上海天气预报 · 上海未来七天降雨')
     expect(groups[0].attributes('open')).toBeUndefined()
     expect(groups[0].findAll('.native-activity-preview').map(item => item.text())).toEqual([
       '上海天气预报', '上海未来七天降雨',
@@ -31,7 +30,12 @@ describe('native turn activity', () => {
     expect(wrapper.findAll('a').map(link => link.attributes('href'))).toEqual([
       'https://example.test/weather', 'https://example.test/weather',
     ])
-    await wrapper.setProps({ running: true })
-    expect(wrapper.text()).not.toContain('用时 22 秒')
+  })
+  it('keeps sequential model batches separately expandable', () => {
+    const wrapper = mount(NativeTurnActivity, { props: { items: [
+      { ...search('first', '当前天气'), batchId: 'batch-1' },
+      { ...search('second', '未来天气'), batchId: 'batch-2' },
+    ] } })
+    expect(wrapper.findAll('.native-activity-group')).toHaveLength(2)
   })
 })

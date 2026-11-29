@@ -626,6 +626,7 @@ func TestFrontendServer_Middleware(t *testing.T) {
 
 		apiPaths := []string{
 			"/api/v1/users",
+			"/internal/office-agent/v1/runs/old-id/workspace",
 			"/models",
 			"/v1/models",
 			"/v1beta/chat",
@@ -928,6 +929,7 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 
 		apiPaths := []string{
 			"/api/users",
+			"/internal/office-agent/v1/runs/old-id/workspace",
 			"/models",
 			"/v1/models",
 			"/v1beta/chat",

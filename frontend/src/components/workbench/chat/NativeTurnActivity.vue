@@ -1,6 +1,5 @@
 <template>
-  <div v-if="groups.length || elapsed" class="native-activity" aria-label="执行过程">
-    <p v-if="elapsed" class="native-activity-time">{{ elapsed }}</p>
+  <div v-if="groups.length" class="native-activity" aria-label="执行过程">
     <template v-for="group in groups" :key="group.id">
       <details v-if="group.kind === 'reasoning'" class="bs-chat-process native-activity-group">
         <summary><Icon name="chevronRight" size="sm" aria-hidden="true" />推理摘要</summary>
@@ -55,8 +54,8 @@ import type { NativePresentedTurn } from '@/workbench-native/presentation'
 type Item = NativePresentedTurn['items'][number]
 type Tool = Extract<Item, { kind: 'tool' }>
 type Reasoning = Extract<Item, { kind: 'reasoning' }>
-type Group = Reasoning | { kind: 'tools'; id: string; label: string; preview: string; running: boolean; tools: Tool[] }
-const props = defineProps<{ items: Array<Tool | Reasoning>; elapsedMs?: number; running?: boolean }>()
+type Group = Reasoning | { kind: 'tools'; id: string; label: string; batchId?: string; running: boolean; tools: Tool[] }
+const props = defineProps<{ items: Array<Tool | Reasoning> }>()
 const states: Record<Tool['state'], string> = {
   pending: '等待执行', running: '进行中', done: '已完成', failed: '失败', stopped: '已停止',
 }
@@ -69,17 +68,18 @@ const groups = computed(() => {
     }
     const previous = result.at(-1)
     const running = item.state === 'running'
-    if (previous?.kind === 'tools' && previous.label === item.label) {
+    if (previous?.kind === 'tools' && previous.label === item.label && previous.batchId === item.batchId) {
       previous.tools.push(item)
       previous.running ||= running
-      previous.preview ||= item.preview
     } else {
-      result.push({ kind: 'tools', id: item.id, label: item.label, preview: item.preview, running, tools: [item] })
+      result.push({ kind: 'tools', id: item.id, label: item.label, batchId: item.batchId, running, tools: [item] })
     }
   }
-  return result
+  return result.map(group => group.kind === 'tools' ? {
+    ...group,
+    preview: [...new Set(group.tools.map(tool => tool.preview).filter(Boolean))].slice(0, 2).join(' · '),
+  } : group)
 })
-const elapsed = computed(() => props.running ? undefined : formatElapsed(props.elapsedMs))
 
 function formatElapsed(value?: number) {
   if (!value || !Number.isFinite(value) || value < 0) return
@@ -109,7 +109,7 @@ function safeHref(raw: string) {
 .native-activity-tool > summary:focus-visible { outline: 2px solid var(--bc-blue); outline-offset: 2px; border-radius: 4px; }
 .native-activity-tool > summary > svg { flex: none; }
 .native-activity-tool[open] > summary > svg { transform: rotate(90deg); }
-.native-activity-label { flex: none; color: var(--bc-ink); }
+.native-activity-label { flex: 0 1 auto; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bc-ink); }
 .native-activity-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .native-activity-state { flex: none; font-size: 12px; white-space: nowrap; }
 .native-activity-failed { color: var(--bc-warning); }

@@ -29,7 +29,7 @@
               <Icon name="upload" size="sm" /><span>同步到账号</span>
             </button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="重命名对话" title="重命名对话" @click="renameOpen = true"><Icon name="edit" size="sm" /></button>
-            <button v-if="messages.length" type="button" class="bs-chat-icon" aria-label="导出对话" title="导出对话" @click="exportChat"><Icon name="download" size="sm" /></button>
+            <button v-if="exportMessages.length" type="button" class="bs-chat-icon" aria-label="导出对话" title="导出对话" @click="chatExportOpen = true"><Icon name="download" size="sm" /></button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="删除对话" title="删除对话" @click="deleteOpen = true"><Icon name="trash" size="sm" /></button>
             <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="工作区文件" title="工作区文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : (filesOpen = true)">
               <Icon name="document" size="sm" /><span class="native-file-toggle-label">工作区文件</span><span v-if="sessionFiles.length" class="bs-chat-file-count">{{ sessionFiles.length }}</span>
@@ -41,7 +41,7 @@
           <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="compactFiles && filesOpen">
             <div v-if="!landing" ref="scroll" class="bs-chat-message-scroll" @scroll.passive="onScroll">
               <div class="bs-chat-content">
-                <section v-for="turn in turnViews" :key="turn.id" class="native-turn">
+                <section v-for="turn in turnViews" :key="turn.runId ?? turn.id" class="native-turn">
                   <div class="bs-chat-user-message">
                     <div v-if="turn.attachments.length" class="bs-chat-user-files">
                       <button v-for="file in turn.attachments" :key="file.versionId" type="button" :title="file.name" @click="showVersion(file.versionId)">
@@ -51,23 +51,38 @@
                     <div v-if="userText(turn.user)" class="bs-chat-user-bubble">{{ userText(turn.user) }}</div>
                   </div>
 
-                  <div class="native-turn-response">
-                    <NativeTurnActivity v-if="turn.durationMs && !turn.blocks.some(block => block.kind === 'activity')" :items="[]" :elapsed-ms="turn.durationMs" :running="turn.running" />
-                    <template v-for="block in turn.blocks" :key="block.id">
-                      <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" :elapsed-ms="block.id === turn.firstActivity ? turn.durationMs : undefined" :running="turn.running" />
-                      <article v-else class="bs-chat-assistant-message native-message">
-                        <ChatMarkdown :content="block.text" :files="fileLinks" :citations="turn.running ? undefined : turn.citations" @preview="showVersion($event.version_id)" @reference="replyActions.get(turn.id)?.showReference($event.id)" />
-                      </article>
+                  <TurnProcess
+                    class="native-turn-response"
+                    :has-process="turn.process.length > 0"
+                    :running="turn.running"
+                    :elapsed-ms="turn.durationMs"
+                    :progress-label="liveProgressLabel"
+                  >
+                    <template #process>
+                      <template v-for="block in turn.process" :key="block.id">
+                        <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" />
+                        <div v-else-if="block.kind === 'steering'" class="bs-chat-user-message native-steering-message">
+                          <div class="bs-chat-user-bubble">{{ block.text }}</div>
+                        </div>
+                        <div v-else class="bs-chat-step-commentary">
+                          <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                        </div>
+                      </template>
                     </template>
-                    <div v-if="turn.running" class="native-live">
+                    <template #live>
                       <ChatMarkdown v-if="runtime.output" :content="runtime.output" :files="fileLinks" @preview="showVersion($event.version_id)" />
-                      <p v-else class="native-subtle" role="status">正在处理…</p>
-                    </div>
-                    <div v-if="turn.files.length" class="native-artifacts">
-                      <button v-for="file in turn.files" :key="file.id" type="button" :title="file.name" @click="showVersion(file.id)">
-                        <Icon name="document" size="sm" /><span>{{ file.name }}</span>
-                      </button>
-                    </div>
+                    </template>
+                    <ResultSection
+                      v-if="turn.text || turn.files.length"
+                      class="bs-chat-assistant-message native-message"
+                      :text="turn.text"
+                      :files="turn.files"
+                      :linked-files="fileLinks"
+                      :citations="turn.running ? undefined : turn.citations"
+                      @preview="showVersion($event.version_id)"
+                      @download="downloadById($event.version_id)"
+                      @reference="replyActions.get(turn.id)?.showReference($event.id)"
+                    />
                     <NativeReplyActions
                       v-if="!turn.running && (turn.text || turn.citations.length)"
                       :ref="instance => assignReplyActions(turn.id, instance)"
@@ -78,9 +93,9 @@
                       :retryable="turn.retryable"
                       @retry="retryOpen = true"
                     />
-                  </div>
+                  </TurnProcess>
                 </section>
-                <p v-if="active && !turnViews.length" class="native-subtle" role="status">正在处理…</p>
+                <TurnProcess v-if="active && !turnViews.length" :has-process="false" running :progress-label="liveProgressLabel" />
                 <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容。你可以继续追问。</p>
                 <p v-else-if="checkpoint?.status === 'stopped'" class="native-subtle">已停止这轮任务。</p>
                 <div v-if="!active && resumable" class="native-resume">
@@ -90,21 +105,28 @@
                     <button type="button" class="btn btn-secondary btn-sm" :disabled="pending || runtime.busy" @click="abandon">结束这轮</button>
                   </div>
                 </div>
-                <div v-if="remainingArtifacts.length && !active" class="native-artifacts">
-                  <button v-for="file in remainingArtifacts" :key="file.id" type="button" :title="file.name" @click="showVersion(file.id)">
-                    <Icon name="document" size="sm" /><span>{{ file.name }}</span>
-                  </button>
-                </div>
+                <ResultSection
+                  v-if="remainingArtifacts.length && !active"
+                  text="" :files="remainingArtifacts"
+                  @preview="showVersion($event.version_id)"
+                  @download="downloadById($event.version_id)"
+                />
               </div>
             </div>
 
             <div class="bs-chat-composer-seat native-composer-seat">
+              <button v-if="!landing && !follow" type="button" class="bs-chat-return-bottom" @click="returnToBottom">
+                <Icon name="arrowDown" size="sm" />回到底部
+              </button>
               <div v-if="landing" class="bs-chat-welcome native-welcome">
                 <img :src="siteLogo" alt="" class="bs-chat-hero-mark" width="44" height="44" />
                 <h2>今天想做什么？</h2>
               </div>
               <div v-if="active" class="native-actions native-steering">
-                <button type="button" class="bs-chat-text-button" :disabled="!draft.trim()" @click="steer">补充要求</button>
+                <button type="button" class="bs-chat-text-button" :disabled="!draft.trim() || runtime.steeringPending" @click="steer">{{ runtime.steeringPending ? '正在提交补充…' : '补充要求' }}</button>
+              </div>
+              <div v-if="runtime.recoverableSteering.has(sessionId)" class="native-actions native-steering">
+                <button type="button" class="bs-chat-text-button" @click="restoreSteeringDraft">恢复未发送的补充</button>
               </div>
               <ChatComposer
                 v-model="draft"
@@ -185,6 +207,7 @@
     <ConfirmDialog :show="deleteOpen" danger title="删除对话" message="将删除本机对话、检查点和未保存到文件库的产物，并清除模型结果回放。已同步的文件、使用记录和费用会保留。" confirm-text="删除" @confirm="removeConversation" @cancel="deleteOpen = false" />
     <ConfirmDialog :show="cloudDeleteOpen" danger title="删除云端文件" :message="`将从私有云删除「${cloudResourceName}」及该资源的云端版本。本机副本会保留。`" confirm-text="删除云端副本" @confirm="removeCloudCopy" @cancel="cloudDeleteOpen = false" />
     <ConfirmDialog :show="retryOpen" title="重新生成回复" message="将用本轮原消息和附件生成新的回复。模型调用和联网搜索可能再次计费。" confirm-text="重新生成" @confirm="regenerate" @cancel="retryOpen = false" />
+    <ChatExportDialog v-if="chatExportOpen" :show="chatExportOpen" :title="currentSession?.title" :messages="exportMessages" @close="chatExportOpen = false" />
     <BaseDialog :show="renameOpen" title="重命名对话" @close="renameOpen = false">
       <form class="native-actions" @submit.prevent="renameConversation">
         <input v-model="newTitle" class="input" maxlength="100" aria-label="对话名称" required />
@@ -206,13 +229,16 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
+import ChatExportDialog from '@/components/workbench/chat/ChatExportDialog.vue'
+import ResultSection from '@/components/workbench/chat/ResultSection.vue'
 import NativeTurnActivity from '@/components/workbench/chat/NativeTurnActivity.vue'
 import NativeReplyActions from '@/components/workbench/chat/NativeReplyActions.vue'
+import TurnProcess from '@/components/workbench/chat/TurnProcess.vue'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
 import { chatError } from '@/utils/workbenchChatError'
 import { sanitizeUrl } from '@/utils/url'
-import type { ChatArtifact, ChatCitation, ChatModel, ChatStatus } from '@/types/workbenchChat'
+import type { ChatArtifact, ChatCitation, ChatMessage, ChatModel, ChatStatus } from '@/types/workbenchChat'
 import { cancelModelOperation, deleteModelOperation } from '@/workbench-native/modelTransport'
 import { projectCheckpoint, restoreReplacedTurn, type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy } from '@/workbench-native/protocol'
@@ -258,6 +284,7 @@ const fileError = ref('')
 const deleteOpen = ref(false)
 const renameOpen = ref(false)
 const retryOpen = ref(false)
+const chatExportOpen = ref(false)
 const replyActions = new Map<string, InstanceType<typeof NativeReplyActions>>()
 const newTitle = ref('')
 const syncing = ref('')
@@ -272,7 +299,7 @@ const cloudDeleteOpen = ref(false)
 const cloudResourceId = ref('')
 const cloudResourceName = ref('')
 const scroll = ref<HTMLElement>()
-let follow = true
+const follow = ref(true)
 let refreshNumber = 0
 let accountScope: AbortController | undefined
 let previewScope: AbortController | undefined
@@ -287,7 +314,6 @@ const landing = computed(() => !currentSession.value && !active.value)
 const siteLogo = computed(() => sanitizeUrl(app.siteLogo || '', { allowRelative: true, allowDataUrl: true }) || '/logo.svg')
 const checkpoint = computed(() => runtime.sessionId === sessionId.value && runtime.checkpoint ? runtime.checkpoint : diskCheckpoint.value)
 const resumable = computed(() => !active.value && (checkpoint.value?.status === 'running' || checkpoint.value?.status === 'interrupted'))
-const messages = computed(() => checkpoint.value?.messages ?? [])
 const turns = computed(() => runtime.sessionId === sessionId.value && runtime.checkpoint ? runtime.turns : diskCheckpoint.value?.turns ?? [])
 const retryTarget = computed(() => {
   const last = turns.value.at(-1)
@@ -300,24 +326,50 @@ const turnViews = computed(() => turns.value.map((turn, index, all) => {
   const citations: ChatCitation[] = turn.references.map((source, sourceIndex) => ({
     id: `${turn.id}-${sourceIndex}`, url: source.url, title: source.title, excerpt: source.snippet,
   }))
-  const assistant = turn.items.flatMap(item => item.kind === 'assistant' ? [item.message] : [])
-  const blocks = groupTurnItems(turn.items)
+  const answers = turn.items.flatMap(item => item.kind === 'assistant' && item.placement === 'answer'
+    ? [{ id: item.id, text: answerText(item.message), timestamp: item.message.timestamp }]
+    : [])
   return {
     ...turn,
-    blocks,
-    firstActivity: blocks.find(block => block.kind === 'activity')?.id,
+    process: groupProcessItems(turn.items),
     files: turnArtifacts(turn),
     citations,
     running: active.value && index === all.length - 1,
-    text: assistant.map(answerText).filter(Boolean).join('\n\n'),
-    timestamp: assistant.at(-1)?.timestamp,
+    text: answers.map(answer => answer.text).join('\n\n'),
+    timestamp: answers.at(-1)?.timestamp,
     retryable: retryTarget.value?.id === turn.id,
   }
 }))
-const remainingArtifacts = computed(() => {
-  const placed = new Set(turnViews.value.flatMap(turn => turn.files.map(file => file.id)))
-  return sessionFiles.value.filter(file => file.source === 'generated' && !placed.has(file.id))
+const liveProgressLabel = computed(() => {
+  const phase = runtime.phase
+  switch (phase?.kind) {
+    case 'preparing-tools': return '准备调用工具…'
+    case 'executing-tools': {
+      const running = turns.value.at(-1)?.items.filter(item => item.kind === 'tool' && item.state === 'running') ?? []
+      if (running.length > 1) return `正在执行 ${running.length} 项工具…`
+      const tool = running[0]
+      return tool?.kind === 'tool' ? tool.label : '正在执行工具…'
+    }
+    case 'processing-results': return '正在整理工具结果…'
+    case 'finalizing': return '正在整理回答…'
+    case 'reconnecting': return `正在接回模型响应… ${phase.attempt}/${phase.limit}`
+    case 'retrying': return `正在重试模型调用… ${phase.attempt}/${phase.limit}`
+    case 'waiting-for-capacity': return `模型忙，等待重试… ${phase.attempt}/${phase.limit}`
+    default: return runtime.output ? undefined : '正在生成回答…'
+  }
 })
+const remainingArtifacts = computed(() => {
+  const placed = new Set(turnViews.value.flatMap(turn => turn.files.map(file => file.version_id)))
+  return sessionFiles.value.filter(file => file.source === 'generated' && !placed.has(file.id)).map(asResource)
+})
+const exportMessages = computed<ChatMessage[]>(() => turnViews.value.flatMap((turn, index) => {
+  const user = { id: turn.id + '-user', role: 'user' as const, content: userText(turn.user), timestamp: turn.user.timestamp }
+  const answer = { id: turn.id + '-answer', role: 'assistant' as const, content: { text: turn.text, artifacts: turn.files }, timestamp: turn.timestamp }
+  return [user, ...(turn.text || turn.files.length ? [answer] : [])].map((message, offset) => ({
+    id: message.id, conversation_id: sessionId.value, run_id: turn.runId || turn.id, sequence: index * 2 + offset,
+    role: message.role, content: message.content, created_at: message.timestamp ? new Date(message.timestamp).toISOString() : '',
+  }))
+}))
 const model = computed(() => models.value.find(m => m.id === modelId.value))
 const errorMessage = computed(() => actionError.value || (runtime.sessionId === sessionId.value ? runtime.error : '') || checkpoint.value?.error || '')
 const searchEnabled = computed(() => Boolean(status.value?.search_enabled && model.value?.supports_tools))
@@ -327,27 +379,28 @@ const maxFiles = computed(() => status.value?.max_files || 8)
 const extensions = ['.txt', '.md', '.json', '.csv', '.docx', '.xlsx', '.pptx', '.zip', '.png', '.jpg', '.jpeg', '.webp']
 
 type TurnItem = NativePresentedTurn['items'][number]
-type ActivityItem = Exclude<TurnItem, { kind: 'assistant' }>
-type TurnBlock = { id: string; kind: 'activity'; items: ActivityItem[] } | { id: string; kind: 'assistant'; text: string }
+type ActivityItem = Extract<TurnItem, { kind: 'tool' | 'reasoning' }>
+type ProcessBlock = { id: string; kind: 'activity'; items: ActivityItem[] } | { id: string; kind: 'commentary' | 'steering'; text: string }
 
-function groupTurnItems(items: TurnItem[]): TurnBlock[] {
-  const blocks: TurnBlock[] = []
+function groupProcessItems(items: TurnItem[]): ProcessBlock[] {
+  const blocks: ProcessBlock[] = []
   for (const item of items) {
     if (item.kind === 'assistant') {
-      const text = answerText(item.message)
-      if (text) blocks.push({ id: item.id, kind: 'assistant', text })
-      continue
+      if (item.placement === 'commentary') blocks.push({ id: item.id, kind: 'commentary', text: answerText(item.message) })
+    } else if (item.kind === 'steering') {
+      blocks.push({ id: item.id, kind: 'steering', text: userText(item.message) })
+    } else {
+      const previous = blocks.at(-1)
+      if (previous?.kind === 'activity') previous.items.push(item)
+      else blocks.push({ id: item.id, kind: 'activity', items: [item] })
     }
-    const previous = blocks.at(-1)
-    if (previous?.kind === 'activity') previous.items.push(item)
-    else blocks.push({ id: item.id, kind: 'activity', items: [item] })
   }
   return blocks
 }
 
 function turnArtifacts(turn: NativePresentedTurn) {
   const ids = new Set(turn.items.flatMap(item => item.kind === 'tool' && item.generatedVersionId ? [item.generatedVersionId] : []))
-  return sessionFiles.value.filter(file => file.source === 'generated' && ids.has(file.id))
+  return sessionFiles.value.filter(file => file.source === 'generated' && ids.has(file.id)).map(asResource)
 }
 
 function assignReplyActions(id: string, instance: Element | ComponentPublicInstance | null) {
@@ -456,18 +509,19 @@ watch(modelId, () => {
 watch(sessionId, () => {
   actionError.value = ''
   retryOpen.value = false
+  chatExportOpen.value = false
   staged.value = new Map()
   draft.value = ''
   diskCheckpoint.value = undefined
   sessionFiles.value = []
-  follow = true
+  follow.value = true
   clearPreview()
   void refresh().catch(report)
 })
-watch(() => [runtime.output, turnViews.value], async () => {
-  if (!follow) return
+watch(() => [runtime.output, runtime.phase, turnViews.value], async () => {
+  if (!follow.value) return
   await nextTick()
-  if (scroll.value && follow) scroll.value.scrollTop = scroll.value.scrollHeight
+  if (scroll.value && follow.value) scroll.value.scrollTop = scroll.value.scrollHeight
 })
 watch(() => [runtime.busy, runtime.sessionId, runtime.checkpoint?.status] as const, ([busy, id, state]) => {
   if (!busy && id && ['completed', 'partial', 'stopped', 'failed'].includes(state || '') &&
@@ -626,7 +680,7 @@ function regenerate() {
     return
   }
   actionError.value = ''
-  follow = true
+  follow.value = true
   try { run(sessionId.value, selected, userText(target.user), files, target.runId) }
   catch (error) { report(error) }
 }
@@ -657,8 +711,11 @@ async function abandon() {
 function steer() {
   const text = draft.value.trim()
   if (!active.value || !text || text.length > 16_000) return
-  runtime.steer(text)
-  draft.value = ''
+  if (runtime.steer(text)) draft.value = ''
+}
+function restoreSteeringDraft() {
+  const text = runtime.takeRecoverableSteering(sessionId.value)
+  if (text) draft.value = [draft.value, text].filter(Boolean).join('\n')
 }
 function newConversation() { void router.push(sessionRoute()); actionError.value = ''; draft.value = ''; staged.value = new Map() }
 async function removeConversation() {
@@ -867,7 +924,11 @@ async function restoreCloud(resource: NativeCloudResource) {
 }
 function onScroll() {
   const el = scroll.value
-  follow = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 72
+  follow.value = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 72
+}
+function returnToBottom() {
+  follow.value = true
+  if (scroll.value) scroll.value.scrollTop = scroll.value.scrollHeight
 }
 function answerText(message: Extract<NativeCheckPoint['messages'][number], { role: 'assistant' }>) {
   return message.content.map(part => part.type === 'text' ? part.text : '').join('')
@@ -876,12 +937,9 @@ function userText(message: Extract<NativeCheckPoint['messages'][number], { role:
   return typeof message.content === 'string' ? message.content : message.content
     .filter(part => part.type === 'text').map(part => part.text).join('')
 }
-function exportChat() {
-  const markdown = messages.value.flatMap(message => {
-    if (message.role === 'user') return ['## 用户\n\n' + userText(message)]
-    return message.role === 'assistant' ? ['## 助手\n\n' + answerText(message)] : []
-  }).join('\n\n')
-  download(new Blob([markdown], { type: 'text/markdown' }), (currentSession.value?.title || '对话').replace(/[\\/:*?"<>|]/g, '_') + '.md')
+function downloadById(id: string) {
+  const file = sessionFiles.value.find(item => item.id === id)
+  if (file) void downloadVersion(file)
 }
 </script>
 
@@ -920,28 +978,13 @@ function exportChat() {
 .native-turn + .native-turn { margin-top: 32px; }
 .native-turn-response { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .native-turn .bs-chat-user-files button { min-width: 0; padding: 6px 10px; font-size: 13px; }
-.native-turn .bs-chat-user-files button > svg, .native-artifacts button > svg { flex: none; }
-.native-turn .bs-chat-user-files button > span, .native-artifacts button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-turn .bs-chat-user-files button > svg { flex: none; }
+.native-turn .bs-chat-user-files button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .native-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .native-steering { margin-bottom: 6px; }
 .native-resume { padding: 14px; border-radius: 12px; background: var(--bc-fill); }
 .native-resume p { margin-bottom: 8px; }
-.native-live { min-width: 0; }
-.native-artifacts { display: flex; flex-wrap: wrap; gap: 6px; }
-.native-artifacts button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(100%, 300px);
-  min-width: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--bc-border);
-  border-radius: 8px;
-  background: var(--bc-fill);
-  text-align: start;
-  font-size: 13px;
-}
-.native-artifacts button:hover { background: var(--bc-fill-2); }
+.native-steering-message { margin-block: 8px; }
 .native-files {
   flex: 0 0 clamp(280px, 28vw, 400px);
   min-width: 0;

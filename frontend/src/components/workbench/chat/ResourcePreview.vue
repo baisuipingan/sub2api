@@ -4,28 +4,13 @@
       <button v-if="file" type="button" class="bs-chat-icon" aria-label="返回文件列表" title="返回文件列表" @click="emit('preview', null)"><Icon name="arrowLeft" size="sm" /></button>
       <strong><span class="bso-workspace-title" :title="file?.name">{{ file?.name || '文件工作区' }}</span><span v-if="!file && files.length" class="bso-workspace-count">{{ files.length }}</span></strong>
       <button v-if="file && !readOnly && editable(file)" type="button" class="bso-continue-edit" title="基于当前文件版本继续修改" @click="emit('edit', file)"><Icon name="edit" size="sm" /><span>继续修改</span></button>
-      <button
-        v-if="file && canPrintPreview"
-        type="button"
-        class="bs-chat-icon bso-print-preview"
-        :disabled="printLoading"
-        :aria-label="printLabel"
-        :title="printLabel"
-        @click="togglePrintPreview(file)"
-      >
-        <Icon :name="printLoading ? 'refresh' : printURL ? 'eye' : 'document'" :class="{ 'bs-chat-spin': printLoading }" size="sm" />
-        <span>{{ printLoading ? '生成中' : printURL ? '快速版' : '打印版' }}</span>
-      </button>
       <button v-if="file" type="button" class="bs-chat-icon" :disabled="downloading" aria-label="下载文件" title="下载原文件" @click="download(file)"><Icon :name="downloading ? 'refresh' : 'download'" :class="{ 'bs-chat-spin': downloading }" size="sm" /></button>
       <button v-if="!hideFullscreen" type="button" class="bs-chat-icon" :aria-label="fullscreen ? '退出全屏' : '全屏预览'" :title="fullscreen ? '退出全屏' : '全屏预览'" @click="emit('fullscreen')"><Icon :name="fullscreen ? 'x' : 'externalLink'" size="sm" /></button>
       <button type="button" class="bs-chat-icon" aria-label="关闭文件工作区" title="关闭文件工作区" @click="emit('close')"><Icon name="x" size="sm" /></button>
     </header>
     <div v-if="file && ['markdown', 'text'].includes(kind) && !loading && !error" class="bso-preview-mode-toolbar"><div class="bso-segmented" role="tablist" aria-label="文件显示方式"><button type="button" role="tab" :aria-selected="!showSource" @click="showSource = false">预览</button><button type="button" role="tab" :aria-selected="showSource" @click="showSource = true">源码</button></div></div>
-    <p v-if="printLoading" class="sr-only" role="status">正在准备打印版预览</p>
-    <p v-if="printError" class="bs-chat-preview-error" role="alert"><Icon name="exclamationCircle" size="sm" /><span>{{ printError }}</span></p>
-    <p v-if="error && !printURL" class="bs-chat-preview-error" role="alert"><Icon name="exclamationCircle" size="sm" /><span>{{ error }}</span><button type="button" class="bs-chat-text-button" @click="loadPreview(true)">重试</button></p>
+    <p v-if="error" class="bs-chat-preview-error" role="alert"><Icon name="exclamationCircle" size="sm" /><span>{{ error }}</span><button type="button" class="bs-chat-text-button" @click="loadPreview(true)">重试</button></p>
     <WorkspaceFileList v-if="!file" :files="files" :loading="filesLoading" :load-failed="filesLoadFailed" :downloading="downloading" @preview="emit('preview', $event)" @download="download" />
-    <iframe v-else-if="printURL" :src="printURL" :title="`${file.name} · 打印版预览`" class="bs-chat-pdf-preview" referrerpolicy="no-referrer"></iframe>
     <div v-else-if="loading" class="bs-chat-preview-loading bso-preview-loading" role="status"><Icon class="bs-chat-spin" name="refresh" size="md" />正在加载预览…</div>
     <div v-else-if="kind === 'image' && previewURL" class="bs-chat-image-preview"><img :src="previewURL" :alt="file.name" @error="imageFailed" /></div>
     <!-- The authenticated bounded/signature-checked PDF blob is kept intact.
@@ -39,7 +24,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { saveAs } from 'file-saver'
 import Icon from '@/components/icons/Icon.vue'
 import ChatMarkdown from './ChatMarkdown.vue'
@@ -56,16 +41,9 @@ const props = defineProps<{ files: ChatArtifact[]; file: ChatArtifact | null; fi
 const emit = defineEmits<{ preview: [file: ChatArtifact | null]; close: []; fullscreen: []; edit: [file: ChatArtifact]; error: [message: string] }>()
 const loading = ref(false), downloading = ref(false), error = ref(''), previewURL = ref(''), text = ref(''), kind = ref('unsupported')
 const docxMarkup = ref('')
-const canPrintPreview = ref(false)
-const printLoading = ref(false), printURL = ref(''), printError = ref('')
-const printLabel = computed(() => {
-  if (printLoading.value) return '正在准备打印版预览'
-  return printURL.value ? '返回快速预览' : '打印版预览'
-})
 const auth = useAuthStore()
 const showSource = ref(false)
 let epoch = 0, ownerEpoch = 0, fetchController: AbortController | undefined, downloadController: AbortController | undefined
-let printController: AbortController | undefined
 const maxAccessEntries = 24, maxPreviewEntries = 8, maxPreviewBytes = 64 * 1024 * 1024
 const maxPDFBytes = 24 * 1024 * 1024, maxTextBytes = 2 * 1024 * 1024
 const accessCache = new Map<string, ChatResourceAccess>()
@@ -130,10 +108,6 @@ function previewKind(file: ChatArtifact, access: ChatResourceAccess) {
   if (/\.drawio$/i.test(file.name)) return 'drawio'
   return access.preview_kind || file.preview_kind || (mime.startsWith('image/') ? 'image' : mime === 'application/pdf' ? 'pdf' : /\.(md|markdown)$/i.test(file.name) ? 'markdown' : mime.startsWith('text/') ? 'text' : 'unsupported')
 }
-function printPreviewAllowed(file: ChatArtifact, access?: ChatResourceAccess) {
-  return !props.loadAccess && isChatDocx(file) && access?.can_render_print_preview === true && !access.preview_url
-}
-
 async function pdfPreviewBlob(response: Response) {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/pdf') {
     await response.body?.cancel().catch(() => {})
@@ -144,98 +118,17 @@ async function pdfPreviewBlob(response: Response) {
   return new Blob([content], { type: 'application/pdf' })
 }
 
-function resetPrintPreview() {
-  printController?.abort()
-  printController = undefined
-  printLoading.value = false
-  printError.value = ''
-  printURL.value = ''
-  canPrintPreview.value = false
-}
-
-function waitForPrintPreview(ms: number, signal: AbortSignal) {
-  return new Promise<void>(resolve => {
-    const finish = () => {
-      clearTimeout(timeout)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const timeout = setTimeout(finish, ms)
-    signal.addEventListener('abort', finish, { once: true })
-  })
-}
-
-async function fetchPrintPreview(versionId: string, signal: AbortSignal) {
-  const deadline = Date.now() + 180_000
-  let refreshed = false
-  let retry = true
-  while (Date.now() < deadline) {
-    signal.throwIfAborted()
-    const result = await workbenchChatApi.printPreview(versionId, signal, retry)
-    retry = false
-    signal.throwIfAborted()
-    if (result.status === 'ready') {
-      const response = await fetch(validURL(result.preview_url), { signal, referrerPolicy: 'no-referrer' })
-      if (response.status === 403 && !refreshed) {
-        refreshed = true
-        await response.body?.cancel().catch(() => {})
-        continue
-      }
-      if (!response.ok) throw new Error('打印版预览加载失败，请重试')
-      return pdfPreviewBlob(response)
-    }
-    if (result.status !== 'pending') throw new Error('打印版预览返回了无效状态')
-    await waitForPrintPreview(Math.min(5_000, Math.max(500, result.retry_after_ms || 1_000)), signal)
-  }
-  throw new Error('打印版仍在准备中，稍后可以继续查看')
-}
-
-async function togglePrintPreview(file: ChatArtifact) {
-  if (printLoading.value) return
-  printError.value = ''
-  if (printURL.value) {
-    printURL.value = ''
-    return
-  }
-  const cacheKey = `print:${file.version_id}`
-  const cached = previewCache.get(cacheKey)
-  if (cached) {
-    previewCache.delete(cacheKey)
-    previewCache.set(cacheKey, cached)
-    printURL.value = cached.url
-    return
-  }
-  const controller = new AbortController()
-  printController = controller
-  printLoading.value = true
-  try {
-    const blob = await fetchPrintPreview(file.version_id, controller.signal)
-    if (printController !== controller || controller.signal.aborted) return
-    const url = URL.createObjectURL(blob)
-    cachePreview(cacheKey, { kind: 'pdf', url, text: '', bytes: blob.size })
-    printURL.value = url
-  } catch (e) {
-    if (printController === controller && !controller.signal.aborted) printError.value = chatError(e)
-  } finally {
-    if (printController === controller) {
-      printController = undefined
-      printLoading.value = false
-    }
-  }
-}
-
 async function loadPreview(force = false) {
   const ownEpoch = ++epoch; fetchController?.abort(); const controller = new AbortController(); fetchController = controller
   const file = props.file; error.value = ''; previewURL.value = ''; text.value = ''; docxMarkup.value = ''; kind.value = 'unsupported'
   if (!file) { loading.value = false; return }
   const cached = previewCache.get(file.version_id)
-  if (cached && !force) { previewCache.delete(file.version_id); previewCache.set(file.version_id, cached); showPreview(cached); canPrintPreview.value = printPreviewAllowed(file, accessCache.get(file.version_id)); loading.value = false; return }
+  if (cached && !force) { previewCache.delete(file.version_id); previewCache.set(file.version_id, cached); showPreview(cached); loading.value = false; return }
   if (force) discardPreview(file.version_id)
   loading.value = true
   try {
     const access = await getAccess(file, controller.signal, force)
     if (ownEpoch !== epoch) return
-    canPrintPreview.value = printPreviewAllowed(file, access)
     kind.value = previewKind(file, access)
     if (kind.value === 'image') previewURL.value = validURL(access.preview_url || access.url)
     else if (kind.value === 'pdf') {
@@ -290,8 +183,8 @@ function editable(file: ChatArtifact) {
   return props.docxOnly ? isChatDocx(file) : /\.(docx|xlsx|pptx)$/i.test(file.name)
 }
 function imageFailed() { error.value = '图片加载失败，请重试'; if (props.file) accessCache.delete(props.file.version_id) }
-watch(() => props.file?.version_id, () => { resetPrintPreview(); showSource.value = false; void loadPreview() }, { immediate: true })
-watch(() => auth.user?.id, () => { ++ownerEpoch; ++epoch; fetchController?.abort(); downloadController?.abort(); resetPrintPreview(); clearCaches(); previewURL.value = ''; text.value = ''; docxMarkup.value = ''; error.value = ''; loading.value = false; downloading.value = false }, { flush: 'sync' })
-onBeforeUnmount(() => { ++ownerEpoch; ++epoch; fetchController?.abort(); downloadController?.abort(); resetPrintPreview(); clearCaches() })
+watch(() => props.file?.version_id, () => { showSource.value = false; void loadPreview() }, { immediate: true })
+watch(() => auth.user?.id, () => { ++ownerEpoch; ++epoch; fetchController?.abort(); downloadController?.abort(); clearCaches(); previewURL.value = ''; text.value = ''; docxMarkup.value = ''; error.value = ''; loading.value = false; downloading.value = false }, { flush: 'sync' })
+onBeforeUnmount(() => { ++ownerEpoch; ++epoch; fetchController?.abort(); downloadController?.abort(); clearCaches() })
 defineExpose({ download })
 </script>

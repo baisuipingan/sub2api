@@ -104,3 +104,53 @@ it('updates parallel tools in place and leaves committed activity projected afte
   expect(store.busy).toBe(false)
   expect(store.turns[0]?.items.map(item => item.kind === 'tool' && item.state)).toEqual(['done', 'done'])
 })
+
+it('shows the current worker phase and clears it when the task settles', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  expect(store.phase).toEqual({ kind: 'generating' })
+
+  const worker = TestWorker.instance
+  worker?.emit({ type: 'phase', phase: { kind: 'reconnecting', attempt: 2, limit: 8 } })
+  expect(store.phase).toEqual({ kind: 'reconnecting', attempt: 2, limit: 8 })
+  worker?.emit({ type: 'phase', phase: { kind: 'processing-results' } })
+  expect(store.phase).toEqual({ kind: 'processing-results' })
+
+  worker?.emit({ type: 'idle' })
+  worker?.emit({ type: 'phase', phase: { kind: 'generating' } })
+  expect(store.phase).toBeUndefined()
+})
+
+it('recovers a steering draft if the worker settles before saving it', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance!
+  expect(store.steer('补充核对要求')).toBe(true)
+  expect(store.steer('重复提交')).toBe(false)
+  expect(store.steeringPending).toBe(true)
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'steer', id: expect.any(String), text: '补充核对要求' })
+
+  worker.emit({ type: 'idle' })
+  store.start({ ...input, sessionId: 'another-conversation' })
+  expect(store.steeringPending).toBe(false)
+  expect(store.takeRecoverableSteering('another-conversation')).toBeUndefined()
+  expect(store.takeRecoverableSteering(input.sessionId)).toBe('补充核对要求')
+  expect(store.takeRecoverableSteering(input.sessionId)).toBeUndefined()
+})
+
+it('does not recover a steering draft the worker has already saved', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance!
+  expect(store.steer('已进入当前轮的要求')).toBe(true)
+  const command = worker.postMessage.mock.lastCall?.[0]
+  expect(command?.type).toBe('steer')
+  if (command?.type !== 'steer') return
+
+  worker.emit({ type: 'steering-saved', id: 'stale-id' })
+  expect(store.steeringPending).toBe(true)
+  worker.emit({ type: 'steering-saved', id: command.id })
+  expect(store.steeringPending).toBe(false)
+  worker.emit({ type: 'idle' })
+  expect(store.recoverableSteering.has(input.sessionId)).toBe(false)
+})

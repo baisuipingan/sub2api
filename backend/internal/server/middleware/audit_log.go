@@ -168,18 +168,16 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 // These routes accept private user content or file data. Record the action
 // without reading the body, so uploads reach their own limits and deadlines.
 var auditPrivateBodyRoutes = map[string]struct{}{
-	"POST /api/v1/announcements/read-all":                          {},
-	"POST /api/v1/tickets":                                         {},
-	"POST /api/v1/tickets/:id/messages":                            {},
-	"POST /api/v1/admin/tickets/:id/messages":                      {},
-	"POST /api/v1/workbench/chat/conversations":                    {},
-	"PATCH /api/v1/workbench/chat/conversations/:conversation":     {},
-	"POST /api/v1/workbench/chat/conversations/:conversation/runs": {},
-	"POST /api/v1/workbench/chat/runs/:id/input":                   {},
-	"POST /api/v1/workbench/chat/resources":                        {},
-	"POST /api/v1/admin/workbench/office-nodes":                    {},
-	"PUT /api/v1/admin/workbench/office-nodes/:id":                 {},
-	"POST /api/v1/admin/hahacode/search/test":                      {},
+	"POST /api/v1/announcements/read-all":                   {},
+	"POST /api/v1/tickets":                                  {},
+	"POST /api/v1/tickets/:id/messages":                     {},
+	"POST /api/v1/admin/tickets/:id/messages":               {},
+	"POST /api/v1/workbench/model-operations/:operation_id": {},
+	"PUT /api/v1/workbench/native-conversations/:id":        {},
+	"POST /api/v1/workbench/search":                         {},
+	"POST /api/v1/workbench/read":                           {},
+	"POST /api/v1/workbench/chat/resources":                 {},
+	"POST /api/v1/admin/hahacode/search/test":               {},
 }
 
 // NewAuditLogMiddleware 创建审计中间件。

@@ -28,6 +28,10 @@ function result(tool: ToolCall, details: ToolResultMessage['details'], timestamp
     details, durationMs: 37, isError: false, timestamp }
 }
 
+function responseText(text: string, phase: 'commentary' | 'final_answer'): AssistantMessage['content'][number] {
+  return { type: 'text', text, textSignature: JSON.stringify({ v: 1, id: 'msg_reference', phase }) }
+}
+
 function checkpoint(messages: Message[], overrides: Partial<NativeCheckPoint> = {}): NativeCheckPoint {
   return { version: 1, status: 'completed', policy: model, runId: 'new-run', modelCalls: 1, toolCalls: 2, messages, ...overrides }
 }
@@ -52,14 +56,63 @@ describe('browser activity projection', () => {
     expect(turn).toMatchObject({
       runId: 'new-run', attachments: [attachment], durationMs: 200,
       items: [
-        { kind: 'assistant', message: { content: [{ text: 'Starting' }] } },
-        { kind: 'tool', id: 'tool-1-1', state: 'done', preview: 'browser reference · Duplicate', durationMs: 37 },
-        { kind: 'tool', id: 'tool-1-2', state: 'done', generatedVersionId: generated, result: 'draft.md' },
-        { kind: 'assistant', message: { content: [{ text: 'Finished' }] } },
+        { kind: 'assistant', placement: 'commentary', message: { content: [{ text: 'Starting' }] } },
+        { kind: 'tool', id: 'tool-1-1', batchId: 'tool-batch-1', state: 'done', preview: 'browser reference · Duplicate', durationMs: 37 },
+        { kind: 'tool', id: 'tool-1-2', batchId: 'tool-batch-1', state: 'done', generatedVersionId: generated, result: 'draft.md' },
+        { kind: 'assistant', placement: 'answer', message: { content: [{ text: 'Finished' }] } },
       ],
       references: [{ url: source.url, title: 'Duplicate', snippet: 'Short excerpt' }],
     })
     expect(JSON.stringify(projected)).not.toMatch(/private|secret|javascript:/)
+  })
+
+  it('preserves explicit Responses phases and slices only visible text from each output item', () => {
+    const snapshot = projectCheckpoint(checkpoint([
+      { role: 'user', content: 'Question', timestamp: 1_000 },
+      assistant([responseText('I will check.', 'commentary'), responseText('The result is here.', 'final_answer')]),
+    ]))
+
+    expect(snapshot.turns[0]?.items).toMatchObject([
+      { kind: 'assistant', placement: 'commentary', message: { content: [{ text: 'I will check.' }] } },
+      { kind: 'assistant', placement: 'answer', message: { content: [{ text: 'The result is here.' }] } },
+    ])
+    expect(JSON.stringify(snapshot)).not.toContain('textSignature')
+  })
+
+  it('keeps earlier and marked steering, repeated tool batches and elapsed time in the original local turn', () => {
+    const firstSearch = call('first', 'web_search', { query: 'first search' })
+    const secondSearch = call('second', 'web_search', { query: 'second search' })
+    const snapshot = projectCheckpoint(checkpoint([
+      { role: 'user', content: 'Cloud history', timestamp: 100 },
+      assistant([{ type: 'text', text: 'First saved reply' }], { timestamp: 150 }),
+      { role: 'user', content: 'Another cloud prompt', timestamp: 300 },
+      { role: 'user', content: 'Local prompt', timestamp: 1_000 },
+      assistant([firstSearch], { stopReason: 'toolUse' }),
+      result(firstSearch, {}, 1_100),
+      { role: 'user', content: 'Earlier steering', timestamp: 1_120 },
+      assistant([secondSearch], { stopReason: 'toolUse' }),
+      result(secondSearch, {}, 1_180),
+      { role: 'user', content: 'More steering', timestamp: 1_200 },
+      assistant([{ type: 'text', text: 'Answer for local prompt' }], { timestamp: 1_300 }),
+      { role: 'user', content: 'New round', timestamp: 1_600 },
+    ], { status: 'running', turnsByMessage: {
+      3: { runId: 'local', attachments: [attachment], steeringMessageIndexes: [9] },
+      9: { completedAt: 1_480 },
+      11: { runId: 'new-run' },
+    } }))
+
+    expect(snapshot.turns.map(turn => turn.user.content)).toEqual(['Cloud history', 'Another cloud prompt', 'Local prompt', 'New round'])
+    expect(snapshot.turns[2]).toMatchObject({
+      id: 'turn-3', runId: 'local', durationMs: 480, attachments: [attachment],
+      items: [
+        { kind: 'tool', id: 'tool-4-0', batchId: 'tool-batch-4', state: 'done' },
+        { kind: 'steering', message: { content: 'Earlier steering' } },
+        { kind: 'tool', id: 'tool-7-0', batchId: 'tool-batch-7', state: 'done' },
+        { kind: 'steering', message: { content: 'More steering' } },
+        { kind: 'assistant', placement: 'answer', message: { content: [{ text: 'Answer for local prompt' }] } },
+      ],
+    })
+    expect(snapshot.turns.at(-1)?.durationMs).toBeUndefined()
   })
 
   it('shows explicit Responses reasoning summaries while omitting raw thinking and diagnostics', () => {

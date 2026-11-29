@@ -10,6 +10,7 @@ export interface NativeActivitySource {
 export interface NativeToolActivity {
   kind: 'tool'
   id: string
+  batchId?: string
   label: string
   state: 'pending' | 'running' | 'done' | 'failed' | 'stopped'
   preview: string
@@ -21,7 +22,8 @@ export interface NativeToolActivity {
 }
 
 export type NativeTurnItem =
-  | { kind: 'assistant'; id: string; message: AssistantMessage }
+  | { kind: 'assistant'; id: string; placement: 'commentary' | 'answer'; message: AssistantMessage }
+  | { kind: 'steering'; id: string; message: UserMessage }
   | { kind: 'reasoning'; id: string; summary: string }
   | NativeToolActivity
 
@@ -148,6 +150,7 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
 export function projectToolActivity(
   id: string, call: ToolCall, fileNames: ReadonlyMap<string, string>,
   state: NativeToolActivity['state'], result?: Pick<ToolResultMessage, 'details' | 'content' | 'durationMs'>,
+  batchId?: string,
 ): NativeToolActivity {
   const input = toolInput(call, fileNames)
   const details = state === 'done' ? resultDetails(result) : {}
@@ -160,7 +163,7 @@ export function projectToolActivity(
     ? details.version_id : undefined
   const durationMs = result?.durationMs
   return {
-    kind: 'tool', id, label: toolLabels.get(call.name) ?? '处理工作区任务',
+    kind: 'tool', id, batchId, label: toolLabels.get(call.name) ?? '处理工作区任务',
     state, preview: line(preview, 135), input: input || undefined, result: text || undefined, sources, generatedVersionId,
     ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}),
   }
@@ -168,6 +171,10 @@ export function projectToolActivity(
 
 export function toolActivityID(messageIndex: number, partIndex: number): string {
   return `tool-${messageIndex}-${partIndex}`
+}
+
+export function toolBatchID(messageIndex: number): string {
+  return `tool-batch-${messageIndex}`
 }
 
 function providerReasoningSummary(signature: string | undefined): string {
@@ -200,6 +207,19 @@ function textAssistant(message: AssistantMessage, text: string): AssistantMessag
   return { role: 'assistant', content: [{ type: 'text', text }], api, provider, model, usage, stopReason, timestamp, durationMs }
 }
 
+function assistantPlacement(message: AssistantMessage, signature?: string): 'commentary' | 'answer' {
+  if (message.api === 'openai-responses' && signature?.startsWith('{') && signature.length <= 4_096) {
+    try {
+      const { v, id, phase } = object(JSON.parse(signature))
+      if (v === 1 && typeof id === 'string') {
+        if (phase === 'commentary') return 'commentary'
+        if (phase === 'final_answer') return 'answer'
+      }
+    } catch { /* Older responses may carry a plain item ID. */ }
+  }
+  return message.stopReason === 'toolUse' ? 'commentary' : 'answer'
+}
+
 function elapsed(startedAt: number, endedAt: number): number | undefined {
   if (Number.isFinite(startedAt) && startedAt > 0 && Number.isFinite(endedAt) && endedAt >= startedAt) return endedAt - startedAt
 }
@@ -209,9 +229,10 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
   const turns: NativePresentedTurn[] = []
   const messages: Message[] = []
   let current: NativePresentedTurn | undefined
-  let calls = new Map<string, { call: ToolCall; index: number }>()
+  let calls = new Map<string, { call: ToolCall; index: number; batchId: string }>()
   let endedAt = 0
   let completedAt: number | undefined
+  let steeringIndexes: Set<number> | undefined
 
   function finishTurn(active = false) {
     if (!current) return
@@ -226,16 +247,24 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
 
   checkpoint.messages.forEach((message, messageIndex) => {
     if (message.role === 'user') {
-      finishTurn()
       const metadata = checkpoint.turnsByMessage?.[messageIndex]
       const user = textUser(message)
       messages.push(user)
+      // Cloud snapshots have no run IDs. An untagged follow-up is only
+      // inferred to be steering within an older local run.
+      if (current && !metadata?.runId && (steeringIndexes?.has(messageIndex) || current.runId)) {
+        current.items.push({ kind: 'steering', id: `steering-${messageIndex}`, message: user })
+        completedAt ??= metadata?.completedAt
+        return
+      }
+      finishTurn()
       current = { id: `turn-${messageIndex}`, runId: metadata?.runId, user,
         attachments: metadata?.attachments ?? [], items: [], references: [] }
       turns.push(current)
       calls = new Map()
       endedAt = 0
       completedAt = metadata?.completedAt
+      steeringIndexes = metadata?.steeringMessageIndexes ? new Set(metadata.steeringMessageIndexes) : undefined
     } else if (message.role === 'assistant') {
       const text = message.content.map(part => part.type === 'text' ? part.text : '').join('')
       if (text) messages.push(textAssistant(message, text))
@@ -247,14 +276,15 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       message.content.forEach((part, partIndex) => {
         const id = `message-${messageIndex}-${partIndex}`
         if (part.type === 'text' && part.text.trim()) {
-          items.push({ kind: 'assistant', id, message: textAssistant(message, part.text) })
+          items.push({ kind: 'assistant', id, placement: assistantPlacement(message, part.textSignature), message: textAssistant(message, part.text) })
         } else if (part.type === 'thinking' && !part.redacted && message.api === 'openai-responses') {
           const summary = providerReasoningSummary(part.thinkingSignature)
           if (summary) items.push({ kind: 'reasoning', id, summary })
         } else if (part.type === 'toolCall') {
-          calls.set(part.id, { call: part, index: items.length })
+          const batchId = toolBatchID(messageIndex)
+          calls.set(part.id, { call: part, index: items.length, batchId })
           items.push(projectToolActivity(toolActivityID(messageIndex, partIndex), part, fileNames,
-            checkpoint.status === 'running' ? 'pending' : 'stopped'))
+            checkpoint.status === 'running' ? 'pending' : 'stopped', undefined, batchId))
         }
       })
     } else if (message.role === 'toolResult' && current) {
@@ -263,7 +293,7 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       const previous = current.items[slot.index]!
       const state = message.isError ? (checkpoint.status === 'stopped' && message.content.some(part =>
         part.type === 'text' && part.text === 'Operation aborted') ? 'stopped' : 'failed') : 'done'
-      current.items[slot.index] = projectToolActivity(previous.id, slot.call, fileNames, state, message)
+      current.items[slot.index] = projectToolActivity(previous.id, slot.call, fileNames, state, message, slot.batchId)
       endedAt = Math.max(endedAt, message.timestamp)
     }
   })
