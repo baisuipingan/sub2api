@@ -65,17 +65,29 @@ func (r *nativeWebReadRepository) Cleanup(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
-func (r *nativeWebReadRepository) Admit(ctx context.Context, userID, keyID int64, operationID string, digest []byte) (service.NativeWebReadReceipt, bool, error) {
+func (r *nativeWebReadRepository) Admit(ctx context.Context, userID, keyID, workbenchGroupID int64, operationID string, digest []byte) (service.NativeWebReadReceipt, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return service.NativeWebReadReceipt{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if workbenchGroupID > 0 {
+		err := lockWorkbenchWebToolAccess(ctx, tx, userID, workbenchGroupID, true)
+		switch {
+		case errors.Is(err, service.ErrInsufficientPerms):
+			return service.NativeWebReadReceipt{}, false, service.ErrNativeWebReadKey
+		case errors.Is(err, service.ErrHaHaSearchUnavailable):
+			return service.NativeWebReadReceipt{}, false, service.ErrNativeWebReadDisabled
+		case err != nil:
+			return service.NativeWebReadReceipt{}, false, err
+		}
+	}
 	var activeKey int64
 	err = tx.QueryRowContext(ctx, `SELECT k.id FROM api_keys k JOIN users u ON u.id=k.user_id
-		WHERE k.user_id=$1 AND k.id=$2 AND k.purpose <> $3 AND k.deleted_at IS NULL AND k.status='active'
+		WHERE k.user_id=$1 AND k.id=$2 AND k.deleted_at IS NULL AND k.status='active'
 			AND (k.expires_at IS NULL OR k.expires_at > NOW()) AND u.deleted_at IS NULL AND u.status='active'
-		FOR UPDATE OF k`, userID, keyID, service.APIKeyPurposeWorkbench).Scan(&activeKey)
+			AND (($4::bigint=0 AND k.purpose <> $3) OR ($4>0 AND k.purpose=$3 AND k.group_id=$4))
+		FOR UPDATE OF k`, userID, keyID, service.APIKeyPurposeWorkbench, workbenchGroupID).Scan(&activeKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.NativeWebReadReceipt{}, false, service.ErrNativeWebReadKey
 	}

@@ -34,7 +34,6 @@ export interface NativeFileInput {
 }
 
 export interface NativeFileCommit extends NativeFileInput {
-  legacy?: NativeLegacyFileIdentity
   operation?: {
     id: string
     value: unknown
@@ -43,11 +42,6 @@ export interface NativeFileCommit extends NativeFileInput {
     receipt: (version: NativeFileVersion) => unknown
   }
   checkpoint?: unknown
-}
-
-export interface NativeLegacyProgress<T> {
-  checkpoint: unknown
-  record: T
 }
 
 export interface NativeProgressCommit {

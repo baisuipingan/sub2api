@@ -31,7 +31,7 @@ const (
 
 var (
 	ErrNativeWebReadInvalid   = infraerrors.BadRequest("WEB_READ_INVALID", "The page URL or operation ID is invalid")
-	ErrNativeWebReadKey       = infraerrors.Forbidden("WEB_READ_KEY_UNAVAILABLE", "Select an ordinary API key owned by your account")
+	ErrNativeWebReadKey       = infraerrors.Forbidden("WEB_READ_KEY_UNAVAILABLE", "An active API key owned by your account is required")
 	ErrNativeWebReadNotFound  = infraerrors.NotFound("WEB_READ_NOT_FOUND", "Page read operation not found")
 	ErrNativeWebReadConflict  = infraerrors.Conflict("WEB_READ_OPERATION_CONFLICT", "This operation ID is bound to another URL")
 	ErrNativeWebReadCapacity  = infraerrors.TooManyRequests("WEB_READ_CAPACITY", "Page reading is busy. Retry using the same operation ID")
@@ -62,7 +62,7 @@ type NativeWebReadRepository interface {
 	Get(context.Context, int64, int64, string) (NativeWebReadReceipt, error)
 	Purge(context.Context, int64, int64, string) error
 	PurgeForUser(context.Context, int64, string) error
-	Admit(context.Context, int64, int64, string, []byte) (NativeWebReadReceipt, bool, error)
+	Admit(ctx context.Context, userID, keyID, workbenchGroupID int64, operationID string, digest []byte) (NativeWebReadReceipt, bool, error)
 	Finish(context.Context, int64, int64, string, []byte, NativeWebReadReceipt) (NativeWebReadReceipt, error)
 	Cleanup(context.Context) (int64, error)
 }
@@ -94,14 +94,11 @@ func ProvideNativeWebReadService(repo NativeWebReadRepository, settings NativeWe
 
 // Submit admits one free page fetch and returns a durable receipt. Page reads
 // are idempotent for the URL, user, key and operation UUID for 24 hours.
-func (s *NativeWebReadService) Submit(ctx context.Context, userID, keyID int64, purpose, operationID, rawURL string) (NativeWebReadReceipt, error) {
+func (s *NativeWebReadService) Submit(ctx context.Context, userID, keyID, workbenchGroupID int64, purpose, operationID, rawURL string) (NativeWebReadReceipt, error) {
 	if s.ctx.Err() != nil {
 		return NativeWebReadReceipt{}, ErrNativeWebReadCapacity
 	}
-	if userID <= 0 || keyID <= 0 {
-		return NativeWebReadReceipt{}, ErrNativeWebReadKey
-	}
-	if purpose == APIKeyPurposeWorkbench {
+	if !validNativeWebReadKey(userID, keyID, workbenchGroupID, purpose) {
 		return NativeWebReadReceipt{}, ErrNativeWebReadKey
 	}
 	if len(rawURL) > NativeWebReadMaxURLBytes || officeReadURL(rawURL) != nil {
@@ -129,12 +126,15 @@ func (s *NativeWebReadService) Submit(ctx context.Context, userID, keyID int64, 
 	if settings == nil || !settings.ChatEnabled || !settings.BrowserNativeEnabled || !settings.SearchEnabled {
 		return NativeWebReadReceipt{}, ErrNativeWebReadDisabled
 	}
+	if workbenchGroupID > 0 && settings.AgentGroupID != workbenchGroupID {
+		return NativeWebReadReceipt{}, ErrOfficeRouteChanged
+	}
 	select {
 	case s.slots <- struct{}{}:
 	default:
 		return NativeWebReadReceipt{}, ErrNativeWebReadCapacity
 	}
-	prior, created, err := s.repo.Admit(ctx, userID, keyID, parsedID, digest[:])
+	prior, created, err := s.repo.Admit(ctx, userID, keyID, workbenchGroupID, parsedID, digest[:])
 	if err != nil || !created {
 		<-s.slots
 		if err == nil {
@@ -181,8 +181,13 @@ func equalNativeWebReadDigest(a, b []byte) bool {
 	return bytes.Equal(a, b)
 }
 
-func (s *NativeWebReadService) Get(ctx context.Context, userID, keyID int64, purpose, operationID string) (NativeWebReadReceipt, error) {
-	if userID <= 0 || keyID <= 0 || purpose == APIKeyPurposeWorkbench {
+func validNativeWebReadKey(userID, keyID, workbenchGroupID int64, purpose string) bool {
+	return userID > 0 && keyID > 0 && workbenchGroupID >= 0 &&
+		(workbenchGroupID > 0) == (purpose == APIKeyPurposeWorkbench)
+}
+
+func (s *NativeWebReadService) Get(ctx context.Context, userID, keyID, workbenchGroupID int64, purpose, operationID string) (NativeWebReadReceipt, error) {
+	if !validNativeWebReadKey(userID, keyID, workbenchGroupID, purpose) {
 		return NativeWebReadReceipt{}, ErrNativeWebReadKey
 	}
 	parsedID, err := parseNativeWebReadOperationID(operationID)

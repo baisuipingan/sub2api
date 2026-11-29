@@ -161,7 +161,7 @@ function checkpointFromSnapshot(snapshot: NativeSyncedConversation, policy?: Nat
   }
   const resolvedPolicy = policy ?? {
     model: { id: model, display_name: '已同步的历史模型', protocol: 'responses' as const },
-    reasoning: '', keyId: 0, webSearch: false, office: false,
+    reasoning: '', webSearch: false, office: false,
     maxModelCalls: 24, maxToolCalls: 64,
   }
   const messages: Message[] = snapshot.messages.map(message => message.role === 'user'

@@ -1,5 +1,5 @@
 <template>
-  <WorkbenchChatLayout native @new-conversation="newConversation">
+  <WorkbenchChatLayout @new-conversation="newConversation">
     <template #history="{ close }">
       <section class="bs-chat-history native-history" aria-label="本机对话">
         <div class="bs-chat-history-heading">本机对话</div>
@@ -9,8 +9,6 @@
             <span v-if="runtime.busy && runtime.sessionId === session.id" class="native-running-dot" aria-label="正在运行" />
           </div>
         </div>
-        <button v-if="status?.history_available" type="button" class="bs-chat-load-more" @click="openLegacy">导入旧版对话</button>
-        <RouterLink v-if="status?.history_available" class="bs-chat-load-more" to="/workbench/chat?history=1" @click="close">旧版对话</RouterLink>
       </section>
     </template>
 
@@ -19,7 +17,6 @@
       <div v-else-if="startupError" class="bs-chat-startup">
         <p role="alert">{{ startupError }}</p>
         <button type="button" class="bs-chat-text-button" @click="initialize">重新加载</button>
-        <RouterLink class="bs-chat-text-button" to="/workbench/chat?history=1">查看旧版对话</RouterLink>
       </div>
       <template v-else>
         <header class="bs-chat-header native-header">
@@ -77,11 +74,8 @@
               <div v-if="active" class="native-actions native-steering">
                 <button type="button" class="bs-chat-text-button" :disabled="!draft.trim()" @click="steer">补充要求</button>
               </div>
-              <div v-else class="native-key-row">
-                <Select v-if="keys.length" v-model="keyId" :options="keyOptions" placeholder="选择 API Key" aria-label="选择 API Key" :disabled="pending || resumable" />
-                <button v-if="status?.agent_group_id && !keys.some(key => key.name === 'Agent专用')" type="button" class="bs-chat-text-button" :disabled="pending" @click="createKey">创建 Agent专用 Key</button>
-                <RouterLink to="/keys" class="bs-chat-text-button">管理 Key</RouterLink>
-                <button v-if="library.length || status?.uploads_enabled" type="button" class="bs-chat-text-button" @click="filesOpen = true">从工作区添加</button>
+              <div v-else-if="library.length || status?.uploads_enabled" class="native-actions native-composer-tools">
+                <button type="button" class="bs-chat-text-button" @click="filesOpen = true">从工作区添加</button>
               </div>
               <ChatComposer
                 v-model="draft"
@@ -91,10 +85,10 @@
                 :models="models"
                 :attachments="attachments"
                 :busy="active"
-                :disabled="!active && (!model || !keyId || pending || resumable || runtime.busy)"
+                :disabled="!active && (!model || pending || resumable || runtime.busy)"
                 :search-enabled="searchEnabled"
                 :search-price-per1000-usd="status?.search_price_per_1000_usd"
-                :uploads-enabled="Boolean(model?.supports_tools && keyId)"
+                :uploads-enabled="Boolean(model?.supports_tools)"
                 :max-files="maxFiles"
                 :attachment-extensions="extensions"
                 :error="errorMessage"
@@ -127,16 +121,6 @@
               <img v-else-if="previewImage" :src="previewImage" :alt="filePreview.name" />
               <pre v-else-if="previewText">{{ previewText }}</pre>
               <p v-else class="native-subtle" role="status">{{ previewNote }}</p>
-            </div>
-            <div v-else-if="legacyOpen" class="native-file-lists">
-              <div class="native-file-row"><h3>旧版对话</h3><button type="button" class="bs-chat-text-button" @click="legacyOpen = false">返回文件</button></div>
-              <p class="native-subtle">导入完整回答和可访问的附件。旧版数据与用量记录会保留。</p>
-              <div v-for="conversation in legacyConversations" :key="conversation.id" class="native-file-row">
-                <span class="native-file-name" :title="conversation.title">{{ conversation.title }}</span>
-                <button type="button" class="bs-chat-text-button" :disabled="pending || runtime.busy || legacyBusyId === conversation.id" @click="importLegacy(conversation)">{{ legacyBusyId === conversation.id ? '正在导入…' : '导入' }}</button>
-              </div>
-              <button v-if="legacyCursor" type="button" class="bs-chat-text-button" :disabled="legacyLoading" @click="loadLegacy(legacyCursor)">{{ legacyLoading ? '正在读取…' : '加载更多' }}</button>
-              <p v-else-if="!legacyConversations.length && !legacyLoading" class="native-subtle">没有可导入的旧版对话。</p>
             </div>
             <div v-else class="native-file-lists">
               <section v-if="sessionFiles.length">
@@ -180,28 +164,24 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { keysAPI } from '@/api/keys'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
 import { workbenchChatApi } from '@/api/workbenchChat'
 import WorkbenchChatLayout from '@/components/layout/WorkbenchChatLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
-import { chatError } from '@/stores/workbenchChat'
-import type { ApiKey } from '@/types'
-import type { ChatArtifact, ChatConversation, ChatModel, ChatStatus } from '@/types/workbenchChat'
+import { chatError } from '@/utils/workbenchChatError'
+import type { ChatArtifact, ChatModel, ChatStatus } from '@/types/workbenchChat'
 import { cancelModelOperation, deleteModelOperation } from '@/workbench-native/modelTransport'
 import { projectCheckpoint } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy } from '@/workbench-native/protocol'
 import { openNativeWorkspace, type NativeFileVersion, type NativeSession, type NativeWorkspace } from '@/workbench-native/workspace'
 import type { NativeFileSync } from '@/workbench-native/workspace/types'
-import { createNativeCloudFiles, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
-import { createLegacyWorkbenchMigration } from '@/workbench-native/workspace/legacy'
+import { assertWorkbenchAccountToken, createNativeCloudFiles, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
 import { createNativeConversationSync, type NativeConversationSyncStatus } from '@/workbench-native/workspace/conversationSync'
 import '@/components/workbench/chat/chat.css'
 
@@ -215,9 +195,6 @@ const conversationSync = shallowRef<ReturnType<typeof createNativeConversationSy
 const status = shallowRef<ChatStatus>()
 const sessions = ref<NativeSession[]>([])
 const models = ref<ChatModel[]>([])
-type KeyChoice = Pick<ApiKey, 'id' | 'name' | 'group_id'>
-const keys = ref<KeyChoice[]>([])
-const keyId = ref<number>()
 const modelId = ref('')
 const effort = ref('')
 const webSearch = ref(false)
@@ -250,11 +227,6 @@ const conversationSyncStates = ref<Record<string, NativeConversationSyncStatus>>
 const cloudDeleteOpen = ref(false)
 const cloudResourceId = ref('')
 const cloudResourceName = ref('')
-const legacyOpen = ref(false)
-const legacyLoading = ref(false)
-const legacyBusyId = ref('')
-const legacyConversations = ref<ChatConversation[]>([])
-const legacyCursor = ref<string>()
 const scroll = ref<HTMLElement>()
 let follow = true
 let refreshNumber = 0
@@ -273,7 +245,6 @@ const messages = computed(() => checkpoint.value?.messages ?? [])
 const model = computed(() => models.value.find(m => m.id === modelId.value))
 const errorMessage = computed(() => actionError.value || (runtime.sessionId === sessionId.value ? runtime.error : '') || checkpoint.value?.error || '')
 const searchEnabled = computed(() => Boolean(status.value?.search_enabled && model.value?.supports_tools))
-const keyOptions = computed(() => keys.value.map(key => ({ label: key.name, value: key.id })))
 const attachments = computed(() => [...staged.value.values()].map(item => item.resource))
 const fileLinks = computed(() => sessionFiles.value.map(asResource))
 const maxFiles = computed(() => status.value?.max_files || 8)
@@ -286,20 +257,6 @@ function sessionRoute(id?: string) {
   return { name: 'NativeWorkbenchChat', params: { conversationId: id || '' } }
 }
 function report(error: unknown) { actionError.value = chatError(error) }
-
-async function loadKeys(group: number, signal: AbortSignal) {
-  const result: KeyChoice[] = []
-  for (let page = 1; ; page++) {
-    const current = await keysAPI.list(page, 100, { group_id: group, status: 'active' }, { signal })
-    result.push(...current.items.filter(key => !key.managed && key.status === 'active' && key.group_id === group)
-      .map(({ id, name, group_id }) => ({ id, name, group_id })))
-    if (page >= current.pages || !current.items.length) break
-  }
-  signal.throwIfAborted()
-  keys.value = result
-  keyId.value = result.find(key => key.id === keyId.value)?.id
-    ?? result.find(key => key.name === 'Agent专用')?.id ?? result[0]?.id
-}
 
 async function initialize() {
   const revision = ++initializeRevision
@@ -322,12 +279,7 @@ async function initialize() {
   conversationSyncStates.value = {}
   cloudCursor.value = undefined
   cloudLoaded.value = false
-  legacyOpen.value = false
-  legacyConversations.value = []
-  legacyCursor.value = undefined
   models.value = []
-  keys.value = []
-  keyId.value = undefined
   staged.value = new Map()
   draft.value = ''
   clearPreview()
@@ -353,7 +305,6 @@ async function initialize() {
     signal.throwIfAborted()
     models.value = catalog.models.filter(m => m.protocol === 'responses')
     modelId.value = models.value.find(m => m.id === catalog.default_model)?.id ?? models.value[0]?.id ?? ''
-    await loadKeys(config.agent_group_id, signal)
     const sync = createNativeConversationSync(account, opened, { policy: policy(), beforeDelete: cleanupModelOperations })
     conversationSync.value = sync
     const remote = await sync.refresh(signal).catch(error => {
@@ -428,19 +379,24 @@ onBeforeUnmount(() => {
 })
 
 function token() {
-  const value = localStorage.getItem('auth_token') || auth.token
-  if (!value || !auth.user) throw new Error('请重新登录后继续。')
-  return value
+  const accountId = auth.user?.id
+  if (!accountId) throw new Error('请重新登录后继续。')
+  return assertWorkbenchAccountToken(accountId)
 }
 async function refreshToken(failedToken: string) {
   const accountId = auth.user?.id
+  if (!accountId) return
+  assertWorkbenchAccountToken(accountId, failedToken)
+  assertWorkbenchAccountToken(accountId)
   const result = await refreshAuthTokens({ failedAccessToken: failedToken })
-  return auth.user?.id === accountId ? result.access_token : undefined
+  if (auth.user?.id !== accountId) return
+  assertWorkbenchAccountToken(accountId)
+  return assertWorkbenchAccountToken(accountId, result.access_token)
 }
 function policy(): NativeRunPolicy | undefined {
-  if (!model.value || !keyId.value) return
+  if (!model.value) return
   return {
-    model: structuredClone(toRaw(model.value)), reasoning: effort.value, keyId: keyId.value,
+    model: structuredClone(toRaw(model.value)), reasoning: effort.value,
     webSearch: webSearch.value && searchEnabled.value,
     searchPrice: typeof status.value?.search_price_per_1000_usd === 'number' ? status.value.search_price_per_1000_usd / 1000 : undefined,
     office: status.value?.office_enabled === true,
@@ -448,12 +404,10 @@ function policy(): NativeRunPolicy | undefined {
     maxToolCalls: status.value?.browser_max_tool_calls ?? 64,
   }
 }
-async function run(id: string, policy: NativeRunPolicy, prompt?: string, files?: string[]) {
+function run(id: string, policy: NativeRunPolicy, prompt?: string, files?: string[]) {
   const userId = auth.user?.id
-  const key = await keysAPI.getById(policy.keyId)
-  if (!userId || auth.user?.id !== userId || key.managed || !key.key || key.user_id !== userId) throw new Error('请选择自己的普通 API Key。')
-  if (prompt !== undefined && (key.status !== 'active' || key.group_id !== status.value?.agent_group_id)) throw new Error('该 Key 已停用或已更改分组。')
-  runtime.start({ userId, sessionId: id, sessionToken: token(), key: key.key, policy, prompt, files })
+  if (!userId) throw new Error('请重新登录后继续。')
+  runtime.start({ userId, sessionId: id, sessionToken: token(), policy, prompt, files })
 }
 async function cleanupModelOperations(lease: import('@/workbench-native/workspace').NativeSessionLease) {
   const saved = await lease.loadCheckpoint<NativeCheckPoint>()
@@ -494,26 +448,6 @@ async function syncConversation() {
   } catch (error) { report(error) }
   finally { pending.value = false }
 }
-async function createKey() {
-  if (pending.value || !status.value?.agent_group_id) return
-  pending.value = true
-  actionError.value = ''
-  const group = status.value.agent_group_id
-  const signal = accountScope?.signal
-  try {
-    const id = await navigator.locks.request('hahacode-workbench-key:' + auth.user?.id + ':' + group, async () => {
-      signal?.throwIfAborted()
-      await loadKeys(group, signal ?? new AbortController().signal)
-      const existing = keys.value.find(key => key.name === 'Agent专用')
-      if (existing) return existing.id
-      return (await keysAPI.create('Agent专用', group)).id
-    })
-    signal?.throwIfAborted()
-    keyId.value = id
-    await loadKeys(group, signal ?? new AbortController().signal)
-  } catch (error) { if (!signal?.aborted) report(error) }
-  finally { pending.value = false }
-}
 async function submit() {
   const current = workspace.value
   const selected = policy()
@@ -548,7 +482,7 @@ async function submit() {
       return result
     })
     if (current !== workspace.value || id !== sessionId.value) return
-    await run(id, selected, prompt, versions)
+    run(id, selected, prompt, versions)
     draft.value = ''
     staged.value = new Map()
   } catch (error) {
@@ -564,7 +498,7 @@ async function resume() {
   if (!saved || pending.value || !resumable.value) return
   pending.value = true
   actionError.value = ''
-  try { await run(sessionId.value, saved.policy) }
+  try { run(sessionId.value, saved.policy) }
   catch (error) { report(error) }
   finally { pending.value = false }
 }
@@ -602,42 +536,6 @@ async function removeConversation() {
     await router.replace(sessionRoute())
   } catch (error) { report(error) }
   finally { pending.value = false }
-}
-async function openLegacy() {
-  legacyOpen.value = true
-  filesOpen.value = true
-  if (!legacyConversations.value.length) await loadLegacy()
-}
-async function loadLegacy(cursor?: string) {
-  if (legacyLoading.value) return
-  const userId = auth.user?.id
-  const signal = accountScope?.signal
-  if (!userId) return
-  legacyLoading.value = true
-  try {
-    const page = await createLegacyWorkbenchMigration(userId).list(cursor, signal)
-    signal?.throwIfAborted()
-    legacyConversations.value = cursor ? [...legacyConversations.value, ...page.items] : page.items
-    legacyCursor.value = page.next_cursor
-  } catch (error) { if (!signal?.aborted) report(error) }
-  finally { legacyLoading.value = false }
-}
-async function importLegacy(conversation: ChatConversation) {
-  const current = workspace.value
-  const userId = auth.user?.id
-  const signal = accountScope?.signal
-  if (!current || !userId || pending.value || runtime.busy) return
-  legacyBusyId.value = conversation.id
-  actionError.value = ''
-  try {
-    const result = await createLegacyWorkbenchMigration(userId).import(current, conversation, policy(), signal)
-    signal?.throwIfAborted()
-    await refresh()
-    legacyOpen.value = false
-    await router.push(sessionRoute(result.session.id))
-    filesOpen.value = Boolean(result.files.length)
-  } catch (error) { if (!signal?.aborted) report(error) }
-  finally { legacyBusyId.value = '' }
 }
 async function renameConversation() {
   if (!workspace.value || !sessionId.value || !newTitle.value.trim()) return
@@ -858,9 +756,8 @@ function toolLabel(name: string) {
 .native-welcome { margin: auto 0; text-align: center; }
 .native-welcome img { margin: 0 auto 16px; }
 .native-composer-seat { padding-top: 8px; }
-.native-key-row, .native-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.native-key-row, .native-steering { margin: 0 auto 6px; width: min(100%, 760px); }
-.native-key-row :deep(.select-container) { max-width: min(235px, 55vw); }
+.native-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.native-composer-tools, .native-steering { margin: 0 auto 6px; width: min(100%, 760px); }
 .native-resume { padding: 14px; border-radius: 12px; background: rgb(128 128 128 / 9%); }
 .native-resume p { margin-bottom: 8px; }
 .native-progress, .native-artifacts { display: grid; gap: 6px; margin: 12px 0 24px; }

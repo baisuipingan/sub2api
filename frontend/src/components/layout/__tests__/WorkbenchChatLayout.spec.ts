@@ -21,7 +21,6 @@ vi.mock('@/utils/featureFlags', async importOriginal => ({
   isFeatureFlagEnabled: () => false,
 }))
 vi.mock('@/composables/useOnboardingTour', () => ({ useOnboardingTour: () => ({ replayTour: vi.fn() }) }))
-vi.mock('@/stores/workbenchChat', () => ({ useWorkbenchChatStore: () => chat }))
 vi.mock('@/stores', () => ({
   useAppStore: () => app,
   useAuthStore: () => auth,
@@ -49,14 +48,13 @@ const auth = reactive({
   isSimpleMode: false,
   logout,
 })
-const chat = { status: { enabled: true, files_enabled: false }, newConversation: vi.fn() }
 let mounted: VueWrapper | undefined
 let visibility = 'visible'
 let desktop = true
 
-async function setup(path = '/workbench/chat') {
+async function setup(path = '/workbench/native') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/workbench/chat/:conversationId?', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
+    { path: '/workbench/native/:conversationId?', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
     ...['/dashboard', '/keys', '/profile', '/tickets', '/admin/workbench'].map(path => ({ path, component: AppLayout, meta: { requiresAuth: true } })),
     { path: '/login', component: { template: '<div />' }, meta: { requiresAuth: false } },
   ] })
@@ -79,7 +77,7 @@ async function setup(path = '/workbench/chat') {
     attachTo: document.body,
     global: { plugins: [router, pinia, i18n], stubs: {
       AppSidebar: true, AppHeader: true, NavigationProgress: true, Toast: true, AdminComplianceDialog: true,
-      AnnouncementPopup: true, ConversationList: true, AnnouncementBell: true, LocaleSwitcher: true,
+      AnnouncementPopup: true, AnnouncementBell: true, LocaleSwitcher: true,
       SubscriptionProgressMini: true, Icon: true,
     } },
   })
@@ -146,7 +144,7 @@ describe('workbench ticket account menu', () => {
     expect(getUnreadCount).toHaveBeenCalledTimes(2)
     vi.advanceTimersByTime(60_000)
     expect(getUnreadCount).toHaveBeenCalledTimes(3)
-    await router.push('/workbench/chat')
+    await router.push('/workbench/native')
     await flushPromises()
     expect(wrapper.get('.chat-account-trigger').attributes('aria-label')).toBe('User menu, 4 unread tickets')
     expect(getUnreadCount).toHaveBeenCalledTimes(3)
@@ -154,13 +152,13 @@ describe('workbench ticket account menu', () => {
 
   it('uses the shared switcher without clearing the open conversation', async () => {
     auth.user = { id: 8, role: 'admin', balance: 25 }
-    const { wrapper, router } = await setup('/workbench/chat/existing')
+    const { wrapper, router } = await setup('/workbench/native/existing')
     const switcher = wrapper.get('nav[aria-label="Workspace"]')
-    const workbench = switcher.get('a[href="/workbench/chat/existing"]')
+    const workbench = switcher.get('a[href="/workbench/native/existing"]')
     expect(workbench.attributes('aria-current')).toBe('true')
     await workbench.trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/workbench/chat/existing')
+    expect(router.currentRoute.value.path).toBe('/workbench/native/existing')
     expect(wrapper.get('a[href="/admin/workbench"]').text()).toBe('Workbench Management')
     await switcher.get('a[href="/keys"]').trigger('click')
     await flushPromises()

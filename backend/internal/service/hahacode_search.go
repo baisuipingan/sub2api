@@ -329,7 +329,10 @@ func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (
 		return nil, ErrHaHaSearchInvalid
 	}
 	input.OperationID = id.String()
-	if input.WorkbenchRunID != "" || input.WorkbenchOperationID != "" || input.WorkbenchGroupID != 0 {
+	if input.WorkbenchGroupID < 0 {
+		return nil, ErrHaHaSearchInvalid
+	}
+	if input.WorkbenchRunID != "" || input.WorkbenchOperationID != "" {
 		runID, err := uuid.Parse(input.WorkbenchRunID)
 		if err != nil || runID == uuid.Nil || input.WorkbenchGroupID <= 0 || !officeIdentifier(input.WorkbenchOperationID, 128) ||
 			input.OperationID != workbenchSearchOperationID(runID.String(), input.WorkbenchOperationID) {
@@ -383,6 +386,13 @@ func (s *HaHaSearchService) Search(ctx context.Context, input HaHaSearchInput) (
 		}
 		if err != nil {
 			return nil, err
+		}
+		if input.WorkbenchGroupID > 0 {
+			if key.Purpose != APIKeyPurposeWorkbench || key.GroupID == nil || *key.GroupID != input.WorkbenchGroupID {
+				return nil, ErrOfficeRouteChanged
+			}
+		} else if key.Purpose == APIKeyPurposeWorkbench {
+			return nil, ErrHaHaSearchKey
 		}
 		if s.billing != nil {
 			if err := s.billing.checkRPM(ctx, key.User, key.Group); err != nil {

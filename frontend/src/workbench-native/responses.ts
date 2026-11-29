@@ -160,6 +160,9 @@ export function streamNativeResponses(
 ) {
   return stream(model, context, {
     ...options,
+    // Pi validates the provider credential before invoking the custom transport.
+    // The transport sends only the user's login token to the workbench endpoint.
+    apiKey: 'workbench-session',
     fetch: transport,
     maxRetries: 0,
     reasoningEffort: reasoningEffort(options?.reasoning),

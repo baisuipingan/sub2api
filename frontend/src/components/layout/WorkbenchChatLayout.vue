@@ -13,7 +13,7 @@
       aria-label="工作台导航"
     >
       <div class="chat-brand-row">
-        <RouterLink to="/workbench/chat" class="chat-brand" :title="appStore.siteName" @click="closeMobile(false)">
+        <RouterLink to="/workbench/native" class="chat-brand" :title="appStore.siteName" @click="closeMobile(false)">
           <img v-if="appStore.publicSettingsLoaded" :src="siteLogo || '/logo.svg'" alt="" width="24" height="24" />
           <span v-if="!collapsed">{{ appStore.siteName }}</span>
           <span v-else class="sr-only">{{ appStore.siteName }}</span>
@@ -33,17 +33,12 @@
       />
 
       <nav class="chat-module-nav" aria-label="工作台功能">
-        <button v-if="native || chatStore.status?.enabled" type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
+        <button type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
           <Icon name="edit" size="sm" /><span v-if="!collapsed">新建对话</span><span v-else class="sr-only">新建对话</span>
         </button>
-        <RouterLink v-if="!native && chatStore.status?.files_enabled" to="/workbench/files" class="chat-nav-link" :title="collapsed ? '我的文件' : undefined" @click="closeMobile(false)">
-          <Icon name="inbox" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchFiles') }}</span>
-        </RouterLink>
       </nav>
 
-      <div v-if="native && !collapsed" class="chat-history-spacer"><slot name="history" :close="() => closeMobile(false)" /></div>
-      <ConversationList v-else-if="!native && !collapsed && (chatStore.status?.enabled || chatStore.status?.history_available)" :show-new-button="false" />
-      <div v-else class="chat-history-spacer" />
+      <div class="chat-history-spacer"><slot v-if="!collapsed" name="history" :close="() => closeMobile(false)" /></div>
 
       <footer class="chat-sidebar-footer">
         <RouterLink v-if="authStore.isAdmin" to="/admin/workbench" class="chat-nav-link chat-admin-entry" :title="collapsed ? t('nav.workbenchManagement') : undefined" @click="closeMobile(false)">
@@ -108,7 +103,7 @@
       <header class="chat-mobile-header" :inert="mobileOpen && !desktop">
         <button ref="mobileTriggerRef" type="button" class="chat-nav-icon" aria-label="打开工作台导航" :aria-expanded="mobileOpen" :aria-controls="sidebarId" @click="openMobile"><Icon name="menu" size="md" /></button>
         <span>对话助手</span>
-        <button v-if="native || chatStore.status?.enabled" type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
+        <button type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
       </header>
       <main ref="mainRef" class="chat-layout-main" :inert="mobileOpen && !desktop" tabindex="-1"><slot /></main>
     </div>
@@ -122,7 +117,6 @@ import { useI18n } from 'vue-i18n'
 import { onClickOutside } from '@vueuse/core'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useTicketStore } from '@/stores/tickets'
-import { useWorkbenchChatStore } from '@/stores/workbenchChat'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency } from '@/utils/format'
@@ -131,14 +125,12 @@ import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
-import ConversationList from '@/components/workbench/chat/ConversationList.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
-const props = defineProps<{ native?: boolean }>()
 const emit = defineEmits<{ newConversation: [] }>()
 const route = useRoute(), router = useRouter()
-const appStore = useAppStore(), authStore = useAuthStore(), chatStore = useWorkbenchChatStore()
+const appStore = useAppStore(), authStore = useAuthStore()
 const ticketStore = useTicketStore()
 const navigation = useWorkspaceNavigationStore()
 const sidebarId = `chat-navigation-${useId()}`
@@ -183,13 +175,9 @@ function toggleTheme() {
   document.documentElement.classList.toggle('dark', isDark.value)
   localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
 }
-async function newConversation() {
+function newConversation() {
   closeMobile(false)
-  if (props.native) emit('newConversation')
-  else {
-    await chatStore.newConversation()
-    await router.push('/workbench/chat')
-  }
+  emit('newConversation')
   mainRef.value?.focus()
 }
 async function openMobile() { mobileOpen.value = true; await nextTick(); closeButtonRef.value?.focus() }

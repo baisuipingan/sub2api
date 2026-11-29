@@ -5,7 +5,7 @@ import { projectNativeCheckpoint } from '../conversationSync'
 function checkpoint(overrides: Partial<NativeCheckPoint> = {}): NativeCheckPoint {
   return {
     version: 1, runId: 'run-id', status: 'completed',
-    policy: { model: { id: 'gpt-5', display_name: 'GPT-5' }, keyId: 5, reasoning: 'high', webSearch: true, office: true, maxModelCalls: 24, maxToolCalls: 64 },
+    policy: { model: { id: 'gpt-5', display_name: 'GPT-5' }, reasoning: 'high', webSearch: true, office: true, maxModelCalls: 24, maxToolCalls: 64 },
     messages: [
       { role: 'system', content: 'private prompt', timestamp: 1 },
       { role: 'user', content: [{ type: 'text', text: '完成工作' }, { type: 'image', data: 'PRIVATE_IMAGE_BYTES', mimeType: 'image/png' }], timestamp: 2 },

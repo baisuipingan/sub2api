@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,12 +34,20 @@ func TestBrowserModelOperationRejectsServerOwnedContinuationsAndTools(t *testing
 	}
 }
 
-func TestBrowserModelOperationKeyOwnershipPurposeAndWorkbenchGroup(t *testing.T) {
-	group := int64(10)
-	key := &service.APIKey{UserID: 1, GroupID: &group, Group: &service.Group{Platform: service.PlatformComposite}}
-	require.True(t, browserModelKeyAllowed(key, 1, 10), "the selected key is in the configured workbench group")
-	require.False(t, browserModelKeyAllowed(key, 1, 11), "same owner in a different group must be rejected")
-	require.False(t, browserModelKeyAllowed(key, 2, 10), "another owner's key must be rejected")
-	key.Purpose = service.APIKeyPurposeWorkbench
-	require.False(t, browserModelKeyAllowed(key, 1, 10), "the managed workbench key is not a user-selected BrowserModel key")
+func TestBrowserModelDispatchUsesServerCredential(t *testing.T) {
+	h := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	h.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/responses", r.URL.Path)
+		require.Equal(t, "Bearer managed-key", r.Header.Get("Authorization"))
+		require.Empty(t, r.Header.Get("X-API-Key"))
+		require.Empty(t, r.Header.Get("Cookie"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/model-operations/example", nil)
+	req.Header.Set("Authorization", "Bearer browser-session")
+	req.Header.Set("X-API-Key", "regular-key")
+	req.Header.Set("Cookie", "test=session")
+	res := httptest.NewRecorder()
+	h.browserModelDispatch(req, "managed-key", []byte(`{"stream":true}`))(context.Background(), res)
+	require.Equal(t, http.StatusOK, res.Code)
 }

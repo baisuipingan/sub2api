@@ -51,7 +51,7 @@ export const useWorkspaceNavigationStore = defineStore('workspaceNavigation', ()
       } catch { /* invalid tab storage must not break the sidebar */ }
     }
     if (area === 'workbench' && context === 'personal') {
-      const entry = ['/workbench/chat', '/workbench/files']
+      const entry = ['/workbench/native', '/workbench/files']
         .find(path => access.visiblePaths.includes(path))
       if (entry) return entry
     }

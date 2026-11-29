@@ -122,6 +122,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 
+		if workbenchAPIKeyOutsideBridge(c, apiKey) {
+			recordInvalidAuthFailure(c, apiKeyService)
+			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
+			AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
+			return
+		}
+
 		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
 		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
 		SetOpsFallbackAPIKey(c, apiKey)
@@ -424,6 +431,10 @@ func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 func workbenchAPIKeyGroupChanged(c *gin.Context, apiKey *service.APIKey) bool {
 	groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64)
 	return ok && (apiKey.GroupID == nil || *apiKey.GroupID != groupID)
+}
+
+func workbenchAPIKeyOutsideBridge(c *gin.Context, apiKey *service.APIKey) bool {
+	return apiKey.Purpose == service.APIKeyPurposeWorkbench && !service.IsWorkbenchGatewayRequest(c.Request.Context())
 }
 
 func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool {

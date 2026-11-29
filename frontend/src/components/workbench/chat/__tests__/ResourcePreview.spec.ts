@@ -11,7 +11,7 @@ import type { ChatArtifact } from '@/types/workbenchChat'
 const mocks = vi.hoisted(() => ({ access: vi.fn(), printPreview: vi.fn(), fetch: vi.fn(), create: vi.fn(), revoke: vi.fn(), save: vi.fn() }))
 vi.mock('file-saver', () => ({ saveAs: mocks.save }))
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { access: mocks.access, printPreview: mocks.printPreview } }))
-vi.mock('@/stores/workbenchChat', () => ({ chatError: (error: Error) => error.message }))
+vi.mock('@/utils/workbenchChatError', () => ({ chatError: (error: Error) => error.message }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: defineStore('preview-test-auth', () => ({ user: ref<{ id: number } | null>({ id: 1 }) })) }))
 const file = (id = 'pdf'): ChatArtifact => ({ id, version_id: id, name: `${id}.pdf`, mime: 'application/pdf', bytes: 100 })
 const wrappers: ReturnType<typeof mount>[] = []

@@ -26,7 +26,6 @@ export class NativeModelOperationError extends Error {
 }
 
 export interface NativeModelTransport {
-  key: string
   sessionId: string
   sessionToken: string
   pending?: NativeModelOperation
@@ -289,7 +288,6 @@ async function postOperation(
   const request = () => {
     const headers = new Headers(requestHeaders(session, transport.sessionId))
     headers.set('Content-Type', 'application/json')
-    headers.set('X-API-Key', transport.key)
     return new Request(endpoint(operation.id), { method: 'POST', headers, body: operation.body, signal })
   }
   return authenticatedFetch(session, transport.sessionId, request, signal)
@@ -816,7 +814,8 @@ function modelFailure(code?: string) {
   switch (code) {
     case 'INSUFFICIENT_BALANCE': return '余额不足，请充值后再试。'
     case 'MODEL_ROUTE_CHANGED':
-    case 'MODEL_NOT_FOUND': return '当前 Key 的分组无法调用此模型。'
+    case 'MODEL_NOT_FOUND': return '工作台当前分组无法调用此模型。'
+    case 'MODEL_OPERATION_KEY_UNAVAILABLE': return '暂时无法使用系统分配的 Agent专用 Key，请联系管理员。'
     case 'MODEL_OPERATION_CANCELLED': return '模型调用已取消。'
     case 'MODEL_OPERATION_CAPACITY': return '当前模型请求较多，稍后会自动重试。'
     default: return code ? `模型调用未完成（${code}）。` : '模型调用未完成。'

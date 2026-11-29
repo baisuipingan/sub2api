@@ -119,7 +119,22 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
   const signal = task.stop.signal
   const office = new BrowserOfficeClient()
-  const tools = policy.model.supports_tools ? localTools(lease, runInput, checkpoint.runId, activeFileIds, office) : []
+  const request = async (path: string, init: RequestInit) => {
+    const send = (token: string) => {
+      const headers = new Headers(init.headers)
+      headers.set('Authorization', `Bearer ${token}`)
+      return fetch(path, { ...init, headers, cache: 'no-store', redirect: 'error' })
+    }
+    const originalToken = task.token
+    const response = await send(originalToken)
+    if (response.status !== 401) return response
+    const token = task.token !== originalToken ? task.token : await refreshSessionToken(task, input.userId, originalToken)
+    if (!token) return response
+    await response.body?.cancel().catch(() => undefined)
+    init.signal?.throwIfAborted()
+    return send(token)
+  }
+  const tools = policy.model.supports_tools ? localTools(lease, runInput, checkpoint.runId, activeFileIds, office, request) : []
   const system: Message = { role: 'system', content: instructions, timestamp: 0 }
   const model: Model<'openai-responses'> = {
     id: policy.model.id, name: policy.model.display_name || policy.model.id, api: 'openai-responses', provider: 'openai',
@@ -130,7 +145,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     maxTokens: policy.model.max_output_tokens ?? 16_384,
   }
   const config: AgentLoopConfig = {
-    model, apiKey: input.key, sessionId: input.sessionId,
+    model, sessionId: input.sessionId,
     maxTokens: policy.model.default_max_output_tokens || undefined,
     reasoning: validReasoning(policy.reasoning), maxRetries: 0,
     toolExecution: 'parallel', convertToLlm: messages => messages.filter(asMessage),
@@ -152,8 +167,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     },
   }
   const stream: StreamFn = (_model, context, options) => streamNativeResponses(model, context, options, createModelFetch({
-    key: input.key,
-    sessionToken: input.sessionToken,
+    sessionToken: task.token,
     sessionId: input.sessionId,
     refreshToken: failedToken => refreshSessionToken(task, input.userId, failedToken),
     pending: checkpoint.pending,

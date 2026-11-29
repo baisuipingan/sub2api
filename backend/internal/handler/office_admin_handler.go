@@ -66,20 +66,15 @@ func officeAdminFilter(c *gin.Context) (service.OfficeAdminFilter, error) {
 	}
 	return f, nil
 }
-func (h *OfficeAgentHandler) AdminOverview(c *gin.Context) {
+func (h *OfficeAgentHandler) AdminStorageUsage(c *gin.Context) {
 	if !officeFullAdmin(c) {
 		return
 	}
-	days := 7
-	if raw, ok := c.GetQuery("days"); ok {
-		var e error
-		days, e = strconv.Atoi(raw)
-		if e != nil {
-			officeHandlerError(c, service.ErrOfficeInvalid)
-			return
-		}
+	repo, e := h.service.AdminRepository()
+	if officeHandlerError(c, e) {
+		return
 	}
-	result, e := h.service.AdminOverview(c.Request.Context(), days)
+	result, e := repo.AdminStorageUsage(c.Request.Context())
 	if officeHandlerError(c, e) {
 		return
 	}

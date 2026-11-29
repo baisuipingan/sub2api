@@ -8,6 +8,7 @@ import {
   type NativeModelOperation,
   type NativeModelTransport,
 } from './modelTransport'
+import { streamNativeResponses } from './responses'
 
 const originalID = '7b28f62e-9649-4d4b-afca-1d0de2129e44'
 const retryIDs = [
@@ -45,7 +46,7 @@ function makeTransport(overrides: Partial<NativeModelTransport> = {}) {
   const active: string[] = []
   const failures: NativeModelFailure[] = []
   const transport: NativeModelTransport = {
-    key: 'sk-user-key', sessionToken: 'jwt-old', sessionId: 'session-123',
+    sessionToken: 'jwt-old', sessionId: 'session-123',
     async save(operation) { saved.push({ ...operation }) },
     onOperation(id) { active.push(id) },
     onFailure(value) { failures.push(value) },
@@ -80,11 +81,11 @@ describe('browser-native model transport', () => {
     vi.unstubAllGlobals()
   })
 
-  it('authenticates a model call with the selected key and conversation ID', async () => {
+  it('authenticates a model call with the login session and conversation ID', async () => {
     const { transport } = makeTransport()
     const requests = installFetch(request => {
       expect(request.method).toBe('POST')
-      expect(request.headers.get('X-API-Key')).toBe('sk-user-key')
+      expect(request.headers.has('X-API-Key')).toBe(false)
       expect(request.headers.get('Authorization')).toBe('Bearer jwt-old')
       expect(request.headers.get('X-Workbench-Session-ID')).toBe('session-123')
       return sse(responseText())
@@ -98,6 +99,22 @@ describe('browser-native model transport', () => {
     expect(body).toContain('response.output_text.delta')
     expect(body).toContain('response.completed')
     expect(requests).toHaveLength(1)
+  })
+
+  it('starts the Pi Responses stream without a user-supplied API key', async () => {
+    const stream = sse(responseText())
+    const adapter = vi.fn<typeof fetch>().mockResolvedValue(stream)
+    const result = await streamNativeResponses({
+      id: 'gpt-6.2-sol', name: 'Fixture', api: 'openai-responses', provider: 'openai',
+      baseUrl: 'https://api.example/v1', reasoning: false, input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000, maxTokens: 8_192,
+    }, { messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }, {
+      signal: AbortSignal.timeout(2_000),
+    }, adapter).result()
+
+    expect(adapter).toHaveBeenCalledOnce()
+    expect(result.stopReason, result.errorMessage).toBe('stop')
   })
 
   it('reattaches after a truncated stream using the last complete server event ID', async () => {

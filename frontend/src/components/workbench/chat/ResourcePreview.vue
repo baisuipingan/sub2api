@@ -47,7 +47,7 @@ import WorkspaceFileList from './WorkspaceFileList.vue'
 import WorkspaceFileIcon from './WorkspaceFileIcon.vue'
 import './workbenchArtifacts.css'
 import { workbenchChatApi } from '@/api/workbenchChat'
-import { chatError } from '@/stores/workbenchChat'
+import { chatError } from '@/utils/workbenchChatError'
 import { useAuthStore } from '@/stores/auth'
 import { isChatDocx, type ChatArtifact, type ChatResourceAccess } from '@/types/workbenchChat'
 const DrawioPreview = defineAsyncComponent(() => import('./DrawioPreview.vue'))

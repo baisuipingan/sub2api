@@ -102,7 +102,7 @@ func (r haHaSearchTestKeys) GetByID(context.Context, int64) (*APIKey, error) {
 	return r.key, nil
 }
 
-func TestHaHaSearchAuditsBothCallersBeforeReservation(t *testing.T) {
+func TestHaHaSearchAuditsAllCallersBeforeReservation(t *testing.T) {
 	repo := &haHaSearchTestRepository{}
 	keys := &APIKeyService{apiKeyRepo: haHaSearchTestKeys{key: &APIKey{ID: 2, UserID: 1}}}
 	svc := NewHaHaSearchService(repo, &haHaSearchTestSettings{}, haHaSearchTestEncryptor{}, nil, keys)
@@ -125,8 +125,12 @@ func TestHaHaSearchAuditsBothCallersBeforeReservation(t *testing.T) {
 	input := HaHaSearchInput{UserID: 1, APIKeyID: 2, OperationID: uuid.NewString(), Query: " query "}
 	_, err = svc.Search(t.Context(), input)
 	require.ErrorIs(t, err, blocked)
+	groupID := int64(7)
+	keys.apiKeyRepo = haHaSearchTestKeys{key: &APIKey{ID: 2, UserID: 1, Purpose: APIKeyPurposeWorkbench, GroupID: &groupID}}
+	input.WorkbenchGroupID = groupID
+	_, err = svc.Search(t.Context(), input)
+	require.ErrorIs(t, err, blocked)
 	input.WorkbenchRunID, input.WorkbenchOperationID = uuid.NewString(), "search-1"
-	input.WorkbenchGroupID = 7
 	input.OperationID = workbenchSearchOperationID(input.WorkbenchRunID, input.WorkbenchOperationID)
 	_, err = svc.Search(t.Context(), input)
 	require.ErrorIs(t, err, blocked)
@@ -139,7 +143,7 @@ func TestHaHaSearchAuditsBothCallersBeforeReservation(t *testing.T) {
 		Input: []byte(`{"tool":"web_search","query":"query"}`), Result: &receipt,
 	})
 	require.Equal(t, "Search blocked by prompt audit", projection.Detail.ErrorMessage)
-	require.Equal(t, 2, checks)
+	require.Equal(t, 3, checks)
 	require.Nil(t, repo.op)
 }
 

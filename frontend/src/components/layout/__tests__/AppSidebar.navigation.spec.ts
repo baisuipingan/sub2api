@@ -72,7 +72,7 @@ describe('workspace sidebar navigation', () => {
     app.cachedPublicSettings = { custom_menu_items: [] }
     auth.isAdmin = true
     auth.isSimpleMode = false
-    getStatus.mockReset().mockResolvedValue({ enabled: true, files_enabled: true })
+    getStatus.mockReset().mockResolvedValue({ browser_native_enabled: true, files_enabled: true })
     desktopQuery = Object.assign(new EventTarget(), { matches: true })
     vi.stubGlobal('matchMedia', (query: string) => query.includes('1024px') ? desktopQuery : { matches: false })
   })
@@ -95,21 +95,19 @@ describe('workspace sidebar navigation', () => {
     expect(personal.get('a[href="/workbench/files"]').text()).toBe('nav.workbenchFiles')
     expect(sidebar.find('a[href="/workbench/image"]').exists()).toBe(false)
 
-    await management.get('a[href="/admin/workbench/chat"]').trigger('click')
+    expect(management.find('a[href="/admin/workbench/chat"]').exists()).toBe(false)
+    expect(management.get('a[href="/admin/workbench"]').classes()).toContain('sidebar-link-active')
+    await personal.get('a[href="/workbench/native"]').trigger('click')
     await flushPromises()
-    expect(management.get('a[href="/admin/workbench/chat"]').classes()).toContain('sidebar-link-active')
-    expect(management.get('a[href="/admin/workbench"]').classes()).not.toContain('sidebar-link-active')
-    await personal.get('a[href="/workbench/chat"]').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/workbench/chat')
+    expect(router.currentRoute.value.path).toBe('/workbench/native')
   })
 
   it('keeps personal destinations and excludes management links for regular users', async () => {
     auth.isAdmin = false
     const { sidebar, router } = await setup('/usage?period=month')
-    await sidebar.get('.user-area-switcher a[href="/workbench/chat"]').trigger('click')
+    await sidebar.get('.user-area-switcher a[href="/workbench/native"]').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/workbench/chat')
+    expect(router.currentRoute.value.path).toBe('/workbench/native')
     expect(sidebar.find('a[href^="/admin/workbench"]').exists()).toBe(false)
     expect(sidebar.get('.sidebar-nav a[href="/workbench/files"]').text()).toBe('nav.workbenchFiles')
     await sidebar.get('.user-area-switcher a[href="/usage?period=month"]').trigger('click')
@@ -119,10 +117,10 @@ describe('workspace sidebar navigation', () => {
 
   it('refreshes personal access without hiding the management links after a settings save', async () => {
     const { sidebar } = await setup('/admin/workbench/settings')
-    getStatus.mockResolvedValue({ enabled: false, files_enabled: true })
+    getStatus.mockResolvedValue({ browser_native_enabled: false, files_enabled: true })
     app.cachedPublicSettings = { custom_menu_items: [] }
     await flushPromises()
-    expect(sidebar.find('a[href="/workbench/chat"]').exists()).toBe(false)
+    expect(sidebar.find('a[href="/workbench/native"]').exists()).toBe(false)
     expect(sidebar.find('a[href="/workbench/files"]').exists()).toBe(true)
     expect(sidebar.find('.sidebar-nav a[href="/admin/workbench/settings"]').exists()).toBe(true)
   })
@@ -132,7 +130,7 @@ describe('workspace sidebar navigation', () => {
     const { sidebar } = await setup('/admin/workbench')
     expect(sidebar.get('aside').classes()).toContain('w-[58px]')
     expect(sidebar.get('.user-area-switcher button').attributes('aria-expanded')).toBe('false')
-    expect(sidebar.get('a[href="/workbench/chat"]').attributes('aria-label')).toBe('nav.workbenchChat')
+    expect(sidebar.get('a[href="/workbench/native"]').attributes('aria-label')).toBe('nav.workbenchChat')
 
     desktopQuery.matches = false
     desktopQuery.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
@@ -140,7 +138,7 @@ describe('workspace sidebar navigation', () => {
     await flushPromises()
     expect(sidebar.get('aside').classes()).toContain('w-[220px]')
     expect(sidebar.find('.user-area-switcher nav').exists()).toBe(true)
-    expect(sidebar.get('a[href="/workbench/chat"] .sidebar-label').attributes('aria-hidden')).toBe('false')
+    expect(sidebar.get('a[href="/workbench/native"] .sidebar-label').attributes('aria-hidden')).toBe('false')
     expect(app.sidebarCollapsed).toBe(true)
   })
 })

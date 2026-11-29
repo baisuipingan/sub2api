@@ -69,6 +69,13 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	managed := input.WorkbenchGroupID > 0 || input.WorkbenchRunID != ""
+	browser := input.WorkbenchGroupID > 0 && input.WorkbenchRunID == ""
+	if browser {
+		if err := lockHaHaSearchWorkbenchAccess(ctx, tx, input, true); err != nil {
+			return nil, false, err
+		}
+	}
 	if input.WorkbenchRunID != "" {
 		// Hold the run through reservation. Deletion removes its payloads and
 		// cannot race a delayed browser step into opening another paid search.
@@ -102,9 +109,10 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 		FROM api_keys k JOIN users u ON u.id=k.user_id
 		WHERE k.user_id=$1 AND k.id=$3 AND k.deleted_at IS NULL AND k.status='active'
 			AND (k.expires_at IS NULL OR k.expires_at > NOW()) AND u.deleted_at IS NULL AND u.status='active'
+			AND ($11 = (k.purpose=$12))
 		ON CONFLICT (user_id, operation_id) DO NOTHING
 		RETURNING `+haHaSearchOperationColumns, input.UserID, input.OperationID, input.APIKeyID, input.Query,
-		input.Limit, input.Provider, price, expiresAt, input.WorkbenchRunID, input.WorkbenchOperationID))
+		input.Limit, input.Provider, price, expiresAt, input.WorkbenchRunID, input.WorkbenchOperationID, managed, service.APIKeyPurposeWorkbench))
 	if errors.Is(err, service.ErrHaHaSearchNotFound) {
 		existing, getErr := scanHaHaSearchRecord(tx.QueryRowContext(ctx, `SELECT `+haHaSearchOperationColumns+`
 			FROM hahacode_search_operations WHERE user_id=$1 AND operation_id=$2`, input.UserID, input.OperationID))
@@ -119,11 +127,11 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 	if err != nil {
 		return nil, false, err
 	}
-	if input.WorkbenchGroupID > 0 {
+	if input.WorkbenchGroupID > 0 && !browser {
 		if record.groupID.Int64 != input.WorkbenchGroupID {
 			return nil, false, service.ErrOfficeRouteChanged
 		}
-		if err := lockHaHaSearchWorkbenchAccess(ctx, tx, input); err != nil {
+		if err := lockHaHaSearchWorkbenchAccess(ctx, tx, input, false); err != nil {
 			return nil, false, err
 		}
 	}
@@ -152,12 +160,29 @@ func (r *haHaSearchRepository) Reserve(ctx context.Context, input service.HaHaSe
 
 // The browser gateway checks entitlement at tool dispatch. Fence the paid
 // reservation too, in the same lock order as managed key issuance.
-func lockHaHaSearchWorkbenchAccess(ctx context.Context, tx *sql.Tx, input service.HaHaSearchInput) error {
-	var restricted bool
-	err := tx.QueryRowContext(ctx, `SELECT restrict_public_groups FROM users
-		WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR NO KEY UPDATE`, input.UserID).Scan(&restricted)
+func lockHaHaSearchWorkbenchAccess(ctx context.Context, tx *sql.Tx, input service.HaHaSearchInput, requireBrowser bool) error {
+	if err := lockWorkbenchWebToolAccess(ctx, tx, input.UserID, input.WorkbenchGroupID, requireBrowser); err != nil {
+		if errors.Is(err, service.ErrInsufficientPerms) {
+			return service.ErrHaHaSearchKey
+		}
+		return err
+	}
+	var found int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM api_keys WHERE id=$1 AND user_id=$2 AND group_id=$3
+		AND purpose=$4 AND status='active' AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW()) FOR SHARE`,
+		input.APIKeyID, input.UserID, input.WorkbenchGroupID, service.APIKeyPurposeWorkbench).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrHaHaSearchKey
+	}
+	return err
+}
+
+func lockWorkbenchWebToolAccess(ctx context.Context, tx *sql.Tx, userID, groupID int64, requireBrowser bool) error {
+	var restricted bool
+	err := tx.QueryRowContext(ctx, `SELECT restrict_public_groups FROM users
+		WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR NO KEY UPDATE`, userID).Scan(&restricted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrInsufficientPerms
 	}
 	if err != nil {
 		return err
@@ -174,26 +199,26 @@ func lockHaHaSearchWorkbenchAccess(ctx context.Context, tx *sql.Tx, input servic
 	if err := json.Unmarshal([]byte(config), &cfg); err != nil {
 		return err
 	}
-	if cfg.AgentGroupID != input.WorkbenchGroupID {
+	if cfg.AgentGroupID != groupID {
 		return service.ErrOfficeRouteChanged
 	}
-	if !cfg.ChatEnabled || !cfg.SearchEnabled {
+	if !cfg.ChatEnabled || !cfg.SearchEnabled || (requireBrowser && !cfg.BrowserNativeEnabled) {
 		return service.ErrHaHaSearchUnavailable
 	}
 	var exclusive bool
 	err = tx.QueryRowContext(ctx, `SELECT is_exclusive FROM groups WHERE id=$1 AND deleted_at IS NULL
 		AND status='active' AND subscription_type='standard' AND platform IN ('openai','composite') FOR SHARE`,
-		input.WorkbenchGroupID).Scan(&exclusive)
+		groupID).Scan(&exclusive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrOfficeRouteChanged
 	}
 	if err != nil {
 		return err
 	}
-	var found int
 	if exclusive || restricted {
+		var found int
 		err = tx.QueryRowContext(ctx, `SELECT 1 FROM user_allowed_groups
-			WHERE user_id=$1 AND group_id=$2 FOR SHARE`, input.UserID, input.WorkbenchGroupID).Scan(&found)
+			WHERE user_id=$1 AND group_id=$2 FOR SHARE`, userID, groupID).Scan(&found)
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrGroupNotAllowed
 		}
@@ -201,13 +226,7 @@ func lockHaHaSearchWorkbenchAccess(ctx context.Context, tx *sql.Tx, input servic
 			return err
 		}
 	}
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM api_keys WHERE id=$1 AND user_id=$2 AND group_id=$3
-		AND purpose=$4 AND status='active' AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW()) FOR SHARE`,
-		input.APIKeyID, input.UserID, input.WorkbenchGroupID, service.APIKeyPurposeWorkbench).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return service.ErrHaHaSearchKey
-	}
-	return err
+	return nil
 }
 
 func checkHaHaSearchKeyBudget(ctx context.Context, tx *sql.Tx, userID, keyID int64) error {

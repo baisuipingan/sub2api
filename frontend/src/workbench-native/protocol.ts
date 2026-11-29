@@ -5,7 +5,6 @@ import type { NativeModelOperation } from './modelTransport'
 export interface NativeRunPolicy {
   model: ChatModel
   reasoning: string
-  keyId: number
   webSearch: boolean
   searchPrice?: number
   office: boolean
@@ -17,7 +16,6 @@ export interface NativeRunInput {
   userId: number
   sessionId: string
   sessionToken: string
-  key: string
   policy: NativeRunPolicy
   prompt?: string
   files?: string[]

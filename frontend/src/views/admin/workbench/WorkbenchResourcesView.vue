@@ -46,8 +46,7 @@ import Icon from '@/components/icons/Icon.vue'
 import WorkbenchAdminResourcePreview from '@/components/admin/workbench/WorkbenchAdminResourcePreview.vue'
 import { listWorkbenchChatResources, type WorkbenchAdminResource } from '@/api/admin/workbench'
 import { formatBytes } from '@/utils/format'
-import { officeTime } from './workbenchChatDisplay'
-import { chatError } from '@/stores/workbenchChat'
+import { chatError } from '@/utils/workbenchChatError'
 import '@/components/workbench/chat/chat.css'
 const items = ref<WorkbenchAdminResource[]>([]), loading = ref(false), total = ref(0), page = ref(1), pageSize = ref(20), error = ref(''), filterError = ref('')
 const userId = ref<number>(), appliedUser = ref<number>(), userPicker = ref<InstanceType<typeof UserSearchSelect> | null>(null), selected = ref<WorkbenchAdminResource | null>(null)
@@ -81,6 +80,7 @@ function resourceFormat(file: WorkbenchAdminResource) {
   const extension = file.name.match(/\.([a-z0-9]{1,10})$/i)?.[1]
   return resourceFormats[mime] || extension?.toUpperCase() || '—'
 }
+function officeTime(value?: string): string { return value ? new Date(value).toLocaleString() : '—' }
 async function load() { controller?.abort(); controller = new AbortController(); const own = ++sequence; loading.value = true; error.value = ''; try { const value = await listWorkbenchChatResources({ page: page.value, page_size: pageSize.value, ...(appliedUser.value ? { user_id: appliedUser.value } : {}) }, controller.signal); if (own !== sequence) return; items.value = value.items; total.value = value.total; if (value.pages > 0 && page.value > value.pages) { page.value = value.pages; void load() } } catch (e) { if (own === sequence) { error.value = chatError(e); items.value = []; total.value = 0 } } finally { if (own === sequence) loading.value = false } }
 function search() { filterError.value = ''; if (userPicker.value?.hasUnselectedQuery()) { filterError.value = '请从搜索结果中选择用户'; return } appliedUser.value = userId.value; page.value = 1; selected.value = null; void load() }
 function onUserChange() { if (!resetting) search() }
