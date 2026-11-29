@@ -55,6 +55,7 @@ export interface NativeCompletedTurn {
   promptIndex: number
   replaceRunId?: string
   replay?: unknown
+  privateToolActivityIds?: string[]
   deliveryVersionIds?: string[]
   modelOperationIds?: string[]
   remoteOperationIds?: string[]

@@ -231,8 +231,10 @@ export function completedConversationTurn(
     const last = answers[answers.length - 1]!
     add('assistant', answers.map(answer => visibleText(answer) || '').join('\n\n'), last.timestamp, checkpoint.policy.model.id)
   }
+  const privateActivity = new Set(completed.privateToolActivityIds)
   const tools = projected.items.flatMap((item, index): NativeSyncedTool[] => item.kind === 'tool' ? [{
-    id: `tool-${index}`, name: item.label, state: item.state, title: item.label, preview: item.preview || undefined,
+    id: `tool-${index}`, name: item.label, state: item.state, title: item.label,
+    preview: privateActivity.has(item.id) ? undefined : item.preview || undefined,
     duration_ms: item.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(item.durationMs)), sources: citations(item.sources),
   }] : []).slice(0, 64)
   const attachmentIds = new Set(projected.attachments.map(file => file.versionId))

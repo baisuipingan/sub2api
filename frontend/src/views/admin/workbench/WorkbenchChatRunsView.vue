@@ -43,7 +43,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { listWorkbenchConversations, type WorkbenchConversationEntry } from '@/api/admin/workbenchConversations'
 import UserSearchSelect from '@/components/admin/UserSearchSelect.vue'
-import TotpStepUpDialog from '@/components/admin/TotpStepUpDialog.vue'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'

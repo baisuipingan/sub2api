@@ -106,7 +106,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getWorkbenchConversation, type WorkbenchConversationEntry, type WorkbenchConversationUsage } from '@/api/admin/workbenchConversations'
 import type { WorkbenchAdminResource } from '@/api/admin/workbench'
-import TotpStepUpDialog from '@/components/admin/TotpStepUpDialog.vue'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import WorkbenchAdminResourcePreview from '@/components/admin/workbench/WorkbenchAdminResourcePreview.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'

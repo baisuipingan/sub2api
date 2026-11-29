@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { NativeCheckPoint } from '../../protocol'
 import { completedConversationTurn, nativeJSONBytes, type NativeConversationTurn } from '../conversationRecord'
-import { projectNativeCheckpoint, restoreConversationCheckpoint, selectedConversationTurns } from '../conversationSync'
+import { projectNativeCheckpoint, projectPreviouslySyncedFiles, restoreConversationCheckpoint, selectedConversationTurns } from '../conversationSync'
 import { safeFileName } from '../files'
+import type { NativeFileVersion } from '../types'
 
 function checkpoint(overrides: Partial<NativeCheckPoint> = {}): NativeCheckPoint {
   return {
@@ -48,6 +49,27 @@ describe('projectNativeCheckpoint', () => {
 
   it('refuses to publish a checkpoint while an upstream model request is pending', () => {
     expect(() => projectNativeCheckpoint(checkpoint(), 'title', [])).toThrow()
+  })
+
+  it('includes only older files with a cloud identity when migrating a browser conversation', () => {
+    const file = (id: string): NativeFileVersion => ({
+      id, resourceId: id, name: `${id}.txt`, mime: 'text/plain', bytes: 8, sha256: 'a'.repeat(64),
+      source: 'generated', createdAt: new Date(1).toISOString(), inLibrary: false,
+    })
+    const migrated = projectPreviouslySyncedFiles([
+      file('local-draft'),
+      file('uploaded'),
+      { ...file('older-cloud-file'), legacy: { resourceId: 'old-resource', versionId: 'old-version' } },
+    ], [
+      { versionId: 'local-draft', status: 'pending', operationId: 'pending' },
+      { versionId: 'uploaded', status: 'synced', operationId: 'synced', cloud: {
+        resourceId: 'confirmed-resource', versionId: 'confirmed-version', bytes: 8, sha256: 'a'.repeat(64),
+      } },
+    ])
+    expect(migrated).toMatchObject([
+      { version_id: 'uploaded', state: 'synced', name: 'uploaded.txt', cloud_version_id: 'confirmed-version' },
+      { version_id: 'older-cloud-file', state: 'synced', name: 'older-cloud-file.txt', cloud_version_id: 'old-version' },
+    ])
   })
 })
 

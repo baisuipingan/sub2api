@@ -3,12 +3,15 @@ import type { AssistantMessage, Message, Model, SystemMessage, ToolResultMessage
 import { buildNativeReplayTurn, prepareNativeContext, restoreNativeReplayTurn } from './context'
 import type { NativeCheckPoint } from './protocol'
 import { streamNativeResponses } from './responses'
+import { completedConversationTurn } from './workspace/conversationRecord'
 
 const firstTurn = '10000000-0000-4000-8000-000000000001'
 const secondTurn = '10000000-0000-4000-8000-000000000002'
 const thirdTurn = '10000000-0000-4000-8000-000000000003'
 const callID = 'call_search|fc_search'
 const fileID = '10000000-0000-4000-8000-000000000014'
+const imageID = '10000000-0000-4000-8000-000000000015'
+const outputID = '10000000-0000-4000-8000-000000000016'
 const system: SystemMessage = { role: 'system', content: 'Stable workbench instructions.', timestamp: 0 }
 const user = (content: string, timestamp = 1): UserMessage => ({ role: 'user', content, timestamp })
 const reply = (content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason'] = 'stop', timestamp = 2): AssistantMessage => ({
@@ -37,7 +40,7 @@ describe('browser workbench replay context', () => {
       { type: 'toolCall', id: callID, name: 'web_search', arguments: { z: 1, query: 'question', a: 2 } }], 'toolUse')
     const state = checkpoint([user('question'), call, receipt('web_search', '{"results":[{"url":"https://example.com"}]}'),
       reply([{ type: 'text', text: 'answer', textSignature }], 'stop', 4), user('keep the original constraints', 5)])
-    const wire = JSON.stringify(buildNativeReplayTurn(state, 0))
+    const wire = JSON.stringify(buildNativeReplayTurn(state, 0).replay)
     expect(wire).not.toMatch(/private reasoning|chain-of-thought|tempBytes/)
     const restored = restoreNativeReplayTurn(JSON.parse(wire))
     expect(restored.context).toMatchObject({ version: 1 })
@@ -49,7 +52,7 @@ describe('browser workbench replay context', () => {
     expect(restored.messages?.[3]).toMatchObject({ content: [{ textSignature }] })
     expect(restored.messages?.[4]).toEqual(user('keep the original constraints', 5))
     expect(wire).toContain('opaque')
-    expect(buildNativeReplayTurn(checkpoint([user('question'), call]), 0).messages).toBeUndefined()
+    expect(buildNativeReplayTurn(checkpoint([user('question'), call]), 0).replay.messages).toBeUndefined()
   })
 
   it('serializes the same Responses prefix after storage reorders JSON object keys', async () => {
@@ -65,7 +68,7 @@ describe('browser workbench replay context', () => {
     ])])
     const reorderObjects = (_key: string, value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.length - right.length || left.localeCompare(right))) : value
-    const stored = JSON.parse(JSON.stringify(buildNativeReplayTurn(state, 0), reorderObjects))
+    const stored = JSON.parse(JSON.stringify(buildNativeReplayTurn(state, 0).replay, reorderObjects))
     const restored = restoreNativeReplayTurn(stored).messages
     expect(restored).toBeDefined()
     async function bodyFor(messages: Message[]) {
@@ -95,7 +98,11 @@ describe('browser workbench replay context', () => {
     const state = checkpoint([user('write a report'), reply([
       { type: 'toolCall', id: callID, name: 'write_text', arguments: { name: 'report.md', text: 'draft bytes' } },
     ], 'toolUse'), receipt('write_text', JSON.stringify({ version_id: fileID })), reply([{ type: 'text', text: 'ready' }])])
-    expect(JSON.stringify(buildNativeReplayTurn(state, 0))).not.toContain('draft bytes')
+    const draft = buildNativeReplayTurn(state, 0)
+    expect(JSON.stringify(draft.replay)).not.toContain('draft bytes')
+    const turn = completedConversationTurn(state, { promptIndex: 0, ...draft }, [], { revision: 0 })
+    expect(turn?.tools).toMatchObject([{ name: '生成文本文件', state: 'done', preview: undefined }])
+    expect(JSON.stringify(turn)).not.toContain('report.md')
     state.turnsByMessage![0]!.deliveryVersionIds = [fileID]
     expect(JSON.stringify(buildNativeReplayTurn(state, 0))).toContain('draft bytes')
     state.messages[0] = { role: 'user', content: [{ type: 'image', data: 'image bytes', mimeType: 'image/png' }], timestamp: 1 }
@@ -104,8 +111,41 @@ describe('browser workbench replay context', () => {
     const readDraft = checkpoint([user('read the original draft'), reply([
       { type: 'toolCall', id: callID, name: 'read_text', arguments: { version_id: fileID } },
     ], 'toolUse'), receipt('read_text', '{"text":"private draft excerpt"}'), reply([{ type: 'text', text: 'done' }])])
-    expect(buildNativeReplayTurn(readDraft, 0).messages).toBeDefined()
-    expect(buildNativeReplayTurn(readDraft, 0, new Set([fileID])).messages).toBeUndefined()
+    expect(buildNativeReplayTurn(readDraft, 0).replay.messages).toBeUndefined()
+    expect(buildNativeReplayTurn(readDraft, 0, new Set([fileID])).replay.messages).toBeDefined()
+    readDraft.turnsByMessage![0]!.attachments = [{ versionId: fileID, name: 'attached.txt' }]
+    expect(buildNativeReplayTurn(readDraft, 0).replay.messages).toBeDefined()
+  })
+
+  it('keeps local-only filenames out of the synced file-list preview and replay', () => {
+    const list = { files: [
+      { version_id: fileID, name: 'shared.txt' },
+      { version_id: imageID, name: 'private-draft.png' },
+    ] }
+    const state = checkpoint([user('list the files'), reply([
+      { type: 'toolCall', id: callID, name: 'list_workspace_files', arguments: {} },
+    ], 'toolUse'), { ...receipt('list_workspace_files', JSON.stringify(list)), details: list }, reply([{ type: 'text', text: 'done' }])])
+    const partial = buildNativeReplayTurn(state, 0, new Set([fileID]))
+    const hidden = completedConversationTurn(state, { promptIndex: 0, ...partial }, [], { revision: 0 })
+    expect(partial.replay.messages).toBeUndefined()
+    expect(hidden?.tools).toMatchObject([{ name: '查看对话文件', state: 'done', preview: undefined }])
+    expect(JSON.stringify(hidden)).not.toContain('private-draft.png')
+
+    const shared = buildNativeReplayTurn(state, 0, new Set([fileID, imageID]))
+    const visible = completedConversationTurn(state, { promptIndex: 0, ...shared }, [], { revision: 0 })
+    expect(shared.replay.messages).toBeDefined()
+    expect(visible?.tools?.[0]?.preview).toContain('shared.txt')
+  })
+
+  it('requires a shared version for each nested presentation image reference', () => {
+    const state = checkpoint([user('edit the presentation'), reply([
+      { type: 'toolCall', id: callID, name: 'edit_pptx', arguments: {
+        version_id: fileID, name: 'presentation.pptx', replace_images: [{ slide: 1, shape: 1, image_version_id: imageID }],
+      } },
+    ], 'toolUse'), receipt('edit_pptx', JSON.stringify({ version_id: outputID })), reply([{ type: 'text', text: 'done' }])])
+    state.turnsByMessage![0]!.deliveryVersionIds = [outputID]
+    expect(buildNativeReplayTurn(state, 0, new Set([fileID])).replay.messages).toBeUndefined()
+    expect(buildNativeReplayTurn(state, 0, new Set([fileID, imageID])).replay.messages).toBeDefined()
   })
 
   it('compacts only at a whole turn, preserves history and appends to the same resulting prefix', () => {

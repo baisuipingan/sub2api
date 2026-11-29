@@ -1,5 +1,6 @@
 import type { AssistantMessage, JsonObject, Message, SystemMessage, TextContent, ThinkingContent, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
-import { officeActions, type OfficeActionName } from './office/protocol'
+import { officeActions, officeAttachmentIDs, type OfficeActionName } from './office/protocol'
+import { toolActivityID } from './presentation'
 import type { NativeCheckPoint } from './protocol'
 import type { NativeCompletedTurn, NativeSessionLease } from './workspace'
 
@@ -204,52 +205,73 @@ function replayMessage(message: Message): NativeReplayMessage | undefined {
   return { role, timestamp, api: 'openai-responses', provider: 'openai', model, stopReason, providerThinkingLevel, content }
 }
 
-function containsUndeliveredDraft(messages: readonly Message[], selected: readonly string[], localDrafts: ReadonlySet<string>): boolean {
-  const delivered = new Set(selected)
+function privateToolActivities(
+  messages: readonly Message[], delivered: ReadonlySet<string>, shared: ReadonlySet<string>,
+): string[] {
   const receipts = new Map(messages.flatMap(message => message.role === 'toolResult' ? [[message.toolCallId, message] as const] : []))
-  for (const message of messages) {
+  const canShare = (id: unknown): id is string => typeof id === 'string' && (shared.has(id) || delivered.has(id))
+  const privateIDs: string[] = []
+  function canReplay(call: ToolCall): boolean {
+    const office = Object.prototype.hasOwnProperty.call(officeActions, call.name) ? call.name as OfficeActionName : undefined
+    if ((call.name === 'read_text' || (office && 'source' in officeActions[office])) && !canShare(call.arguments.version_id)) {
+      return false
+    }
+    if (office) {
+      try {
+        if (!officeAttachmentIDs({ action: office, args: call.arguments }).every(canShare)) return false
+      } catch { return false }
+    }
+    if (call.name === 'deliver_files') {
+      const ids = call.arguments.version_ids
+      return Array.isArray(ids) && ids.every(canShare)
+    }
+    if (call.name !== 'list_workspace_files' && call.name !== 'write_text' && !(office && 'output' in officeActions[office])) return true
+    const text = receipts.get(call.id)?.content.find(part => part.type === 'text')?.text
+    const result = text ? parse(text) : undefined
+    if (!object(result)) return false
+    if (call.name === 'list_workspace_files') {
+      return Array.isArray(result.files) && result.files.every(file => object(file) && canShare(file.version_id))
+    }
+    return typeof result.version_id === 'string' && delivered.has(result.version_id)
+  }
+  for (const [index, message] of messages.entries()) {
     if (message.role !== 'assistant') continue
-    for (const call of message.content) {
-      if (call.type !== 'toolCall') continue
-      const officeAction = Object.prototype.hasOwnProperty.call(officeActions, call.name) ? officeActions[call.name as OfficeActionName] : undefined
-      const source = call.arguments.version_id
-      if (typeof source === 'string' && localDrafts.has(source) && !delivered.has(source)) return true
-      if (call.name !== 'write_text' && !(officeAction && 'output' in officeAction)) continue
-      const receipt = receipts.get(call.id)
-      const text = receipt?.content.find(part => part.type === 'text')?.text
-      const output = text ? parse(text) : undefined
-      if (!object(output) || typeof output.version_id !== 'string' || !delivered.has(output.version_id)) return true
+    for (const [partIndex, call] of message.content.entries()) {
+      if (call.type === 'toolCall' && !canReplay(call)) privateIDs.push(toolActivityID(index, partIndex))
     }
   }
-  return false
+  return privateIDs
 }
 
-export function buildNativeReplayTurn(checkpoint: NativeCheckPoint, promptIndex: number, localDrafts: ReadonlySet<string> = new Set()): NativeReplayTurn {
+export function buildNativeReplayTurn(checkpoint: NativeCheckPoint, promptIndex: number, shared: ReadonlySet<string> = new Set()) {
   const context = restoreContext(checkpoint.context) ?? { version: 1 as const }
-  const result: NativeReplayTurn = { v: 1, context }
+  const replay: NativeReplayTurn = { v: 1, context }
   const round = checkpoint.messages.slice(promptIndex)
-  if (containsUndeliveredDraft(round, checkpoint.turnsByMessage?.[promptIndex]?.deliveryVersionIds ?? [], localDrafts)) return result
+  const metadata = checkpoint.turnsByMessage?.[promptIndex]
+  const eligible = new Set([...shared, ...(metadata?.attachments?.map(file => file.versionId) ?? [])])
+  const privateToolActivityIds = privateToolActivities(round, new Set(metadata?.deliveryVersionIds), eligible)
+  const result = { replay, privateToolActivityIds }
+  if (privateToolActivityIds.length) return result
   const messages: NativeReplayMessage[] = []
   for (const message of round) {
     const replay = replayMessage(message)
     if (!replay) return result
     messages.push(replay)
   }
-  const data = { ...result, messages }
-  return restoreNativeReplayTurn(data).messages ? data : result
+  const data = { ...replay, messages }
+  return restoreNativeReplayTurn(data).messages ? { ...result, replay: data } : result
 }
 
 export async function buildNativeCompletedTurn(lease: NativeSessionLease, checkpoint: NativeCheckPoint, promptIndex: number,
   replaceRunId?: string): Promise<NativeCompletedTurn> {
   const metadata = checkpoint.turnsByMessage?.[promptIndex]
-  const [requests, localFiles, cloudFiles] = await Promise.all([lease.listRemoteRequests(), lease.listFiles(), lease.listConversationFiles()])
+  const [requests, cloudFiles] = await Promise.all([lease.listRemoteRequests(), lease.listConversationFiles()])
   const remoteOperationIds = requests.filter(item => item.id.startsWith(`${checkpoint.runId}:`)).flatMap(({ value }) => {
     if (typeof value === 'string') return [value]
     return value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' ? [value.id] : []
   })
   const shared = new Set(cloudFiles.filter(file => file.state !== 'local_unavailable').map(file => file.version_id))
-  const localDrafts = new Set(localFiles.filter(file => file.source === 'generated' && !shared.has(file.id)).map(file => file.id))
-  return { promptIndex, replaceRunId, replay: buildNativeReplayTurn(checkpoint, promptIndex, localDrafts),
+  return { promptIndex, replaceRunId, ...buildNativeReplayTurn(checkpoint, promptIndex, shared),
     deliveryVersionIds: metadata?.deliveryVersionIds, modelOperationIds: metadata?.modelOperationIds, remoteOperationIds,
   }
 }

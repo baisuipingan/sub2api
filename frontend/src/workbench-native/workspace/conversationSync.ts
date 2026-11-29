@@ -12,7 +12,7 @@ import {
   type NativeSyncedMessage,
 } from './conversationRecord'
 import type { NativeSessionLease, NativeWorkspace } from './index'
-import { NativeWorkspaceBusyError } from './types'
+import { NativeWorkspaceBusyError, type NativeFileSync, type NativeFileVersion } from './types'
 
 export type { NativeConversationFile, NativeConversationMutationResult, NativeConversationRecord, NativeSyncedFile } from './conversationRecord'
 const endpoint = '/workbench/native-conversations'
@@ -41,6 +41,20 @@ export function projectNativeCheckpoint(
   }
   if (!messages.some(message => message.role === 'user')) throw new Error('这条对话还没有可同步的用户消息')
   return { version: 1, title: conversationTitle(title), messages, files }
+}
+
+export function projectPreviouslySyncedFiles(
+  files: readonly NativeFileVersion[], sync: readonly NativeFileSync[],
+): NativeSyncedConversation['files'] {
+  const uploaded = new Map(sync.filter(entry => entry.status === 'synced').map(entry => [entry.versionId, entry.cloud]))
+  return files.flatMap(file => {
+    const identity = uploaded.get(file.id) ?? file.legacy
+    if (!identity) return []
+    return [{
+      version_id: file.id, state: 'synced' as const, name: safeFileName(file.name), mime: file.mime,
+      bytes: file.bytes, sha256: file.sha256, resource_id: identity.resourceId, cloud_version_id: identity.versionId,
+    }]
+  }).slice(0, 64)
 }
 
 function publicMessages(turn: NativeConversationTurn, fallbackModel: string): Message[] {
@@ -313,16 +327,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
     const checkpoint = await workspace.loadCheckpoint<NativeCheckPoint>(id)
     if (!checkpoint || !publishableStates.has(checkpoint.status) || checkpoint.pending) return false
     const [files, sync] = await Promise.all([workspace.listFiles(id), workspace.listFileSync()])
-    const uploaded = new Map(sync.filter(entry => entry.status === 'synced').map(entry => [entry.versionId, entry.cloud]))
-    const selected = files.slice(0, 64).map(file => {
-      const cloud = uploaded.get(file.id)
-      const identity = cloud ? { resourceId: cloud.resourceId, versionId: cloud.versionId } : file.legacy
-      return identity ? {
-        version_id: file.id, state: 'synced' as const, name: safeFileName(file.name), mime: file.mime,
-        bytes: file.bytes, sha256: file.sha256, resource_id: identity.resourceId, cloud_version_id: identity.versionId,
-      } : { version_id: file.id, state: 'local_unavailable' as const, name: safeFileName(file.name), mime: file.mime }
-    })
-    const snapshot = projectNativeCheckpoint(checkpoint, session.title, selected)
+    const snapshot = projectNativeCheckpoint(checkpoint, session.title, projectPreviouslySyncedFiles(files, sync))
     const queued = nativeJSONBytes(snapshot) <= legacySnapshotLimit && !snapshot.messages.some(message => new TextEncoder().encode(message.text).length > 128 * 1024)
       ? await workspace.queueLegacyConversation(id, snapshot)
       : await workspace.queueLegacyTurns(id, checkpoint, snapshot.title, legacyTurns(snapshot).map(turn => turn.messages)
