@@ -280,6 +280,7 @@ describe('browser-native model transport', () => {
 
   it('cancels or deletes model operation replay content through the same authenticated route', async () => {
     const requests = installFetch(() => new Response(null, { status: 200 }))
+    vi.stubGlobal('AbortSignal', { timeout: () => undefined })
 
     await cancelModelOperation(originalID, 'jwt-old')
     await deleteModelOperation(originalID, 'jwt-old')

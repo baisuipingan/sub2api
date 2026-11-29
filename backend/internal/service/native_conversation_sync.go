@@ -99,7 +99,7 @@ func (s *NativeConversationSyncService) Delete(ctx context.Context, userID int64
 
 func validNativeConversationSnapshot(snapshot NativeConversationSnapshot) bool {
 	if snapshot.Version != 1 || len(snapshot.Messages) > 20_000 || len(snapshot.Files) > 64 || len(snapshot.Citations) > 200 ||
-		len(snapshot.Title) == 0 || !utf8.ValidString(snapshot.Title) || utf8.RuneCountInString(snapshot.Title) > 200 || !json.Valid(mustJSON(snapshot)) {
+		len(snapshot.Title) == 0 || !utf8.ValidString(snapshot.Title) || utf8.RuneCountInString(snapshot.Title) > 200 || !json.Valid(mustNativeConversationJSON(snapshot)) {
 		return false
 	}
 	for _, message := range snapshot.Messages {
@@ -158,7 +158,7 @@ func stringLower(value string) string {
 	return strings.ToLower(value)
 }
 
-func mustJSON(value any) []byte {
+func mustNativeConversationJSON(value any) []byte {
 	encoded, err := json.Marshal(value)
 	if err != nil || len(encoded) > NativeConversationSnapshotMaxBytes {
 		return nil
