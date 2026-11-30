@@ -121,6 +121,23 @@ it('shows the current worker phase and clears it when the task settles', () => {
   expect(store.phase).toBeUndefined()
 })
 
+it('keeps streaming progress and the answer in their respective lanes and reconciles completed item text', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance!
+  worker.emit({ type: 'output', index: 1, placement: 'commentary', text: '正在查找' })
+  worker.emit({ type: 'output', index: 3, placement: 'answer', text: '上海' })
+  worker.emit({ type: 'output', index: 3, placement: 'answer', text: '今天晴。' })
+  expect(store.commentary).toBe('正在查找')
+  expect(store.output).toBe('上海今天晴。')
+  worker.emit({ type: 'output', index: 3, placement: 'answer', text: '上海今天是晴天。', replace: true })
+  expect(store.output).toBe('上海今天是晴天。')
+  worker.emit({ type: 'idle' })
+  expect(store.output).toBe('')
+  expect(store.commentary).toBe('')
+  expect(store.startedAt).toBeUndefined()
+})
+
 it('recovers a steering draft if the worker settles before saving it', () => {
   const store = useNativeWorkbenchStore()
   store.start(input)

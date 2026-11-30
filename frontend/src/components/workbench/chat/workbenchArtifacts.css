@@ -3,8 +3,7 @@
  * Kept local to the workbench; inherited colors also support its preview portal. */
 .bso-task-turn { min-width:0; }
 .bs-chat-process.bs-chat-turn-process > summary { padding:2px 0; background:transparent; }
-.bs-chat-turn-process > summary[aria-disabled="true"] { cursor:default; }
-.bs-chat-turn-process > summary:not([aria-disabled]):hover { color:var(--bc-ink); }
+.bs-chat-turn-process > summary:hover { color:var(--bc-ink); }
 .bs-chat-turn-process-body { margin-top:6px; }
 .bs-chat-step-commentary { margin:12px 0 6px; color:var(--bc-ink); white-space:pre-wrap; }
 .bso-breathing { display:flex; align-items:center; gap:8px; min-height:24px; margin:10px 0 4px; color:var(--bc-muted,#999); font-size:13px; line-height:20px; }

@@ -1,9 +1,10 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
 import TurnProcess from '../TurnProcess.vue'
 
 describe('turn process disclosure', () => {
-  it('keeps the live edge open, then folds the process without folding the final answer', async () => {
+  it('opens the live edge initially and folds the completed process without folding the final answer', async () => {
     const wrapper = mount(TurnProcess, {
       props: { hasProcess: false, running: true, progressLabel: '正在生成回答…' },
       slots: {
@@ -15,6 +16,8 @@ describe('turn process disclosure', () => {
     const process = wrapper.get<HTMLDetailsElement>('.bs-chat-turn-process')
     expect(process.element.open).toBe(true)
     expect(wrapper.get('[role="status"]').text()).toBe('正在生成回答…')
+    await process.get('summary').trigger('click')
+    expect(process.element.open).toBe(false)
     await process.get('summary').trigger('click')
     expect(process.element.open).toBe(true)
     expect(process.find('[data-live]').exists()).toBe(true)
@@ -31,6 +34,27 @@ describe('turn process disclosure', () => {
     await process.get('summary').trigger('click')
     expect(process.element.open).toBe(true)
     expect(process.get<HTMLDetailsElement>('[data-tool]').element.open).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('ticks only while running, anchored to the whole turn rather than when it is opened', async () => {
+    vi.useFakeTimers()
+    const clearInterval = vi.spyOn(window, 'clearInterval')
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'))
+    const wrapper = mount(TurnProcess, { props: { hasProcess: true, running: true, startedAt: Date.now() - 23_000 } })
+    try {
+      expect(wrapper.get('summary').text()).toBe('进行中 · 23 秒')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await nextTick()
+      expect(wrapper.get('summary').text()).toBe('进行中 · 24 秒')
+      await wrapper.setProps({ running: false, elapsedMs: 24_000 })
+      expect(wrapper.get('summary').text()).toBe('用时 24 秒')
+      expect(clearInterval).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      clearInterval.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('returns focus to the summary if a run finishes while a process control is focused', async () => {

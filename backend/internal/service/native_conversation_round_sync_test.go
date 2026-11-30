@@ -110,3 +110,51 @@ func TestNativeConversationRoundSyncToolPlacement(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeConversationRoundSyncToolSummaries(t *testing.T) {
+	id := uuid.NewString()
+	file := uuid.NewString()
+	turn := NativeConversationTurn{
+		ID: id, Status: "completed",
+		Messages: []NativeConversationMessage{{ID: "request", TurnID: id, Role: "user", Text: "Create the report", CreatedAt: time.Now()}},
+		Files: []NativeConversationFile{{VersionID: file, Name: "report.txt", State: "pending", Bytes: 1,
+			MIME: "text/plain", Source: "generated", SHA256: strings.Repeat("a", 64)}},
+		OutputVersionIDs: []string{file},
+		Tools: []NativeConversationTool{{
+			ID: "tool-1-0", BatchID: "tool-batch-1:1", Name: "读取网页", State: "done",
+			InputSummary: "图表设计", ResultSummary: "图表设计说明",
+			Sources: []NativeConversationCitation{{Title: "图表设计", URL: "https://example.com", Snippet: "图表设计说明"}},
+		}, {
+			ID: "tool-3-0", BatchID: "tool-batch-3", Name: "生成文件", State: "done", GeneratedVersionID: file,
+		}},
+	}
+	require.True(t, validNativeTurn(turn))
+	wire, err := json.Marshal(turn)
+	require.NoError(t, err)
+	var decoded NativeConversationTurn
+	decoder := json.NewDecoder(strings.NewReader(string(wire)))
+	decoder.DisallowUnknownFields()
+	require.NoError(t, decoder.Decode(&decoded))
+	require.Equal(t, turn.Tools, decoded.Tools)
+	require.True(t, validNativeTurn(decoded))
+
+	for _, test := range []struct {
+		name   string
+		mutate func(*NativeConversationTurn)
+	}{
+		{"invalid batch id", func(turn *NativeConversationTurn) { turn.Tools[0].BatchID = "tool batch" }},
+		{"oversize summary", func(turn *NativeConversationTurn) { turn.Tools[0].InputSummary = strings.Repeat("x", 1537) }},
+		{"invalid result", func(turn *NativeConversationTurn) { turn.Tools[0].ResultSummary = "x\x00y" }},
+		{"oversize snippet", func(turn *NativeConversationTurn) { turn.Tools[0].Sources[0].Snippet = strings.Repeat("x", 1441) }},
+		{"unpublished generated file", func(turn *NativeConversationTurn) { turn.OutputVersionIDs = nil }},
+		{"generated file missing from turn", func(turn *NativeConversationTurn) { turn.Files = nil }},
+		{"unfinished generated file", func(turn *NativeConversationTurn) { turn.Tools[1].State = "running" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var candidate NativeConversationTurn
+			require.NoError(t, json.Unmarshal(wire, &candidate))
+			test.mutate(&candidate)
+			require.False(t, validNativeTurn(candidate))
+		})
+	}
+}

@@ -33,8 +33,9 @@ type NativeConversationMessage struct {
 }
 
 type NativeConversationCitation struct {
-	Title string `json:"title"`
-	URL   string `json:"url,omitempty"`
+	Title   string `json:"title"`
+	URL     string `json:"url,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
 }
 
 type NativeConversationFile struct {
@@ -147,7 +148,8 @@ func validNativeConversationSnapshot(snapshot NativeConversationSnapshot) bool {
 		}
 	}
 	for _, citation := range snapshot.Citations {
-		if len(citation.Title) > 500 || !utf8.ValidString(citation.Title) || len(citation.URL) > 2048 || !utf8.ValidString(citation.URL) {
+		if len(citation.Title) > 500 || !utf8.ValidString(citation.Title) || len(citation.URL) > 2048 || !utf8.ValidString(citation.URL) ||
+			!validNativeText(citation.Snippet, 1440) {
 			return false
 		}
 		if citation.URL != "" {

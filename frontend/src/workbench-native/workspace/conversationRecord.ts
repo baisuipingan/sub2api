@@ -1,5 +1,5 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
-import { nativeSegmentAnswer, projectCheckpoint, splitNativeTurn, type NativeToolActivity } from '../presentation'
+import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn, type NativeToolActivity } from '../presentation'
 import type { NativeCheckPoint } from '../protocol'
 import type { NativeCompletedTurn, NativeFileVersion } from './types'
 
@@ -51,13 +51,17 @@ export interface NativeConversationRecord {
 
 export type NativeSyncedTool = {
   id: string
+  batch_id?: string
   name: string
   state: NativeToolActivity['state']
   preview?: string
   title?: string
+  input_summary?: string
+  result_summary?: string
   duration_ms?: number
-  sources?: { title: string; url?: string }[]
+  sources?: { title: string; url?: string; snippet?: string }[]
   after_message_id?: string
+  generated_version_id?: string
   delivered_version_ids?: string[]
 }
 
@@ -161,9 +165,12 @@ function limitedText(text: string, limit: number) {
   return encoded.length <= limit ? safe : new TextDecoder().decode(encoded.slice(0, limit - 4)).replace(/\uFFFD$/, '') + '…'
 }
 
-function citations(items: { title: string; url?: string }[]) {
-  return items.slice(0, 20).map(item => ({ title: limitedText(item.title, 500),
-    url: item.url && new TextEncoder().encode(item.url).length <= 2048 ? item.url : undefined }))
+function citations(items: { title: string; url?: string; snippet?: string }[], withSnippets = false) {
+  return items.slice(0, 20).map(item => ({
+    title: limitedText(item.title, 500),
+    url: item.url && new TextEncoder().encode(item.url).length <= 2048 ? item.url : undefined,
+    ...(withSnippets && item.snippet ? { snippet: limitedText(item.snippet, 1440) } : {}),
+  }))
 }
 
 function operationIds(ids: string[] | undefined) {
@@ -183,19 +190,38 @@ export function legacyTextTurn(messages: NativeSyncedMessage[], id: string, pare
 }
 
 function boundConversationTurn(turn: NativeConversationTurn): NativeConversationTurn {
+  const maxVisibleBytes = 256 * 1024
   const { context, ...visible } = turn
   if (context && nativeJSONBytes(context) > 192 * 1024) {
     turn.context = typeof context === 'object' && 'context' in context ? { v: 1, context: context.context } : undefined
   }
-  if (nativeJSONBytes(visible) <= 256 * 1024) return turn
-  const limited = { ...visible, tools: visible.tools?.map(tool => ({ ...tool, sources: undefined })) }
-  if (nativeJSONBytes(limited) <= 256 * 1024) return { ...limited, context: turn.context }
-  let remaining = 128 * 1024
-  const messages = limited.messages.map(message => {
-    const text = remaining > 16 ? limitedText(message.text, Math.min(remaining, 64 * 1024)) : ''
-    remaining -= nativeJSONBytes(text)
-    return { ...message, text }
-  })
+  if (nativeJSONBytes(visible) <= maxVisibleBytes) return turn
+  const withoutSnippets = { ...visible, tools: visible.tools?.map(tool => ({
+    ...tool, sources: tool.sources?.map(source => ({ title: source.title, url: source.url })),
+  })) }
+  if (nativeJSONBytes(withoutSnippets) <= maxVisibleBytes) return { ...withoutSnippets, context: turn.context }
+  const withoutToolDetails = { ...withoutSnippets, tools: withoutSnippets.tools?.map(tool => ({
+    ...tool, input_summary: undefined, result_summary: undefined,
+  })) }
+  if (nativeJSONBytes(withoutToolDetails) <= maxVisibleBytes) return { ...withoutToolDetails, context: turn.context }
+  const limited = { ...withoutToolDetails, tools: withoutToolDetails.tools?.map(tool => ({ ...tool, sources: undefined })) }
+  if (nativeJSONBytes(limited) <= maxVisibleBytes) return { ...limited, context: turn.context }
+  const messages = limited.messages.map(message => ({ ...message, text: '' }))
+  let remaining = maxVisibleBytes - nativeJSONBytes({ ...limited, messages })
+  for (const [index, message] of limited.messages.entries()) {
+    if (remaining <= 16) break
+    let limit = Math.min(remaining, 64 * 1024)
+    let text = limitedText(message.text, limit)
+    let bytes = nativeJSONBytes(text) - 2
+    // Quotation and control characters take more bytes once serialized.
+    while (bytes > remaining) {
+      limit = Math.min(limit - 1, Math.floor(limit * remaining / bytes))
+      text = limitedText(message.text, limit)
+      bytes = nativeJSONBytes(text) - 2
+    }
+    messages[index]!.text = text
+    remaining -= bytes
+  }
   return { ...limited, messages, context: turn.context }
 }
 
@@ -229,6 +255,7 @@ export function completedConversationTurn(
     return message.id
   }
   const outputVersionIds = files.filter(file => completed.deliveryVersionIds?.includes(file.version_id)).map(file => file.version_id)
+  const outputs = new Set(outputVersionIds)
   const privateActivity = new Set(completed.privateToolActivityIds)
   const tools: NativeSyncedTool[] = []
   const segments = splitNativeTurn(projected)
@@ -236,14 +263,34 @@ export function completedConversationTurn(
     const anchor = add('user', visibleText(segment.user) || '', segment.user.timestamp)
     const answer = nativeSegmentAnswer(segment.items)
     if (answer.text.trim()) add('assistant', answer.text, answer.timestamp ?? segment.user.timestamp, checkpoint.policy.model.id)
+    let previousBatch: string | undefined
+    let batchBlock = 0
     for (const item of segment.items) {
-      if (item.kind !== 'tool' || tools.length >= 64) continue
-      const delivered = outputVersionIds.filter(id => item.deliveredVersionIds?.includes(id))
+      if (tools.length >= 64) break
+      if (item.kind !== 'tool') {
+        if (item.kind === 'reasoning' || item.placement === 'commentary') batchBlock++
+        continue
+      }
+      if (previousBatch !== item.batchId) {
+        previousBatch = item.batchId
+        batchBlock = 0
+      }
+      const privateTool = privateActivity.has(item.id)
+      const delivered = outputVersionIds.filter(id => item.deliveredVersionIds?.includes(id)).slice(0, 16)
       tools.push({
-        id: item.id, name: item.label, state: item.state, title: item.label,
-        preview: privateActivity.has(item.id) ? undefined : item.preview || undefined,
-        duration_ms: item.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(item.durationMs)), sources: citations(item.sources),
-        ...(segments.length > 1 ? { after_message_id: anchor, delivered_version_ids: delivered.length ? delivered : undefined } : {}),
+        id: item.id, batch_id: item.batchId && (batchBlock ? `${item.batchId}:${batchBlock}` : item.batchId),
+        name: item.label, state: item.state, title: item.label,
+        preview: privateTool ? undefined : item.preview || undefined,
+        ...(privateTool ? {} : {
+          input_summary: item.input ? limitedText(item.input, 1536) : undefined,
+          result_summary: item.result ? limitedText(item.result, 1536) : undefined,
+          sources: citations(item.sources, true),
+        }),
+        duration_ms: item.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(item.durationMs)),
+        ...(segments.length > 1 ? { after_message_id: anchor } : {}),
+        generated_version_id: item.generatedVersionId && outputs.has(item.generatedVersionId)
+          ? item.generatedVersionId : undefined,
+        delivered_version_ids: delivered.length ? delivered : undefined,
       })
     }
   }
@@ -252,7 +299,11 @@ export function completedConversationTurn(
     const cutoff = messages.findIndex((message, index) => index >= messages.length - 63 && message.role === 'user')
     messages.splice(1, (cutoff < 0 ? messages.length - 1 : cutoff) - 1)
     const retained = new Set(messages.map(message => message.id))
-    for (const tool of tools) if (tool.after_message_id && !retained.has(tool.after_message_id)) delete tool.after_message_id
+    // Keep tools with the user message they describe when long turns are trimmed.
+    for (let index = tools.length - 1; index >= 0; index--) {
+      const anchor = tools[index]?.after_message_id
+      if (anchor && !retained.has(anchor)) tools.splice(index, 1)
+    }
   }
   const attachmentIds = new Set(projected.attachments.map(file => file.versionId))
   const boundary = checkpoint.context?.unsignedBefore
@@ -261,7 +312,7 @@ export function completedConversationTurn(
     id, status: checkpoint.status as NativeConversationTurn['status'], messages, context: completed.replay,
     parent_turn_id: replace ? base.parent : base.head, replace_turn_id: replace,
     context_version: replayVersion,
-    citations: citations(projected.references), tools, files,
+    citations: citations(activityReferences(projected.items.filter(item => !privateActivity.has(item.id)))), tools, files,
     model_operation_ids: operationIds(completed.modelOperationIds),
     remote_operation_ids: operationIds(completed.remoteOperationIds),
     attachment_version_ids: files.filter(file => attachmentIds.has(file.version_id)).map(file => file.version_id),

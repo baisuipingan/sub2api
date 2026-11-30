@@ -1,88 +1,142 @@
 <template>
-  <div v-if="groups.length" class="native-activity" aria-label="执行过程">
-    <template v-for="group in groups" :key="group.id">
-      <details v-if="group.kind === 'reasoning'" class="bs-chat-process native-activity-group">
-        <summary><Icon name="chevronRight" size="sm" aria-hidden="true" />推理摘要</summary>
-        <p class="bs-chat-reasoning-summary">{{ group.summary }}</p>
-      </details>
-      <details v-else class="bs-chat-process bs-chat-tool-group native-activity-group">
-        <summary :title="group.preview || undefined">
-          <Icon name="chevronRight" size="sm" aria-hidden="true" />
-          <span class="bs-chat-tool-group-title">{{ group.label }}</span>
-          <span class="bs-chat-tool-count">{{ group.tools.length }} 项</span>
-          <span v-if="group.preview" class="bs-chat-tool-group-preview">{{ group.preview }}</span>
-          <Icon v-if="group.running" name="refresh" size="xs" class="native-activity-spin" aria-label="执行中" />
+  <ol v-if="rows.length" class="native-activity" aria-label="执行过程" role="list">
+    <li v-for="row in rows" :key="row.id" class="native-activity-row" :class="{ 'native-activity-running': row.kind === 'tools' && row.state === 'running' }">
+      <details v-if="row.kind === 'reasoning'" class="native-activity-disclosure">
+        <summary class="native-activity-line" :title="row.summary">
+          <Icon name="chevronRight" size="xs" class="native-activity-chevron" aria-hidden="true" />
+          <span class="native-activity-label">推理摘要</span>
+          <span class="native-activity-excerpt">{{ row.summary }}</span>
         </summary>
-        <ul class="bs-chat-process-steps native-activity-steps">
-          <li v-for="tool in group.tools" :key="tool.id">
-            <details class="native-activity-tool">
-              <summary :title="tool.preview || undefined">
-                <Icon name="chevronRight" size="xs" aria-hidden="true" />
-                <span class="native-activity-label">{{ tool.label }}</span>
-                <span class="native-activity-preview">{{ tool.preview }}</span>
-                <span class="native-activity-state" :class="{ 'native-activity-failed': tool.state === 'failed' }">{{ states[tool.state] }}</span>
-              </summary>
-              <div class="native-activity-detail">
-                <p v-if="tool.input">{{ tool.input }}</p>
-                <p v-if="tool.result && tool.result !== tool.input">{{ tool.result }}</p>
-                <ul v-if="tool.sources.length" class="native-activity-sources">
-                  <template v-for="source in tool.sources" :key="source.url">
-                    <li v-if="safeHref(source.url)">
-                      <a :href="safeHref(source.url)" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
-                        {{ source.title || source.url }}<Icon name="externalLink" size="xs" aria-hidden="true" />
-                      </a>
-                      <small v-if="source.snippet">{{ source.snippet }}</small>
-                    </li>
-                  </template>
-                </ul>
-                <p v-if="formatElapsed(tool.durationMs)" class="native-activity-time">{{ formatElapsed(tool.durationMs) }}</p>
-                <p v-if="!tool.input && !tool.result && !tool.sources.length && !tool.durationMs" class="native-activity-time">{{ states[tool.state] }}</p>
-              </div>
-            </details>
-          </li>
-        </ul>
+        <p class="native-activity-detail">{{ row.summary }}</p>
       </details>
-    </template>
-  </div>
+
+      <template v-else>
+        <component
+          :is="row.expandable ? 'details' : 'div'"
+          class="native-activity-disclosure"
+          :open="row.isBatch && row.state === 'running' ? true : undefined"
+        >
+          <component :is="row.expandable ? 'summary' : 'div'" class="native-activity-line" :title="row.excerpt || undefined">
+            <Icon v-if="row.expandable" name="chevronRight" size="xs" class="native-activity-chevron" aria-hidden="true" />
+            <span v-else class="native-activity-spacer" aria-hidden="true" />
+            <span class="native-activity-label">{{ row.label }}</span>
+            <span v-if="row.isBatch" class="native-activity-count">{{ row.tools.length }} 项</span>
+            <span v-if="row.excerpt" class="native-activity-excerpt">{{ row.excerpt }}</span>
+            <span v-if="row.state !== 'done'" class="native-activity-status" :class="{ 'native-activity-active-status': row.state === 'running', 'native-activity-failed': row.state === 'failed' }">
+              <Icon v-if="row.state === 'running'" name="refresh" size="xs" class="native-activity-spin" aria-hidden="true" />
+              {{ states[row.state] }}
+            </span>
+            <span v-else class="native-activity-status" :title="states.done">
+              <Icon name="check" size="xs" aria-hidden="true" />
+              <span class="sr-only">{{ states.done }}</span>
+            </span>
+          </component>
+
+          <div v-if="row.expandable" class="native-activity-detail" :class="{ 'native-activity-batch': row.isBatch }">
+            <template v-for="tool in row.tools" :key="tool.id">
+              <component
+                v-if="row.isBatch || tool.hasDetails || tool.files.length > 1"
+                :is="row.isBatch && (tool.hasDetails || tool.files.length) ? 'details' : 'div'"
+                class="native-activity-step"
+              >
+                <component v-if="row.isBatch" :is="tool.hasDetails || tool.files.length ? 'summary' : 'div'" class="native-activity-step-line">
+                  <Icon v-if="tool.hasDetails || tool.files.length" name="chevronRight" size="xs" class="native-activity-chevron" aria-hidden="true" />
+                  <span class="native-activity-excerpt" :title="tool.input || tool.preview || undefined">{{ tool.input || tool.preview || tool.label }}</span>
+                  <span class="native-activity-status" :class="{ 'native-activity-failed': tool.state === 'failed' }">{{ states[tool.state] }}</span>
+                </component>
+                <p v-if="!row.isBatch && tool.input && tool.input !== row.excerpt">{{ tool.input }}</p>
+                <p v-if="tool.result && tool.result !== tool.input && tool.result !== row.excerpt && !tool.resultIsLinkList">{{ tool.result }}</p>
+                <ul v-if="tool.links.length" class="native-activity-sources">
+                  <li v-for="source in tool.links" :key="source.href">
+                    <a :href="source.href" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
+                      {{ source.title || source.href }}<Icon name="externalLink" size="xs" aria-hidden="true" />
+                    </a>
+                    <small v-if="source.snippet">{{ source.snippet }}</small>
+                  </li>
+                </ul>
+                <p v-if="tool.elapsed" class="native-activity-time">{{ tool.elapsed }}</p>
+                <div v-if="tool.files.length && (row.isBatch || tool.files.length > 1)" class="native-activity-files">
+                  <button v-for="(versionId, index) in tool.files" :key="versionId" type="button" class="native-activity-action" @click="emit('preview', versionId)">
+                    <Icon name="document" size="xs" aria-hidden="true" />
+                    {{ tool.files.length === 1 ? '查看文件' : `查看文件 ${index + 1}` }}
+                  </button>
+                </div>
+              </component>
+            </template>
+          </div>
+        </component>
+
+        <button v-if="row.file" type="button" class="native-activity-action" @click="emit('preview', row.file)">
+          <Icon name="document" size="xs" aria-hidden="true" />查看文件
+        </button>
+      </template>
+    </li>
+  </ol>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
-import type { NativePresentedTurn } from '@/workbench-native/presentation'
+import type { NativeToolActivity as Tool, NativeTurnItem } from '@/workbench-native/presentation'
 
-type Item = NativePresentedTurn['items'][number]
-type Tool = Extract<Item, { kind: 'tool' }>
-type Reasoning = Extract<Item, { kind: 'reasoning' }>
-type Group = Reasoning | { kind: 'tools'; id: string; label: string; batchId?: string; running: boolean; tools: Tool[] }
-const props = defineProps<{ items: Array<Tool | Reasoning> }>()
+type Reasoning = Extract<NativeTurnItem, { kind: 'reasoning' }>
+type ToolRow = { kind: 'tools'; id: string; label: string; batchId?: string; tools: Tool[] }
+
+const props = defineProps<{ items: Array<Tool | Reasoning>; previewableFileIds?: ReadonlySet<string> }>()
+const emit = defineEmits<{ preview: [versionId: string] }>()
 const states: Record<Tool['state'], string> = {
   pending: '等待执行', running: '进行中', done: '已完成', failed: '失败', stopped: '已停止',
 }
-const groups = computed(() => {
-  const result: Group[] = []
+const statePriority: Tool['state'][] = ['running', 'pending', 'failed', 'stopped']
+
+const rows = computed(() => {
+  const result: Array<ToolRow | Reasoning> = []
   for (const item of props.items) {
     if (item.kind === 'reasoning') {
-      result.push(item)
+      if (item.summary.trim()) result.push(item)
       continue
     }
-    const previous = result.at(-1)
-    const running = item.state === 'running'
-    if (previous?.kind === 'tools' && previous.label === item.label && previous.batchId === item.batchId) {
-      previous.tools.push(item)
-      previous.running ||= running
+    const last = result.at(-1)
+    if (last?.kind === 'tools' && item.batchId && last.label === item.label && last.batchId === item.batchId) {
+      last.tools.push(item)
     } else {
-      result.push({ kind: 'tools', id: item.id, label: item.label, batchId: item.batchId, running, tools: [item] })
+      result.push({ kind: 'tools', id: item.id, label: item.label, batchId: item.batchId, tools: [item] })
     }
   }
-  return result.map(group => group.kind === 'tools' ? {
-    ...group,
-    preview: [...new Set(group.tools.map(tool => tool.preview).filter(Boolean))].slice(0, 2).join(' · '),
-  } : group)
+
+  return result.map(row => {
+    if (row.kind === 'reasoning') return row
+    const running = row.tools.find(tool => tool.state === 'running')
+    const state = statePriority.find(status => row.tools.some(tool => tool.state === status)) ?? 'done'
+    const tools = row.tools.map(tool => {
+      const links = tool.sources.flatMap(source => {
+        const href = safeHref(source.url)
+        return href ? [{ ...source, href }] : []
+      })
+      const elapsed = formatElapsed(tool.durationMs)
+      const resultIsLinkList = links.length > 0 && tool.result === links.map(source => source.title).join(' · ')
+      const ids = tool.state === 'done' ? [tool.generatedVersionId, ...(tool.deliveredVersionIds ?? [])] : []
+      const files = [...new Set(ids.filter((id): id is string => !!id && props.previewableFileIds?.has(id) === true))]
+      return { ...tool, links, elapsed, files, resultIsLinkList, hasDetails: Boolean(tool.input || tool.result || links.length || elapsed) }
+    })
+    const first = tools[0]!
+    const isBatch = tools.length > 1
+    return {
+      ...row,
+      state,
+      tools,
+      isBatch,
+      expandable: isBatch || first.hasDetails || first.files.length > 1,
+      excerpt: running ? running.preview
+        : isBatch ? [...new Set(tools.map(tool => tool.input || tool.preview).filter(Boolean))].slice(0, 2).join(' · ')
+        : first.preview,
+      file: !isBatch && first.files.length === 1 ? first.files[0] : undefined,
+    }
+  })
 })
 
 function formatElapsed(value?: number) {
-  if (!value || !Number.isFinite(value) || value < 0) return
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return
   if (value < 1000) return '用时不到 1 秒'
   const seconds = Math.floor(value / 1000)
   const minutes = Math.floor(seconds / 60)
@@ -98,26 +152,36 @@ function safeHref(raw: string) {
 </script>
 
 <style scoped>
-.native-activity { display: grid; gap: 6px; min-width: 0; margin-block: 6px 14px; }
-.native-activity-time { margin: 0; color: var(--bc-muted); font-size: 12px; line-height: 20px; }
-.native-activity-group { margin: 0; min-width: 0; }
-.native-activity-group > summary { min-height: 30px; }
-.native-activity-group > summary > .native-activity-spin { transform: none; animation: bs-chat-spin 1.3s linear infinite; }
-.native-activity-steps { margin-top: 5px; }
-.native-activity-tool > summary { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; color: var(--bc-muted); cursor: pointer; list-style: none; }
-.native-activity-tool > summary::-webkit-details-marker { display: none; }
-.native-activity-tool > summary:focus-visible { outline: 2px solid var(--bc-blue); outline-offset: 2px; border-radius: 4px; }
-.native-activity-tool > summary > svg { flex: none; }
-.native-activity-tool[open] > summary > svg { transform: rotate(90deg); }
-.native-activity-label { flex: 0 1 auto; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bc-ink); }
-.native-activity-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.native-activity-state { flex: none; font-size: 12px; white-space: nowrap; }
+.native-activity { display: grid; gap: 2px; min-width: 0; margin: 4px 0 10px; padding-inline-start: 12px; border-inline-start: 1px solid var(--bc-border); list-style: none; }
+.native-activity-row { position: relative; display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.native-activity-row::before { position: absolute; inset-inline-start: -15px; top: 12px; width: 5px; height: 5px; border-radius: 100%; background: var(--bc-border); content: ''; }
+.native-activity-running::before { background: var(--bc-blue); }
+.native-activity-disclosure { flex: 1; min-width: 0; }
+.native-activity-line, .native-activity-step-line { display: flex; align-items: center; gap: 7px; color: var(--bc-muted); min-width: 0; min-height: 29px; font-size: 13px; }
+summary:is(.native-activity-line, .native-activity-step-line) { list-style: none; cursor: pointer; border-radius: 5px; }
+summary:is(.native-activity-line, .native-activity-step-line)::-webkit-details-marker { display: none; }
+summary.native-activity-line:hover .native-activity-label { color: var(--bc-blue); }
+.native-activity-line:focus-visible, .native-activity-step-line:focus-visible, .native-activity-action:focus-visible { outline: 2px solid var(--bc-blue); outline-offset: 2px; }
+.native-activity-chevron, .native-activity-spacer { flex: none; width: 12px; }
+.native-activity :is(.native-activity-disclosure, .native-activity-step)[open] > summary > .native-activity-chevron { transform: rotate(90deg); }
+.native-activity-label, .native-activity-excerpt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-activity-label { flex: 0 1 auto; color: var(--bc-ink); }
+.native-activity-excerpt { flex: 1; }
+.native-activity-count, .native-activity-status, .native-activity-time { color: var(--bc-muted); font-size: 12px; }
+.native-activity-count, .native-activity-status { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
+.native-activity-active-status { color: var(--bc-blue); }
 .native-activity-failed { color: var(--bc-warning); }
-.native-activity-detail { display: grid; gap: 6px; margin: 4px 0 5px 19px; padding: 7px 10px; border-inline-start: 1px solid var(--bc-border); color: var(--bc-muted); }
+.native-activity-spin { animation: bs-chat-spin 1.3s linear infinite; }
+.native-activity-detail { display: grid; gap: 6px; margin: 2px 0 5px 18px; padding: 3px 8px 3px 10px; border-inline-start: 1px solid var(--bc-border); color: var(--bc-muted); font-size: 13px; line-height: 20px; }
+.native-activity-step { display: grid; gap: 4px; min-width: 0; }
+.native-activity-batch > .native-activity-step + .native-activity-step { padding-top: 5px; border-top: 1px solid var(--bc-border); }
 .native-activity-detail p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.native-activity-sources { display: grid; gap: 8px; min-width: 0; }
-.native-activity-sources a { display: inline; overflow-wrap: anywhere; color: var(--bc-blue); }
+.native-activity-sources { display: grid; gap: 5px; min-width: 0; }
+.native-activity-sources a { overflow-wrap: anywhere; color: var(--bc-blue); }
 .native-activity-sources svg { display: inline; margin-inline-start: 4px; vertical-align: middle; }
-.native-activity-sources small { overflow-wrap: anywhere; }
-@media (prefers-reduced-motion: reduce) { .native-activity-group > summary > .native-activity-spin { animation: none; } }
+.native-activity-sources small { display: block; overflow-wrap: anywhere; }
+.native-activity-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.native-activity-action { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 29px; padding-inline: 3px; border-radius: 4px; color: var(--bc-blue); font-size: 12px; white-space: nowrap; }
+.native-activity-action:hover { text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) { .native-activity-spin { animation: none; } }
 </style>
