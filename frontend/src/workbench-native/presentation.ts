@@ -19,6 +19,7 @@ export interface NativeToolActivity {
   sources: NativeActivitySource[]
   durationMs?: number
   generatedVersionId?: string
+  deliveredVersionIds?: string[]
 }
 
 export type NativeTurnItem =
@@ -40,6 +41,25 @@ export interface NativePresentedTurn {
 
 export interface NativePresentedCheckPoint extends NativeCheckPoint {
   turns: NativePresentedTurn[]
+}
+
+export function splitNativeTurn(turn: NativePresentedTurn) {
+  type SegmentItem = Exclude<NativeTurnItem, { kind: 'steering' }>
+  const segments = [{ id: turn.id, user: turn.user, items: [] as SegmentItem[] }]
+  for (const item of turn.items) {
+    if (item.kind === 'steering') segments.push({ id: item.id, user: item.message, items: [] })
+    else segments[segments.length - 1]!.items.push(item)
+  }
+  return segments
+}
+
+export function nativeSegmentAnswer(items: readonly NativeTurnItem[]) {
+  const answers = items.flatMap(item => item.kind === 'assistant' && item.placement === 'answer' &&
+    item.message.stopReason !== 'aborted' && item.message.stopReason !== 'error' ? [item.message] : [])
+  return {
+    text: answers.flatMap(message => message.content.flatMap(part => part.type === 'text' ? [part.text] : [])).join('\n\n'),
+    timestamp: answers.at(-1)?.timestamp,
+  }
 }
 
 const toolLabels = new Map(Object.entries({
@@ -164,9 +184,12 @@ export function projectToolActivity(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(details.version_id)
     ? details.version_id : undefined
   const durationMs = result?.durationMs
+  const deliveredVersionIds = call.name === 'deliver_files' && Array.isArray(details.delivered_version_ids)
+    ? details.delivered_version_ids.filter((id): id is string => typeof id === 'string').slice(0, 16) : undefined
   return {
     kind: 'tool', id, batchId, label: toolLabels.get(call.name) ?? '处理工作区任务',
     state, preview: line(preview, 135), input: input || undefined, result: text || undefined, sources, generatedVersionId,
+    ...(deliveredVersionIds?.length ? { deliveredVersionIds } : {}),
     ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}),
   }
 }

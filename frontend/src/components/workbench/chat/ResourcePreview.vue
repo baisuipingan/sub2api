@@ -17,6 +17,7 @@
          Toolbar/fullscreen changes never create a second viewer or object GET. -->
     <iframe v-else-if="kind === 'pdf' && previewURL" :src="previewURL" :title="file.name" class="bs-chat-pdf-preview" referrerpolicy="no-referrer"></iframe>
     <iframe v-else-if="kind === 'docx' && docxMarkup" :srcdoc="docxMarkup" :title="file.name" class="bs-chat-docx-preview" sandbox="" referrerpolicy="no-referrer"></iframe>
+    <HtmlPreview v-else-if="kind === 'html'" :html="text" :title="file.name" />
     <DrawioPreview v-else-if="kind === 'drawio' && text" :xml="text" :title="file.name" />
     <div v-else-if="kind === 'markdown' && !showSource" class="bs-chat-document-preview"><ChatMarkdown :content="text" :files="files" @preview="emit('preview', $event)" /></div>
     <pre v-else-if="['text', 'markdown'].includes(kind)" class="bs-chat-text-preview" :class="{ 'bso-source-preview': showSource }">{{ text }}</pre>
@@ -35,7 +36,9 @@ import { workbenchChatApi } from '@/api/workbenchChat'
 import { chatError } from '@/utils/workbenchChatError'
 import { useAuthStore } from '@/stores/auth'
 import { isChatDocx, type ChatArtifact, type ChatResourceAccess } from '@/types/workbenchChat'
+import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
 const DrawioPreview = defineAsyncComponent(() => import('./DrawioPreview.vue'))
+const HtmlPreview = defineAsyncComponent(() => import('./HtmlPreview.vue'))
 type AccessVariant = 'preview' | 'original'
 const props = defineProps<{ files: ChatArtifact[]; file: ChatArtifact | null; filesLoading?: boolean; filesLoadFailed?: boolean; fullscreen?: boolean; hideFullscreen?: boolean; readOnly?: boolean; docxOnly?: boolean; editableExtensions?: string[]; loadAccess?: (versionId: string, variant: AccessVariant, signal: AbortSignal) => Promise<ChatResourceAccess> }>()
 const emit = defineEmits<{ preview: [file: ChatArtifact | null]; close: []; fullscreen: []; edit: [file: ChatArtifact]; error: [message: string] }>()
@@ -71,7 +74,7 @@ async function getAccess(file: ChatArtifact, signal: AbortSignal, force = false,
   return access
 }
 async function previewResponse(file: ChatArtifact, access: ChatResourceAccess, controller: AbortController, original = false) {
-  const request = (value: ChatResourceAccess) => fetch(validURL((!original && value.preview_url) || value.url), { signal: controller.signal, referrerPolicy: 'no-referrer' })
+  const request = (value: ChatResourceAccess) => fetch(validURL((!original && value.preview_url) || value.url), { signal: controller.signal, referrerPolicy: 'no-referrer', credentials: 'omit' })
   let response = await request(access)
   if (response.status === 403 && !controller.signal.aborted) response = await request(await getAccess(file, controller.signal, true))
   if (!response.ok) throw new Error('文件预览加载失败，请重试')
@@ -103,6 +106,7 @@ async function readPreview(response: Response, limit: number, truncate: boolean)
 const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 function previewKind(file: ChatArtifact, access: ChatResourceAccess) {
   const mime = file.mime || ''
+  if (isWorkbenchHTML(file.name)) return 'html'
   if (access.preview_url) return (access.preview_kind || file.preview_kind) === 'image' ? 'image' : 'pdf'
   if (mime === docxMime || isChatDocx(file)) return 'docx'
   if (/\.drawio$/i.test(file.name)) return 'drawio'
@@ -150,6 +154,15 @@ async function loadPreview(force = false) {
       cachePreview(file.version_id, value)
       showPreview(value)
     }
+    else if (kind.value === 'html') {
+      if (file.bytes > maxWorkbenchHTMLPreviewBytes) throw new Error('预览文件超过 2 MB，请下载原文件查看')
+      const { content } = await readPreview(await previewResponse(file, access, controller, true), maxWorkbenchHTMLPreviewBytes, false)
+      if (ownEpoch !== epoch) return
+      const html = new TextDecoder('utf-8', { fatal: true }).decode(content)
+      const value = { kind: 'html', url: '', text: html, bytes: content.byteLength }
+      cachePreview(file.version_id, value)
+      showPreview(value)
+    }
     else if (['text', 'markdown', 'drawio'].includes(kind.value)) {
       const { content, truncated } = await readPreview(await previewResponse(file, access, controller), maxTextBytes, kind.value !== 'drawio')
       if (ownEpoch !== epoch) return
@@ -170,8 +183,9 @@ async function download(file: ChatArtifact) {
       if (owner === ownerEpoch) saveAs(original, file.name)
       return
     }
-    let response = await fetch(validURL(access.url), { signal: controller.signal, referrerPolicy: 'no-referrer' })
-    if (response.status === 403) { access = await getAccess(file, controller.signal, true, 'original'); response = await fetch(validURL(access.url), { signal: controller.signal, referrerPolicy: 'no-referrer' }) }
+    const request = (value: ChatResourceAccess) => fetch(validURL(value.url), { signal: controller.signal, referrerPolicy: 'no-referrer', credentials: 'omit' })
+    let response = await request(access)
+    if (response.status === 403) { access = await getAccess(file, controller.signal, true, 'original'); response = await request(access) }
     if (!response.ok) throw new Error('文件下载失败，请稍后重试')
     const blob = await response.blob()
     if (owner === ownerEpoch) saveAs(blob, file.name)

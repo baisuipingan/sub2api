@@ -1,7 +1,7 @@
 import type { ImageContent, Message } from '@earendil-works/pi-ai'
 import { OFFICE_FILE_BYTES } from './office/protocol'
 
-const maxImageCount = 4
+export const maxWorkbenchImageCount = 4
 const maxEncodedImageBytes = 700 * 1024
 const maxImageSide = 2048
 const maxImagePixels = 16_000_000
@@ -86,7 +86,7 @@ async function makeModelImage(file: File, signal: AbortSignal): Promise<ImageCon
 
 export async function makeUserMessage(prompt: string, files: File[], signal: AbortSignal): Promise<Message> {
   const images = files.filter(isImageFile)
-  if (images.length > maxImageCount) throw new Error('一轮最多添加 4 张图片。')
+  if (images.length > maxWorkbenchImageCount) throw new Error(`一轮最多添加 ${maxWorkbenchImageCount} 张图片。`)
   const contents: Array<{ type: 'text'; text: string } | ImageContent> = [{ type: 'text', text: prompt }]
   let encodedBytes = 0
   for (const image of images) {

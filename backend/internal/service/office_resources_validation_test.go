@@ -11,6 +11,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOfficeResourcesAcceptUTF8HTML(t *testing.T) {
+	html := []byte("<!doctype html><title>演示</title><script>console.log('ready')</script>")
+	for _, name := range []string{"demo.html", "演示.HTM"} {
+		mime, kind, err := validateOfficeFile(name, html)
+		require.NoError(t, err)
+		require.Equal(t, "text/html", mime)
+		require.Equal(t, "html", kind)
+	}
+	for _, data := range [][]byte{{0xff, 0xfe}, {'a', 0}} {
+		_, _, err := validateOfficeFile("demo.html", data)
+		require.ErrorIs(t, err, ErrOfficeResourceType)
+	}
+}
+
 func officeTestZip(t *testing.T, entries map[string]string, symlink string) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -72,7 +86,7 @@ func TestOfficeResourcesAcceptNestedBatchZip(t *testing.T) {
 }
 
 func TestOfficeResourcesActualTypeAndWorkspaceBoundaries(t *testing.T) {
-	for _, name := range []string{"shell.exe", "page.html", "script.svg", "../escape.txt", "a\\b.txt", "line\n.txt"} {
+	for _, name := range []string{"shell.exe", "script.svg", "../escape.txt", "a\\b.txt", "line\n.txt"} {
 		_, _, err := validateOfficeFile(name, []byte("hello"))
 		require.Error(t, err, name)
 	}

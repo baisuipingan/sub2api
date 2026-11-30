@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,10 +11,40 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPrivateObjectStoreWritesHTMLAsAttachment(t *testing.T) {
+	const name = "网页.html"
+	const content = "<!doctype html><title>示例</title>"
+	type observed struct{ contentType, disposition, body string }
+	requests := make(chan observed, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests <- observed{r.Header.Get("Content-Type"), r.Header.Get("Content-Disposition"), string(body)}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	store, err := NewPrivateObjectStoreFactory()(ctx, &config.ImageStorageConfig{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "private",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+	})
+	require.NoError(t, err)
+	writer, ok := store.(service.PrivateObjectAttachmentWriter)
+	require.True(t, ok)
+	require.NoError(t, writer.PutAttachment(ctx, "file", name, []byte(content)))
+	request := <-requests
+	require.Equal(t, "application/octet-stream", request.contentType)
+	disposition, params, err := mime.ParseMediaType(request.disposition)
+	require.NoError(t, err)
+	require.Equal(t, "attachment", disposition)
+	require.Equal(t, name, params["filename"])
+	require.Equal(t, content, request.body)
+}
 
 func TestPrivateObjectStoreProbeDistinguishesPublicAndSignedReads(t *testing.T) {
 	for _, tc := range []struct {

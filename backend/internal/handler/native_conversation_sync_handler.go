@@ -133,6 +133,22 @@ func (h *NativeConversationSyncHandler) Put(c *gin.Context) {
 
 type nativeConversationDeleteRequest struct {
 	ExpectedRevision int64 `json:"expected_revision"`
+	KeepFiles        bool  `json:"keep_files,omitempty"`
+}
+
+func (h *NativeConversationSyncHandler) DeletePreview(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	count, err := h.service.DeletePreview(c.Request.Context(), userID, id)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"exclusive_files": count})
+	}
 }
 
 func (h *NativeConversationSyncHandler) Delete(c *gin.Context) {
@@ -151,7 +167,7 @@ func (h *NativeConversationSyncHandler) Delete(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrNativeConversationInvalid)
 		return
 	}
-	record, conflict, err := h.service.Delete(c.Request.Context(), userID, id, input.ExpectedRevision)
+	record, conflict, err := h.service.Delete(c.Request.Context(), userID, id, input.ExpectedRevision, input.KeepFiles)
 	if response.ErrorFrom(c, err) {
 		return
 	}

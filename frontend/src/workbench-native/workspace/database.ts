@@ -28,7 +28,7 @@ export interface CheckpointRecord {
 }
 
 export type Store = 'sessions' | 'retiredSessions' | 'checkpoints' | 'receipts' | 'resources' | 'versions' | 'references' | 'sync' | 'fileBytes'
-  | 'conversationState' | 'conversationChanges' | 'conversationOutbox' | 'conversationDeliveries'
+  | 'conversationState' | 'conversationChanges' | 'conversationOutbox' | 'conversationDeliveries' | 'fileRevocations'
 
 type RequestSource = IDBObjectStore | IDBIndex
 
@@ -52,7 +52,7 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 export function openDatabase(name: string): Promise<IDBDatabase> {
-  const request = indexedDB.open(name, 3)
+  const request = indexedDB.open(name, 4)
   request.onupgradeneeded = event => {
     const db = request.result
     if (event.oldVersion === 0) {
@@ -76,6 +76,11 @@ export function openDatabase(name: string): Promise<IDBDatabase> {
       db.createObjectStore('conversationChanges', { keyPath: ['sessionId', 'revision'] }).createIndex('session', 'sessionId')
       db.createObjectStore('conversationOutbox', { keyPath: 'operationId' }).createIndex('session', 'sessionId')
       db.createObjectStore('conversationDeliveries', { keyPath: ['sessionId', 'turnId', 'versionId'] }).createIndex('session', 'sessionId')
+    }
+    if (event.oldVersion < 4) {
+      db.createObjectStore('fileRevocations')
+      request.transaction!.objectStore('versions').createIndex('cloudResource', 'cloud.resourceId')
+      request.transaction!.objectStore('conversationDeliveries').createIndex('version', 'versionId')
     }
   }
   return result(request)

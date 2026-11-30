@@ -41,6 +41,10 @@ type PrivateObjectReader interface {
 	Get(ctx context.Context, key string, maxBytes int64) ([]byte, error)
 }
 
+type PrivateObjectAttachmentWriter interface {
+	PutAttachment(ctx context.Context, key, name string, data []byte) error
+}
+
 type privateObjectAccessVerifier interface {
 	VerifyPrivateRead(ctx context.Context, key, signedURL string, expected []byte) error
 }

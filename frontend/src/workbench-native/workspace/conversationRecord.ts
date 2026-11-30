@@ -1,5 +1,5 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
-import { projectCheckpoint, type NativeToolActivity } from '../presentation'
+import { nativeSegmentAnswer, projectCheckpoint, splitNativeTurn, type NativeToolActivity } from '../presentation'
 import type { NativeCheckPoint } from '../protocol'
 import type { NativeCompletedTurn, NativeFileVersion } from './types'
 
@@ -14,9 +14,11 @@ export interface NativeSyncedMessage {
 
 export interface NativeConversationFile {
   version_id: string
-  state: 'pending' | 'synced' | 'local_unavailable'
+  state: 'pending' | 'synced' | 'local_unavailable' | 'revoked'
   resource_id?: string
   cloud_version_id?: string
+  parent_version_id?: string
+  parent_local_version_id?: string
   name: string
   mime: string
   bytes?: number
@@ -55,6 +57,8 @@ export type NativeSyncedTool = {
   title?: string
   duration_ms?: number
   sources?: { title: string; url?: string }[]
+  after_message_id?: string
+  delivered_version_ids?: string[]
 }
 
 export interface NativeConversationTurn {
@@ -94,6 +98,7 @@ export interface NativeConversationMutationResult {
   revision: number
   turn_id?: string
   branched?: boolean
+  files?: NativeConversationFile[]
 }
 
 export interface NativeConversationBase {
@@ -125,7 +130,7 @@ type CommonMutation = {
 export type NativeConversationMutation =
   | CommonMutation & { kind: 'turn'; baseRevision: number; baseHead?: string; baseContextVersion?: string; title: string; turn: NativeConversationTurn }
   | CommonMutation & { kind: 'rename'; title: string; baseRevision?: number }
-  | CommonMutation & { kind: 'delete'; baseRevision: number }
+  | CommonMutation & { kind: 'delete'; baseRevision: number; keepFiles?: boolean }
   | CommonMutation & { kind: 'legacy'; snapshot: NativeSyncedConversation; baseRevision: number }
 
 export type NativeStoredChange = NativeConversationChange & { sessionId: string }
@@ -216,27 +221,39 @@ export function completedConversationTurn(
   if (!projected) return
   const messages: NativeSyncedMessage[] = []
   const add = (role: NativeSyncedMessage['role'], text: string, time: number, model?: string) => {
-    if (role === 'assistant' && !text.trim()) return
-    messages.push({
+    const message = {
       id: `${id}:${messages.length}`, turn_id: id, role, text: limitedText(text, role === 'assistant' ? 112 * 1024 : 40 * 1024),
       created_at: timestamp(time), ...(model ? { model } : {}),
-    })
+    }
+    messages.push(message)
+    return message.id
   }
-  add('user', visibleText(projected.user) || '', projected.user.timestamp)
-  for (const item of projected.items) {
-    if (item.kind === 'steering' && messages.length < 63) add('user', visibleText(item.message) || '', item.message.timestamp)
-  }
-  const answers = projected.items.flatMap(item => item.kind === 'assistant' && item.placement === 'answer' && visibleText(item.message) ? [item.message] : [])
-  if (answers.length) {
-    const last = answers[answers.length - 1]!
-    add('assistant', answers.map(answer => visibleText(answer) || '').join('\n\n'), last.timestamp, checkpoint.policy.model.id)
-  }
+  const outputVersionIds = files.filter(file => completed.deliveryVersionIds?.includes(file.version_id)).map(file => file.version_id)
   const privateActivity = new Set(completed.privateToolActivityIds)
-  const tools = projected.items.flatMap((item, index): NativeSyncedTool[] => item.kind === 'tool' ? [{
-    id: `tool-${index}`, name: item.label, state: item.state, title: item.label,
-    preview: privateActivity.has(item.id) ? undefined : item.preview || undefined,
-    duration_ms: item.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(item.durationMs)), sources: citations(item.sources),
-  }] : []).slice(0, 64)
+  const tools: NativeSyncedTool[] = []
+  const segments = splitNativeTurn(projected)
+  for (const segment of segments) {
+    const anchor = add('user', visibleText(segment.user) || '', segment.user.timestamp)
+    const answer = nativeSegmentAnswer(segment.items)
+    if (answer.text.trim()) add('assistant', answer.text, answer.timestamp ?? segment.user.timestamp, checkpoint.policy.model.id)
+    for (const item of segment.items) {
+      if (item.kind !== 'tool' || tools.length >= 64) continue
+      const delivered = outputVersionIds.filter(id => item.deliveredVersionIds?.includes(id))
+      tools.push({
+        id: item.id, name: item.label, state: item.state, title: item.label,
+        preview: privateActivity.has(item.id) ? undefined : item.preview || undefined,
+        duration_ms: item.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(item.durationMs)), sources: citations(item.sources),
+        ...(segments.length > 1 ? { after_message_id: anchor, delivered_version_ids: delivered.length ? delivered : undefined } : {}),
+      })
+    }
+  }
+  // Keep the opening request and as many complete recent exchanges as fit.
+  if (messages.length > 64) {
+    const cutoff = messages.findIndex((message, index) => index >= messages.length - 63 && message.role === 'user')
+    messages.splice(1, (cutoff < 0 ? messages.length - 1 : cutoff) - 1)
+    const retained = new Set(messages.map(message => message.id))
+    for (const tool of tools) if (tool.after_message_id && !retained.has(tool.after_message_id)) delete tool.after_message_id
+  }
   const attachmentIds = new Set(projected.attachments.map(file => file.versionId))
   const boundary = checkpoint.context?.unsignedBefore
   const replayVersion = boundary ? `native-v1:${boundary.turnId}:${boundary.offset}` : base.contextVersion || 'native-v1'
@@ -248,7 +265,7 @@ export function completedConversationTurn(
     model_operation_ids: operationIds(completed.modelOperationIds),
     remote_operation_ids: operationIds(completed.remoteOperationIds),
     attachment_version_ids: files.filter(file => attachmentIds.has(file.version_id)).map(file => file.version_id),
-    output_version_ids: files.filter(file => completed.deliveryVersionIds?.includes(file.version_id)).map(file => file.version_id),
+    output_version_ids: outputVersionIds,
     duration_ms: projected.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(projected.durationMs)),
     policy: { model: checkpoint.policy.model.id, reasoning: checkpoint.policy.reasoning, web_search: checkpoint.policy.webSearch },
   })

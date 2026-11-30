@@ -16,6 +16,7 @@ export interface NativeFileVersion {
   source: 'upload' | 'generated'
   createdAt: string
   inLibrary: boolean
+  cloud?: NativeCloudFile
   legacy?: NativeLegacyFileIdentity
 }
 
@@ -79,8 +80,9 @@ export interface NativeTurnDelivery {
   file: NativeFileVersion
   operationId: string
   cloudSessionId?: string
-  status: 'pending' | 'synced'
+  status: 'pending' | 'synced' | 'revoked'
   cloud?: NativeCloudFile
+  error?: string
 }
 
 export interface NativeFileSync {

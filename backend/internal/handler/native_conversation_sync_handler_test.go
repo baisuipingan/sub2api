@@ -83,7 +83,7 @@ func (r *nativeConversationMemoryRepo) Put(_ context.Context, userID int64, id s
 	return record, false, nil
 }
 
-func (r *nativeConversationMemoryRepo) Delete(_ context.Context, userID int64, id string, expected int64) (service.NativeConversationRecord, bool, error) {
+func (r *nativeConversationMemoryRepo) Delete(_ context.Context, userID int64, id string, expected int64, _ ...bool) (service.NativeConversationRecord, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	current, ok := r.records[userID][id]

@@ -34,6 +34,13 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 	if err != nil {
 		return nil, err
 	}
+	_, err = r.db.ExecContext(ctx, `DELETE FROM hahacode_browser_legacy_file_refs f USING (
+		SELECT f.user_id,f.conversation_id,f.local_version_id FROM hahacode_browser_legacy_file_refs f
+		JOIN users u ON u.id=f.user_id WHERE u.deleted_at IS NOT NULL LIMIT $1
+	) expired WHERE (f.user_id,f.conversation_id,f.local_version_id)=(expired.user_id,expired.conversation_id,expired.local_version_id)`, limit*4)
+	if err != nil {
+		return nil, err
+	}
 	// Metadata-only tombstones do not need an object-storage request. Collect
 	// them in a separate bounded batch so they cannot starve file deletions.
 	_, err = r.db.ExecContext(ctx, `DELETE FROM office_resources r USING (
@@ -50,6 +57,7 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
  (u.deleted_at IS NOT NULL OR r.deleted_at IS NOT NULL OR (r.latest_version_id IS NULL AND r.created_at<NOW()-INTERVAL '1 hour'))
  AND NOT EXISTS(SELECT 1 FROM office_resource_refs f JOIN office_resource_versions v ON v.id=f.version_id WHERE v.resource_id=r.id)
  AND NOT EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs f WHERE f.resource_id=r.id)
+ AND NOT EXISTS(SELECT 1 FROM hahacode_browser_legacy_file_refs f WHERE f.resource_id=r.id)
  AND EXISTS(SELECT 1 FROM office_resource_versions v WHERE v.resource_id=r.id AND v.state<>'deleting')
  ORDER BY r.created_at,r.id LIMIT $1`, limit)
 	if err != nil {
@@ -87,6 +95,7 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 		e = tx.QueryRowContext(ctx, `SELECT (u.deleted_at IS NOT NULL OR r.deleted_at IS NOT NULL OR (r.latest_version_id IS NULL AND r.created_at<NOW()-INTERVAL '1 hour'))
 		 AND NOT EXISTS(SELECT 1 FROM office_resource_refs f JOIN office_resource_versions v ON v.id=f.version_id WHERE v.resource_id=r.id)
 		 AND NOT EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs f WHERE f.resource_id=r.id)
+		 AND NOT EXISTS(SELECT 1 FROM hahacode_browser_legacy_file_refs f WHERE f.resource_id=r.id)
 		 FROM office_resources r JOIN users u ON u.id=r.user_id WHERE r.user_id=$1 AND r.id=$2 FOR UPDATE OF r`, c.user, c.id).Scan(&eligible)
 		if e == sql.ErrNoRows {
 			_ = tx.Rollback()
@@ -118,6 +127,9 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 			return nil, e
 		}
 	}
+	if err := r.releaseStaleNativeDeliveries(ctx, limit); err != nil {
+		return nil, err
+	}
 	// A cancelled/stale publication into an otherwise live resource is safe to
 	// discard. No ready version ever points to a pending parent.
 	_, err = r.db.ExecContext(ctx, `UPDATE office_resource_versions v SET state='deleting',updated_at=NOW()
@@ -131,6 +143,7 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 		WHERE v.state='deleting' AND v.cleanup_not_before<=clock_timestamp()
 		AND NOT EXISTS(SELECT 1 FROM office_resource_refs f WHERE f.version_id=v.id)
 		AND NOT EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs f WHERE f.cloud_version_id=v.id)
+		AND NOT EXISTS(SELECT 1 FROM hahacode_browser_legacy_file_refs f WHERE f.cloud_version_id=v.id)
 		AND NOT EXISTS(SELECT 1 FROM office_resource_versions child WHERE child.parent_version_id=v.id)
 		ORDER BY v.updated_at,v.id LIMIT $1`, limit)
 	if err != nil {
@@ -184,6 +197,68 @@ func (r *officeResourcesRepository) ListCleanup(ctx context.Context, limit int) 
 	return result, snaps.Err()
 }
 
+func (r *officeResourcesRepository) releaseStaleNativeDeliveries(ctx context.Context, limit int) error {
+	rows, err := r.db.QueryContext(ctx, `SELECT v.user_id,v.id::text FROM office_resource_versions v
+		WHERE v.state='pending' AND v.updated_at<NOW()-INTERVAL '1 hour'
+		AND EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs f WHERE f.cloud_version_id=v.id)
+		ORDER BY v.updated_at,v.id LIMIT $1`, limit)
+	if err != nil {
+		return err
+	}
+	type pendingDelivery struct {
+		owner   int64
+		version string
+	}
+	var pending []pendingDelivery
+	for rows.Next() {
+		var item pendingDelivery
+		if err := rows.Scan(&item.owner, &item.version); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		pending = append(pending, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, item := range pending {
+		if err := r.releaseStaleNativeDelivery(ctx, item.owner, item.version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *officeResourcesRepository) releaseStaleNativeDelivery(ctx context.Context, userID int64, versionID string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := officeLockUser(ctx, tx, userID); err != nil {
+		return err
+	}
+	// The owner lock and updated_at recheck protect an upload retried after
+	// candidate selection. Preserve the manifest so the original browser may
+	// submit its bytes again if it still has them.
+	_, err = tx.ExecContext(ctx, `WITH expired AS (
+		UPDATE office_resource_versions SET state='deleting',updated_at=NOW(),
+			publication_id='expired:' || id::text
+		WHERE user_id=$1 AND id=$2 AND state='pending' AND updated_at<NOW()-INTERVAL '1 hour'
+		RETURNING id
+	)
+	UPDATE hahacode_browser_conversation_file_refs f SET resource_id=NULL,cloud_version_id=NULL
+	FROM expired WHERE f.user_id=$1 AND f.cloud_version_id=expired.id`, userID, versionID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *officeResourcesRepository) FinalizeCleanup(ctx context.Context, item service.OfficeResourceCleanup) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -198,7 +273,11 @@ func (r *officeResourcesRepository) FinalizeCleanup(ctx context.Context, item se
 		_, err = tx.ExecContext(ctx, `DELETE FROM office_workspace_snapshots WHERE id=$1 AND user_id=$2 AND state='deleting'`, item.ID, item.UserID)
 	case "version":
 		// Child versions are removed first; an interrupted pass is retryable.
-		_, err = tx.ExecContext(ctx, `DELETE FROM office_resource_versions v WHERE v.id=$1 AND v.user_id=$2 AND v.state='deleting' AND NOT EXISTS(SELECT 1 FROM office_resource_refs f WHERE f.version_id=v.id) AND NOT EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs f WHERE f.cloud_version_id=v.id) AND NOT EXISTS(SELECT 1 FROM office_resource_versions child WHERE child.parent_version_id=v.id)`, item.ID, item.UserID)
+		_, err = tx.ExecContext(ctx, `DELETE FROM office_resource_versions v WHERE v.id=$1 AND v.user_id=$2 AND v.state='deleting'
+			AND NOT EXISTS(SELECT 1 FROM office_resource_refs f WHERE f.version_id=v.id)
+			AND NOT EXISTS(SELECT 1 FROM hahacode_browser_conversation_file_refs f WHERE f.cloud_version_id=v.id)
+			AND NOT EXISTS(SELECT 1 FROM hahacode_browser_legacy_file_refs f WHERE f.cloud_version_id=v.id)
+			AND NOT EXISTS(SELECT 1 FROM office_resource_versions child WHERE child.parent_version_id=v.id)`, item.ID, item.UserID)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, `DELETE FROM office_resources r WHERE r.user_id=$1 AND NOT EXISTS(SELECT 1 FROM office_resource_versions v WHERE v.resource_id=r.id)`, item.UserID)
 		}

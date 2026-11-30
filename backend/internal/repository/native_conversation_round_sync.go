@@ -90,10 +90,14 @@ func (r *nativeConversationSyncRepository) NativeConversationChanges(ctx context
 		slices.Reverse(changes)
 	}
 	result.Changes = changes
-	if (!backward && query.After == 0) || (backward && !hasMore) {
+	if !backward || !hasMore {
 		var encoded []byte
 		err := tx.QueryRowContext(ctx, `SELECT snapshot FROM hahacode_browser_conversations
-			WHERE user_id=$1 AND id=$2 AND COALESCE(legacy_revision,revision)<=$3`, userID, id, through).Scan(&encoded)
+			WHERE user_id=$1 AND id=$2 AND COALESCE(legacy_revision,revision)<=$3
+			AND ($4=0 OR EXISTS(SELECT 1 FROM hahacode_browser_conversation_changes
+				WHERE user_id=$1 AND conversation_id=$2 AND kind='files' AND turn_id=$2
+				AND revision>$4 AND revision<=$3 AND payload='[]'::jsonb))`,
+			userID, id, through, query.After).Scan(&encoded)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return result, err
 		}
@@ -103,6 +107,9 @@ func (r *nativeConversationSyncRepository) NativeConversationChanges(ctx context
 				return result, err
 			}
 			if legacy.Version == 1 {
+				if err := projectLegacyRevocations(ctx, tx, userID, &legacy); err != nil {
+					return result, err
+				}
 				result.LegacySnapshot = &legacy
 			}
 		}
@@ -216,6 +223,9 @@ func (r *nativeConversationSyncRepository) AppendNativeConversationTurn(ctx cont
 	}
 	if source.ID != "" {
 		if previous, conflict, found, err := lookupNativeConversationMutation(ctx, tx, userID, id, input.OperationID, digest); found || err != nil {
+			if err == nil && !conflict && len(input.Turn.Files) > 0 {
+				err = readNativeTurnFiles(ctx, tx, userID, &previous)
+			}
 			return previous, conflict, err
 		}
 	}
@@ -236,6 +246,10 @@ func (r *nativeConversationSyncRepository) AppendNativeConversationTurn(ctx cont
 		return service.NativeConversationMutation{Conversation: source}, true, nil
 	}
 	var payload bytes.Buffer
+	input.Turn.Files = slices.Clone(input.Turn.Files)
+	if err := normalizeNativeTurnFiles(ctx, tx, userID, input.Turn.Files); err != nil {
+		return service.NativeConversationMutation{}, false, err
+	}
 	encoder := json.NewEncoder(&payload)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(input.Turn); err != nil {
@@ -270,7 +284,9 @@ func (r *nativeConversationSyncRepository) AppendNativeConversationTurn(ctx cont
 	if err != nil {
 		return service.NativeConversationMutation{}, false, err
 	}
-	result := service.NativeConversationMutation{Conversation: target, Revision: target.Revision, TurnID: input.Turn.ID, Branched: branched}
+	result := service.NativeConversationMutation{
+		Conversation: target, Revision: target.Revision, TurnID: input.Turn.ID, Branched: branched, Files: input.Turn.Files,
+	}
 	if err := recordNativeConversationMutation(ctx, tx, userID, id, input.OperationID, digest, result); err != nil {
 		return service.NativeConversationMutation{}, false, err
 	}
@@ -396,6 +412,15 @@ func writeNativeConversationTurn(ctx context.Context, tx *sql.Tx, userID int64, 
 		if err := copyNativeConversationBranch(ctx, tx, userID, source.ID, target.ID, input.BaseRevision); err != nil {
 			return record, err
 		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO hahacode_browser_legacy_file_refs
+			(user_id,conversation_id,local_version_id,resource_id,cloud_version_id)
+			SELECT f.user_id,$3,f.local_version_id,f.resource_id,f.cloud_version_id
+			FROM hahacode_browser_legacy_file_refs f JOIN hahacode_browser_conversations c
+			ON c.user_id=f.user_id AND c.id=f.conversation_id
+			WHERE f.user_id=$1 AND f.conversation_id=$2 AND c.legacy_revision<=$4`,
+			userID, source.ID, target.ID, input.BaseRevision); err != nil {
+			return record, err
+		}
 	}
 	if err := insertNativeConversationChange(ctx, tx, userID, record, "turn", input.Turn.ID, payload); err != nil {
 		return record, err
@@ -410,7 +435,10 @@ func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64,
 			CASE WHEN c.kind='turn' AND c.payload ? 'files' THEN
 				jsonb_set(c.payload,'{files}',COALESCE((
 					SELECT jsonb_agg(
-						CASE WHEN f.resource_id IS NOT NULL AND r.deleted_at IS NULL AND v.state='ready' THEN
+						CASE WHEN revoked.version_id IS NOT NULL THEN
+							(item-'cloud_version_id'-'sha256'-'bytes'-'parent_version_id'-'parent_local_version_id') ||
+								jsonb_build_object('state','revoked','resource_id',revoked.resource_id)
+						WHEN f.resource_id IS NOT NULL AND r.deleted_at IS NULL AND v.state='ready' THEN
 							item || jsonb_build_object('state','synced','resource_id',f.resource_id,'cloud_version_id',f.cloud_version_id)
 						WHEN item->>'state'='pending' THEN
 							jsonb_set(item - 'bytes' - 'sha256','{state}','"local_unavailable"')
@@ -420,6 +448,7 @@ func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64,
 						AND f.turn_id=c.turn_id AND f.local_version_id::text=item->>'version_id'
 					LEFT JOIN office_resources r ON r.user_id=f.user_id AND r.id=f.resource_id
 					LEFT JOIN office_resource_versions v ON v.user_id=f.user_id AND v.resource_id=f.resource_id AND v.id=f.cloud_version_id
+					LEFT JOIN hahacode_browser_revoked_file_versions revoked ON revoked.user_id=c.user_id AND revoked.version_id::text=item->>'version_id'
 				),'[]'::jsonb))
 			ELSE c.payload END,c.head_turn_id,c.context_version
 		FROM hahacode_browser_conversation_changes c
@@ -440,7 +469,7 @@ func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64,
 
 func insertNativeConversationFiles(ctx context.Context, tx *sql.Tx, userID int64, id string, turn service.NativeConversationTurn) error {
 	for _, file := range turn.Files {
-		if file.State == "local_unavailable" {
+		if file.State == "local_unavailable" || file.State == "revoked" {
 			continue
 		}
 		if file.State == "synced" {

@@ -1,5 +1,5 @@
 <template>
-  <WorkbenchChatLayout @new-conversation="newConversation">
+  <WorkbenchChatLayout :files-enabled="status?.files_enabled" @new-conversation="newConversation">
     <template #history="{ close }">
       <section v-if="sessions.length" class="bs-chat-history native-history" aria-label="对话记录">
         <div class="bs-chat-history-heading">对话记录</div>
@@ -26,14 +26,14 @@
             <span v-if="currentSession" role="status">{{ conversationSyncLabel }}</span>
           </div>
           <div class="native-header-actions">
-            <button v-if="currentSession && !active && (conversationSyncStatus === 'pending' || conversationSyncStatus === 'offline' || deliveryError)" type="button" class="bs-chat-text-button native-sync-button" aria-label="重试同步" :disabled="pending" @click="retrySync">
+            <button v-if="currentSession && !active && canRetrySync" type="button" class="bs-chat-text-button native-sync-button" aria-label="重试同步" :disabled="pending || retryingSync" @click="retrySync">
               <Icon name="upload" size="sm" /><span>重试同步</span>
             </button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="重命名对话" title="重命名对话" @click="renameOpen = true"><Icon name="edit" size="sm" /></button>
             <button v-if="exportMessages.length" type="button" class="bs-chat-icon" aria-label="导出对话" title="导出对话" @click="chatExportOpen = true"><Icon name="download" size="sm" /></button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="删除对话" title="删除对话" @click="deleteOpen = true"><Icon name="trash" size="sm" /></button>
-            <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="工作区文件" title="工作区文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : (filesOpen = true)">
-              <Icon name="document" size="sm" /><span class="native-file-toggle-label">工作区文件</span><span v-if="fileLinks.length" class="bs-chat-file-count">{{ fileLinks.length }}</span>
+            <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="对话文件" title="对话文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : (filesOpen = true)">
+              <Icon name="document" size="sm" /><span class="native-file-toggle-label">对话文件</span><span v-if="conversationFileCount" class="bs-chat-file-count">{{ conversationFileCount }}</span>
             </button>
           </div>
         </header>
@@ -44,58 +44,58 @@
               <div class="bs-chat-content">
                 <button v-if="earlierAvailable" type="button" class="bs-chat-text-button" :disabled="earlierLoading || active" @click="loadEarlier">加载更早的消息</button>
                 <section v-for="turn in turnViews" :key="turn.runId ?? turn.id" class="native-turn">
-                  <div class="bs-chat-user-message">
-                    <div v-if="turn.attachments.length" class="bs-chat-user-files">
-                      <button v-for="file in turn.attachments" :key="file.versionId" type="button" :title="file.name" @click="showVersion(file.versionId)">
-                        <Icon name="document" size="sm" /><span>{{ file.name }}</span>
-                      </button>
+                  <div v-for="(part, index) in turn.parts" :key="part.id" class="native-turn-part">
+                    <div class="bs-chat-user-message">
+                      <div v-if="index === 0 && turn.attachments.length" class="bs-chat-user-files">
+                        <button v-for="file in turn.attachments" :key="file.versionId" type="button" :title="file.name" :disabled="revokedFileIds.has(file.versionId)" @click="showVersion(file.versionId)">
+                          <Icon name="document" size="sm" /><span>{{ file.name }}{{ revokedFileIds.has(file.versionId) ? ' · 已彻底删除' : '' }}</span>
+                        </button>
+                      </div>
+                      <div v-if="userText(part.user)" class="bs-chat-user-bubble">{{ userText(part.user) }}</div>
                     </div>
-                    <div v-if="userText(turn.user)" class="bs-chat-user-bubble">{{ userText(turn.user) }}</div>
-                  </div>
 
-                  <TurnProcess
-                    class="native-turn-response"
-                    :has-process="turn.process.length > 0"
-                    :running="turn.running"
-                    :elapsed-ms="turn.durationMs"
-                    :progress-label="liveProgressLabel"
-                  >
-                    <template #process>
-                      <template v-for="block in turn.process" :key="block.id">
-                        <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" />
-                        <div v-else-if="block.kind === 'steering'" class="bs-chat-user-message native-steering-message">
-                          <div class="bs-chat-user-bubble">{{ block.text }}</div>
-                        </div>
-                        <div v-else class="bs-chat-step-commentary">
-                          <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
-                        </div>
+                    <TurnProcess
+                      v-if="part.running || part.process.length || part.text || part.files.length || part.elapsedMs !== undefined"
+                      class="native-turn-response"
+                      :has-process="part.process.length > 0"
+                      :running="part.running"
+                      :elapsed-ms="part.elapsedMs"
+                      :progress-label="liveProgressLabel"
+                    >
+                      <template #process>
+                        <template v-for="block in part.process" :key="block.id">
+                          <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" />
+                          <div v-else class="bs-chat-step-commentary">
+                            <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                          </div>
+                        </template>
                       </template>
-                    </template>
-                    <template #live>
-                      <ChatMarkdown v-if="runtime.output" :content="runtime.output" :files="fileLinks" @preview="showVersion($event.version_id)" />
-                    </template>
-                    <ResultSection
-                      v-if="turn.text || turn.files.length"
-                      class="bs-chat-assistant-message native-message"
-                      :text="turn.text"
-                      :files="turn.files"
-                      :linked-files="fileLinks"
-                      :citations="turn.running ? undefined : turn.citations"
-                      @preview="showVersion($event.version_id)"
-                      @download="downloadById($event.version_id)"
-                      @reference="replyActions.get(turn.id)?.showReference($event.id)"
-                    />
-                    <NativeReplyActions
-                      v-if="!turn.running && (turn.text || turn.citations.length)"
-                      :ref="instance => assignReplyActions(turn.id, instance)"
-                      :text="turn.text"
-                      :timestamp="turn.timestamp"
-                      :title="currentSession?.title || '对话'"
-                      :citations="turn.citations"
-                      :retryable="turn.retryable"
-                      @retry="retryOpen = true"
-                    />
-                  </TurnProcess>
+                      <template #live>
+                        <ChatMarkdown v-if="runtime.output" :content="runtime.output" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                      </template>
+                      <ResultSection
+                        v-if="part.text || part.files.length"
+                        class="bs-chat-assistant-message native-message"
+                        :text="part.text"
+                        :files="part.files"
+                        :linked-files="fileLinks"
+                        :citations="part.running ? undefined : part.citations"
+                        @preview="showVersion($event.version_id)"
+                        @download="downloadById($event.version_id)"
+                        @reference="replyActions.get(part.id)?.showReference($event.id)"
+                      />
+                      <NativeReplyActions
+                        v-if="!part.running && (part.text || part.citations.length)"
+                        :ref="instance => assignReplyActions(part.id, instance)"
+                        :text="part.text"
+                        :timestamp="part.timestamp"
+                        :title="currentSession?.title || '对话'"
+                        :citations="part.citations"
+                        :retryable="part.retryable"
+                        @retry="retryOpen = true"
+                      />
+                    </TurnProcess>
+                  </div>
                 </section>
                 <TurnProcess v-if="active && !turnViews.length" :has-process="false" running :progress-label="liveProgressLabel" />
                 <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容。你可以继续追问。</p>
@@ -137,22 +137,24 @@
                 :search-unavailable-reason="searchUnavailableReason"
                 :search-price-per1000-usd="status?.search_price_per_1000_usd"
                 :uploads-enabled="Boolean(model?.supports_tools)"
-                :workspace-files-enabled="Boolean(model?.supports_tools && (library.length || status?.uploads_enabled))"
+                :resources-enabled="Boolean(model?.supports_tools && status?.files_enabled)"
+                :preparing-attachments="preparingAttachments"
                 :max-files="maxFiles"
                 :attachment-extensions="extensions"
+                :attachment-availability="attachmentUnavailableReason"
                 :error="errorMessage"
                 @send="submit"
                 @stop="runtime.stop"
                 @files="stageFiles"
-                @open-workspace-files="filesOpen = true"
+                @select-resources="stageAccountFiles"
                 @remove-attachment="removeAttachment"
               />
             </div>
           </div>
 
-          <aside v-if="filesOpen" :id="filePanelId" class="native-files" aria-label="工作区文件" @keydown.esc.stop="closeFiles">
+          <aside v-if="filesOpen" :id="filePanelId" class="native-files" aria-label="对话文件" @keydown.esc.stop="closeFiles">
             <header class="native-file-header">
-              <h2>工作区文件</h2>
+              <h2>对话文件</h2>
               <button ref="fileClose" type="button" class="bs-chat-icon" aria-label="关闭文件面板" @click="closeFiles"><Icon name="x" size="sm" /></button>
             </header>
             <div v-if="filePreview" class="native-file-preview">
@@ -162,42 +164,32 @@
               </div>
               <div class="native-actions">
                 <button type="button" class="bs-chat-text-button" @click="downloadVersion(filePreview)">下载</button>
-                <button v-if="!filePreview.inLibrary" type="button" class="bs-chat-text-button" @click="saveVersion(filePreview)">保存到本机文件</button>
-                <button v-if="status?.uploads_enabled" type="button" class="bs-chat-text-button" :disabled="Boolean(syncing) || syncStatus[filePreview.id] === 'synced'" @click="syncVersion(filePreview)">{{ syncStatus[filePreview.id] === 'synced' ? '已同步' : syncing === filePreview.id ? '正在同步…' : syncStatus[filePreview.id] === 'pending' ? '补传到私有云' : '同步到私有云' }}</button>
-                <button v-if="status?.uploads_enabled && syncEntries.some(file => file.versionId === filePreview?.id && file.cloud)" type="button" class="bs-chat-text-button" @click="askDeleteCloud(filePreview)">删除云端副本</button>
-                <button v-if="filePreview.inLibrary" type="button" class="bs-chat-text-button" @click="removeLibraryVersion(filePreview)">移出本机文件</button>
+                <button v-if="status?.uploads_enabled && localDraftIds.has(filePreview.id) && !filePreview.cloud" type="button" class="bs-chat-text-button" :disabled="!!savingDraft" @click="saveDraft(filePreview)">{{ savingDraft === filePreview.id ? '正在保存…' : '保存到我的文件' }}</button>
+                <span class="native-subtle">{{ fileSyncLabel(filePreview.id) }}</span>
+                <button v-if="deliveryFailures[filePreview.id]" type="button" class="bs-chat-text-button" :disabled="retryingSync" @click="retrySync">重试上传</button>
               </div>
               <iframe v-if="previewMarkup" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
+              <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="filePreview.name" />
               <img v-else-if="previewImage" :src="previewImage" :alt="filePreview.name" />
               <pre v-else-if="previewText">{{ previewText }}</pre>
               <p v-else class="native-subtle" role="status">{{ previewNote }}</p>
             </div>
             <div v-else class="native-file-lists">
-              <section v-if="fileLinks.length">
-                <h3>对话文件</h3>
-                <div v-for="file in fileLinks" :key="file.version_id" class="native-file-row">
-                  <button type="button" class="native-file-button" @click="showVersion(file.version_id)">{{ file.name }}</button>
-                  <span v-if="syncStatus[file.version_id] === 'pending'" class="native-subtle">待上传</span>
-                  <span v-else-if="syncStatus[file.version_id] === 'local_unavailable'" class="native-subtle">仅原设备</span>
+              <p v-if="!conversationFileCount && !localDrafts.length" class="native-subtle">发送的附件与生成的成果会显示在这里。</p>
+              <section v-for="group in conversationFileGroups" :key="group.title">
+                <h3>{{ group.title }}</h3>
+                <div v-for="file in group.files" :key="file.version_id" class="native-file-row">
+                  <button type="button" class="native-file-button" :title="file.name" :disabled="revokedFileIds.has(file.version_id)" @click="showVersion(file.version_id)">{{ file.name }}</button>
+                  <span class="native-subtle">{{ fileSyncLabel(file.version_id) }}</span>
+                  <button v-if="deliveryFailures[file.version_id] && !file.revoked" type="button" class="bs-chat-text-button native-file-failed" :title="deliveryFailures[file.version_id]" :aria-label="`重试上传 ${file.name}`" :disabled="retryingSync" @click="retrySync">重试</button>
                 </div>
               </section>
-              <section>
-                <h3>本机文件</h3>
-                <p v-if="!library.length" class="native-subtle">保存对话产物后，可在这里复用。</p>
-                <div v-for="file in library" :key="file.id" class="native-file-row">
-                  <button type="button" class="native-file-button" @click="showVersion(file.id)">{{ file.name }}</button>
-                  <button type="button" class="bs-chat-text-button" :disabled="active || pending || resumable || !model?.supports_tools" @click="stageVersion(file)">添加</button>
+              <details v-if="localDrafts.length" class="native-local-drafts">
+                <summary>本机草稿 <span class="native-subtle">{{ localDrafts.length }}</span></summary>
+                <div v-for="file in localDrafts" :key="file.id" class="native-file-row">
+                  <button type="button" class="native-file-button" :title="file.name" @click="showVersion(file.id)">{{ file.name }}</button>
                 </div>
-              </section>
-              <section v-if="status?.uploads_enabled">
-                <div class="native-file-row"><h3>私有云文件</h3><button type="button" class="bs-chat-text-button" :disabled="cloudBusy" @click="loadCloud()">{{ cloudLoaded ? '刷新' : '查看' }}</button></div>
-                <div v-for="file in cloudFiles" :key="file.versionId" class="native-file-row">
-                  <span class="native-file-name" :title="file.name">{{ file.name }}</span>
-                  <button type="button" class="bs-chat-text-button" :disabled="cloudBusy" @click="restoreCloud(file)">保存到本机</button>
-                  <button type="button" class="bs-chat-text-button" :disabled="cloudBusy || pending" @click="requestCloudDelete(file.resourceId, file.name)">删除</button>
-                </div>
-                <button v-if="cloudCursor" type="button" class="bs-chat-text-button" :disabled="cloudBusy" @click="loadCloud(cloudCursor)">加载更多</button>
-              </section>
+              </details>
             </div>
             <p v-if="fileError" class="bs-chat-small-error native-file-error" role="alert">{{ fileError }}</p>
           </aside>
@@ -205,8 +197,23 @@
       </template>
     </div>
 
-    <ConfirmDialog :show="deleteOpen" danger title="删除对话" message="将删除本机对话、检查点和未保存到文件库的产物，并清除模型结果回放。已同步的文件、使用记录和费用会保留。" confirm-text="删除" @confirm="removeConversation" @cancel="deleteOpen = false" />
-    <ConfirmDialog :show="cloudDeleteOpen" danger title="删除云端文件" :message="`将从私有云删除「${cloudResourceName}」及该资源的云端版本。本机副本会保留。`" confirm-text="删除云端副本" @confirm="removeCloudCopy" @cancel="cloudDeleteOpen = false" />
+    <BaseDialog :show="deleteOpen" title="删除对话" width="narrow" @close="cancelDelete">
+      <div class="space-y-3 text-sm">
+        <p>将删除这条对话及本机草稿。使用记录和费用记录会保留。</p>
+        <p v-if="deletePreviewLoading" class="native-subtle" role="status">正在检查文件引用…</p>
+        <label v-else-if="exclusiveFiles !== 0" class="flex items-center gap-2">
+          <input v-model="keepFiles" type="checkbox" :disabled="pending" />
+          {{ exclusiveFiles === undefined ? '在「我的文件」中保留此对话已上传的文件' : `在「我的文件」中保留这 ${exclusiveFiles} 个仅由本对话使用的文件` }}
+        </label>
+        <p v-if="deleteError" class="bs-chat-small-error" role="alert">{{ deleteError }}</p>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="pending" @click="cancelDelete">取消</button>
+          <button type="button" class="btn btn-danger" :disabled="pending || deletePreviewLoading" @click="removeConversation">{{ pending ? '正在删除…' : '删除' }}</button>
+        </div>
+      </template>
+    </BaseDialog>
     <ConfirmDialog :show="retryOpen" title="重新生成回复" message="将用本轮原消息和附件生成新的回复。模型调用和联网搜索可能再次计费。" confirm-text="重新生成" @confirm="regenerate" @cancel="retryOpen = false" />
     <ChatExportDialog v-if="chatExportOpen" :show="chatExportOpen" :title="currentSession?.title" :messages="exportMessages" @close="chatExportOpen = false" />
     <BaseDialog :show="renameOpen" title="重命名对话" @close="renameOpen = false">
@@ -223,13 +230,14 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId, wat
 import { useRoute, useRouter } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
-import { workbenchChatApi } from '@/api/workbenchChat'
+import { workbenchChatApi, type AccountFile } from '@/api/workbenchChat'
 import WorkbenchChatLayout from '@/components/layout/WorkbenchChatLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
+import HtmlPreview from '@/components/workbench/chat/HtmlPreview.vue'
 import ChatExportDialog from '@/components/workbench/chat/ChatExportDialog.vue'
 import ResultSection from '@/components/workbench/chat/ResultSection.vue'
 import NativeTurnActivity from '@/components/workbench/chat/NativeTurnActivity.vue'
@@ -238,15 +246,16 @@ import TurnProcess from '@/components/workbench/chat/TurnProcess.vue'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
 import { chatError } from '@/utils/workbenchChatError'
+import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
 import { sanitizeUrl } from '@/utils/url'
-import type { ChatArtifact, ChatCitation, ChatMessage, ChatModel, ChatStatus } from '@/types/workbenchChat'
+import { acceptsChatAttachment, type ChatArtifact, type ChatCitation, type ChatMessage, type ChatModel, type ChatResource, type ChatStatus } from '@/types/workbenchChat'
 import { cancelModelOperation, deleteModelOperation } from '@/workbench-native/modelTransport'
-import { projectCheckpoint, restoreReplacedTurn, type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
+import { activityReferences, nativeSegmentAnswer, projectCheckpoint, restoreReplacedTurn, splitNativeTurn, type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy } from '@/workbench-native/protocol'
 import { buildNativeCompletedTurn } from '@/workbench-native/context'
+import { imageInputEnabled, maxWorkbenchImageCount } from '@/workbench-native/images'
 import { openNativeWorkspace, type NativeFileVersion, type NativeSession, type NativeWorkspace } from '@/workbench-native/workspace'
-import type { NativeFileSync } from '@/workbench-native/workspace/types'
-import { assertWorkbenchAccountToken, createNativeCloudFiles, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
+import { assertWorkbenchAccountToken, createNativeCloudFiles, createWorkbenchAccountRequest, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
 import { createNativeConversationSync, selectedConversationTurns, syncTurnPresentation, type NativeConversationFile, type NativeConversationSyncStatus } from '@/workbench-native/workspace/conversationSync'
 import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
 import type { NativeConversationChange } from '@/workbench-native/workspace/conversationRecord'
@@ -274,8 +283,9 @@ const startupError = ref('')
 const actionError = ref('')
 const draft = ref('')
 const sessionFiles = ref<NativeFileVersion[]>([])
-const library = ref<NativeFileVersion[]>([])
-const staged = shallowRef(new Map<string, { resource: ChatArtifact; file?: File }>())
+const staged = shallowRef(new Map<string, { resource: ChatArtifact; file?: File; accountFile?: AccountFile }>())
+const preparingAttachments = ref(false)
+const savingDraft = ref('')
 const diskCheckpoint = shallowRef<NativePresentedCheckPoint>()
 const filesOpen = ref(false)
 const compactFiles = useMediaQuery('(max-width: 820px)')
@@ -284,23 +294,24 @@ const fileToggle = ref<HTMLButtonElement>()
 const fileClose = ref<HTMLButtonElement>()
 const filePreview = shallowRef<NativeFileVersion>()
 const previewMarkup = ref('')
+const previewHTML = ref('')
 const previewText = ref('')
 const previewImage = ref('')
 const previewNote = ref('')
 const fileError = ref('')
 const deleteOpen = ref(false)
+const keepFiles = ref(false)
+const exclusiveFiles = ref<number>()
+const deletePreviewLoading = ref(false)
+const deleteError = ref('')
 const renameOpen = ref(false)
 const retryOpen = ref(false)
 const chatExportOpen = ref(false)
 const replyActions = new Map<string, InstanceType<typeof NativeReplyActions>>()
 const newTitle = ref('')
-const syncing = ref('')
-const syncStatus = ref<Record<string, string>>({})
-const syncEntries = shallowRef<NativeFileSync[]>([])
-const cloudFiles = ref<NativeCloudResource[]>([])
-const cloudCursor = ref<string>()
-const cloudBusy = ref(false)
-const cloudLoaded = ref(false)
+const deliveryFailures = shallowRef<Record<string, string>>({})
+const retryingSync = ref(false)
+const uploadInProgress = ref(false)
 const conversationSyncStates = ref<Record<string, NativeConversationSyncStatus>>({})
 const cloudConversationFiles = shallowRef<NativeConversationFile[]>([])
 const conversationChanges = shallowRef<NativeConversationChange[]>([])
@@ -310,9 +321,6 @@ const earlierAvailable = ref(false)
 const earlierLoading = ref(false)
 const checkingSession = ref(false)
 const deliveryError = ref('')
-const cloudDeleteOpen = ref(false)
-const cloudResourceId = ref('')
-const cloudResourceName = ref('')
 const scroll = ref<HTMLElement>()
 const follow = ref(true)
 let refreshNumber = 0
@@ -325,9 +333,14 @@ let selectionScope: AbortController | undefined
 const sessionId = computed(() => typeof route.params.conversationId === 'string' ? route.params.conversationId : '')
 const currentSession = computed(() => sessions.value.find(s => s.id === sessionId.value))
 const conversationSyncStatus = computed(() => conversationSyncStates.value[sessionId.value] ?? 'local_only')
+const canRetrySync = computed(() => conversationSyncStatus.value === 'pending' || conversationSyncStatus.value === 'offline' ||
+  !!deliveryError.value || Object.keys(deliveryFailures.value).length > 0 ||
+  cloudConversationFiles.value.some(file => file.state === 'pending' && sessionFiles.value.some(local => local.id === file.version_id)))
 const conversationSyncLabel = computed(() => {
   if (checkingSession.value) return '正在检查同步…'
-  if (deliveryError.value) return '文件待补传'
+  if (retryingSync.value) return '正在重试同步…'
+  if (deliveryError.value || Object.keys(deliveryFailures.value).length) return '文件上传失败'
+  if (cloudConversationFiles.value.some(file => file.state === 'pending')) return uploadInProgress.value ? '正在上传文件…' : '文件待上传'
   switch (conversationSyncStatus.value) {
     case 'synced': return '已同步到账号'
     case 'pending': return '本机已保存，待同步'
@@ -345,26 +358,41 @@ const retryTarget = computed(() => {
   const last = turns.value.at(-1)
   if (runtime.busy || pending.value || checkpoint.value?.status !== 'completed' || !last?.runId ||
       last.runId !== checkpoint.value.runId || !userText(last.user).trim()) return
-  if (last.attachments.some(attachment => !sessionFiles.value.some(file => file.id === attachment.versionId) &&
-    !cloudConversationFiles.value.some(file => file.version_id === attachment.versionId && file.state === 'synced'))) return
+  if (last.attachments.some(attachment => {
+    const remote = cloudFilesByVersion.value.get(attachment.versionId)
+    return remote?.state === 'revoked' ||
+      (remote?.state !== 'synced' && !sessionFiles.value.some(file => file.id === attachment.versionId))
+  })) return
   return last
 })
 const turnViews = computed(() => turns.value.map((turn, index, all) => {
-  const citations: ChatCitation[] = turn.references.map((source, sourceIndex) => ({
-    id: `${turn.id}-${sourceIndex}`, url: source.url, title: source.title, excerpt: source.snippet,
-  }))
-  const answers = turn.items.flatMap(item => item.kind === 'assistant' && item.placement === 'answer'
-    ? [{ id: item.id, text: answerText(item.message), timestamp: item.message.timestamp }]
-    : [])
+  const segments = splitNativeTurn(turn)
+  const last = segments.length - 1
+  const deliverySegment = new Map<string, number>()
+  for (const [segmentIndex, segment] of segments.entries()) {
+    for (const item of segment.items) {
+      if (item.kind !== 'tool') continue
+      for (const id of item.deliveredVersionIds ?? []) deliverySegment.set(id, segmentIndex)
+    }
+  }
+  const files = turnArtifacts(turn)
   return {
     ...turn,
-    process: groupProcessItems(turn.items),
-    files: turnArtifacts(turn),
-    citations,
-    running: active.value && index === all.length - 1,
-    text: answers.map(answer => answer.text).join('\n\n'),
-    timestamp: answers.at(-1)?.timestamp,
-    retryable: retryTarget.value?.id === turn.id,
+    parts: segments.map((segment, segmentIndex) => {
+      const isLast = segmentIndex === last
+      const partFiles = files.filter(file => (deliverySegment.get(file.version_id) ?? last) === segmentIndex)
+      const sources = isLast ? turn.references : activityReferences(segment.items)
+      const citations: ChatCitation[] = sources.map((source, sourceIndex) => ({
+        id: `${segment.id}-${sourceIndex}`, url: source.url, title: source.title, excerpt: source.snippet,
+      }))
+      return {
+        ...segment, ...nativeSegmentAnswer(segment.items),
+        process: groupProcessItems(segment.items), files: partFiles, citations,
+        running: isLast && active.value && index === all.length - 1,
+        elapsedMs: isLast ? turn.durationMs : undefined,
+        retryable: isLast && retryTarget.value?.id === turn.id,
+      }
+    }),
   }
 }))
 const liveProgressLabel = computed(() => {
@@ -385,14 +413,14 @@ const liveProgressLabel = computed(() => {
     default: return runtime.output ? undefined : '正在生成回答…'
   }
 })
-const exportMessages = computed<ChatMessage[]>(() => turnViews.value.flatMap((turn, index) => {
-  const user = { id: turn.id + '-user', role: 'user' as const, content: userText(turn.user), timestamp: turn.user.timestamp }
-  const answer = { id: turn.id + '-answer', role: 'assistant' as const, content: { text: turn.text, artifacts: turn.files }, timestamp: turn.timestamp }
-  return [user, ...(turn.text || turn.files.length ? [answer] : [])].map((message, offset) => ({
-    id: message.id, conversation_id: sessionId.value, run_id: turn.runId || turn.id, sequence: index * 2 + offset,
+const exportMessages = computed<ChatMessage[]>(() => turnViews.value.flatMap(turn => turn.parts.flatMap(part => {
+  const user = { id: part.id + '-user', role: 'user' as const, content: userText(part.user), timestamp: part.user.timestamp }
+  const answer = { id: part.id + '-answer', role: 'assistant' as const, content: { text: part.text, artifacts: part.files }, timestamp: part.timestamp }
+  return [user, ...(part.text || part.files.length ? [answer] : [])].map(message => ({
+    id: message.id, conversation_id: sessionId.value, run_id: turn.runId || turn.id,
     role: message.role, content: message.content, created_at: message.timestamp ? new Date(message.timestamp).toISOString() : '',
   }))
-}))
+})).map((message, sequence) => ({ ...message, sequence })))
 const model = computed(() => models.value.find(m => m.id === modelId.value))
 const errorMessage = computed(() => actionError.value || (runtime.sessionId === sessionId.value ? runtime.error : '') || checkpoint.value?.error || '')
 const searchEnabled = computed(() => Boolean(status.value?.search_enabled && model.value?.supports_tools))
@@ -413,25 +441,61 @@ const webSearch = computed({
   },
 })
 const attachments = computed(() => [...staged.value.values()].map(item => item.resource))
+const cloudFilesByVersion = computed(() => new Map(cloudConversationFiles.value.map(file => [file.version_id, file])))
+const revokedFileIds = computed(() => new Set(cloudConversationFiles.value.filter(file => file.state === 'revoked').map(file => file.version_id)))
 const fileLinks = computed(() => {
   const files = new Map(cloudConversationFiles.value.map(file => [file.version_id, cloudFileResource(file)]))
-  for (const file of sessionFiles.value) files.set(file.id, asResource(file))
+  for (const file of sessionFiles.value) {
+    if (!revokedFileIds.value.has(file.id) && !revokedFileIds.value.has(file.cloud?.versionId ?? '')) files.set(file.id, asResource(file))
+  }
   return [...files.values()]
 })
+const conversationFileGroups = computed(() => {
+  const input = new Set<string>()
+  const output = new Set<string>()
+  for (const turn of turns.value) {
+    for (const attachment of turn.attachments) input.add(attachment.versionId)
+    for (const id of turn.deliveryVersionIds ?? []) output.add(id)
+  }
+  for (const turn of selectedConversationTurns(conversationChanges.value)) {
+    for (const id of turn.attachment_version_ids ?? []) input.add(id)
+    for (const id of turn.output_version_ids ?? []) output.add(id)
+  }
+  for (const file of cloudConversationFiles.value) {
+    if (input.has(file.version_id) || output.has(file.version_id)) continue
+    if (file.source === 'generated') output.add(file.version_id)
+    else input.add(file.version_id)
+  }
+  return [
+    { title: '已发送的附件', files: fileLinks.value.filter(file => input.has(file.version_id)) },
+    { title: '生成成果', files: fileLinks.value.filter(file => output.has(file.version_id)) },
+  ].filter(group => group.files.length)
+})
+const conversationFileCount = computed(() => new Set(conversationFileGroups.value.flatMap(group => group.files.map(file => file.version_id))).size)
+const localDrafts = computed(() => {
+  const cloudOrSent = new Set(conversationFileGroups.value.flatMap(group => group.files.map(file => file.version_id)))
+  return sessionFiles.value.filter(file => !cloudOrSent.has(file.id) && !revokedFileIds.value.has(file.id) && !revokedFileIds.value.has(file.cloud?.versionId ?? ''))
+})
+const localDraftIds = computed(() => new Set(localDrafts.value.map(file => file.id)))
 const maxFiles = computed(() => status.value?.max_files || 8)
-const extensions = ['.txt', '.md', '.json', '.csv', '.docx', '.xlsx', '.pptx', '.zip', '.png', '.jpg', '.jpeg', '.webp']
+const textExtensions = ['.txt', '.md', '.json', '.csv', '.html', '.htm']
+const officeExtensions = ['.docx', '.xlsx', '.pptx', '.zip']
+const imageExtensions = ['.png', '.jpg', '.jpeg']
+const extensions = computed(() => [
+  ...textExtensions,
+  ...(status.value?.office_enabled ? officeExtensions : []),
+  ...(model.value?.supports_vision ? imageExtensions : []),
+])
 
-type TurnItem = NativePresentedTurn['items'][number]
+type TurnItem = Exclude<NativePresentedTurn['items'][number], { kind: 'steering' }>
 type ActivityItem = Extract<TurnItem, { kind: 'tool' | 'reasoning' }>
-type ProcessBlock = { id: string; kind: 'activity'; items: ActivityItem[] } | { id: string; kind: 'commentary' | 'steering'; text: string }
+type ProcessBlock = { id: string; kind: 'activity'; items: ActivityItem[] } | { id: string; kind: 'commentary'; text: string }
 
 function groupProcessItems(items: TurnItem[]): ProcessBlock[] {
   const blocks: ProcessBlock[] = []
   for (const item of items) {
     if (item.kind === 'assistant') {
       if (item.placement === 'commentary') blocks.push({ id: item.id, kind: 'commentary', text: answerText(item.message) })
-    } else if (item.kind === 'steering') {
-      blocks.push({ id: item.id, kind: 'steering', text: userText(item.message) })
     } else {
       const previous = blocks.at(-1)
       if (previous?.kind === 'activity') previous.items.push(item)
@@ -453,11 +517,22 @@ function assignReplyActions(id: string, instance: Element | ComponentPublicInsta
 }
 
 function asResource(file: NativeFileVersion): ChatArtifact {
-  return { id: file.resourceId, version_id: file.id, name: file.name, mime: file.mime, bytes: file.bytes, source: file.source }
+  return { id: file.resourceId, version_id: file.id, name: file.name, mime: file.mime, bytes: file.bytes, source: file.source, created_at: file.createdAt }
 }
 function cloudFileResource(file: NativeConversationFile): ChatArtifact {
   return { id: file.resource_id ?? file.version_id, version_id: file.version_id, name: file.name, mime: file.mime,
-    bytes: file.bytes ?? 0, source: file.source ?? 'upload' }
+    bytes: file.bytes ?? 0, source: file.source ?? 'upload', revoked: file.state === 'revoked' }
+}
+function fileSyncLabel(id: string) {
+  const file = cloudFilesByVersion.value.get(id)
+  if (file?.state !== 'revoked' && deliveryFailures.value[id]) return '上传失败'
+  switch (file?.state) {
+    case 'revoked': return '已彻底删除'
+    case 'synced': return '已同步'
+    case 'pending': return uploadInProgress.value ? '正在上传…' : '待上传'
+    case 'local_unavailable': return sessionFiles.value.some(item => item.id === id) ? '仅此浏览器' : '仅原浏览器'
+    default: return sessionFiles.value.some(item => item.id === id && item.cloud) ? '已保存到我的文件' : '仅此浏览器'
+  }
 }
 function sessionRoute(id?: string) {
   return { name: 'NativeWorkbenchChat', params: { conversationId: id || '' } }
@@ -482,8 +557,13 @@ async function initialize() {
   sessions.value = []
   diskCheckpoint.value = undefined
   sessionFiles.value = []
-  library.value = []
-  cloudFiles.value = []
+  deliveryFailures.value = {}
+  retryingSync.value = false
+  uploadInProgress.value = false
+  preparingAttachments.value = false
+  pending.value = false
+  savingDraft.value = ''
+  deletePreviewLoading.value = false
   conversationSyncStates.value = {}
   conversationChanges.value = []
   cloudConversationFiles.value = []
@@ -492,8 +572,6 @@ async function initialize() {
   earlierAvailable.value = false
   checkingSession.value = false
   deliveryError.value = ''
-  cloudCursor.value = undefined
-  cloudLoaded.value = false
   models.value = []
   staged.value = new Map()
   draft.value = ''
@@ -560,18 +638,17 @@ async function refresh() {
   if (!current) return
   const id = sessionId.value
   const revision = ++refreshNumber
-  const [all, files, saved, sync, data, state, changes, manifest, queue] = await Promise.all([
+  const [all, files, data, state, changes, manifest, queue, failures] = await Promise.all([
     current.listSessions(), id ? current.listFiles(id) : [],
-    current.listLibraryFiles(), current.listFileSync(), id ? current.loadCheckpoint<NativeCheckPoint>(id) : undefined,
+    id ? current.loadCheckpoint<NativeCheckPoint>(id) : undefined,
     id ? current.conversationState(id) : undefined, id ? current.listConversationChanges(id) : [],
     id ? current.listConversationFiles(id) : [], id ? current.listConversationOutbox(id) : [],
+    id ? current.listConversationDeliveryFailures(id) : {},
   ])
   if (current !== workspace.value || revision !== refreshNumber) return
   sessions.value = all
   sessionFiles.value = files
-  library.value = saved
-  syncEntries.value = sync
-  syncStatus.value = Object.fromEntries([...manifest.map(item => [item.version_id, item.state]), ...sync.map(item => [item.versionId, item.status])])
+  deliveryFailures.value = failures
   cloudConversationFiles.value = manifest
   conversationChanges.value = changes
   earlierAvailable.value = Boolean(state?.oldestBefore)
@@ -582,7 +659,12 @@ async function refresh() {
   diskCheckpoint.value = data ? projectCheckpoint(data, files) : undefined
   const blocked = queue.find(item => item.blockedReason)
   if (blocked?.blockedReason) actionError.value = `对话保存在本机。同步失败：${blocked.blockedReason}`
-  if (filePreview.value) filePreview.value = [...files, ...saved].find(file => file.id === filePreview.value?.id) ?? filePreview.value
+  if (filePreview.value && revokedFileIds.value.has(filePreview.value.id)) {
+    clearPreview()
+    fileError.value = '此文件已彻底删除。'
+  } else if (filePreview.value) {
+    filePreview.value = files.find(file => file.id === filePreview.value?.id) ?? filePreview.value
+  }
 }
 
 watch(searchPreferenceKey, key => {
@@ -609,12 +691,15 @@ watch(sessionId, () => {
   diskCheckpoint.value = undefined
   sessionFiles.value = []
   cloudConversationFiles.value = []
+  deliveryFailures.value = {}
   conversationChanges.value = []
   conversationSearchPreference.value = undefined
   earlierAvailable.value = false
   deliveryError.value = ''
   follow.value = true
   clearPreview()
+  deleteOpen.value = false
+  deletePreviewLoading.value = false
   void openConversation()
 })
 watch(() => [runtime.output, runtime.phase, turnViews.value], async () => {
@@ -626,6 +711,9 @@ watch(() => runtime.busy, busy => {
   if (!busy) { void refresh().catch(report); void pumpSync() }
 })
 watch(renameOpen, open => { if (open) newTitle.value = currentSession.value?.title ?? '' })
+watch(deleteOpen, open => {
+  if (open) void loadDeletePreview()
+})
 watch(filesOpen, async open => {
   if (!open) {
     clearPreview()
@@ -709,13 +797,16 @@ async function pumpSync() {
   try { await sync.flush() }
   catch (error) { if (!signal?.aborted) report(error) }
   if (signal?.aborted) return
+  uploadInProgress.value = Boolean(files)
   try {
-    await files?.flush({ signal, onSynced: id => {
+    await files?.flush({ signal, retry: true, onSynced: id => {
       if (!signal?.aborted && id === sessionId.value) void sync.open(id).then(() => refresh()).catch(report)
     } })
     if (!signal?.aborted) deliveryError.value = ''
   } catch (error) {
     if (!signal?.aborted) deliveryError.value = chatError(error)
+  } finally {
+    if (!signal?.aborted) uploadInProgress.value = false
   }
 }
 async function loadConversationList(append = false) {
@@ -758,9 +849,18 @@ async function openConversation(restorePolicy = true) {
   finally { if (!signal.aborted) checkingSession.value = false }
 }
 async function retrySync() {
-  if (sessionId.value) await workspace.value?.retryConversationMutations(sessionId.value)
-  await pumpSync()
-  await openConversation(false)
+  if (retryingSync.value) return
+  const signal = accountScope?.signal
+  retryingSync.value = true
+  try {
+    if (sessionId.value) await workspace.value?.retryConversationMutations(sessionId.value)
+    await pumpSync()
+    if (!signal?.aborted) await openConversation(false)
+  } catch (error) {
+    if (!signal?.aborted) report(error)
+  } finally {
+    if (!signal?.aborted) retryingSync.value = false
+  }
 }
 async function loadEarlier() {
   const sync = conversationSync.value
@@ -786,8 +886,12 @@ async function submit() {
   const files = [...staged.value.values()]
   if (!current || !selected || !prompt || pending.value || runtime.busy || resumable.value || checkingSession.value) return
   if (new TextEncoder().encode(prompt).length > 32 * 1024) { report(new Error('消息过长，请分段发送或添加为文件。')); return }
-  const hasImages = files.some(item => item.resource.mime.startsWith('image/'))
-  if (hasImages && !selected.model.supports_vision) { report(new Error('当前模型不支持图片输入，请切换支持图片的模型。')); return }
+  if (files.length && !selected.model.supports_tools) { report(new Error('当前模型不支持附件，请切换支持工具的模型。')); return }
+  const incompatible = files.find(item => attachmentUnavailableReason(item.resource))
+  if (incompatible) {
+    report(new Error(`「${incompatible.resource.name}」：${attachmentUnavailableReason(incompatible.resource)}，请切换模型或移除此附件。`))
+    return
+  }
   pending.value = true
   actionError.value = ''
   let id = sessionId.value
@@ -799,7 +903,24 @@ async function submit() {
     } else if (await conversationSync.value?.open(id) === 'deleted') {
       throw new Error('此对话已在其他设备删除。')
     }
-    await Promise.all(files.filter(item => !item.file).map(item => ensureVersion(item.resource.version_id)))
+    const account = auth.user?.id
+    const signal = accountScope?.signal
+    preparingAttachments.value = files.some(item => item.accountFile)
+    const accountVersions = new Map<string, string>()
+    for (const { accountFile } of files) {
+      if (!accountFile) continue
+      signal?.throwIfAborted()
+      if (!account || !accountFile.sha256) throw new Error('账号文件缺少校验信息，请重新选择。')
+      const remote: NativeCloudResource = {
+        resourceId: accountFile.id, versionId: accountFile.version_id, sha256: accountFile.sha256,
+        name: accountFile.name, mime: accountFile.mime, bytes: accountFile.bytes,
+        source: accountFile.source, createdAt: accountFile.created_at ?? '',
+      }
+      const blob = await createNativeCloudFiles(account).download(remote, signal)
+      const version = await current.importAccountFile(remote, blob, signal)
+      accountVersions.set(accountFile.version_id, version.id)
+    }
+    if (current !== workspace.value || id !== sessionId.value) return
     const versions = await current.withSession(id, async lease => {
       const result: string[] = []
       for (const item of files) {
@@ -809,8 +930,9 @@ async function submit() {
             operation: { id: 'attachment:' + item.resource.version_id, value: true },
           })
           result.push(version.id)
-        } else {
-          result.push(item.resource.version_id)
+        } else if (item.accountFile) {
+          const version = accountVersions.get(item.accountFile.version_id)
+          if (version) result.push(version)
         }
       }
       return result
@@ -825,7 +947,12 @@ async function submit() {
       staged.value = new Map(files.map(item => [item.resource.version_id, item]))
       report(error)
     }
-  } finally { pending.value = false }
+  } finally {
+    if (current === workspace.value) {
+      preparingAttachments.value = false
+      pending.value = false
+    }
+  }
 }
 async function regenerate() {
   retryOpen.value = false
@@ -893,17 +1020,43 @@ function restoreSteeringDraft() {
   if (text) draft.value = [draft.value, text].filter(Boolean).join('\n')
 }
 function newConversation() { void router.push(sessionRoute()); actionError.value = ''; draft.value = ''; staged.value = new Map() }
+async function loadDeletePreview() {
+  keepFiles.value = false
+  exclusiveFiles.value = undefined
+  deleteError.value = ''
+  const account = auth.user?.id
+  const id = sessionId.value
+  const signal = selectionScope?.signal
+  if (!account || !id || !conversationSync.value || !navigator.onLine) return
+  deletePreviewLoading.value = true
+  try {
+    const { exclusive_files } = await createWorkbenchAccountRequest(account).request<{ exclusive_files: number }>(
+      `/workbench/native-conversations/${encodeURIComponent(id)}/delete-preview`, { signal },
+    )
+    if (!signal?.aborted && deleteOpen.value && id === sessionId.value) exclusiveFiles.value = exclusive_files
+  } catch (error) {
+    if (!signal?.aborted && deleteOpen.value && id === sessionId.value && (error as { status?: number }).status !== 404) {
+      deleteError.value = '暂时无法确认文件数量。选择保留后，已上传的文件仍可在「我的文件」中找到。'
+    }
+  } finally {
+    if (!signal?.aborted) deletePreviewLoading.value = false
+  }
+}
+function cancelDelete() {
+  if (!pending.value) deleteOpen.value = false
+}
 async function removeConversation() {
   const current = workspace.value
   const id = sessionId.value
   if (!current || !id || active.value || pending.value) return
   pending.value = true
+  deleteError.value = ''
   try {
-    if (conversationSync.value) await conversationSync.value.delete(id)
+    if (conversationSync.value) await conversationSync.value.delete(id, { keepFiles: keepFiles.value })
     else await current.deleteSession(id, cleanupModelOperations)
     deleteOpen.value = false
     await router.replace(sessionRoute())
-  } catch (error) { report(error) }
+  } catch (error) { deleteError.value = chatError(error) }
   finally { pending.value = false }
 }
 async function renameConversation() {
@@ -914,29 +1067,47 @@ async function renameConversation() {
     renameOpen.value = false
   } catch (error) { report(error) }
 }
+function attachmentUnavailableReason(file: ChatResource) {
+  if (!acceptsChatAttachment(file, extensions.value)) return '当前模型或工作台不支持此格式'
+  const maxBytes = status.value?.max_file_bytes ?? 24 * 1024 * 1024
+  if (file.bytes <= 0 || file.bytes > maxBytes) return '附件为空或超过大小限制'
+  if (acceptsChatAttachment(file, textExtensions) && file.bytes > 8 * 1024 * 1024) return '文本附件须在 8 MiB 以内'
+  if (acceptsChatAttachment(file, imageExtensions) && !imageInputEnabled(file.mime)) return '图片附件须为 PNG 或 JPEG'
+  return ''
+}
+function canStage(file: ChatResource, attached: ReadonlyMap<string, { resource: ChatResource }>) {
+  const unavailable = attachmentUnavailableReason(file)
+  if (unavailable) {
+    report(new Error(`「${file.name}」：${unavailable}。`))
+    return false
+  }
+  if (imageInputEnabled(file.mime) && [...attached.values()].filter(item => imageInputEnabled(item.resource.mime)).length >= maxWorkbenchImageCount) {
+    report(new Error(`一轮最多添加 ${maxWorkbenchImageCount} 张图片。`))
+    return false
+  }
+  return true
+}
 function stageFiles(files: File[]) {
   actionError.value = ''
   const next = new Map(staged.value)
   for (const file of files) {
     if (next.size >= maxFiles.value) { report(new Error('本轮已达到附件数量上限。')); break }
-    if (!file.size || file.size > (status.value?.max_file_bytes ?? 24 * 1024 * 1024) || !extensions.some(ext => file.name.toLowerCase().endsWith(ext))) {
-      report(new Error('附件格式或大小不受支持。'))
-      continue
-    }
     const id = crypto.randomUUID()
-    const mime = file.type || (file.name.toLowerCase().endsWith('.png') ? 'image/png' : /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : '')
-    next.set(id, { file, resource: { id, version_id: id, name: file.name, bytes: file.size, mime } })
+    const mime = /\.png$/i.test(file.name) ? 'image/png' : /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : file.type
+    const resource = { id, version_id: id, name: file.name, bytes: file.size, mime }
+    if (canStage(resource, next)) next.set(id, { file, resource })
   }
   staged.value = next
 }
-function stageVersion(file: NativeFileVersion) {
-  if (!staged.value.has(file.id) && staged.value.size >= maxFiles.value) {
-    fileError.value = '本轮已达到附件数量上限。'
-    return
+function stageAccountFiles(files: AccountFile[]) {
+  actionError.value = ''
+  const next = new Map(staged.value)
+  for (const file of files) {
+    if (next.has(file.version_id)) continue
+    if (next.size >= maxFiles.value) { report(new Error('本轮已达到附件数量上限。')); break }
+    if (canStage(file, next)) next.set(file.version_id, { resource: file, accountFile: file })
   }
-  fileError.value = ''
-  staged.value = new Map(staged.value).set(file.id, { resource: asResource(file) })
-  if (compactFiles.value) closeFiles()
+  staged.value = next
 }
 function removeAttachment(id: string) {
   const next = new Map(staged.value)
@@ -949,6 +1120,7 @@ function clearPreview() {
   filePreview.value = undefined
   previewText.value = ''
   previewMarkup.value = ''
+  previewHTML.value = ''
   previewImage.value = ''
   previewNote.value = ''
 }
@@ -971,7 +1143,15 @@ async function showVersion(id: string) {
     filePreview.value = version
     previewNote.value = '正在读取本机文件…'
     const file = await current.readFile(id, signal)
-    if (/\.docx$/i.test(file.name)) {
+    if (isWorkbenchHTML(file.name)) {
+      if (file.size > maxWorkbenchHTMLPreviewBytes) {
+        previewNote.value = '预览文件超过 2 MB，请下载原文件查看。'
+        return
+      }
+      const html = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      signal.throwIfAborted()
+      previewHTML.value = html
+    } else if (/\.docx$/i.test(file.name)) {
       const { renderDOCXPreview } = await import('@/components/workbench/chat/docxPreview')
       const html = await renderDOCXPreview(new Uint8Array(await file.arrayBuffer()), signal)
       signal.throwIfAborted()
@@ -1003,9 +1183,10 @@ async function showVersion(id: string) {
   }
 }
 async function ensureVersion(id: string, signal?: AbortSignal): Promise<NativeFileVersion> {
+  const manifest = cloudFilesByVersion.value.get(id)
+  if (manifest?.state === 'revoked') throw new Error('此文件已彻底删除。')
   const local = await workspace.value?.getFileVersion(id)
   if (local) return local
-  const manifest = cloudConversationFiles.value.find(file => file.version_id === id)
   if (manifest?.state === 'pending') throw new Error('请等待原浏览器上传此文件。')
   if (manifest?.state === 'local_unavailable') throw new Error('此文件仅保存在原浏览器。')
   if (!manifest || !sessionId.value || !deliveries.value) throw new Error('这个文件版本已删除。')
@@ -1026,89 +1207,24 @@ async function downloadVersion(file: NativeFileVersion) {
     if (blob) download(blob, file.name)
   } catch (error) { fileError.value = chatError(error) }
 }
-async function saveVersion(file: NativeFileVersion) {
-  fileError.value = ''
-  try { await workspace.value?.saveToLibrary(file.id) }
-  catch (error) { fileError.value = chatError(error) }
-}
-async function removeLibraryVersion(file: NativeFileVersion) {
-  fileError.value = ''
-  try { await workspace.value?.removeFromLibrary(file.id); clearPreview() }
-  catch (error) { fileError.value = chatError(error) }
-}
-function cloud() {
-  const id = auth.user?.id
-  if (!id) throw new Error('请重新登录后继续。')
-  return createNativeCloudFiles(id)
-}
-async function syncVersion(file: NativeFileVersion) {
+async function saveDraft(version: NativeFileVersion) {
   const current = workspace.value
-  if (!current || syncing.value) return
-  if (cloudConversationFiles.value.some(item => item.version_id === file.id && item.state === 'pending')) {
-    await retrySync()
-    return
-  }
-  syncing.value = file.id
-  fileError.value = ''
-  try {
-    await current.queueFileSync(file.id)
-    await current.syncFile(file.id, cloud().upload, accountScope?.signal)
-    if (cloudLoaded.value) await loadCloud()
-  } catch (error) { fileError.value = chatError(error) }
-  finally { syncing.value = '' }
-}
-async function loadCloud(cursor?: string) {
-  if (cloudBusy.value) return
-  cloudBusy.value = true
+  const account = auth.user?.id
   const signal = accountScope?.signal
+  if (!current || !account || !signal || savingDraft.value || version.cloud || !localDraftIds.value.has(version.id)) return
+  savingDraft.value = version.id
   fileError.value = ''
   try {
-    const page = await cloud().list(cursor, signal)
-    signal?.throwIfAborted()
-    cloudFiles.value = cursor ? [...cloudFiles.value, ...page.files] : page.files
-    cloudCursor.value = page.nextCursor
-    cloudLoaded.value = true
-  } catch (error) { if (!signal?.aborted) fileError.value = chatError(error) }
-  finally { cloudBusy.value = false }
-}
-async function askDeleteCloud(file: NativeFileVersion) {
-  const remote = syncEntries.value.find(item => item.versionId === file.id)?.cloud
-  if (!remote) { fileError.value = '找不到此文件对应的云端副本。'; return }
-  requestCloudDelete(remote.resourceId, file.name)
-}
-function requestCloudDelete(resourceId: string, name: string) {
-  cloudResourceId.value = resourceId
-  cloudResourceName.value = name
-  cloudDeleteOpen.value = true
-}
-async function removeCloudCopy() {
-  const current = workspace.value
-  if (!current || !cloudResourceId.value || pending.value) return
-  pending.value = true
-  fileError.value = ''
-  try {
-    await current.deleteCloudFile(cloudResourceId.value, cloud().delete, accountScope?.signal)
-    cloudFiles.value = cloudFiles.value.filter(file => file.resourceId !== cloudResourceId.value)
-    cloudDeleteOpen.value = false
-    cloudResourceId.value = ''
-    cloudResourceName.value = ''
+    const file = await current.readFile(version.id, signal)
+    const uploaded = await createNativeCloudFiles(account).upload(file, version.id, signal)
+    signal.throwIfAborted()
+    await current.rememberAccountFile(version.id, uploaded)
     await refresh()
-  } catch (error) { fileError.value = chatError(error) }
-  finally { pending.value = false }
-}
-async function restoreCloud(resource: NativeCloudResource) {
-  const current = workspace.value
-  if (!current || cloudBusy.value) return
-  cloudBusy.value = true
-  fileError.value = ''
-  try {
-    const existing = library.value.find(file => file.sha256 === resource.sha256 && file.name === resource.name)
-    if (existing) { await showVersion(existing.id); return }
-    const file = await cloud().download(resource, accountScope?.signal)
-    const version = await current.importFile({ name: resource.name, blob: file })
-    await showVersion(version.id)
-  } catch (error) { fileError.value = chatError(error) }
-  finally { cloudBusy.value = false }
+  } catch (error) {
+    if (!signal.aborted && filePreview.value?.id === version.id) fileError.value = chatError(error)
+  } finally {
+    if (!signal.aborted) savingDraft.value = ''
+  }
 }
 function onScroll() {
   const el = scroll.value
@@ -1172,7 +1288,7 @@ async function downloadById(id: string) {
 .native-steering { margin-bottom: 6px; }
 .native-resume { padding: 14px; border-radius: 12px; background: var(--bc-fill); }
 .native-resume p { margin-bottom: 8px; }
-.native-steering-message { margin-block: 8px; }
+.native-turn-part + .native-turn-part { margin-top: 18px; }
 .native-files {
   flex: 0 0 clamp(280px, 28vw, 400px);
   min-width: 0;
@@ -1195,14 +1311,17 @@ async function downloadById(id: string) {
 }
 .native-file-header h2, .native-file-lists h3 { font-weight: 600; }
 .native-file-lists, .native-file-preview { padding: 14px 16px; }
-.native-file-lists section + section { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bc-border); }
+.native-file-lists section + section, .native-local-drafts { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bc-border); }
 .native-file-lists h3 { margin: 0 0 6px; }
+.native-local-drafts summary { margin-bottom: 6px; cursor: pointer; }
 .native-file-row h3 { flex: 1; margin: 0; }
-.native-file-heading h3, .native-file-name, .native-file-button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.native-file-heading h3, .native-file-button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .native-file-heading > button, .native-file-row > .bs-chat-text-button { flex: none; }
-.native-file-name, .native-file-row .native-file-button { flex: 1; }
+.native-file-row .native-file-button { flex: 1; }
 .native-file-button { display: block; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: start; }
-.native-file-button:hover { background: var(--bc-fill-2); }
+.native-file-button:not(:disabled):hover { background: var(--bc-fill-2); }
+.native-file-button:disabled { opacity: .6; cursor: default; }
+.native-file-failed { color: var(--bc-warning, #b45309); }
 .native-file-preview .native-actions { margin-top: 8px; }
 .native-file-preview iframe { display: block; width: 100%; min-height: 55dvh; margin-top: 8px; border: 0; }
 .native-file-error { margin: 0 16px 10px; }
