@@ -32,14 +32,14 @@
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="重命名对话" title="重命名对话" @click="renameOpen = true"><Icon name="edit" size="sm" /></button>
             <button v-if="exportMessages.length" type="button" class="bs-chat-icon" aria-label="导出对话" title="导出对话" @click="chatExportOpen = true"><Icon name="download" size="sm" /></button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="删除对话" title="删除对话" @click="deleteOpen = true"><Icon name="trash" size="sm" /></button>
-            <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="对话文件" title="对话文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : (filesOpen = true)">
+            <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="对话文件" title="对话文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : openFiles()">
               <Icon name="document" size="sm" /><span class="native-file-toggle-label">对话文件</span><span v-if="conversationFileCount" class="bs-chat-file-count">{{ conversationFileCount }}</span>
             </button>
           </div>
         </header>
 
         <div class="native-body">
-          <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="compactFiles && filesOpen">
+          <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="filesOpen && (compactFiles || previewExpanded)">
             <div v-if="!landing" ref="scroll" class="bs-chat-message-scroll" @scroll.passive="onScroll">
               <div class="bs-chat-content">
                 <button v-if="earlierAvailable" type="button" class="bs-chat-text-button" :disabled="earlierLoading || active" @click="loadEarlier">加载更早的消息</button>
@@ -59,24 +59,25 @@
                       class="native-turn-response"
                       :has-process="part.process.length > 0"
                       :running="part.running"
+                      :started-at="part.running ? turn.user.timestamp || runtime.startedAt : undefined"
                       :elapsed-ms="part.elapsedMs"
                       :progress-label="liveProgressLabel"
                     >
                       <template #process>
                         <template v-for="block in part.process" :key="block.id">
-                          <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" />
+                          <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" :previewable-file-ids="previewableFileIds" @preview="showVersion($event)" />
                           <div v-else class="bs-chat-step-commentary">
                             <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
                           </div>
                         </template>
                       </template>
                       <template #live>
-                        <ChatMarkdown v-if="runtime.output" :content="runtime.output" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                        <ChatMarkdown v-if="runtime.commentary" class="bs-chat-step-commentary" :content="runtime.commentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
                       </template>
                       <ResultSection
-                        v-if="part.text || part.files.length"
+                        v-if="part.text || part.files.length || (part.running && runtime.output)"
                         class="bs-chat-assistant-message native-message"
-                        :text="part.text"
+                        :text="part.running && runtime.output ? [part.text, runtime.output].filter(Boolean).join('\n\n') : part.text"
                         :files="part.files"
                         :linked-files="fileLinks"
                         :citations="part.running ? undefined : part.citations"
@@ -97,7 +98,7 @@
                     </TurnProcess>
                   </div>
                 </section>
-                <TurnProcess v-if="active && !turnViews.length" :has-process="false" running :progress-label="liveProgressLabel" />
+                <TurnProcess v-if="active && !hasLiveTurn" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
                 <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容。你可以继续追问。</p>
                 <p v-else-if="checkpoint?.status === 'stopped'" class="native-subtle">已停止这轮任务。</p>
                 <div v-if="!active && resumable" class="native-resume">
@@ -152,29 +153,46 @@
             </div>
           </div>
 
-          <aside v-if="filesOpen" :id="filePanelId" class="native-files" aria-label="对话文件" @keydown.esc.stop="closeFiles">
+          <aside
+            v-if="filesOpen"
+            :id="filePanelId"
+            class="native-files"
+            :class="{ 'native-files-previewing': previewVersionId, 'native-files-expanded': previewExpanded }"
+            aria-label="对话文件"
+            @keydown.esc.stop="onFilePanelEscape"
+          >
             <header class="native-file-header">
-              <h2>对话文件</h2>
-              <button ref="fileClose" type="button" class="bs-chat-icon" aria-label="关闭文件面板" @click="closeFiles"><Icon name="x" size="sm" /></button>
-            </header>
-            <div v-if="filePreview" class="native-file-preview">
-              <div class="native-file-heading">
-                <button type="button" class="bs-chat-text-button" @click="clearPreview">返回文件</button>
-                <h3 :title="filePreview.name">{{ filePreview.name }}</h3>
+              <div v-if="previewVersionId" class="native-file-heading">
+                <button ref="previewBack" type="button" class="bs-chat-icon" aria-label="返回文件列表" title="返回文件列表" @click="backToFiles">
+                  <Icon name="arrowLeft" size="sm" />
+                </button>
+                <h2 :title="previewName">{{ previewName || '文件预览' }}</h2>
               </div>
-              <div class="native-actions">
+              <h2 v-else>对话文件</h2>
+              <div class="native-file-header-actions">
+                <button v-if="previewVersionId && !compactFiles" ref="previewResize" type="button" class="bs-chat-text-button native-preview-resize" @click="previewExpanded = !previewExpanded">
+                  <Icon :name="previewExpanded ? 'arrowRight' : 'arrowsUpDown'" size="sm" :class="{ 'native-expand-icon': !previewExpanded }" />
+                  {{ previewExpanded ? '恢复分栏' : '扩大预览' }}
+                </button>
+                <button ref="fileClose" type="button" class="bs-chat-icon" aria-label="关闭文件面板" title="关闭文件面板" @click="closeFiles"><Icon name="x" size="sm" /></button>
+              </div>
+            </header>
+            <div v-if="previewVersionId" class="native-file-preview">
+              <div v-if="filePreview" class="native-actions native-preview-actions">
                 <button type="button" class="bs-chat-text-button" @click="downloadVersion(filePreview)">下载</button>
                 <button v-if="status?.uploads_enabled && localDraftIds.has(filePreview.id) && !filePreview.cloud" type="button" class="bs-chat-text-button" :disabled="!!savingDraft" @click="saveDraft(filePreview)">{{ savingDraft === filePreview.id ? '正在保存…' : '保存到我的文件' }}</button>
                 <span class="native-subtle">{{ fileSyncLabel(filePreview.id) }}</span>
                 <button v-if="deliveryFailures[filePreview.id]" type="button" class="bs-chat-text-button" :disabled="retryingSync" @click="retrySync">重试上传</button>
               </div>
-              <iframe v-if="previewMarkup" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
-              <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="filePreview.name" />
-              <img v-else-if="previewImage" :src="previewImage" :alt="filePreview.name" />
-              <pre v-else-if="previewText">{{ previewText }}</pre>
-              <p v-else class="native-subtle" role="status">{{ previewNote }}</p>
+              <div class="native-preview-content">
+                <iframe v-if="previewMarkup" class="native-preview-document" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
+                <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="previewName" />
+                <div v-else-if="previewImage" class="native-preview-image"><img :src="previewImage" :alt="previewName" /></div>
+                <pre v-else-if="previewText" class="native-preview-text">{{ previewText }}</pre>
+                <p v-else-if="!fileError" class="native-subtle native-preview-note" role="status">{{ previewNote }}</p>
+              </div>
             </div>
-            <div v-else class="native-file-lists">
+            <div v-show="!previewVersionId" class="native-file-lists">
               <p v-if="!conversationFileCount && !localDrafts.length" class="native-subtle">发送的附件与生成的成果会显示在这里。</p>
               <section v-for="group in conversationFileGroups" :key="group.title">
                 <h3>{{ group.title }}</h3>
@@ -292,6 +310,10 @@ const compactFiles = useMediaQuery('(max-width: 820px)')
 const filePanelId = useId()
 const fileToggle = ref<HTMLButtonElement>()
 const fileClose = ref<HTMLButtonElement>()
+const previewBack = ref<HTMLButtonElement>()
+const previewResize = ref<HTMLButtonElement>()
+const previewVersionId = ref('')
+const previewExpanded = ref(false)
 const filePreview = shallowRef<NativeFileVersion>()
 const previewMarkup = ref('')
 const previewHTML = ref('')
@@ -326,6 +348,8 @@ const follow = ref(true)
 let refreshNumber = 0
 let accountScope: AbortController | undefined
 let previewScope: AbortController | undefined
+let filePanelTrigger: HTMLElement | undefined
+let previewTrigger: HTMLElement | undefined
 let unobserve: (() => void) | undefined
 let initializeRevision = 0
 let selectionScope: AbortController | undefined
@@ -354,6 +378,7 @@ const siteLogo = computed(() => sanitizeUrl(app.siteLogo || '', { allowRelative:
 const checkpoint = computed(() => active.value && runtime.checkpoint ? runtime.checkpoint : diskCheckpoint.value)
 const resumable = computed(() => !active.value && (checkpoint.value?.status === 'running' || checkpoint.value?.status === 'interrupted'))
 const turns = computed(() => syncTurnPresentation(active.value && runtime.checkpoint ? runtime.turns : diskCheckpoint.value?.turns ?? [], conversationChanges.value))
+const hasLiveTurn = computed(() => active.value && !!runtime.checkpoint && turns.value.at(-1)?.runId === runtime.checkpoint.runId)
 const retryTarget = computed(() => {
   const last = turns.value.at(-1)
   if (runtime.busy || pending.value || checkpoint.value?.status !== 'completed' || !last?.runId ||
@@ -388,7 +413,7 @@ const turnViews = computed(() => turns.value.map((turn, index, all) => {
       return {
         ...segment, ...nativeSegmentAnswer(segment.items),
         process: groupProcessItems(segment.items), files: partFiles, citations,
-        running: isLast && active.value && index === all.length - 1,
+        running: isLast && hasLiveTurn.value && index === all.length - 1,
         elapsedMs: isLast ? turn.durationMs : undefined,
         retryable: isLast && retryTarget.value?.id === turn.id,
       }
@@ -398,19 +423,16 @@ const turnViews = computed(() => turns.value.map((turn, index, all) => {
 const liveProgressLabel = computed(() => {
   const phase = runtime.phase
   switch (phase?.kind) {
-    case 'preparing-tools': return '准备调用工具…'
-    case 'executing-tools': {
-      const running = turns.value.at(-1)?.items.filter(item => item.kind === 'tool' && item.state === 'running') ?? []
-      if (running.length > 1) return `正在执行 ${running.length} 项工具…`
-      const tool = running[0]
-      return tool?.kind === 'tool' ? tool.label : '正在执行工具…'
-    }
+    case 'preparing-tools': return '模型正在准备工具参数…'
+    case 'preparing-file': return '模型正在编写文件内容…'
+    case 'executing-tools': return turns.value.at(-1)?.items.some(item => item.kind === 'tool' && item.state === 'running')
+      ? undefined : '正在执行工具…'
     case 'processing-results': return '正在整理工具结果…'
     case 'finalizing': return '正在整理回答…'
     case 'reconnecting': return `正在接回模型响应… ${phase.attempt}/${phase.limit}`
     case 'retrying': return `正在重试模型调用… ${phase.attempt}/${phase.limit}`
     case 'waiting-for-capacity': return `模型忙，等待重试… ${phase.attempt}/${phase.limit}`
-    default: return runtime.output ? undefined : '正在生成回答…'
+    default: return runtime.output || runtime.commentary ? undefined : '正在生成回答…'
   }
 })
 const exportMessages = computed<ChatMessage[]>(() => turnViews.value.flatMap(turn => turn.parts.flatMap(part => {
@@ -450,6 +472,18 @@ const fileLinks = computed(() => {
   }
   return [...files.values()]
 })
+const previewableFileIds = computed(() => {
+  const ids = new Set<string>()
+  for (const file of cloudConversationFiles.value) {
+    if (file.state === 'synced' && file.cloud_version_id) ids.add(file.version_id)
+  }
+  for (const file of sessionFiles.value) {
+    if (!revokedFileIds.value.has(file.id) && !revokedFileIds.value.has(file.cloud?.versionId ?? '')) ids.add(file.id)
+  }
+  return ids
+})
+const previewName = computed(() => filePreview.value?.name ||
+  fileLinks.value.find(file => file.version_id === previewVersionId.value)?.name || '')
 const conversationFileGroups = computed(() => {
   const input = new Set<string>()
   const output = new Set<string>()
@@ -576,7 +610,6 @@ async function initialize() {
   staged.value = new Map()
   draft.value = ''
   clearPreview()
-  fileError.value = ''
   startupError.value = ''
   actionError.value = ''
   if (!account) { loading.value = false; return }
@@ -659,8 +692,8 @@ async function refresh() {
   diskCheckpoint.value = data ? projectCheckpoint(data, files) : undefined
   const blocked = queue.find(item => item.blockedReason)
   if (blocked?.blockedReason) actionError.value = `对话保存在本机。同步失败：${blocked.blockedReason}`
-  if (filePreview.value && revokedFileIds.value.has(filePreview.value.id)) {
-    clearPreview()
+  if (revokedFileIds.value.has(previewVersionId.value) || revokedFileIds.value.has(filePreview.value?.cloud?.versionId ?? '')) {
+    void backToFiles()
     fileError.value = '此文件已彻底删除。'
   } else if (filePreview.value) {
     filePreview.value = files.find(file => file.id === filePreview.value?.id) ?? filePreview.value
@@ -702,28 +735,27 @@ watch(sessionId, () => {
   deletePreviewLoading.value = false
   void openConversation()
 })
-watch(() => [runtime.output, runtime.phase, turnViews.value], async () => {
+watch(() => [runtime.output, runtime.commentary, runtime.phase, turnViews.value], async () => {
   if (!follow.value) return
   await nextTick()
   if (scroll.value && follow.value) scroll.value.scrollTop = scroll.value.scrollHeight
 })
 watch(() => runtime.busy, busy => {
-  if (!busy) { void refresh().catch(report); void pumpSync() }
+  if (busy) return
+  if (runtime.sessionId === sessionId.value && runtime.accountId === auth.user?.id && runtime.checkpoint) {
+    diskCheckpoint.value = runtime.checkpoint
+  }
+  void refresh().catch(report)
+  void pumpSync()
 })
 watch(renameOpen, open => { if (open) newTitle.value = currentSession.value?.title ?? '' })
 watch(deleteOpen, open => {
   if (open) void loadDeletePreview()
 })
-watch(filesOpen, async open => {
-  if (!open) {
-    clearPreview()
-    fileError.value = ''
-    return
-  }
-  if (compactFiles.value) {
-    await nextTick()
-    fileClose.value?.focus()
-  }
+watch([filesOpen, compactFiles], async ([open, compact]) => {
+  if (!open || !compact) return
+  await nextTick()
+  if (filesOpen.value && compactFiles.value) (previewBack.value ?? fileClose.value)?.focus({ preventScroll: true })
 })
 function onConnection() { void pumpSync(); void openConversation(false); void loadConversationList() }
 function onForeground() { if (document.visibilityState === 'visible') onConnection() }
@@ -1116,27 +1148,64 @@ function removeAttachment(id: string) {
 }
 function clearPreview() {
   previewScope?.abort()
+  previewScope = undefined
   if (previewImage.value) URL.revokeObjectURL(previewImage.value)
+  previewVersionId.value = ''
+  previewExpanded.value = false
+  previewTrigger = undefined
   filePreview.value = undefined
   previewText.value = ''
   previewMarkup.value = ''
   previewHTML.value = ''
   previewImage.value = ''
   previewNote.value = ''
+  fileError.value = ''
 }
-function closeFiles() {
+function openFiles() {
+  if (!filesOpen.value) filePanelTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  filesOpen.value = true
+}
+async function closeFiles() {
+  const trigger = filePanelTrigger
+  filePanelTrigger = undefined
+  clearPreview()
   filesOpen.value = false
-  fileToggle.value?.focus()
+  await nextTick()
+  if (filesOpen.value) return
+  if (trigger?.isConnected && trigger !== document.body) trigger.focus({ preventScroll: true })
+  if (!trigger || document.activeElement !== trigger) fileToggle.value?.focus({ preventScroll: true })
+}
+async function backToFiles() {
+  const trigger = previewTrigger
+  clearPreview()
+  await nextTick()
+  if (!filesOpen.value || previewVersionId.value) return
+  if (trigger?.isConnected && trigger.closest('.native-file-lists')) trigger.focus({ preventScroll: true })
+  if (!trigger || document.activeElement !== trigger) fileClose.value?.focus({ preventScroll: true })
+}
+function onFilePanelEscape() {
+  if (!compactFiles.value && previewExpanded.value) {
+    previewExpanded.value = false
+    previewResize.value?.focus({ preventScroll: true })
+  } else {
+    void closeFiles()
+  }
 }
 async function showVersion(id: string) {
   const current = workspace.value
   if (!current) return
+  const trigger = document.activeElement
   clearPreview()
-  fileError.value = ''
-  filesOpen.value = true
+  previewTrigger = trigger instanceof HTMLElement ? trigger : undefined
+  openFiles()
+  previewVersionId.value = id
+  previewNote.value = '正在读取文件…'
   const controller = new AbortController()
   const { signal } = controller
   previewScope = controller
+  void nextTick(() => {
+    if (!signal.aborted) previewBack.value?.focus({ preventScroll: true })
+  })
   try {
     const version = await ensureVersion(id, signal)
     signal.throwIfAborted()
@@ -1186,6 +1255,7 @@ async function ensureVersion(id: string, signal?: AbortSignal): Promise<NativeFi
   const manifest = cloudFilesByVersion.value.get(id)
   if (manifest?.state === 'revoked') throw new Error('此文件已彻底删除。')
   const local = await workspace.value?.getFileVersion(id)
+  if (local?.cloud && revokedFileIds.value.has(local.cloud.versionId)) throw new Error('此文件已彻底删除。')
   if (local) return local
   if (manifest?.state === 'pending') throw new Error('请等待原浏览器上传此文件。')
   if (manifest?.state === 'local_unavailable') throw new Error('此文件仅保存在原浏览器。')
@@ -1290,43 +1360,56 @@ async function downloadById(id: string) {
 .native-resume p { margin-bottom: 8px; }
 .native-turn-part + .native-turn-part { margin-top: 18px; }
 .native-files {
+  display: flex;
+  flex-direction: column;
   flex: 0 0 clamp(280px, 28vw, 400px);
   min-width: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
+  min-height: 0;
+  overflow: hidden;
   border-inline-start: 1px solid var(--bc-border);
   background: var(--bc-page);
 }
+.native-files-previewing { flex-basis: clamp(360px, 48%, 760px); }
+.native-files-expanded { flex-basis: 100%; border-inline-start: 0; }
 .native-file-header, .native-file-heading, .native-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .native-file-header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+  flex: none;
   justify-content: space-between;
   min-height: 48px;
-  padding: 8px 16px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--bc-border);
   background: var(--bc-page);
 }
 .native-file-header h2, .native-file-lists h3 { font-weight: 600; }
-.native-file-lists, .native-file-preview { padding: 14px 16px; }
+.native-file-header-actions { display: flex; align-items: center; flex: none; gap: 4px; }
+.native-preview-resize { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.native-expand-icon { transform: rotate(90deg); }
+.native-file-lists { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; }
 .native-file-lists section + section, .native-local-drafts { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bc-border); }
 .native-file-lists h3 { margin: 0 0 6px; }
 .native-local-drafts summary { margin-bottom: 6px; cursor: pointer; }
 .native-file-row h3 { flex: 1; margin: 0; }
-.native-file-heading h3, .native-file-button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.native-file-heading h2, .native-file-button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .native-file-heading > button, .native-file-row > .bs-chat-text-button { flex: none; }
 .native-file-row .native-file-button { flex: 1; }
 .native-file-button { display: block; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: start; }
 .native-file-button:not(:disabled):hover { background: var(--bc-fill-2); }
 .native-file-button:disabled { opacity: .6; cursor: default; }
 .native-file-failed { color: var(--bc-warning, #b45309); }
-.native-file-preview .native-actions { margin-top: 8px; }
-.native-file-preview iframe { display: block; width: 100%; min-height: 55dvh; margin-top: 8px; border: 0; }
-.native-file-error { margin: 0 16px 10px; }
-.native-file-preview pre { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-.native-file-preview img { max-width: 100%; height: auto; margin-top: 8px; }
+.native-file-preview { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.native-preview-actions {
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--bc-border);
+}
+.native-preview-content { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; background: var(--bc-fill); }
+.native-file-lists, .native-preview-content { overscroll-behavior: contain; scrollbar-width: thin; }
+.native-preview-document { display: block; flex: 1; width: 100%; min-height: 0; border: 0; }
+.native-preview-content :deep(.bso-html-preview iframe) { min-height: 0; }
+.native-preview-text { margin: 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.native-preview-image { display: grid; place-items: center; min-height: 100%; padding: 16px; }
+.native-preview-image img { display: block; max-width: 100%; height: auto; }
+.native-preview-note, .native-file-error { padding: 12px 16px; }
 @media (max-width: 820px) {
   .native-files { position: absolute; z-index: 10; inset: 0; border-inline-start: 0; }
 }

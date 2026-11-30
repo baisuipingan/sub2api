@@ -1,0 +1,172 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NativeFileVersion } from '@/workbench-native/workspace'
+import type { NativeConversationFile } from '@/workbench-native/workspace/conversationSync'
+import NativeWorkbenchChatView from '../NativeWorkbenchChatView.vue'
+
+const mocks = vi.hoisted(() => ({
+  openWorkspace: vi.fn(),
+  files: vi.fn(),
+  manifest: vi.fn(),
+  version: vi.fn(),
+  read: vi.fn(),
+  observe: vi.fn(),
+  hydrate: vi.fn(),
+  renderDocument: vi.fn(),
+  media: vi.fn(),
+}))
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ params: { conversationId: 'thread-1' } }),
+  useRouter: () => ({}),
+}))
+vi.mock('@vueuse/core', async importOriginal => ({
+  ...await importOriginal<typeof import('@vueuse/core')>(),
+  useMediaQuery: mocks.media,
+}))
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({}),
+  useAuthStore: () => ({ user: { id: 42 } }),
+}))
+vi.mock('@/stores/nativeWorkbench', () => ({
+  useNativeWorkbenchStore: () => ({ busy: false, recoverableSteering: new Map() }),
+}))
+vi.mock('@/api/workbenchChat', () => ({
+  workbenchChatApi: {
+    status: async () => ({ browser_native_enabled: true, agent_group_id: 1, files_enabled: true, uploads_enabled: true }),
+    models: async () => ({ models: [{ id: 'gpt', name: 'GPT', protocol: 'responses' }] }),
+  },
+}))
+vi.mock('@/workbench-native/workspace', () => ({ openNativeWorkspace: mocks.openWorkspace }))
+vi.mock('@/workbench-native/workspace/conversationSync', () => ({
+  createNativeConversationSync: () => ({
+    open: async () => 'synced',
+    list: async () => ({ more: false }),
+    flush: async () => {},
+    close: () => {},
+  }),
+  selectedConversationTurns: () => [],
+  syncTurnPresentation: () => [],
+}))
+vi.mock('@/workbench-native/workspace/deliveries', () => ({
+  createNativeDeliveries: () => ({ hydrate: mocks.hydrate, flush: async () => {} }),
+}))
+vi.mock('@/components/workbench/chat/docxPreview', () => ({ renderDOCXPreview: mocks.renderDocument }))
+
+const createdAt = '2026-11-28T10:00:00Z'
+const local: NativeFileVersion = {
+  id: 'local-version', resourceId: 'local-resource', name: '草稿.docx', mime: 'application/octet-stream',
+  bytes: 12, sha256: 'a'.repeat(64), source: 'generated', createdAt, inLibrary: false,
+}
+const remote: NativeConversationFile = {
+  version_id: 'remote-version', resource_id: 'remote-resource', cloud_version_id: 'cloud-version',
+  name: '报告.docx', mime: 'application/octet-stream', bytes: 12, sha256: 'b'.repeat(64), source: 'generated', state: 'synced',
+}
+
+let wrapper: VueWrapper | undefined
+const compact = ref(false)
+
+async function setup() {
+  const view = mount(NativeWorkbenchChatView, {
+    attachTo: document.body,
+    global: {
+      stubs: {
+        WorkbenchChatLayout: { template: '<div><slot /></div>' },
+        BaseDialog: true, ConfirmDialog: true, ChatComposer: true, Icon: true, RouterLink: true,
+      },
+    },
+  })
+  wrapper = view
+  await flushPromises()
+  return view
+}
+
+async function activate(view: VueWrapper, selector: string) {
+  const button = view.get<HTMLButtonElement>(selector)
+  button.element.focus()
+  await button.trigger('click')
+  return button.element
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  compact.value = false
+  mocks.media.mockReturnValue(compact)
+  mocks.files.mockResolvedValue([local])
+  mocks.manifest.mockResolvedValue([remote])
+  mocks.version.mockImplementation(async id => id === local.id ? local : undefined)
+  mocks.read.mockResolvedValue({ name: local.name, arrayBuffer: async () => new ArrayBuffer(12) })
+  mocks.renderDocument.mockResolvedValue('<p>Preview</p>')
+  mocks.observe.mockReturnValue(() => {})
+  mocks.openWorkspace.mockResolvedValue({
+    listSessions: async () => [{ id: 'thread-1', title: '测试对话', createdAt, updatedAt: createdAt }],
+    listFiles: mocks.files,
+    loadCheckpoint: async () => undefined,
+    conversationState: async () => ({}),
+    listConversationChanges: async () => [],
+    listConversationFiles: mocks.manifest,
+    listConversationOutbox: async () => [],
+    listConversationDeliveryFailures: async () => ({}),
+    getFileVersion: mocks.version,
+    readFile: mocks.read,
+    observe: mocks.observe,
+    close: () => {},
+  })
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.replaceChildren()
+})
+
+describe('native workbench document preview', () => {
+  it('opens a local Word file in the desktop reader, enlarges without rereading, and returns focus', async () => {
+    const view = await setup()
+    const panelToggle = await activate(view, '[aria-label="对话文件"]')
+    const fileButton = await activate(view, '[title="草稿.docx"]')
+    await flushPromises()
+    const pane = view.get('aside')
+    expect(pane.classes()).toContain('native-files-previewing')
+    expect(pane.get('iframe').attributes('srcdoc')).toBe('<p>Preview</p>')
+    expect(document.activeElement).toBe(pane.get('[aria-label="返回文件列表"]').element)
+    expect(pane.text()).toContain('保存到我的文件')
+
+    await pane.get('.native-preview-resize').trigger('click')
+    expect(pane.classes()).toContain('native-files-expanded')
+    expect(pane.get('.native-preview-resize').text()).toContain('恢复分栏')
+    expect(mocks.read).toHaveBeenCalledTimes(1)
+    await pane.get('.native-preview-resize').trigger('keydown', { key: 'Escape' })
+    expect(pane.classes()).not.toContain('native-files-expanded')
+    expect(document.activeElement).toBe(pane.get('.native-preview-resize').element)
+
+    await pane.get('[aria-label="返回文件列表"]').trigger('click')
+    expect(pane.classes()).not.toContain('native-files-previewing')
+    expect(document.activeElement).toBe(fileButton)
+    await pane.get('[aria-label="关闭文件面板"]').trigger('click')
+    expect(view.find('aside').exists()).toBe(false)
+    expect(document.activeElement).toBe(panelToggle)
+  })
+
+  it('keeps the compact overlay and aborts cloud hydration when it closes', async () => {
+    compact.value = true
+    mocks.hydrate.mockImplementationOnce(async (_session, _file, signal: AbortSignal) =>
+      new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+    )
+    const view = await setup()
+    const panelToggle = await activate(view, '[aria-label="对话文件"]')
+    const pane = view.get('aside')
+    await nextTick()
+    expect(document.activeElement).toBe(pane.get('[aria-label="关闭文件面板"]').element)
+    await activate(view, '[title="报告.docx"]')
+    await flushPromises()
+    expect(pane.find('.native-preview-resize').exists()).toBe(false)
+    expect(pane.text()).toContain('正在读取文件')
+    expect(mocks.hydrate).toHaveBeenCalledWith('thread-1', remote, expect.any(AbortSignal))
+    const signal = mocks.hydrate.mock.calls[0][2] as AbortSignal
+    await pane.get('[aria-label="关闭文件面板"]').trigger('click')
+    expect(signal.aborted).toBe(true)
+    expect(view.find('aside').exists()).toBe(false)
+    expect(document.activeElement).toBe(panelToggle)
+  })
+})

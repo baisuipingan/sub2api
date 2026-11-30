@@ -1,10 +1,20 @@
 import { stream } from '@earendil-works/pi-ai/api/openai-responses'
 import type { Model, SimpleStreamOptions, TranscriptContext } from '@earendil-works/pi-ai'
+import type { NativeTextPlacement } from './protocol'
 
 type WireObject = Record<string, unknown>
 
 function isObject(value: unknown): value is WireObject {
   return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function responseTextPlacement(event: unknown): { index: number; placement?: NativeTextPlacement } | undefined {
+  if (!isObject(event) || (event.type !== 'response.output_item.added' && event.type !== 'response.output_item.done') ||
+      typeof event.output_index !== 'number' || !Number.isSafeInteger(event.output_index) || event.output_index < 0 ||
+      !isObject(event.item) || event.item.type !== 'message') return
+  const phase = event.item.phase
+  const placement = phase === 'commentary' ? 'commentary' : phase === 'final_answer' ? 'answer' : undefined
+  return { index: event.output_index, placement }
 }
 
 const terminalTypes = new Set(['response.completed', 'response.incomplete', 'response.failed', 'response.done', 'response.cancelled', 'response.canceled'])
@@ -157,6 +167,7 @@ export function streamNativeResponses(
   context: TranscriptContext,
   options: SimpleStreamOptions | undefined,
   transport: typeof fetch,
+  onProviderStreamEvent?: SimpleStreamOptions['onProviderStreamEvent'],
 ) {
   return stream(model, context, {
     ...options,
@@ -164,6 +175,7 @@ export function streamNativeResponses(
     // The transport sends only the user's login token to the workbench endpoint.
     apiKey: 'workbench-session',
     fetch: transport,
+    onProviderStreamEvent,
     maxRetries: 0,
     reasoningEffort: reasoningEffort(options?.reasoning),
     onPayload: (payload: unknown) => {

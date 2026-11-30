@@ -4,7 +4,6 @@
       <summary
         ref="processSummary"
         :aria-label="processLabel === '执行过程' ? processLabel : '执行过程，' + processLabel"
-        :aria-disabled="running || undefined"
         @click.prevent="toggleProcess"
       >
         <span>{{ processLabel }}</span>
@@ -34,26 +33,45 @@ import './workbenchArtifacts.css'
 const props = defineProps<{
   hasProcess: boolean
   running: boolean
+  startedAt?: number
   elapsedMs?: number
   progressLabel?: string
 }>()
 
-const processExpanded = ref(false)
-const processOpen = computed(() => props.running || processExpanded.value)
+const processExpanded = ref<boolean>()
+const processOpen = computed(() => processExpanded.value ?? props.running)
 const processSummary = ref<HTMLElement>()
 const processBody = ref<HTMLElement>()
-const elapsed = computed(() => {
-  if (props.elapsedMs == null || !Number.isFinite(props.elapsedMs) || props.elapsedMs < 0) return undefined
-  const seconds = Math.floor(props.elapsedMs / 1000)
-  if (seconds === 0) return '用时不到 1 秒'
+const clock = ref(Date.now())
+
+function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000)
   const minutes = Math.floor(seconds / 60)
-  return `用时 ${minutes ? `${minutes} 分钟 ` : ''}${seconds % 60} 秒`
+  return `${minutes ? `${minutes} 分钟 ` : ''}${seconds % 60} 秒`
+}
+
+const elapsed = computed(() => {
+  const value = props.elapsedMs
+  if (value == null || !Number.isFinite(value) || value < 0) return undefined
+  return value < 1000 ? '用时不到 1 秒' : `用时 ${duration(value)}`
 })
-const processLabel = computed(() => (props.running ? undefined : elapsed.value) ?? '执行过程')
+const processLabel = computed(() => {
+  if (!props.running) return elapsed.value ?? '执行过程'
+  if (props.startedAt == null) return '进行中'
+  return `进行中 · ${duration(Math.max(0, clock.value - props.startedAt))}`
+})
 
 function toggleProcess() {
-  if (!props.running) processExpanded.value = !processExpanded.value
+  processExpanded.value = !processOpen.value
 }
+
+watch(() => props.running, (running, _previous, onCleanup) => {
+  processExpanded.value = undefined
+  if (!running) return
+  clock.value = Date.now()
+  const timer = window.setInterval(() => { clock.value = Date.now() }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
 
 watch(processOpen, open => {
   if (!open && processBody.value?.contains(document.activeElement)) processSummary.value?.focus()
@@ -62,6 +80,7 @@ watch(processOpen, open => {
 
 <style scoped>
 .bs-chat-turn-time { margin: 6px 0 10px; color: var(--bc-muted); font-size: 13px; }
+.bs-chat-turn-process > summary { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
   .bso-breathing .bs-chat-spin { animation: none; }
 }

@@ -161,10 +161,81 @@ describe('native conversation rounds', () => {
     ])
   })
 
+  it('restores safe tool details, original batch boundaries and output links without replay', () => {
+    const answer = checkpoint().messages[2]!
+    if (answer.role !== 'assistant') throw new Error('Expected a fixture assistant message')
+    const privateFile = '3778e233-f44a-42bb-9a3f-570a115cfe9e'
+    const search = (id: string, query: string) => ({ type: 'toolCall' as const, id, name: 'web_search', arguments: { query, hidden: 'PRIVATE_ARGUMENT' } })
+    const call = (id: string, name: string, args: Record<string, unknown>) => ({ type: 'toolCall' as const, id, name, arguments: args })
+    const reply = (content: typeof answer.content) => ({ ...answer, stopReason: 'toolUse' as const, content })
+    const receipt = (toolCallId: string, toolName: string, details: Record<string, unknown>): NativeCheckPoint['messages'][number] => ({
+      role: 'toolResult', toolCallId, toolName, isError: false, timestamp: 3, durationMs: 1360, details,
+      content: [{ type: 'text', text: 'PRIVATE_RAW_RESULT' }],
+    })
+    const results = [{ title: '图表说明', url: 'https://example.com/chart', snippet: '这篇网页介绍图表。' }]
+    const local = checkpoint({ runId: turnId, pending: undefined, turnsByMessage: { 0: { runId: turnId, completedAt: 3005 } }, messages: [
+      { role: 'user', content: '查看并生成报告', timestamp: 2 },
+      reply([search('one', '最近更新'), search('two', '图表设计'),
+        { type: 'thinking', thinking: 'PRIVATE_REASONING', thinkingSignature: JSON.stringify({
+          type: 'reasoning', summary: [{ type: 'summary_text', text: '内部过程摘要' }],
+        }) },
+        search('three', '历史更新')]),
+      receipt('one', 'web_search', { results }), receipt('two', 'web_search', {}),
+      receipt('three', 'web_search', {}),
+      reply([search('four', '旧版记录')]), receipt('four', 'web_search', {}),
+      reply([call('draft', 'write_text', { name: 'PRIVATE_DRAFT.txt', text: 'PRIVATE_DRAFT_BODY' })]),
+      receipt('draft', 'write_text', { version_id: privateFile, name: 'PRIVATE_DRAFT.txt' }),
+      reply([call('output', 'write_text', { name: pendingFile.name, text: 'REPORT_BYTES' })]),
+      receipt('output', 'write_text', { version_id: fileId, name: pendingFile.name }),
+      reply([call('deliver', 'deliver_files', { version_ids: [fileId] })]),
+      receipt('deliver', 'deliver_files', { delivered_version_ids: [fileId] }),
+      answer,
+    ] })
+    const saved = completedConversationTurn(local, { promptIndex: 0,
+      privateToolActivityIds: ['tool-7-0'], deliveryVersionIds: [fileId] }, [pendingFile], { revision: 0 })!
+    expect(saved.duration_ms).toBe(3003)
+    expect(saved.tools?.slice(0, 4).map(tool => tool.batch_id)).toEqual([
+      'tool-batch-1', 'tool-batch-1', 'tool-batch-1:1', 'tool-batch-5',
+    ])
+    expect(saved.tools?.[0]).toMatchObject({ input_summary: '最近更新', result_summary: '图表说明', sources: results, duration_ms: 1360 })
+    expect(saved.tools?.slice(4)).toMatchObject([
+      { id: 'tool-7-0', name: '生成文本文件' },
+      { generated_version_id: fileId },
+      { delivered_version_ids: [fileId] },
+    ])
+    expect(JSON.stringify(saved)).not.toMatch(/PRIVATE|REPORT_BYTES|内部过程摘要/)
+    const wireTurn = JSON.parse(JSON.stringify(saved)) as NativeConversationTurn
+    const changes = [{ revision: 1, kind: 'turn' as const, turn: wireTurn }]
+    const restored = restoreConversationCheckpoint(changes)
+    const [presented] = syncTurnPresentation(projectCheckpoint(restored!).turns, changes)
+    expect(presented?.durationMs).toBe(3003)
+    expect(presented?.references).toEqual(results)
+    expect(presented?.items.map(item => item.kind)).toEqual([...Array(7).fill('tool'), 'assistant'])
+    expect(presented?.items[0]).toMatchObject({ batchId: 'tool-batch-1', input: '最近更新', result: '图表说明', sources: results })
+    expect(presented?.items[5]).toMatchObject({ generatedVersionId: fileId })
+    expect(presented?.items[6]).toMatchObject({ deliveredVersionIds: [fileId] })
+  })
+
   it('keeps file extensions and bounds payload size as measured by Go JSON encoding', () => {
     const name = safeFileName('长文件名好'.repeat(90) + '.xlsx')
     expect(name.endsWith('.xlsx')).toBe(true)
     expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(240)
     expect(nativeJSONBytes({ text: '<\u2028>' })).toEqual(new TextEncoder().encode('{"text":"\\u003c\\u2028\\u003e"}').length)
+  })
+
+  it('keeps oversized visible turns inside the serialized sync budget', () => {
+    const source = checkpoint().messages[2]!
+    if (source.role !== 'assistant') throw new Error('Expected a fixture assistant message')
+    const body = '<"\u2028'.repeat(40_000)
+    const local = checkpoint({ runId: turnId, pending: undefined, turnsByMessage: { 0: { runId: turnId, steeringMessageIndexes: [2] } }, messages: [
+      { role: 'user', content: body, timestamp: 2 },
+      { ...source, content: [{ type: 'text', text: body }] },
+      { role: 'user', content: body, timestamp: 4 },
+      { ...source, timestamp: 5, content: [{ type: 'text', text: body }] },
+    ] })
+    const saved = completedConversationTurn(local, { promptIndex: 0 }, [], { revision: 0 })!
+    expect(nativeJSONBytes(saved)).toBeLessThanOrEqual(256 * 1024)
+    expect(saved.messages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(saved.messages[0]!.text).toMatch(/^<".+…$/s)
   })
 })

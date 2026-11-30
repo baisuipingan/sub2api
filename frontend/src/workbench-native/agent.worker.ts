@@ -4,16 +4,18 @@ import { toToolDeclaration } from '@earendil-works/pi-ai'
 import type { Message, Model, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
 import { openNativeWorkspace, type NativeSessionLease } from './workspace'
 import { cancelModelOperation, createModelFetch, type NativeModelFailure } from './modelTransport'
-import type { NativeCheckPoint, NativeModelProgress, NativeRunInput, NativeRunPhase, NativeTurnMetadata, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
+import type { NativeCheckPoint, NativeModelProgress, NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeTurnMetadata, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
 import { buildNativeCompletedTurn, nativeReasoningSignature, prepareNativeContext } from './context'
 import { localTools } from './tools'
-import { streamNativeResponses } from './responses'
+import { responseTextPlacement, streamNativeResponses } from './responses'
 import { BrowserOfficeClient } from './office/client'
+import { officeActions } from './office/protocol'
 import { projectCheckpoint, projectToolActivity, restoreReplacedTurn, toolActivityID, toolBatchID, type NativeToolActivity } from './presentation'
 import { buildGatewayUrl } from '@/api/url'
 import { makeUserMessage } from './images'
 
 const post = (event: NativeWorkerEvent) => self.postMessage(event)
+const fileWritingTools = new Set(['write_text', ...Object.entries(officeActions).flatMap(([name, action]) => 'output' in action ? [name] : [])])
 const instructions = `# Role
 You are the HaHaCode browser Workbench agent. Help the user complete the requested outcome in the user's language.
 
@@ -153,7 +155,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
   const signal = task.stop.signal
   let lastPhase: NativeRunPhase | undefined
-  let modelPhase: 'generating' | 'preparing-tools' = 'generating'
+  let modelPhase: 'generating' | 'preparing-tools' | 'preparing-file' = 'generating'
+  const textPlacements = new Map<number, NativeTextPlacement | undefined>()
   let transportProgress: NativeModelProgress = { kind: 'generating' }
   function postPhase(phase: NativeRunPhase) {
     if (signal.aborted || (lastPhase?.kind === phase.kind &&
@@ -239,6 +242,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   const stream: StreamFn = (_model, context, options) => {
     modelFailure = undefined
     transportProgress = { kind: 'generating' }
+    textPlacements.clear()
     showModelPhase('generating')
     return streamNativeResponses(model, context, options, createModelFetch({
       sessionToken: task.token,
@@ -260,7 +264,10 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         transportProgress = progress
         postPhase(progress.kind === 'generating' ? { kind: modelPhase } : progress)
       },
-    }))
+    }), raw => {
+      const text = responseTextPlacement(raw)
+      if (text && (text.placement || !textPlacements.has(text.index))) textPlacements.set(text.index, text.placement)
+    })
   }
 
   function recordFailure(error?: string) {
@@ -289,12 +296,21 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   async function event(event: AgentEvent) {
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent
-      if (update.type === 'text_delta') post({ type: 'delta', message: update.delta })
+      if (update.type === 'text_delta' || update.type === 'text_end') {
+        // Pi assigns content indexes in output arrival order and adds the text phase to its signature only at item close.
+        const ordinal = update.partial.content.slice(0, update.contentIndex).filter(part => part.type === 'text').length
+        const placement = [...textPlacements.values()][ordinal] ?? 'answer'
+        post(update.type === 'text_delta'
+          ? { type: 'output', index: update.contentIndex, placement, text: update.delta }
+          : { type: 'output', index: update.contentIndex, placement, text: update.content, replace: true })
+      }
       if (update.type === 'text_start' || update.type === 'thinking_start') showModelPhase('generating')
-      if (update.type === 'toolcall_start' || update.type === 'toolcall_end') showModelPhase('preparing-tools')
+      if (update.type === 'toolcall_start' || update.type === 'toolcall_end') {
+        const call = update.partial.content[update.contentIndex]
+        showModelPhase(call?.type === 'toolCall' && fileWritingTools.has(call.name) ? 'preparing-file' : 'preparing-tools')
+      }
       return
     }
-    if (event.type === 'message_start' && event.message.role === 'assistant') post({ type: 'delta', message: '' })
     if (event.type === 'message_end' && asMessage(event.message) && event.message.role !== 'system') {
       const message = event.message
       if (message.role === 'assistant') {
@@ -305,7 +321,9 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         }
         checkpoint.pending = undefined
         task.operation = undefined
-        if (message.stopReason !== 'length' && message.content.some(part => part.type === 'toolCall')) postPhase({ kind: 'preparing-tools' })
+        if (message.stopReason !== 'length' && message.content.some(part => part.type === 'toolCall')) {
+          postPhase({ kind: modelPhase === 'preparing-file' ? 'preparing-file' : 'preparing-tools' })
+        }
       }
       if (message.role === 'assistant' && message.stopReason === 'length') {
         checkpoint.messages.push({ ...message, content: message.content.filter(part => part.type === 'text') })

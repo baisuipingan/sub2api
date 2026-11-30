@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from './auth'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
-import type { NativeRunInput, NativeRunPhase, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
 import { openNativeWorkspace } from '@/workbench-native/workspace'
@@ -14,12 +14,15 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const sessionId = ref('')
   const accountId = ref<number>()
   const busy = ref(false)
+  const startedAt = ref<number>()
   const phase = shallowRef<NativeRunPhase>()
   const queuedSteering = shallowRef<{ id: string; text: string }>()
   const steeringPending = computed(() => Boolean(queuedSteering.value))
   const recoverableSteering = shallowRef(new Map<string, string>())
   const checkpoint = shallowRef<NativePresentedCheckPoint>()
-  const output = ref('')
+  const textParts = shallowRef<Array<{ placement: NativeTextPlacement; text: string }>>([])
+  const output = computed(() => textParts.value.filter(part => part.placement === 'answer').map(part => part.text).join('\n\n'))
+  const commentary = computed(() => textParts.value.filter(part => part.placement === 'commentary').map(part => part.text).join('\n\n'))
   const liveTools = shallowRef(new Map<string, NativeToolActivity>())
   const turns = computed(() => (checkpoint.value?.turns ?? []).map(turn => {
     if (!liveTools.value.size || !busy.value) return turn
@@ -61,7 +64,9 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     current.terminate()
     worker = undefined
     busy.value = false
+    startedAt.value = undefined
     phase.value = undefined
+    textParts.value = []
     const unsaved = queuedSteering.value
     queuedSteering.value = undefined
     if (unsaved && accountId.value === auth.user?.id) {
@@ -70,7 +75,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
       recoverableSteering.value = new Map(recoverableSteering.value).set(sessionId.value, text)
     }
     if (interrupted) {
-      output.value = ''
       error.value = '浏览器任务已停止，可以从最近的检查点继续。'
     }
     for (const resolve of idleWaiters) resolve()
@@ -99,12 +103,18 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     current.onmessage = ({ data }: MessageEvent<NativeWorkerEvent>) => {
       if (worker !== current) return
       switch (data.type) {
-        case 'state': checkpoint.value = data.checkpoint; output.value = ''; break
+        case 'state': checkpoint.value = data.checkpoint; textParts.value = []; break
         case 'phase': phase.value = data.phase; break
         case 'steering-saved':
           if (queuedSteering.value?.id === data.id) queuedSteering.value = undefined
           break
-        case 'delta': output.value = data.message ? output.value + data.message : ''; break
+        case 'output': {
+          const parts = textParts.value.slice()
+          const text = data.replace ? data.text : (parts[data.index]?.text ?? '') + data.text
+          parts[data.index] = { text, placement: data.placement }
+          textParts.value = parts
+          break
+        }
         case 'tool': liveTools.value = new Map(liveTools.value).set(data.activity.id, data.activity); break
         case 'error': error.value = data.message; break
         case 'refresh-auth':
@@ -140,10 +150,11 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     }
     sessionId.value = input.sessionId
     accountId.value = input.userId
+    startedAt.value = Date.now()
     busy.value = true
     phase.value = { kind: 'generating' }
     checkpoint.value = undefined
-    output.value = ''
+    textParts.value = []
     liveTools.value = new Map()
     error.value = ''
     send({ type: 'run', input })
@@ -155,6 +166,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     const current = worker
     if (!current) {
       busy.value = false
+      startedAt.value = undefined
       phase.value = undefined
       return Promise.resolve()
     }
@@ -191,7 +203,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   }
 
   return {
-    sessionId, accountId, busy, phase, steeringPending, recoverableSteering,
-    checkpoint, turns, output, error, start, stop, stopAndWait, steer, takeRecoverableSteering,
+    sessionId, accountId, busy, startedAt, phase, steeringPending, recoverableSteering,
+    checkpoint, turns, output, commentary, error, start, stop, stopAndWait, steer, takeRecoverableSteering,
   }
 })

@@ -44,13 +44,17 @@ type NativeConversationPolicy struct {
 
 type NativeConversationTool struct {
 	ID                  string                       `json:"id,omitempty"`
+	BatchID             string                       `json:"batch_id,omitempty"`
 	Name                string                       `json:"name"`
 	State               string                       `json:"state"`
 	Title               string                       `json:"title,omitempty"`
 	Preview             string                       `json:"preview,omitempty"`
+	InputSummary        string                       `json:"input_summary,omitempty"`
+	ResultSummary       string                       `json:"result_summary,omitempty"`
 	Sources             []NativeConversationCitation `json:"sources,omitempty"`
 	DurationMS          *int64                       `json:"duration_ms,omitempty"`
 	AfterMessageID      string                       `json:"after_message_id,omitempty"`
+	GeneratedVersionID  string                       `json:"generated_version_id,omitempty"`
 	DeliveredVersionIDs []string                     `json:"delivered_version_ids,omitempty"`
 }
 
@@ -240,8 +244,10 @@ func validNativeTurn(turn NativeConversationTurn) bool {
 	}
 	for _, tool := range turn.Tools {
 		if tool.Name == "" || !validNativeText(tool.Name, 128) || !validNativeText(tool.ID, 256) || !validNativeText(tool.Title, 500) ||
+			!nativeEpoch.MatchString(tool.BatchID) || !validNativeText(tool.InputSummary, 1536) || !validNativeText(tool.ResultSummary, 1536) ||
 			!validNativeText(tool.Preview, 2048) || len(tool.Sources) > 20 || !validNativeCitations(tool.Sources) || !validNativeDuration(tool.DurationMS) ||
 			(tool.AfterMessageID != "" && messageRoles[tool.AfterMessageID] != "user") ||
+			(tool.GeneratedVersionID != "" && (tool.State != "done" || !fileIDs[tool.GeneratedVersionID] || !slices.Contains(turn.OutputVersionIDs, tool.GeneratedVersionID))) ||
 			len(tool.DeliveredVersionIDs) > 16 || !validNativeOperationIDs(tool.DeliveredVersionIDs) {
 			return false
 		}
@@ -290,7 +296,7 @@ func validNativeRoundFile(file NativeConversationFile) bool {
 
 func validNativeCitations(citations []NativeConversationCitation) bool {
 	for _, citation := range citations {
-		if !validNativeText(citation.Title, 500) || !validNativeText(citation.URL, 2048) {
+		if !validNativeText(citation.Title, 500) || !validNativeText(citation.URL, 2048) || !validNativeText(citation.Snippet, 1440) {
 			return false
 		}
 		if citation.URL == "" {

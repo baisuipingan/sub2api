@@ -81,13 +81,15 @@ export type NativeModelProgress =
 
 export type NativeRunPhase =
   | NativeModelProgress
-  | { kind: 'preparing-tools' | 'executing-tools' | 'processing-results' | 'finalizing' }
+  | { kind: 'preparing-tools' | 'preparing-file' | 'executing-tools' | 'processing-results' | 'finalizing' }
+
+export type NativeTextPlacement = 'commentary' | 'answer'
 
 export type NativeWorkerEvent =
   | { type: 'state'; checkpoint: NativePresentedCheckPoint }
   | { type: 'phase'; phase: NativeRunPhase }
   | { type: 'steering-saved'; id: string }
-  | { type: 'delta'; message: string }
+  | { type: 'output'; index: number; placement: NativeTextPlacement; text: string; replace?: boolean }
   | { type: 'tool'; activity: NativeToolActivity }
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }

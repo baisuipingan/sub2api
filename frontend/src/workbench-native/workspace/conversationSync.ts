@@ -3,7 +3,7 @@ import { readRecords } from './database'
 import { safeFileName } from './files'
 import { restoreNativeReplayTurn } from '../context'
 import type { NativeCheckPoint, NativeRunPolicy, NativeTurnMetadata } from '../protocol'
-import type { NativePresentedTurn } from '../presentation'
+import { activityReferences, type NativePresentedTurn } from '../presentation'
 import { createWorkbenchAccountRequest } from './cloud'
 import {
   conversationTitle, legacyTextTurn, nativeJSONBytes, publishableStates, syntheticAssistant, visibleText, type NativeConversationChange,
@@ -159,30 +159,37 @@ export function syncTurnPresentation(turns: NativePresentedTurn[], changes: read
   return turns.map(turn => {
     const remote = turn.runId && byId.get(turn.runId)
     if (!remote) return turn
-    const links = (remote.citations ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url }] : [])
-    if (turn.items.some(item => item.kind === 'tool') || !remote.tools?.length) {
-      return { ...turn, references: links.length ? links : turn.references }
-    }
-    const userIds = remote.messages.filter(message => message.role === 'user').map(message => message.id)
-    const tools = new Map<string | undefined, NativePresentedTurn['items']>()
-    for (const tool of remote.tools) {
-      const anchor = tool.after_message_id ?? userIds[0]
-      const group = tools.get(anchor) ?? []
-      group.push({
-        kind: 'tool', id: tool.id, label: tool.title ?? tool.name, state: tool.state,
-        preview: tool.preview ?? '', durationMs: tool.duration_ms, deliveredVersionIds: tool.delivered_version_ids,
-        sources: (tool.sources ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url }] : []),
-      })
-      tools.set(anchor, group)
-    }
-    let user = 0
-    const items = [...(tools.get(userIds[0]) ?? [])]
-    for (const item of turn.items) {
-      items.push(item)
-      if (item.kind === 'steering' && ++user < userIds.length) items.push(...(tools.get(userIds[user]) ?? []))
-    }
-    return { ...turn, items, references: links.length ? links : turn.references }
+    const items = restoreSyncedToolActivity(turn, remote)
+    const toolReferences = items === turn.items ? turn.references : activityReferences(items)
+    const referencesByURL = new Map(toolReferences.map(reference => [reference.url, reference]))
+    const links = (remote.citations ?? []).flatMap(item => item.url
+      ? [{ ...referencesByURL.get(item.url), title: item.title, url: item.url }] : [])
+    return { ...turn, items, references: links.length ? links : toolReferences }
   })
+}
+
+function restoreSyncedToolActivity(turn: NativePresentedTurn, remote: NativeConversationTurn): NativePresentedTurn['items'] {
+  if (turn.items.some(item => item.kind === 'tool') || !remote.tools?.length) return turn.items
+  const userIds = remote.messages.filter(message => message.role === 'user').map(message => message.id)
+  const tools = new Map<string | undefined, NativePresentedTurn['items']>()
+  for (const tool of remote.tools) {
+    const anchor = tool.after_message_id ?? userIds[0]
+    const group = tools.get(anchor) ?? []
+    group.push({
+      kind: 'tool', id: tool.id, batchId: tool.batch_id, label: tool.title ?? tool.name, state: tool.state,
+      preview: tool.preview ?? '', input: tool.input_summary, result: tool.result_summary, durationMs: tool.duration_ms,
+      generatedVersionId: tool.generated_version_id, deliveredVersionIds: tool.delivered_version_ids,
+      sources: (tool.sources ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url, snippet: item.snippet }] : []),
+    })
+    tools.set(anchor, group)
+  }
+  let user = 0
+  const items = [...(tools.get(userIds[0]) ?? [])]
+  for (const item of turn.items) {
+    items.push(item)
+    if (item.kind === 'steering' && ++user < userIds.length) items.push(...(tools.get(userIds[user]) ?? []))
+  }
+  return items
 }
 
 interface APIError extends Error { status?: number; data?: NativeConversationRecord }
