@@ -766,6 +766,28 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("loads the recharge target and saves changes from site settings", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      recharge_link_mode: "custom",
+      recharge_custom_url: "https://shop.example.com/credits",
+    });
+    const wrapper = mountView();
+    await flushPromises();
+
+    const section = wrapper.get('[data-testid="recharge-link-section"]');
+    const url = section.get<HTMLInputElement>("#recharge-custom-url");
+    expect(url.element.value).toBe("https://shop.example.com/credits");
+    await url.setValue("  /redeem?from=dashboard  ");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      recharge_link_mode: "custom",
+      recharge_custom_url: "/redeem?from=dashboard",
+    }));
+    wrapper.unmount();
+  });
+
   it("renders panel rate limit card and saves settings", async () => {
     getPanelRateLimitSettings.mockClear();
     updatePanelRateLimitSettings.mockClear();

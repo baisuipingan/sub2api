@@ -29,12 +29,17 @@ func (s *updateServiceCacheStub) SetUpdateInfo(_ context.Context, data string, _
 
 type updateServiceGitHubClientStub struct {
 	release        *GitHubRelease
+	latestErr      error
+	latestCalls    int
+	lastRepo       string
 	recentReleases []*GitHubRelease
 	recentErr      error
 }
 
-func (s *updateServiceGitHubClientStub) FetchLatestRelease(context.Context, string) (*GitHubRelease, error) {
-	return s.release, nil
+func (s *updateServiceGitHubClientStub) FetchLatestRelease(_ context.Context, repo string) (*GitHubRelease, error) {
+	s.latestCalls++
+	s.lastRepo = repo
+	return s.release, s.latestErr
 }
 
 func (s *updateServiceGitHubClientStub) FetchRecentReleases(context.Context, string, int) ([]*GitHubRelease, error) {
@@ -71,17 +76,82 @@ func TestUpdateServicePerformUpdateNoUpdateReturnsSentinel(t *testing.T) {
 
 func TestUpdateServiceManagedImageUsesReleaseProcess(t *testing.T) {
 	ctx := context.Background()
-	version := "0.2.25-haha.3"
-	service := NewUpdateService(nil, nil, version, managedImageBuildType)
-	info, err := service.CheckUpdate(ctx, true)
-	require.NoError(t, err)
-	require.Equal(t, &UpdateInfo{CurrentVersion: version, LatestVersion: version, BuildType: managedImageBuildType}, info)
-	require.ErrorIs(t, service.PerformUpdate(ctx), ErrManagedImageUpdate)
-	require.ErrorIs(t, service.Rollback(), ErrManagedImageUpdate)
-	require.ErrorIs(t, service.RollbackToVersion(ctx, "0.2.25"), ErrManagedImageUpdate)
-	versions, err := service.ListRollbackVersions(ctx)
+	client := &updateServiceGitHubClientStub{}
+	svc := NewUpdateService(&updateServiceCacheStub{}, client, "0.2.25-haha.3", managedImageBuildType).
+		WithUpstreamVersion("0.2.25")
+	require.ErrorIs(t, svc.PerformUpdate(ctx), ErrManagedImageUpdate)
+	require.ErrorIs(t, svc.Rollback(), ErrManagedImageUpdate)
+	require.ErrorIs(t, svc.RollbackToVersion(ctx, "0.2.25"), ErrManagedImageUpdate)
+	versions, err := svc.ListRollbackVersions(ctx)
 	require.NoError(t, err)
 	require.Empty(t, versions)
+	require.Zero(t, client.latestCalls)
+}
+
+func TestUpdateServiceManagedImageComparesEmbeddedBaselineAndRefreshes(t *testing.T) {
+	ctx := context.Background()
+	cache := &updateServiceCacheStub{}
+	client := &updateServiceGitHubClientStub{release: &GitHubRelease{TagName: "v0.2.26"}}
+	svc := NewUpdateService(cache, client, "9.0.0-haha.3", managedImageBuildType).
+		WithUpstreamVersion("0.2.25")
+	info, err := svc.CheckUpdate(ctx, false)
+	require.NoError(t, err)
+	require.Equal(t, "9.0.0-haha.3", info.CurrentVersion)
+	require.Equal(t, "0.2.25", info.UpstreamVersion)
+	require.Equal(t, "0.2.26", info.LatestVersion)
+	require.Equal(t, "https://github.com/Wei-Shaw/sub2api/releases/tag/v0.2.26", info.ReleaseInfo.HTMLURL)
+	require.Equal(t, "Wei-Shaw/sub2api", client.lastRepo)
+	require.True(t, info.HasUpdate)
+	require.False(t, info.Cached)
+
+	next := NewUpdateService(cache, client, "0.2.26-haha.1", managedImageBuildType).
+		WithUpstreamVersion("0.2.26")
+	info, err = next.CheckUpdate(ctx, false)
+	require.NoError(t, err)
+	require.True(t, info.Cached)
+	require.False(t, info.HasUpdate)
+	require.Equal(t, 1, client.latestCalls)
+
+	client.latestErr = errors.New("GitHub unavailable")
+	info, err = svc.CheckUpdate(ctx, true)
+	require.NoError(t, err)
+	require.True(t, info.Cached)
+	require.True(t, info.HasUpdate)
+	require.Contains(t, info.Warning, "Using cached data")
+	require.Equal(t, 2, client.latestCalls)
+}
+
+func TestUpdateServiceManagedImageReportsUnverifiedLatest(t *testing.T) {
+	for _, release := range []*GitHubRelease{
+		nil,
+		{TagName: "v0.2.26", Draft: true},
+		{TagName: "v0.2.26", Prerelease: true},
+		{TagName: "v0.2.26-rc.1"},
+		{TagName: "invalid"},
+	} {
+		client := &updateServiceGitHubClientStub{release: release}
+		cache := &updateServiceCacheStub{
+			data: `{"latest":"0.3.0","timestamp":1}`,
+		}
+		svc := NewUpdateService(cache, client, "0.2.25-haha.3", managedImageBuildType).
+			WithUpstreamVersion("0.2.25")
+		info, err := svc.CheckUpdate(context.Background(), false)
+		require.NoError(t, err)
+		require.Equal(t, "0.2.25", info.UpstreamVersion)
+		require.Empty(t, info.LatestVersion)
+		require.False(t, info.HasUpdate)
+		require.False(t, info.Cached)
+		require.NotEmpty(t, info.Warning)
+	}
+}
+
+func TestUpdateServiceManagedImageRequiresBaseline(t *testing.T) {
+	svc := NewUpdateService(nil, nil, "0.2.25-haha.3", managedImageBuildType)
+	info, err := svc.CheckUpdate(context.Background(), true)
+	require.NoError(t, err)
+	require.False(t, info.HasUpdate)
+	require.Empty(t, info.LatestVersion)
+	require.Contains(t, info.Warning, "valid official baseline")
 }
 
 func newRollbackTestService(current string, releases []*GitHubRelease) *UpdateService {

@@ -39,10 +39,14 @@ export const useAppStore = defineStore('app', () => {
   const versionLoaded = ref<boolean>(false)
   const versionLoading = ref<boolean>(false)
   const currentVersion = ref<string>('')
+  const upstreamVersion = ref<string>('')
   const latestVersion = ref<string>('')
+  const versionWarning = ref<string>('')
   const hasUpdate = ref<boolean>(false)
   const buildType = ref<string>('source')
   const releaseInfo = ref<ReleaseInfo | null>(null)
+  let lastVersionCheck = 0
+  const versionCacheTTL = 20 * 60 * 1000
 
   // Auto-incrementing ID for toasts
   let toastIdCounter = 0
@@ -242,13 +246,15 @@ export const useAppStore = defineStore('app', () => {
    */
   async function fetchVersion(force = false): Promise<VersionInfo | null> {
     // Return cached data if available and not forcing refresh
-    if (versionLoaded.value && !force) {
+    if (versionLoaded.value && !force && Date.now() - lastVersionCheck < versionCacheTTL) {
       return {
         current_version: currentVersion.value,
+        upstream_version: upstreamVersion.value || undefined,
         latest_version: latestVersion.value,
         has_update: hasUpdate.value,
         build_type: buildType.value,
         release_info: releaseInfo.value || undefined,
+        warning: versionWarning.value || undefined,
         cached: true
       }
     }
@@ -262,13 +268,17 @@ export const useAppStore = defineStore('app', () => {
     try {
       const data = await checkUpdatesAPI(force)
       currentVersion.value = data.current_version
+      upstreamVersion.value = data.upstream_version || ''
       latestVersion.value = data.latest_version
+      versionWarning.value = data.warning || ''
       hasUpdate.value = data.has_update
       buildType.value = data.build_type || 'source'
       releaseInfo.value = data.release_info || null
       versionLoaded.value = true
+      lastVersionCheck = Date.now()
       return data
     } catch (error) {
+      versionWarning.value = i18n.global.t('version.forkCheckFailed')
       console.error('Failed to fetch version:', error)
       return null
     } finally {
@@ -282,6 +292,7 @@ export const useAppStore = defineStore('app', () => {
   function clearVersionCache(): void {
     versionLoaded.value = false
     hasUpdate.value = false
+    versionWarning.value = ''
   }
 
   // ==================== Public Settings Management ====================
@@ -459,7 +470,9 @@ export const useAppStore = defineStore('app', () => {
     versionLoaded,
     versionLoading,
     currentVersion,
+    upstreamVersion,
     latestVersion,
+    versionWarning,
     hasUpdate,
     buildType,
     releaseInfo,

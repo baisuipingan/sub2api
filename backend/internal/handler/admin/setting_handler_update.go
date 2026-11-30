@@ -6,9 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -19,6 +21,22 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 )
+
+func validRechargeTarget(raw string) bool {
+	if strings.ContainsFunc(raw, func(r rune) bool {
+		return r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return false
+	}
+	target, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if strings.HasPrefix(raw, "/") {
+		return !strings.HasPrefix(raw, "//") && target.Host == "" && target.Scheme == ""
+	}
+	return (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != "" && target.User == nil
+}
 
 // UpdateSettingsRequest 更新设置请求
 type UpdateSettingsRequest struct {
@@ -164,6 +182,8 @@ type UpdateSettingsRequest struct {
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
 	PurchaseSubscriptionEnabled *bool                 `json:"purchase_subscription_enabled"`
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
+	RechargeLinkMode            *string               `json:"recharge_link_mode"`
+	RechargeCustomURL           *string               `json:"recharge_custom_url"`
 	TableDefaultPageSize        int                   `json:"table_default_page_size"`
 	TablePageSizeOptions        []int                 `json:"table_page_size_options"`
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
@@ -1238,6 +1258,29 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		purchaseURL = strings.TrimSpace(*req.PurchaseSubscriptionURL)
 	}
 
+	rechargeMode := previousSettings.RechargeLinkMode
+	rechargeURL := previousSettings.RechargeCustomURL
+	if req.RechargeLinkMode != nil {
+		rechargeMode = strings.TrimSpace(*req.RechargeLinkMode)
+		if rechargeMode != "internal" && rechargeMode != "custom" {
+			response.BadRequest(c, "Recharge link mode must be internal or custom")
+			return
+		}
+	}
+	if req.RechargeCustomURL != nil {
+		rechargeURL = strings.TrimSpace(*req.RechargeCustomURL)
+	}
+	if req.RechargeLinkMode != nil || req.RechargeCustomURL != nil {
+		if rechargeMode == "custom" && rechargeURL == "" {
+			response.BadRequest(c, "Custom recharge URL is required")
+			return
+		}
+		if rechargeURL != "" && !validRechargeTarget(rechargeURL) {
+			response.BadRequest(c, "Recharge URL must be a site path or an absolute http(s) URL without credentials")
+			return
+		}
+	}
+
 	// - 启用时要求 URL 合法且非空
 	// - 禁用时允许为空；若提供了 URL 也做基本校验，避免误配置
 	if purchaseEnabled {
@@ -1651,6 +1694,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HideCcsImportButton:                    req.HideCcsImportButton,
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
+		RechargeLinkMode:                       rechargeMode,
+		RechargeCustomURL:                      rechargeURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
 		TablePageSizeOptions:                   req.TablePageSizeOptions,
 		CustomMenuItems:                        customMenuJSON,
@@ -2315,6 +2360,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
+		RechargeLinkMode:                                       updatedSettings.RechargeLinkMode,
+		RechargeCustomURL:                                      updatedSettings.RechargeCustomURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,
 		TablePageSizeOptions:                                   updatedSettings.TablePageSizeOptions,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),

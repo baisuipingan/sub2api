@@ -6433,6 +6433,85 @@
                 </p>
               </div>
 
+              <!-- 充值跳转配置 -->
+              <div
+                data-testid="recharge-link-section"
+                class="border-t border-gray-100 pt-4 dark:border-dark-700"
+              >
+                <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+                  {{ t("admin.settings.site.rechargeLinkTitle") }}
+                </h3>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.site.rechargeLinkDescription") }}
+                </p>
+
+                <div class="mt-4 space-y-4">
+                  <div>
+                    <label
+                      class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                    >
+                      {{ t("admin.settings.site.rechargeLinkMode") }}
+                    </label>
+                    <div class="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        class="rounded-md border px-3 py-1.5 text-xs font-medium transition-colors"
+                        :class="
+                          (form.recharge_link_mode || 'internal') === 'internal'
+                            ? 'border-primary-600 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                            : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-dark-300'
+                        "
+                        :aria-pressed="(form.recharge_link_mode || 'internal') === 'internal'"
+                        @click="form.recharge_link_mode = 'internal'"
+                      >
+                        {{ t("admin.settings.site.rechargeLinkInternal") }}
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded-md border px-3 py-1.5 text-xs font-medium transition-colors"
+                        :class="
+                          form.recharge_link_mode === 'custom'
+                            ? 'border-primary-600 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                            : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-dark-300'
+                        "
+                        :aria-pressed="form.recharge_link_mode === 'custom'"
+                        @click="form.recharge_link_mode = 'custom'"
+                      >
+                        {{ t("admin.settings.site.rechargeLinkCustom") }}
+                      </button>
+                    </div>
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.site.rechargeLinkModeHint") }}
+                    </p>
+                  </div>
+
+                  <div v-if="form.recharge_link_mode === 'custom'">
+                    <label
+                      for="recharge-custom-url"
+                      class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
+                    >
+                      {{ t("admin.settings.site.rechargeCustomUrl") }}
+                    </label>
+                    <input
+                      id="recharge-custom-url"
+                      v-model="form.recharge_custom_url"
+                      type="text"
+                      class="input font-mono text-sm"
+                      :placeholder="t('admin.settings.site.rechargeCustomUrlPlaceholder')"
+                    />
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.site.rechargeCustomUrlHint") }}
+                    </p>
+                    <p
+                      v-if="form.recharge_custom_url && !parseRechargeTarget(form.recharge_custom_url)"
+                      class="mt-1.5 text-xs text-amber-600 dark:text-amber-400"
+                    >
+                      {{ t("admin.settings.site.rechargeCustomUrlInvalid") }}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               <!-- Global Table Preferences -->
               <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
                 <h3 class="text-sm font-medium text-gray-900 dark:text-white">
@@ -9018,6 +9097,7 @@ import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
+import { parseRechargeTarget } from "@/utils/rechargeTarget";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
@@ -9777,6 +9857,8 @@ const form = reactive<SettingsForm>({
   site_logo: "",
   site_subtitle: "Subscription to API Conversion Platform",
   api_base_url: "",
+  recharge_link_mode: "internal",
+  recharge_custom_url: "",
   contact_info: "",
   doc_url: "",
   home_content: "",
@@ -11286,6 +11368,12 @@ const siteBillingModeHint = computed(() =>
 async function saveSettings() {
   saving.value = true;
   try {
+    const rechargeURL = form.recharge_custom_url?.trim() || "";
+    if ((form.recharge_link_mode === "custom" || rechargeURL) && !parseRechargeTarget(rechargeURL)) {
+      appStore.showError(t("admin.settings.site.rechargeCustomUrlInvalid"));
+      return;
+    }
+
     const normalizedTableDefaultPageSize = Math.floor(
       Number(form.table_default_page_size),
     );
@@ -11484,6 +11572,8 @@ async function saveSettings() {
       site_logo: form.site_logo,
       site_subtitle: form.site_subtitle,
       api_base_url: form.api_base_url,
+      recharge_link_mode: form.recharge_link_mode === "custom" ? "custom" : "internal",
+      recharge_custom_url: rechargeURL,
       contact_info: form.contact_info,
       doc_url: form.doc_url,
       home_content: form.home_content,

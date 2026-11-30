@@ -1,7 +1,8 @@
 <template>
   <div class="relative">
+    <ForkVersionPanel v-if="isAdmin && isManagedImage" :version="version" />
     <!-- Admin: Full version badge with dropdown -->
-    <template v-if="isAdmin">
+    <template v-else-if="isAdmin">
       <button
         @click="toggleDropdown"
         class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors"
@@ -89,7 +90,7 @@
                   <span v-else class="text-2xl font-bold text-gray-400 dark:text-dark-500">--</span>
                   <!-- Show check mark when up to date -->
                   <span
-                    v-if="!hasUpdate && !isManagedImage"
+                    v-if="!hasUpdate"
                     class="flex h-5 w-5 items-center justify-center rounded-full bg-green-100 dark:bg-green-900/30"
                   >
                     <svg
@@ -107,11 +108,9 @@
                 </div>
                 <p class="mt-1 text-xs text-gray-500 dark:text-dark-400">
                   {{
-                    isManagedImage
-                      ? t('version.managedImage')
-                      : hasUpdate
-                        ? t('version.latestVersion') + ': v' + latestVersion
-                        : t('version.upToDate')
+                    hasUpdate
+                      ? t('version.latestVersion') + ': v' + latestVersion
+                      : t('version.upToDate')
                   }}
                 </p>
               </div>
@@ -377,7 +376,7 @@
                 </a>
 
                 <!-- Version rollback entry -->
-                <div v-if="!isManagedImage" class="border-t border-gray-100 pt-2 dark:border-dark-700">
+                <div class="border-t border-gray-100 pt-2 dark:border-dark-700">
                   <button
                     @click="toggleRollbackPanel"
                     class="group flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs text-gray-400 transition-colors hover:bg-gray-50 hover:text-gray-600 dark:text-dark-500 dark:hover:bg-dark-700/50 dark:hover:text-dark-300"
@@ -640,7 +639,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
@@ -652,6 +651,7 @@ import {
 } from '@/api/admin/system'
 import { useClipboard } from '@/composables/useClipboard'
 import Icon from '@/components/icons/Icon.vue'
+import ForkVersionPanel from './ForkVersionPanel.vue'
 
 const GITHUB_REPO = 'Wei-Shaw/sub2api'
 // Docker Hub image published by CI (tags carry no "v" prefix, e.g. weishaw/sub2api:0.1.146)
@@ -732,7 +732,9 @@ const activeManualCommand = computed(() =>
 
 // Only show update check for release builds (binary/docker deployment)
 const isReleaseBuild = computed(() => buildType.value === 'release')
-const isManagedImage = computed(() => buildType.value === 'managed-image')
+const isManagedImage = computed(() =>
+  buildType.value === 'managed-image' || /^v?\d+\.\d+\.\d+-haha\.\d+$/.test(props.version || '')
+)
 
 function toggleDropdown() {
   dropdownOpen.value = !dropdownOpen.value
@@ -912,11 +914,11 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 
+watch(isAdmin, (admin) => {
+  if (admin) void appStore.fetchVersion()
+}, { immediate: true })
+
 onMounted(() => {
-  if (isAdmin.value) {
-    // Use cached version if available, otherwise fetch
-    appStore.fetchVersion(false)
-  }
   document.addEventListener('click', handleClickOutside)
 })
 
