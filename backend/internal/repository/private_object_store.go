@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -114,6 +115,15 @@ func NewPrivateObjectStoreFactory() service.PrivateObjectStoreFactory {
 func (s *privateS3Store) Put(ctx context.Context, key, contentType string, data []byte) error {
 	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &s.bucket, Key: &key, Body: bytes.NewReader(data), ContentType: &contentType,
+	})
+	return err
+}
+
+func (s *privateS3Store) PutAttachment(ctx context.Context, key, name string, data []byte) error {
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &s.bucket, Key: &key, Body: bytes.NewReader(data),
+		ContentType: aws.String("application/octet-stream"), ContentDisposition: &disposition,
 	})
 	return err
 }

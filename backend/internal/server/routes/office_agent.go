@@ -15,6 +15,8 @@ func registerOfficeChatRoutes(authenticated *gin.RouterGroup, h *handler.Handler
 		c.GET("/resources", h.OfficeResources.List)
 		c.POST("/resources", h.OfficeResources.Upload)
 		c.GET("/resources/:version_id/access", h.OfficeResources.Access)
+		c.GET("/resources/:version_id/versions", h.OfficeResources.ListVersions)
+		c.PATCH("/resources/:version_id/library", h.OfficeResources.SetLibraryMembership)
 		c.DELETE("/resources/:resource_id", h.OfficeResources.Delete)
 	}
 	c.GET("/status", h.OfficeAgent.ChatStatus)

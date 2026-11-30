@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,6 +66,9 @@ func (r *nativeConversationSyncRepository) Get(ctx context.Context, userID int64
 	}
 	record, err := scanNativeConversation(r.db.QueryRowContext(ctx, `SELECT `+nativeConversationColumns+
 		` FROM hahacode_browser_conversations WHERE user_id=$1 AND id=$2`, userID, id), true)
+	if err == nil && record.Snapshot != nil {
+		err = projectLegacyRevocations(ctx, r.db, userID, record.Snapshot)
+	}
 	return record, err
 }
 
@@ -166,8 +170,17 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
 			return service.NativeConversationRecord{}, false, service.ErrNativeConversationNotFound
 		}
 	}
-	for _, file := range snapshot.Files {
+	snapshot.Files = slices.Clone(snapshot.Files)
+	for i := range snapshot.Files {
+		file := &snapshot.Files[i]
 		if file.State != "synced" {
+			continue
+		}
+		if revoked, err := nativeFileRevoked(ctx, tx, userID, file.VersionID, file.CloudVersionID); err != nil {
+			return service.NativeConversationRecord{}, false, err
+		} else if revoked {
+			file.State, file.CloudVersionID, file.SHA256, file.Bytes = "revoked", "", "", 0
+			file.ParentVersionID, file.ParentLocalVersionID = "", ""
 			continue
 		}
 		var exists bool
@@ -183,6 +196,10 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
 			return service.NativeConversationRecord{}, false, service.ErrNativeConversationInvalid
 		}
 	}
+	encoded, err = json.Marshal(snapshot)
+	if err != nil {
+		return service.NativeConversationRecord{}, false, err
+	}
 	query := `INSERT INTO hahacode_browser_conversations(user_id,id,title,revision,branch_from,snapshot,history_bytes)
  SELECT $1,$2,$3,1,NULLIF($4,'')::uuid,$5::jsonb,octet_length(($5::jsonb)::text)
  FROM users WHERE id=$1 AND deleted_at IS NULL AND status='active'
@@ -195,6 +212,9 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
  RETURNING ` + nativeConversationColumns
 	record, err := scanNativeConversation(tx.QueryRowContext(ctx, query, userID, id, snapshot.Title, branchFrom, encoded, expected), true)
 	if err == nil {
+		if err := setNativeLegacyFileRefs(ctx, tx, userID, id, snapshot.Files); err != nil {
+			return record, false, err
+		}
 		return record, false, tx.Commit()
 	}
 	if !errors.Is(err, service.ErrNativeConversationNotFound) {
@@ -208,7 +228,7 @@ func (r *nativeConversationSyncRepository) Put(ctx context.Context, userID int64
 	return current, true, nil
 }
 
-func (r *nativeConversationSyncRepository) Delete(ctx context.Context, userID int64, id string, expected int64) (service.NativeConversationRecord, bool, error) {
+func (r *nativeConversationSyncRepository) Delete(ctx context.Context, userID int64, id string, expected int64, keepFiles ...bool) (service.NativeConversationRecord, bool, error) {
 	if userID <= 0 || !validNativeConversationID(id) || expected < 0 {
 		return service.NativeConversationRecord{}, false, service.ErrNativeConversationInvalid
 	}
@@ -245,6 +265,11 @@ func (r *nativeConversationSyncRepository) Delete(ctx context.Context, userID in
 		WHERE user_id=$1 AND id=$2 RETURNING `+nativeConversationMetadataColumns, userID, id), false)
 	if err != nil {
 		return record, false, err
+	}
+	if len(keepFiles) > 0 && keepFiles[0] {
+		if err := retainNativeConversationResources(ctx, tx, userID, id); err != nil {
+			return record, false, err
+		}
 	}
 	if err := trashUnreferencedNativeConversationResources(ctx, tx, userID, id); err != nil {
 		return record, false, err

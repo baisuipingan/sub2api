@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { NativeCheckPoint } from '../../protocol'
+import { nativeSegmentAnswer, projectCheckpoint, splitNativeTurn } from '../../presentation'
 import { completedConversationTurn, nativeJSONBytes, type NativeConversationTurn } from '../conversationRecord'
-import { projectNativeCheckpoint, projectPreviouslySyncedFiles, restoreConversationCheckpoint, selectedConversationTurns } from '../conversationSync'
+import { projectNativeCheckpoint, projectPreviouslySyncedFiles, restoreConversationCheckpoint, selectedConversationTurns, syncTurnPresentation } from '../conversationSync'
 import { safeFileName } from '../files'
 import type { NativeFileVersion } from '../types'
 
@@ -116,6 +117,48 @@ describe('native conversation rounds', () => {
       context: { version: 1, fromTurnId: turnId }, turnsByMessage: { 0: { runId: turnId, deliveryVersionIds: [fileId] } },
     })
     expect(replay?.messages.map(message => message.role)).toEqual(['user', 'assistant'])
+  })
+
+  it('keeps a delivered answer before steering and restores each delivery with its answer without replay', () => {
+    const laterFile = { ...pendingFile, version_id: '3778e233-f44a-42bb-9a3f-570a115cfe9e', name: '新版.docx' }
+    const source = checkpoint().messages[2]!
+    if (source.role !== 'assistant') throw new Error('Expected a fixture assistant message')
+    const answer = (text: string) => ({ ...source, content: [{ type: 'text' as const, text }] })
+    const delivery = (id: string, versionId: string): NativeCheckPoint['messages'] => [
+      { ...source, stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'deliver_files', arguments: { version_ids: [versionId] } }] },
+      { role: 'toolResult', toolCallId: id, toolName: 'deliver_files', isError: false, timestamp: 3,
+        content: [{ type: 'text', text: JSON.stringify({ delivered_version_ids: [versionId] }) }] },
+    ]
+    const local = checkpoint({ runId: turnId, pending: undefined, turnsByMessage: { 0: { runId: turnId, steeringMessageIndexes: [4, 5] } }, messages: [
+      { role: 'user', content: '做个海报', timestamp: 2 },
+      ...delivery('file-first', fileId),
+      answer('第一版已交付'),
+      { role: 'user', content: '加点颜色', timestamp: 4 },
+      { role: 'user', content: '换复古风', timestamp: 5 },
+      ...delivery('file-later', laterFile.version_id),
+      answer('复古版已交付'),
+    ] })
+    const turn = completedConversationTurn(local, { promptIndex: 0, deliveryVersionIds: [fileId, laterFile.version_id] },
+      [pendingFile, laterFile], { revision: 0 })!
+    expect(turn.messages.map(({ text }) => text)).toEqual(['做个海报', '第一版已交付', '加点颜色', '换复古风', '复古版已交付'])
+    expect(turn.tools).toMatchObject([
+      { after_message_id: turn.messages[0]!.id, delivered_version_ids: [fileId] },
+      { after_message_id: turn.messages[3]!.id, delivered_version_ids: [laterFile.version_id] },
+    ])
+    const changes = [{ revision: 1, kind: 'turn' as const, turn }]
+    const restored = restoreConversationCheckpoint(changes)
+    const summarize = (projected: ReturnType<typeof projectCheckpoint>['turns'][number]) => splitNativeTurn(projected).map(segment => ({
+      prompt: segment.user.content, answer: nativeSegmentAnswer(segment.items).text,
+      delivered: segment.items.flatMap(item => item.kind === 'tool' ? item.deliveredVersionIds ?? [] : []),
+    }))
+    const [localTurn] = projectCheckpoint(local).turns
+    const [restoredTurn] = syncTurnPresentation(projectCheckpoint(restored!).turns, changes)
+    expect(summarize(restoredTurn!)).toEqual(summarize(localTurn!))
+    expect(summarize(restoredTurn!)).toEqual([
+      { prompt: '做个海报', answer: '第一版已交付', delivered: [fileId] },
+      { prompt: '加点颜色', answer: '', delivered: [] },
+      { prompt: '换复古风', answer: '复古版已交付', delivered: [laterFile.version_id] },
+    ])
   })
 
   it('keeps file extensions and bounds payload size as measured by Go JSON encoding', () => {

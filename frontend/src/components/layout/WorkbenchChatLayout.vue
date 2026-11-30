@@ -36,6 +36,9 @@
         <button type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
           <Icon name="edit" size="sm" /><span v-if="!collapsed">新建对话</span><span v-else class="sr-only">新建对话</span>
         </button>
+        <RouterLink v-if="filesEnabled" to="/workbench/files" class="chat-nav-link" :title="collapsed ? t('nav.workbenchFiles') : undefined" @click="closeMobile(false)">
+          <Icon name="document" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchFiles') }}</span>
+        </RouterLink>
       </nav>
 
       <div class="chat-history-spacer"><slot v-if="!collapsed" name="history" :close="() => closeMobile(false)" /></div>
@@ -145,6 +148,7 @@ import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMi
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
+defineProps<{ filesEnabled?: boolean }>()
 const emit = defineEmits<{ newConversation: [] }>()
 const route = useRoute(), router = useRouter()
 const appStore = useAppStore(), authStore = useAuthStore()

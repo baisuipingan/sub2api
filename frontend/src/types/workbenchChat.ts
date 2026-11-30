@@ -36,7 +36,7 @@ export interface ChatResource {
   bytes: number
   created_at?: string
 }
-export interface ChatArtifact extends ChatResource { source?: 'upload' | 'generated'; preview_kind?: 'pdf' | 'image' | 'text' | 'markdown' | 'unsupported'; role?: 'input' | 'output' }
+export interface ChatArtifact extends ChatResource { source?: 'upload' | 'generated'; preview_kind?: 'pdf' | 'image' | 'text' | 'markdown' | 'unsupported'; role?: 'input' | 'output'; revoked?: boolean }
 export interface ChatCitation { id: string; title: string; url?: string; excerpt?: string }
 export interface ChatMessageContent { text: string; reasoning_summary?: string; artifacts?: ChatArtifact[]; citations?: ChatCitation[] }
 export interface ChatMessage {

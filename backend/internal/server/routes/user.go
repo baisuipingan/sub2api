@@ -95,6 +95,7 @@ func RegisterUserRoutes(
 			nativeConversations := authenticated.Group("/workbench/native-conversations")
 			nativeConversations.GET("", h.NativeConversationSync.List)
 			nativeConversations.GET("/:id", h.NativeConversationSync.Get)
+			nativeConversations.GET("/:id/delete-preview", h.NativeConversationSync.DeletePreview)
 			nativeConversations.GET("/:id/changes", panelRateLimiter.Heavy(), h.NativeConversationSync.Changes)
 			nativeConversations.POST("/:id/turns", panelRateLimiter.Heavy(), h.NativeConversationSync.AppendTurn)
 			nativeConversations.POST("/:id/files", h.NativeConversationSync.FileReady)

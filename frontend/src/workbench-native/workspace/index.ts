@@ -8,6 +8,7 @@ import { completedConversationTurn, conversationTitle, type NativeConversationBa
   type NativeConversationFile, type NativeConversationMutation, type NativeConversationRecord,
   type NativeConversationTurn, type NativeStoredChange, type NativeStoredConversation, type NativeSyncedConversation } from './conversationRecord'
 import type { NativeCheckPoint } from '../protocol'
+import type { NativeCloudResource } from './cloud'
 import {
   NativeWorkspaceBusyError, NativeWorkspaceConflictError,
   type NativeCloudFile, type NativeCloudUpload, type NativeCompletedTurn, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
@@ -152,43 +153,57 @@ export class NativeWorkspace {
     options: { baseRevision: number; oldestBefore?: number; keepOlder?: boolean; legacy?: NativeSyncedConversation },
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const committed = await this.withSessionLock(record.id, locked => this.tx([
-      'sessions', 'retiredSessions', 'checkpoints', 'references', 'versions', ...conversationStores,
-    ], 'readwrite', async tx => {
-      const state = await this.readConversationState(tx, record.id)
-      if (state.deleted || state.revision !== options.baseRevision || await readRecord(tx.objectStore('retiredSessions'), record.id)) return false
-      const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
-      if (pending.some(item => item.kind !== 'rename')) return false
-      const current = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), record.id)
-      const previous = current?.value as NativeCheckPoint | undefined
-      if (previous?.status === 'running' || previous?.status === 'interrupted') return false
-      const store = tx.objectStore('conversationChanges')
-      if (options.baseRevision === 0 && !options.keepOlder) {
-        for (const key of await readKeys(store.index('session'), record.id)) store.delete(key)
-      }
-      for (const change of changes) store.put({ ...change, sessionId: record.id })
-      const entries = await readRecords<NativeStoredChange>(store.index('session'), record.id)
-      const legacy = options.legacy ?? state.legacy
-      const value = materialize(entries, legacy)
-      if (value && (previous?.runId !== record.head_turn_id || options.keepOlder || (previous?.messages.length ?? 0) < value.messages.length)) {
-        const merged = previous ? this.mergeConversationHistory(previous, value, changes) : value
-        const files = await sessionReferences(tx, record.id)
-        merged.activeFileIds = files.map(file => file.versionId)
-        merged.modelOperationIds = [...new Set([...(previous?.modelOperationIds ?? []), ...(merged.modelOperationIds ?? [])])]
-        tx.objectStore('checkpoints').put({ sessionId: record.id, value: merged })
-      }
-      const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
-      const title = pending.some(item => item.kind === 'rename') && session ? session.title : record.title
-      tx.objectStore('sessions').put({ id: record.id, title, createdAt: record.created_at, updatedAt: record.updated_at })
-      const head = entries.find(entry => entry.kind === 'turn' && entry.turn.id === record.head_turn_id)
-      const localHead = {
-        revision: record.revision, head: record.head_turn_id, contextVersion: record.context_version,
-        parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
-      }
-      tx.objectStore('conversationState').put({ sessionId: record.id, remote: record, revision: record.revision,
-        oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId })
-      locked.throwIfAborted()
-      return true
+    const committed = await this.withSessionLock(record.id, locked => this.withFiles('exclusive', locked, async () => {
+      const removed = new Set<string>()
+      const applied = await this.tx([
+        'sessions', 'retiredSessions', 'checkpoints', ...fileStores, ...conversationStores, 'fileRevocations',
+      ], 'readwrite', async tx => {
+        const state = await this.readConversationState(tx, record.id)
+        if (state.deleted || state.revision !== options.baseRevision || await readRecord(tx.objectStore('retiredSessions'), record.id)) return false
+        const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
+        if (pending.some(item => item.kind !== 'rename')) return false
+        const current = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), record.id)
+        const previous = current?.value as NativeCheckPoint | undefined
+        if (previous?.status === 'running' || previous?.status === 'interrupted') return false
+        const store = tx.objectStore('conversationChanges')
+        if (options.baseRevision === 0 && !options.keepOlder) {
+          for (const key of await readKeys(store.index('session'), record.id)) store.delete(key)
+        }
+        for (const change of changes) {
+          store.put({ ...change, sessionId: record.id })
+          const files = change.kind === 'files' ? change.files : change.kind === 'turn' ? change.turn.files : undefined
+          for (const file of files ?? []) {
+            if (file.state === 'revoked') await this.revokeFile(tx, file.version_id, file.resource_id, removed)
+          }
+        }
+        for (const file of options.legacy?.files ?? []) {
+          if (file.state === 'revoked') await this.revokeFile(tx, file.version_id, file.resource_id, removed)
+        }
+        const entries = await readRecords<NativeStoredChange>(store.index('session'), record.id)
+        const legacy = options.legacy ?? state.legacy
+        const value = materialize(entries, legacy)
+        if (value && (previous?.runId !== record.head_turn_id || options.keepOlder || (previous?.messages.length ?? 0) < value.messages.length)) {
+          const merged = previous ? this.mergeConversationHistory(previous, value, changes) : value
+          const files = await sessionReferences(tx, record.id)
+          merged.activeFileIds = files.map(file => file.versionId)
+          merged.modelOperationIds = [...new Set([...(previous?.modelOperationIds ?? []), ...(merged.modelOperationIds ?? [])])]
+          tx.objectStore('checkpoints').put({ sessionId: record.id, value: merged })
+        }
+        const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
+        const title = pending.some(item => item.kind === 'rename') && session ? session.title : record.title
+        tx.objectStore('sessions').put({ id: record.id, title, createdAt: record.created_at, updatedAt: record.updated_at })
+        const head = entries.find(entry => entry.kind === 'turn' && entry.turn.id === record.head_turn_id)
+        const localHead = {
+          revision: record.revision, head: record.head_turn_id, contextVersion: record.context_version,
+          parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
+        }
+        tx.objectStore('conversationState').put({ sessionId: record.id, remote: record, revision: record.revision,
+          oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId })
+        locked.throwIfAborted()
+        return true
+      })
+      await deleteBytes(this.directory, removed)
+      return applied
     }), signal)
     if (committed) this.emit({ type: 'conversation-sync', sessionId: record.id })
     return committed
@@ -311,7 +326,7 @@ export class NativeWorkspace {
   }
 
   async acknowledgeConversationMutation(entry: NativeConversationMutation, record: NativeConversationRecord, revision: number): Promise<void> {
-    await this.withSessionLock(entry.sessionId, () => this.tx(['sessions', 'checkpoints', 'references', ...conversationStores], 'readwrite', async tx => {
+    await this.withSessionLock(entry.sessionId, () => this.tx(['sessions', 'checkpoints', 'references', 'versions', 'sync', ...conversationStores], 'readwrite', async tx => {
       const outbox = tx.objectStore('conversationOutbox')
       if (!await readRecord(outbox, entry.operationId)) return
       const origin = await this.readConversationState(tx, entry.sessionId)
@@ -358,6 +373,21 @@ export class NativeWorkspace {
           if (item.turnId === turn.id) deliveries.put({ ...item, cloudSessionId: record.id })
         }
       }
+      if (turn) {
+        const deliveries = tx.objectStore('conversationDeliveries')
+        for (const file of turn.files ?? []) {
+          if (file.state !== 'pending') continue
+          const key = [record.id, turn.id, file.version_id]
+          if (await readRecord(deliveries, key)) continue
+          const local = await readRecord<FileVersionRecord>(tx.objectStore('versions'), file.version_id)
+          if (!local) continue
+          // A formerly ready pointer can disappear when its last cloud reference is released.
+          tx.objectStore('versions').put({ ...local, cloud: undefined })
+          tx.objectStore('sync').delete(local.id)
+          deliveries.put({ sessionId: record.id, cloudSessionId: record.id, turnId: turn.id,
+            versionId: local.id, file: publicVersion(local), operationId: crypto.randomUUID(), status: 'pending' } satisfies NativeTurnDelivery)
+        }
+      }
       const changes = tx.objectStore('conversationChanges')
       if (turn) changes.put({ sessionId: record.id, revision, kind: 'turn', turn } satisfies NativeStoredChange)
       else if (entry.kind === 'rename') changes.put({ sessionId: record.id, revision, kind: 'rename', title: entry.title } satisfies NativeStoredChange)
@@ -394,8 +424,8 @@ export class NativeWorkspace {
     if (record.id !== entry.sessionId) this.emit({ type: 'conversation-sync', sessionId: record.id })
   }
 
-  async deleteConversation(sessionId: string, revision?: number): Promise<void> {
-    await this.withSessionLock(sessionId, signal => this.releaseSession(sessionId, signal, { revision }))
+  async deleteConversation(sessionId: string, revision?: number, keepFiles?: boolean): Promise<void> {
+    await this.withSessionLock(sessionId, signal => this.releaseSession(sessionId, signal, { revision, keepFiles }))
     this.emit({ type: 'deleted', sessionId })
     this.emit({ type: 'conversation-outbox', sessionId })
     this.emit({ type: 'files' })
@@ -427,7 +457,7 @@ export class NativeWorkspace {
   }
 
   async listConversationFiles(sessionId: string): Promise<NativeConversationFile[]> {
-    return this.tx(['conversationState', 'conversationChanges', 'conversationOutbox'], 'readonly', async tx => {
+    return this.tx(['conversationState', 'conversationChanges', 'conversationOutbox', 'fileRevocations'], 'readonly', async tx => {
       const state = await this.readConversationState(tx, sessionId)
       if (state.deleted) return []
       const entries = await readRecords<NativeStoredChange>(tx.objectStore('conversationChanges').index('session'), sessionId)
@@ -436,12 +466,18 @@ export class NativeWorkspace {
       const add = (entries?: NativeConversationFile[]) => {
         for (const file of entries ?? []) {
           const current = files.get(file.version_id)
-          if (current?.state !== 'synced' || file.state === 'synced') files.set(file.version_id, file)
+          if (current?.state === 'revoked') continue
+          if (current?.state !== 'synced' || file.state === 'synced' || file.state === 'revoked') files.set(file.version_id, file)
         }
       }
       for (const item of entries) if (item.kind !== 'rename') add(item.kind === 'files' ? item.files : item.turn.files)
       for (const item of mutations) if (item.kind === 'turn') add(item.turn.files)
-      return [...files.values()]
+      const revoked = tx.objectStore('fileRevocations')
+      return Promise.all([...files.values()].map(async file => {
+        if (!await readRecord(revoked, ['version', file.version_id]) &&
+            !(file.resource_id && await readRecord(revoked, ['resource', file.resource_id]))) return file
+        return { version_id: file.version_id, name: file.name, mime: file.mime, state: 'revoked' as const }
+      }))
     })
   }
 
@@ -465,30 +501,133 @@ export class NativeWorkspace {
   }
 
   private async updateDelivery(entry: NativeTurnDelivery, cloud: NativeCloudFile, status: NativeTurnDelivery['status']): Promise<void> {
-    await this.tx(['conversationDeliveries'], 'readwrite', async tx => {
+    await this.tx(['conversationDeliveries', 'versions'], 'readwrite', async tx => {
       const store = tx.objectStore('conversationDeliveries')
       const current = await readRecord<NativeTurnDelivery>(store, [entry.sessionId, entry.turnId, entry.versionId])
-      if (current?.operationId !== entry.operationId || current.status === 'synced') return
-      store.put({ ...current, cloud, status })
+      if (current?.operationId !== entry.operationId || current.status !== 'pending') return
+      store.put({ ...current, cloud, status, error: undefined })
+      if (status === 'synced') {
+        const versions = tx.objectStore('versions')
+        const file = await readRecord<FileVersionRecord>(versions, entry.versionId)
+        if (file) versions.put({ ...file, cloud })
+      }
     })
     if (status === 'synced') this.emit({ type: 'conversation-sync', sessionId: entry.cloudSessionId ?? entry.sessionId })
   }
 
-  async commitRemoteFile(version: NativeFileVersion, blob: Blob, sessionId: string, signal = this.lifetime.signal): Promise<NativeFileVersion> {
+  listConversationDeliveryFailures(sessionId: string): Promise<Record<string, string>> {
+    return this.tx(['conversationDeliveries'], 'readonly', async tx => {
+      const entries = await readRecords<NativeTurnDelivery>(tx.objectStore('conversationDeliveries').index('session'), sessionId)
+      return Object.fromEntries(entries.flatMap(entry => entry.status === 'pending' && entry.error ? [[entry.versionId, entry.error]] : []))
+    })
+  }
+
+  async recordDeliveryFailure(entry: NativeTurnDelivery, message: string): Promise<void> {
+    const updated = await this.tx(['conversationDeliveries'], 'readwrite', async tx => {
+      const store = tx.objectStore('conversationDeliveries')
+      const current = await readRecord<NativeTurnDelivery>(store, [entry.sessionId, entry.turnId, entry.versionId])
+      if (current?.operationId !== entry.operationId || current.status !== 'pending' || current.error === message) return false
+      store.put({ ...current, error: message })
+      return true
+    })
+    if (updated) this.emit({ type: 'files', sessionId: entry.sessionId })
+  }
+
+  async applyFileRevocation(versionId: string, resourceId?: string): Promise<void> {
+    await this.withFiles('exclusive', this.lifetime.signal, async () => {
+      const removed = new Set<string>()
+      await this.tx([...fileStores, 'fileRevocations', 'conversationDeliveries'], 'readwrite', tx =>
+        this.revokeFile(tx, versionId, resourceId, removed))
+      await deleteBytes(this.directory, removed)
+    })
+    this.emit({ type: 'files' })
+  }
+
+  private async revokeFile(tx: IDBTransaction, versionId: string, resourceId: string | undefined, removed: Set<string>) {
+    const versions = tx.objectStore('versions')
+    const original = await readRecord<FileVersionRecord>(versions, versionId)
+    const revoked = tx.objectStore('fileRevocations')
+    const deliveries = tx.objectStore('conversationDeliveries')
+    const synced = await readRecord<FileSyncRecord>(tx.objectStore('sync'), versionId)
+    const cloudResource = resourceId ?? original?.cloud?.resourceId ?? synced?.cloud?.resourceId
+    revoked.put(true, ['version', versionId])
+    if (cloudResource) revoked.put(true, ['resource', cloudResource])
+    const aliases = cloudResource ? await readRecords<FileVersionRecord>(versions.index('cloudResource'), cloudResource) : []
+    const ids = new Set([versionId, ...aliases.map(file => file.id)])
+    const affected = new Set<string>()
+    for (const id of ids) {
+      revoked.put(true, ['version', id])
+      const file = await readRecord<FileVersionRecord>(versions, id)
+      if (!file) continue
+      affected.add(file.resourceId)
+      for (const key of await readKeys(tx.objectStore('references').index('version'), id)) tx.objectStore('references').delete(key)
+      versions.delete(id)
+      tx.objectStore('sync').delete(id)
+      tx.objectStore('fileBytes').delete(id)
+      removed.add(id)
+    }
+    for (const item of await readRecords<NativeTurnDelivery>(deliveries)) {
+      if (!ids.has(item.versionId) && (!cloudResource || item.cloud?.resourceId !== cloudResource)) continue
+      deliveries.put({ ...item, status: 'revoked', cloud: undefined, error: undefined })
+      revoked.put(true, ['version', item.versionId])
+    }
+    for (const id of affected) {
+      const resources = tx.objectStore('resources')
+      const existing = await readRecord<FileResourceRecord>(resources, id)
+      if (!existing || !ids.has(existing.head)) continue
+      const surviving = await readRecords<FileVersionRecord>(versions.index('resource'), id)
+      const head = surviving.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+      if (head) resources.put({ id, head: head.id })
+      else resources.delete(id)
+    }
+  }
+
+  importAccountFile(resource: NativeCloudResource, blob: Blob, signal = this.lifetime.signal): Promise<NativeFileVersion> {
+    return this.commitRemoteFile({
+      id: resource.versionId, resourceId: resource.resourceId, name: resource.name, mime: resource.mime,
+      bytes: resource.bytes, sha256: resource.sha256, createdAt: resource.createdAt,
+      source: resource.source ?? 'upload', inLibrary: false, cloud: resource,
+    }, blob, undefined, signal)
+  }
+
+  async rememberAccountFile(versionId: string, resource: NativeCloudFile): Promise<void> {
+    await this.withFiles('exclusive', this.lifetime.signal, () => this.tx(['versions', 'fileRevocations'], 'readwrite', async tx => {
+      const version = await this.requireVersion(tx, versionId)
+      const revoked = tx.objectStore('fileRevocations')
+      if (await readRecord(revoked, ['version', version.id]) || await readRecord(revoked, ['resource', resource.resourceId])) {
+        throw new Error('文件已从账号删除。')
+      }
+      if (resource.bytes !== version.bytes || resource.sha256 !== version.sha256) throw new NativeWorkspaceConflictError()
+      const { resourceId, versionId: cloudVersionId, bytes, sha256 } = resource
+      tx.objectStore('versions').put({ ...version, cloud: { resourceId, versionId: cloudVersionId, bytes, sha256 } })
+    }))
+    this.emit({ type: 'files' })
+  }
+
+  async commitRemoteFile(version: NativeFileVersion, blob: Blob, sessionId?: string, signal = this.lifetime.signal): Promise<NativeFileVersion> {
     const result = await this.withFiles('exclusive', signal, async () => {
       const bytes = await blob.arrayBuffer()
       await verifyBytes(bytes, version)
       const existing = await this.getFileVersion(version.id)
       if (existing && (existing.sha256 !== version.sha256 || existing.bytes !== version.bytes)) throw new NativeWorkspaceConflictError()
-      const file: FileVersionRecord = existing ?? { ...version, name: safeFileName(version.name), ownerSessionId: sessionId }
-      if (!existing && this.directory) await stageFile(this.directory, file, blob, signal)
+      const file: FileVersionRecord = existing
+        ? { ...existing, cloud: version.cloud ?? existing.cloud }
+        : { ...version, name: safeFileName(version.name), ownerSessionId: sessionId }
       try {
-        await this.tx(['sessions', 'conversationState', ...fileStores], 'readwrite', async tx => {
-          await this.requireSession(tx, sessionId)
-          if ((await this.readConversationState(tx, sessionId)).deleted) throw new Error('此会话已删除')
-          tx.objectStore('references').put({ sessionId, versionId: file.id })
+        if (!existing && this.directory) await stageFile(this.directory, file, blob, signal)
+        await this.tx(['sessions', 'conversationState', ...fileStores, 'fileRevocations'], 'readwrite', async tx => {
+          const revoked = tx.objectStore('fileRevocations')
+          if (await readRecord(revoked, ['version', file.id]) ||
+              (file.cloud && await readRecord(revoked, ['resource', file.cloud.resourceId]))) {
+            throw new Error('文件已从账号删除。')
+          }
+          if (sessionId !== undefined) {
+            await this.requireSession(tx, sessionId)
+            if ((await this.readConversationState(tx, sessionId)).deleted) throw new Error('此会话已删除')
+            tx.objectStore('references').put({ sessionId, versionId: file.id })
+          }
+          tx.objectStore('versions').put(file)
           if (existing) return
-          tx.objectStore('versions').add(file)
           const resources = tx.objectStore('resources')
           if (!await readRecord(resources, file.resourceId)) resources.put({ id: file.resourceId, head: file.id })
           if (!this.directory) tx.objectStore('fileBytes').add(bytes, file.id)
@@ -589,7 +728,7 @@ export class NativeWorkspace {
     this.emit({ type: 'files' })
   }
 
-  private releaseSession(sessionId: string, signal: AbortSignal, conversation?: { revision?: number; remote?: NativeConversationRecord }): Promise<void> {
+  private releaseSession(sessionId: string, signal: AbortSignal, conversation?: { revision?: number; remote?: NativeConversationRecord; keepFiles?: boolean }): Promise<void> {
     return this.withFiles('exclusive', signal, async () => {
       const removed = await this.tx(['sessions', 'retiredSessions', 'checkpoints', 'receipts', ...fileStores, ...conversationStores], 'readwrite', async tx => {
         const state = await this.readConversationState(tx, sessionId)
@@ -599,7 +738,8 @@ export class NativeWorkspace {
         const revision = conversation?.remote?.revision ?? conversation?.revision ?? state.remote?.revision ?? 0
         tx.objectStore('conversationState').put({ sessionId, deleted: true, revision, remote: conversation?.remote } satisfies NativeStoredConversation)
         if (conversation && !conversation.remote) {
-          tx.objectStore('conversationOutbox').put({ kind: 'delete', sessionId, operationId: crypto.randomUUID(), sequence: 1, baseRevision: revision } satisfies NativeConversationMutation)
+          tx.objectStore('conversationOutbox').put({ kind: 'delete', sessionId, operationId: crypto.randomUUID(), sequence: 1,
+            baseRevision: revision, keepFiles: conversation.keepFiles } satisfies NativeConversationMutation)
         }
         const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
         if (!session) return []
@@ -880,11 +1020,15 @@ export class NativeWorkspace {
       if (!await readRecord(tx.objectStore('references'), [session.id, versionId])) continue
       const local = await readRecord<FileVersionRecord>(tx.objectStore('versions'), versionId)
       if (!local) continue
-      const sync = await readRecord<FileSyncRecord>(tx.objectStore('sync'), versionId)
-      const cloud = sync?.status === 'synced' ? sync.cloud : undefined
+      const cloud = await this.readyCloudFile(tx, local)
+      const parent = !cloud && local.parentVersionId
+        ? await readRecord<FileVersionRecord>(tx.objectStore('versions'), local.parentVersionId)
+        : undefined
+      const parentCloud = parent ? await this.readyCloudFile(tx, parent) : undefined
       files.push({ version_id: versionId, state: cloud ? 'synced' : 'pending', name: safeFileName(local.name), mime: local.mime,
         bytes: local.bytes, sha256: local.sha256, source: local.source,
-        resource_id: cloud?.resourceId, cloud_version_id: cloud?.versionId })
+        resource_id: cloud?.resourceId, cloud_version_id: cloud?.versionId,
+        parent_version_id: parentCloud?.versionId, parent_local_version_id: parent?.id })
       if (!cloud) intents.push({ sessionId: session.id, turnId: checkpoint.runId, versionId, file: publicVersion(local),
         operationId: crypto.randomUUID(), status: 'pending' })
     }
@@ -899,6 +1043,15 @@ export class NativeWorkspace {
       revision: localBase.revision, head: turn.id, parent: turn.parent_turn_id, contextVersion: turn.context_version ?? localBase.contextVersion,
     } } satisfies NativeStoredConversation)
     return true
+  }
+
+  private async readyCloudFile(tx: IDBTransaction, version: FileVersionRecord): Promise<NativeCloudFile | undefined> {
+    if (version.cloud) return version.cloud
+    const sync = await readRecord<FileSyncRecord>(tx.objectStore('sync'), version.id)
+    if (sync?.status === 'synced') return sync.cloud
+    // Older clients stored automatic uploads only in their original delivery rows.
+    const deliveries = await readRecords<NativeTurnDelivery>(tx.objectStore('conversationDeliveries').index('version'), version.id)
+    return deliveries.find(entry => entry.status === 'synced')?.cloud
   }
 
   private async commitFile(input: NativeFileCommit, signal: AbortSignal, sessionId?: string): Promise<NativeFileVersion> {

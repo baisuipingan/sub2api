@@ -160,13 +160,27 @@ export function syncTurnPresentation(turns: NativePresentedTurn[], changes: read
     const remote = turn.runId && byId.get(turn.runId)
     if (!remote) return turn
     const links = (remote.citations ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url }] : [])
-    const items = turn.items.some(item => item.kind === 'tool') ? turn.items : [
-      ...(remote.tools ?? []).map(tool => ({
-        kind: 'tool' as const, id: tool.id, label: tool.title ?? tool.name, state: tool.state,
-        preview: tool.preview ?? '', durationMs: tool.duration_ms,
+    if (turn.items.some(item => item.kind === 'tool') || !remote.tools?.length) {
+      return { ...turn, references: links.length ? links : turn.references }
+    }
+    const userIds = remote.messages.filter(message => message.role === 'user').map(message => message.id)
+    const tools = new Map<string | undefined, NativePresentedTurn['items']>()
+    for (const tool of remote.tools) {
+      const anchor = tool.after_message_id ?? userIds[0]
+      const group = tools.get(anchor) ?? []
+      group.push({
+        kind: 'tool', id: tool.id, label: tool.title ?? tool.name, state: tool.state,
+        preview: tool.preview ?? '', durationMs: tool.duration_ms, deliveredVersionIds: tool.delivered_version_ids,
         sources: (tool.sources ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url }] : []),
-      })), ...turn.items,
-    ]
+      })
+      tools.set(anchor, group)
+    }
+    let user = 0
+    const items = [...(tools.get(userIds[0]) ?? [])]
+    for (const item of turn.items) {
+      items.push(item)
+      if (item.kind === 'steering' && ++user < userIds.length) items.push(...(tools.get(userIds[user]) ?? []))
+    }
     return { ...turn, items, references: links.length ? links : turn.references }
   })
 }
@@ -426,7 +440,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
     const state = await workspace.conversationState(entry.sessionId)
     try {
       if (entry.kind === 'delete') {
-        const record = await request<NativeConversationRecord>(path, wire({ expected_revision: entry.baseRevision }, 'DELETE'))
+        const record = await request<NativeConversationRecord>(path, wire({ expected_revision: entry.baseRevision, keep_files: entry.keepFiles }, 'DELETE'))
         await acceptDeletion(record)
         return
       }
@@ -452,6 +466,12 @@ export function createNativeConversationSync(userId: string | number, workspace:
         }, 'PATCH'))
       validateRecord(result.conversation)
       if (result.conversation.deleted) { await acceptDeletion(result.conversation); return }
+      if (entry.kind === 'turn' && result.files) {
+        for (const file of result.files) {
+          if (file.state === 'revoked') await workspace.applyFileRevocation(file.version_id, file.resource_id)
+        }
+        entry = { ...entry, turn: { ...entry.turn, files: result.files } }
+      }
       await workspace.acknowledgeConversationMutation(entry, result.conversation, result.revision)
       if (result.branched) {
         options.onBranch?.(entry.sessionId, result.conversation)
@@ -511,13 +531,13 @@ export function createNativeConversationSync(userId: string | number, workspace:
     return flushInFlight
   }
 
-  async function remove(id: string) {
+  async function remove(id: string, deletion: { keepFiles?: boolean } = {}) {
     if (options.beforeDelete && await workspace.getSession(id)) {
       await workspace.withSession(id, options.beforeDelete).catch(error => {
         if (!retryable(error)) throw error
       })
     }
-    await workspace.deleteConversation(id)
+    await workspace.deleteConversation(id, undefined, deletion.keepFiles)
     await flush()
   }
 

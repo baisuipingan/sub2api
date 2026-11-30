@@ -104,8 +104,33 @@ func (s *OfficeResourcesService) List(ctx context.Context, userID int64, cursor 
 	return s.repo.ListResources(ctx, userID, cursor, limit)
 }
 
+func (s *OfficeResourcesService) ListLibrary(ctx context.Context, userID int64, filter OfficeLibraryFilter) (OfficeLibraryPage, error) {
+	filter.Query = strings.TrimSpace(filter.Query)
+	if !validNativeText(filter.Query, 200) || (filter.Source != "" && filter.Source != "upload" && filter.Source != "generated") {
+		return OfficeLibraryPage{}, ErrOfficeInvalid
+	}
+	switch filter.FileKind {
+	case "", "document", "spreadsheet", "presentation", "image", "pdf", "text", "archive", "other":
+		return s.repo.ListLibrary(ctx, userID, filter)
+	default:
+		return OfficeLibraryPage{}, ErrOfficeInvalid
+	}
+}
+
+func (s *OfficeResourcesService) SetLibraryMembership(ctx context.Context, userID int64, versionID string, keep bool) (*OfficeResource, error) {
+	return s.repo.SetLibraryMembership(ctx, userID, versionID, keep)
+}
+
+func (s *OfficeResourcesService) ListFileVersions(ctx context.Context, userID int64, id, cursor string, limit int) ([]OfficeResource, string, error) {
+	return s.repo.ListFileVersions(ctx, userID, id, cursor, limit)
+}
+
 func (s *OfficeResourcesService) Delete(ctx context.Context, userID int64, id string) error {
 	return s.repo.DeleteResource(ctx, userID, id)
+}
+
+func (s *OfficeResourcesService) PermanentlyDelete(ctx context.Context, userID int64, id, expectedVersionID string) error {
+	return s.repo.PermanentlyDeleteResource(ctx, userID, id, expectedVersionID)
 }
 
 func (s *OfficeResourcesService) storage(ctx context.Context, endpoint, region, bucket string) (PrivateObjectStore, error) {
@@ -252,7 +277,18 @@ func (s *OfficeResourcesService) persistVersion(ctx context.Context, in OfficeRe
 	if err != nil {
 		return nil, err
 	}
-	if err = store.Put(ctx, reserved.ObjectKey, reserved.MIME, data); err != nil {
+	// Publish active documents as non-executable object responses. The
+	// workbench renders its own isolated preview and downloads the original bytes.
+	if reserved.MIME == "text/html" {
+		writer, ok := store.(PrivateObjectAttachmentWriter)
+		if !ok {
+			return nil, ErrOfficeStorageUnavailable
+		}
+		err = writer.PutAttachment(ctx, reserved.ObjectKey, reserved.Name, data)
+	} else {
+		err = store.Put(ctx, reserved.ObjectKey, reserved.MIME, data)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if len(preview) > 0 {

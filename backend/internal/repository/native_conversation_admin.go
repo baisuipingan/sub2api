@@ -111,6 +111,9 @@ func (r *nativeConversationSyncRepository) NativeConversationAdminDetail(ctx con
 			return result, err
 		}
 		if snapshot.Version == 1 {
+			if err := projectLegacyRevocations(ctx, tx, userID, &snapshot); err != nil {
+				return result, err
+			}
 			result.LegacySnapshot = &snapshot
 		}
 	}

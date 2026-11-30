@@ -5,7 +5,7 @@ import type { NativeFileVersion, NativeTurnDelivery } from './types'
 
 export interface NativeDeliveryManifest {
   version_id: string
-  state: 'pending' | 'synced' | 'local_unavailable'
+  state: 'pending' | 'synced' | 'local_unavailable' | 'revoked'
   resource_id?: string
   cloud_version_id?: string
   name: string
@@ -16,6 +16,7 @@ export interface NativeDeliveryManifest {
 }
 
 export function remoteDeliveryVersion(file: NativeDeliveryManifest): NativeFileVersion {
+  if (file.state === 'revoked') throw new Error('此文件已彻底删除。')
   if (file.state !== 'synced' || !file.resource_id || !file.cloud_version_id ||
       !file.sha256 || !file.bytes || file.bytes > 24 * 1024 * 1024) {
     throw new Error('文件还未同步到账号。')
@@ -23,6 +24,7 @@ export function remoteDeliveryVersion(file: NativeDeliveryManifest): NativeFileV
   return {
     id: file.version_id, resourceId: file.version_id, name: safeFileName(file.name), mime: file.mime,
     bytes: file.bytes, sha256: file.sha256, source: file.source ?? 'upload', createdAt: new Date().toISOString(), inLibrary: false,
+    cloud: { resourceId: file.resource_id, versionId: file.cloud_version_id, bytes: file.bytes, sha256: file.sha256 },
   }
 }
 
@@ -30,6 +32,8 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
   const { request } = createWorkbenchAccountRequest(userId)
   const cloud = createNativeCloudFiles(userId)
   let inFlight: Promise<void> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = 1000
 
   async function publish(entry: NativeTurnDelivery, sessionId: string, signal?: AbortSignal) {
     let uploaded = entry.cloud
@@ -49,21 +53,41 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
     await workspace.markDeliveryUploaded(entry, uploaded)
   }
 
-  function flush(options: { signal?: AbortSignal; onSynced?: (sessionId: string) => void } = {}): Promise<void> {
-    const { signal, onSynced } = options
+  function flush(options: { signal?: AbortSignal; onSynced?: (sessionId: string) => void; retry?: boolean } = {}): Promise<void> {
+    const { signal, onSynced, retry } = options
+    if (inFlight) return inFlight
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
     return inFlight ??= navigator.locks.request(`hahacode-file-deliveries:${userId}`, { signal }, async () => {
       const errors: unknown[] = []
+      let retryable = false
       for (const entry of await workspace.listPendingDeliveries()) {
         signal?.throwIfAborted()
         if (!entry.cloudSessionId) continue
         try {
-          await publish(entry, entry.cloudSessionId, signal)
+          const timeout = AbortSignal.timeout(90_000)
+          await publish(entry, entry.cloudSessionId, signal ? AbortSignal.any([signal, timeout]) : timeout)
           onSynced?.(entry.cloudSessionId)
         } catch (error) {
           if (signal?.aborted) throw error
+          const status = (error as { status?: number })?.status
+          if (status === 410) {
+            await workspace.applyFileRevocation(entry.versionId, entry.cloud?.resourceId)
+            onSynced?.(entry.cloudSessionId)
+            continue
+          }
+          if (status === 408 || (status !== undefined && status >= 500) || error instanceof TypeError ||
+              (error instanceof DOMException && error.name === 'TimeoutError')) retryable = true
+          await workspace.recordDeliveryFailure(entry, error instanceof Error ? error.message : '文件未能保存到账号。')
           errors.push(error)
         }
       }
+      if (retry && retryable && !signal?.aborted) {
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined
+          if (!signal?.aborted) void flush(options).catch(() => {})
+        }, retryDelay)
+        retryDelay = Math.min(30_000, retryDelay * 2)
+      } else retryDelay = 1000
       if (errors.length) throw errors[0]
     }).finally(() => { inFlight = undefined })
   }

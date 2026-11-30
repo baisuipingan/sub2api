@@ -2,7 +2,7 @@
   <div class="bs-chat-composer-shell bs-native-composer" @dragenter.prevent="dragEnter" @dragover.prevent="dragOver" @dragleave.prevent="dragLeave" @drop.prevent="dropFiles">
     <div v-if="dragging && uploadsEnabled && !busy" class="bs-composer-drop" aria-hidden="true"><Icon name="upload" size="xl" /><span>将文件拖到这里</span></div>
     <div class="bs-chat-composer" :class="{ elevated, 'has-resources': attachments.length || editTarget || uploading }">
-      <ComposerAttachmentBar :attachments="attachments" :edit-target="editTarget" :uploading="uploading" :disabled="busy" @remove="emit('removeAttachment', $event)" @clear-edit="emit('clearEdit')" />
+      <ComposerAttachmentBar :attachments="attachments" :edit-target="editTarget" :uploading="uploading" :preparing-attachments="preparingAttachments" :disabled="busy || preparingAttachments" @remove="emit('removeAttachment', $event)" @clear-edit="emit('clearEdit')" />
       <div class="bs-composer-writing"><ComposerEditor ref="editor" :model-value="modelValue" :disabled="disabled" :placeholder="placeholder" @update:model-value="emit('update:modelValue', $event)" @submit="send" @paste-files="pasteFiles" /></div>
       <div class="bs-chat-composer-toolbar">
         <div class="bs-chat-composer-leading">
@@ -33,7 +33,7 @@
     <p v-if="error" class="bs-chat-small-error" role="alert">{{ error }}</p>
     <p v-if="!webSearch && searchUnavailableReason" :id="searchReasonId" :class="showSearchReason ? 'bs-composer-tool-reason' : 'sr-only'">{{ searchUnavailableReason }}</p>
     <input ref="fileInput" type="file" multiple hidden :accept="accept" @change="pickFiles" />
-    <ComposerFilePicker v-if="resourcesEnabled" :show="pickerOpen" :attachments="attachments" :max-files="maxFiles" :attachment-extensions="attachmentExtensions" @select="selectResources" @close="closePicker" />
+    <ComposerFilePicker v-if="resourcesEnabled" :show="pickerOpen" :attachments="attachments" :max-files="maxFiles" :attachment-extensions="attachmentExtensions" :attachment-availability="attachmentAvailability" @select="selectResources" @close="closePicker" />
   </div>
 </template>
 
@@ -47,11 +47,12 @@ import ComposerResourceMenu from './ComposerResourceMenu.vue'
 import ComposerFilePicker from './ComposerFilePicker.vue'
 import ComposerToolTag from './ComposerToolTag.vue'
 import type { ChatModel, ChatResource } from '@/types/workbenchChat'
+import type { AccountFile } from '@/api/workbenchChat'
 import { formatScaled } from '@/utils/pricing'
 import './composer.css'
 
-const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; elevated?: boolean; uploading?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[] }>(), { maxFiles: 10 })
-const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; stop: []; files: [files: File[]]; selectResources: [files: ChatResource[]]; removeAttachment: [id: string]; clearEdit: []; openWorkspaceFiles: [] }>()
+const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; elevated?: boolean; uploading?: boolean; preparingAttachments?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[]; attachmentAvailability?: (file: ChatResource) => string }>(), { maxFiles: 10 })
+const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; stop: []; files: [files: File[]]; selectResources: [files: AccountFile[]]; removeAttachment: [id: string]; clearEdit: []; openWorkspaceFiles: [] }>()
 const editor = ref<InstanceType<typeof ComposerEditor> | null>(null), fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false), pickerOpen = ref(false)
 const searchReasonId = `bs-composer-search-${useId()}`
@@ -108,7 +109,7 @@ function openResources() {
   if (props.workspaceFilesEnabled) emit('openWorkspaceFiles')
   else pickerOpen.value = true
 }
-function selectResources(files: ChatResource[]) { if (props.resourcesEnabled && !props.disabled && !props.busy && !props.uploading) emit('selectResources', files) }
+function selectResources(files: AccountFile[]) { if (props.resourcesEnabled && !props.disabled && !props.busy && !props.uploading) emit('selectResources', files) }
 function closePicker() { pickerOpen.value = false; editor.value?.focus() }
 watch(() => [props.disabled, props.busy, props.resourcesEnabled], () => { if (props.disabled || props.busy || !props.resourcesEnabled) pickerOpen.value = false })
 defineExpose({ focus: () => editor.value?.focus() })

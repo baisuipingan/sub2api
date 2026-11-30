@@ -92,9 +92,9 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 	result.OfficeEnabled = (result.Enabled || result.BrowserNativeEnabled) && cfg.OfficeEnabled
 	if result.OfficeEnabled {
 		if result.BrowserNativeEnabled {
-			result.OfficeFileExtensions = []string{".docx", ".xlsx", ".pptx", ".zip", ".md", ".txt", ".csv", ".json", ".png", ".jpg", ".jpeg"}
+			result.OfficeFileExtensions = []string{".docx", ".xlsx", ".pptx", ".zip", ".md", ".txt", ".csv", ".json", ".png", ".jpg", ".jpeg", ".html", ".htm"}
 		} else {
-			result.OfficeFileExtensions = []string{".docx", ".md", ".txt", ".csv", ".json", ".py", ".drawio"}
+			result.OfficeFileExtensions = []string{".docx", ".md", ".txt", ".csv", ".json", ".py", ".drawio", ".html", ".htm"}
 			if s.remoteOfficeConfigured(ctx) {
 				result.OfficeFileExtensions = append(result.OfficeFileExtensions, ".xlsx", ".pptx", ".zip")
 			}

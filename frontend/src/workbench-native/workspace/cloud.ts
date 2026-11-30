@@ -11,6 +11,7 @@ export interface NativeCloudResource extends NativeCloudFile {
   name: string
   mime: string
   createdAt: string
+  source?: 'upload' | 'generated'
 }
 
 export interface NativeCloudDownload {
@@ -62,6 +63,7 @@ type WireResource = {
   name: string
   mime: string
   created_at: string
+  source?: 'upload' | 'generated'
 }
 
 function resourceFromWire(value: WireResource): NativeCloudResource {
@@ -71,7 +73,7 @@ function resourceFromWire(value: WireResource): NativeCloudResource {
   }
   return {
     resourceId: value.id, versionId: value.version_id, bytes: value.bytes, sha256: value.sha256,
-    name: safeFileName(value.name), mime: value.mime, createdAt: value.created_at,
+    name: safeFileName(value.name), mime: value.mime, createdAt: value.created_at, source: value.source,
   }
 }
 

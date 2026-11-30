@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -42,13 +43,15 @@ type NativeConversationPolicy struct {
 }
 
 type NativeConversationTool struct {
-	ID         string                       `json:"id,omitempty"`
-	Name       string                       `json:"name"`
-	State      string                       `json:"state"`
-	Title      string                       `json:"title,omitempty"`
-	Preview    string                       `json:"preview,omitempty"`
-	Sources    []NativeConversationCitation `json:"sources,omitempty"`
-	DurationMS *int64                       `json:"duration_ms,omitempty"`
+	ID                  string                       `json:"id,omitempty"`
+	Name                string                       `json:"name"`
+	State               string                       `json:"state"`
+	Title               string                       `json:"title,omitempty"`
+	Preview             string                       `json:"preview,omitempty"`
+	Sources             []NativeConversationCitation `json:"sources,omitempty"`
+	DurationMS          *int64                       `json:"duration_ms,omitempty"`
+	AfterMessageID      string                       `json:"after_message_id,omitempty"`
+	DeliveredVersionIDs []string                     `json:"delivered_version_ids,omitempty"`
 }
 
 type NativeConversationReplay struct {
@@ -116,6 +119,7 @@ type NativeConversationMutation struct {
 	Revision     int64                    `json:"revision"`
 	TurnID       string                   `json:"turn_id,omitempty"`
 	Branched     bool                     `json:"branched"`
+	Files        []NativeConversationFile `json:"files,omitempty"`
 }
 
 type NativeConversationChange struct {
@@ -216,13 +220,13 @@ func validNativeTurn(turn NativeConversationTurn) bool {
 		(turn.Policy.Model == "" || !validNativeText(turn.Policy.Model, 256) || !validNativeText(turn.Policy.Reasoning, 32))) {
 		return false
 	}
-	messageIDs := make(map[string]bool, len(turn.Messages))
+	messageRoles := make(map[string]string, len(turn.Messages))
 	for _, m := range turn.Messages {
-		if m.ID == "" || messageIDs[m.ID] || !validNativeText(m.ID, 128) || !validNativeText(m.Text, 128<<10) ||
+		if m.ID == "" || messageRoles[m.ID] != "" || !validNativeText(m.ID, 128) || !validNativeText(m.Text, 128<<10) ||
 			m.TurnID != turn.ID || m.CreatedAt.IsZero() || (m.Role != "user" && m.Role != "assistant") || !validNativeText(m.Model, 256) {
 			return false
 		}
-		messageIDs[m.ID] = true
+		messageRoles[m.ID] = m.Role
 	}
 	fileIDs := make(map[string]bool, len(turn.Files))
 	for _, f := range turn.Files {
@@ -236,8 +240,15 @@ func validNativeTurn(turn NativeConversationTurn) bool {
 	}
 	for _, tool := range turn.Tools {
 		if tool.Name == "" || !validNativeText(tool.Name, 128) || !validNativeText(tool.ID, 256) || !validNativeText(tool.Title, 500) ||
-			!validNativeText(tool.Preview, 2048) || len(tool.Sources) > 20 || !validNativeCitations(tool.Sources) || !validNativeDuration(tool.DurationMS) {
+			!validNativeText(tool.Preview, 2048) || len(tool.Sources) > 20 || !validNativeCitations(tool.Sources) || !validNativeDuration(tool.DurationMS) ||
+			(tool.AfterMessageID != "" && messageRoles[tool.AfterMessageID] != "user") ||
+			len(tool.DeliveredVersionIDs) > 16 || !validNativeOperationIDs(tool.DeliveredVersionIDs) {
 			return false
+		}
+		for _, id := range tool.DeliveredVersionIDs {
+			if !slices.Contains(turn.OutputVersionIDs, id) {
+				return false
+			}
 		}
 		switch tool.State {
 		case "done", "failed", "stopped", "pending", "running":
@@ -255,7 +266,9 @@ func validNativeTurn(turn NativeConversationTurn) bool {
 func validNativeRoundFile(file NativeConversationFile) bool {
 	if !validNativeConversationUUID(file.VersionID) || strings.TrimSpace(file.Name) == "" || !validNativeText(file.Name, 255) ||
 		strings.ContainsAny(file.Name, `/\`) || !validNativeText(file.MIME, 128) ||
-		(file.Source != "" && file.Source != "upload" && file.Source != "generated") {
+		(file.Source != "" && file.Source != "upload" && file.Source != "generated") ||
+		!optionalNativeUUID(file.ParentVersionID) || !optionalNativeUUID(file.ParentLocalVersionID) ||
+		file.ParentLocalVersionID == file.VersionID || (file.ParentVersionID != "" && file.ParentVersionID == file.CloudVersionID) {
 		return false
 	}
 	switch file.State {
@@ -269,6 +282,8 @@ func validNativeRoundFile(file NativeConversationFile) bool {
 		return file.ResourceID == "" && file.CloudVersionID == ""
 	case "local_unavailable":
 		return file.ResourceID == "" && file.CloudVersionID == "" && file.SHA256 == "" && file.Bytes == 0
+	case "revoked":
+		return optionalNativeUUID(file.ResourceID) && file.CloudVersionID == "" && file.SHA256 == "" && file.Bytes == 0
 	}
 	return false
 }

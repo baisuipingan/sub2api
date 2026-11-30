@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,4 +54,59 @@ func TestNativeConversationRoundSyncManifestValidation(t *testing.T) {
 	require.True(t, validNativeTurn(turn))
 	turn.Messages[0].TurnID = uuid.NewString()
 	require.False(t, validNativeTurn(turn))
+}
+
+func TestNativeConversationRoundSyncToolPlacement(t *testing.T) {
+	id := uuid.NewString()
+	now := time.Now()
+	outputs := make([]string, 17)
+	for i := range outputs {
+		outputs[i] = uuid.NewString()
+	}
+	turn := NativeConversationTurn{
+		ID: id, Status: "completed",
+		Messages: []NativeConversationMessage{
+			{ID: "request", TurnID: id, Role: "user", Text: "Create the report", CreatedAt: now},
+			{ID: "answer", TurnID: id, Role: "assistant", Text: "The report is ready", CreatedAt: now},
+			{ID: "steering", TurnID: id, Role: "user", Text: "Add the chart", CreatedAt: now},
+		},
+		OutputVersionIDs: outputs,
+	}
+	for _, test := range []struct {
+		name      string
+		after     string
+		delivered []string
+		valid     bool
+	}{
+		{name: "legacy tool", valid: true},
+		{name: "after steering", after: "steering", delivered: outputs[:16], valid: true},
+		{name: "unknown anchor", after: "unrelated-request"},
+		{name: "assistant anchor", after: "answer"},
+		{name: "too many versions", after: "request", delivered: outputs},
+		{name: "duplicate version", after: "request", delivered: []string{outputs[0], outputs[0]}},
+		{name: "invalid version", after: "request", delivered: []string{"invalid"}},
+		{name: "not a declared output", after: "request", delivered: []string{uuid.NewString()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			turn.Tools = []NativeConversationTool{{
+				Name: "交付最终文件", State: "done", AfterMessageID: test.after, DeliveredVersionIDs: test.delivered,
+			}}
+			require.Equal(t, test.valid, validNativeTurn(turn))
+			if !test.valid {
+				return
+			}
+			encoded, err := json.Marshal(turn)
+			require.NoError(t, err)
+			if test.after == "" {
+				require.NotContains(t, string(encoded), "after_message_id")
+				require.NotContains(t, string(encoded), "delivered_version_ids")
+			}
+			var decoded NativeConversationTurn
+			decoder := json.NewDecoder(strings.NewReader(string(encoded)))
+			decoder.DisallowUnknownFields()
+			require.NoError(t, decoder.Decode(&decoded))
+			require.Equal(t, turn.Tools, decoded.Tools)
+			require.True(t, validNativeTurn(decoded))
+		})
+	}
 }

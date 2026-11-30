@@ -20,6 +20,7 @@ var officeFileMIMEs = map[string]string{
 	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 	".pdf":  "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
 	".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json",
+	".html": "text/html", ".htm": "text/html",
 	".py": "text/x-python", ".drawio": "application/vnd.jgraph.mxfile", ".zip": "application/zip",
 }
 
@@ -127,7 +128,7 @@ func validateOfficeFile(name string, data []byte) (string, string, error) {
 			seen[name] = true
 			expanded += entry.UncompressedSize64
 		}
-	case ".txt", ".md", ".csv", ".json", ".py", ".drawio":
+	case ".txt", ".md", ".csv", ".json", ".py", ".drawio", ".html", ".htm":
 		if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 			return "", "", ErrOfficeResourceType
 		}
@@ -135,8 +136,11 @@ func validateOfficeFile(name string, data []byte) (string, string, error) {
 			return "", "", ErrOfficeResourceType
 		}
 		kind = "text"
-		if ext == ".md" {
+		switch ext {
+		case ".md":
 			kind = "markdown"
+		case ".html", ".htm":
+			kind = "html"
 		}
 	}
 	return mime, kind, nil

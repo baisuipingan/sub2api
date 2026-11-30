@@ -8,6 +8,7 @@ import { browserOfficeTools } from './office/tools'
 import { buildApiUrl } from '@/api/url'
 import { downloadNativeCloudFile } from './workspace/cloud'
 import { remoteDeliveryVersion } from './workspace/deliveries'
+import { isWorkbenchHTML, workbenchHTMLMime } from '@/utils/workbenchHTML'
 
 type ToolResult = AgentToolResult<Record<string, unknown>>
 type WorkbenchFetch = (path: string, init: RequestInit) => Promise<Response>
@@ -40,8 +41,9 @@ export function localTools(
   deliverFiles?: (versionIds: string[]) => Promise<void>,
 ): AgentTool[] {
   const allowedFile = async (id: string, signal?: AbortSignal) => {
-    if (activeFileIds.includes(id)) return lease.readFile(id)
     const remote = (await lease.listConversationFiles()).find(file => file.version_id === id)
+    if (remote?.state === 'revoked') throw new Error('此文件已从工作台删除。')
+    if (activeFileIds.includes(id)) return lease.readFile(id)
     if (!remote) throw new Error('这个文件未添加到当前会话。')
     const version = remoteDeliveryVersion(remote)
     const access = await request(buildApiUrl(`/workbench/chat/resources/${encodeURIComponent(remote.cloud_version_id!)}/access`), { signal })
@@ -64,6 +66,10 @@ export function localTools(
     async execute() {
       const files = new Map((await lease.listFiles()).map(({ id, name, mime, bytes }) => [id, { version_id: id, name, mime, bytes, availability: 'local' }]))
       for (const file of await lease.listConversationFiles()) {
+        if (file.state === 'revoked') {
+          files.delete(file.version_id)
+          continue
+        }
         if (!files.has(file.version_id)) files.set(file.version_id, { version_id: file.version_id, name: file.name, mime: file.mime,
           bytes: file.bytes ?? 0, availability: file.state === 'synced' ? 'cloud' : 'unavailable' })
       }
@@ -71,12 +77,12 @@ export function localTools(
     },
   }
   const readText: AgentTool<typeof readSchema> = {
-    name: 'read_text', label: '读取文件', description: 'Read one section of a TXT, Markdown, CSV or JSON file attached to this conversation.',
+    name: 'read_text', label: '读取文件', description: 'Read one section of a TXT, Markdown, CSV, JSON, or HTML file attached to this conversation.',
     parameters: readSchema, replay: 'safe',
     async execute(_id, args, signal) {
       const file = await allowedFile(args.version_id, signal)
-      if (!/\.(txt|md|csv|json)$/i.test(file.name) || file.size > 8 * 1024 * 1024) {
-        throw new Error('请选择 8 MiB 以内的 TXT、Markdown、CSV 或 JSON 文件。')
+      if (!isTextFile(file.name) || file.size > 8 * 1024 * 1024) {
+        throw new Error('请选择 8 MiB 以内的 TXT、Markdown、CSV、JSON 或 HTML 文件。')
       }
       const text = await file.text()
       const offset = args.offset ?? 0
@@ -85,16 +91,17 @@ export function localTools(
     },
   }
   const writeText: AgentTool<typeof writeSchema> = {
-    name: 'write_text', label: '生成文件', description: 'Save a new TXT, Markdown, CSV or JSON artifact in the current browser workspace.',
+    name: 'write_text', label: '生成文件',
+    description: 'Save a new TXT, Markdown, CSV, JSON, or HTML artifact in the current browser workspace. Use .html for a self-contained webpage or interactive demo with inline CSS and JavaScript, then deliver that file. The in-app preview shows markup and styles. The original HTML preserves JavaScript for use after download.',
     parameters: writeSchema, executionMode: 'sequential', replay: 'safe',
     async execute(id, args, signal) {
       const operation = assistantOperation(runId, id)
       const cached = await lease.getReceipt<ToolResult>(operation)
       if (cached) return cached
-      if (!/\.(txt|md|csv|json)$/i.test(args.name) || args.text.length > 200_000) throw new Error('生成文件的类型或大小不受支持。')
+      if (!isTextFile(args.name) || args.text.length > 200_000) throw new Error('生成文件的类型或大小不受支持。')
       signal?.throwIfAborted()
       const version = await lease.commitFile({
-        name: args.name, blob: new Blob([args.text], { type: 'text/plain' }), source: 'generated',
+        name: args.name, blob: new Blob([args.text], { type: isWorkbenchHTML(args.name) ? workbenchHTMLMime : 'text/plain' }), source: 'generated',
         operation: { id: operation, receipt: v => toolValue({ version_id: v.id, name: v.name, bytes: v.bytes }) },
       })
       activeFileIds.push(version.id)
@@ -111,9 +118,10 @@ export function localTools(
       async execute(_id, args, signal) {
         signal?.throwIfAborted()
         const byID = new Map((await lease.listFiles()).map(file => [file.id, file]))
+        const revoked = new Set((await lease.listConversationFiles()).filter(file => file.state === 'revoked').map(file => file.version_id))
         const files = [...new Set(args.version_ids)].map(id => {
           const file = byID.get(id)
-          if (!file || !activeFileIds.includes(id)) throw new Error('请选择已添加到当前会话的文件版本。')
+          if (!file || !activeFileIds.includes(id) || revoked.has(id)) throw new Error('请选择已添加到当前会话的可用文件版本。')
           return { version_id: file.id, name: file.name }
         })
         const ids = files.map(file => file.version_id)
@@ -204,6 +212,10 @@ export function localTools(
     }
   }
   return tools
+}
+
+function isTextFile(name: string) {
+  return /\.(txt|md|csv|json)$/i.test(name) || isWorkbenchHTML(name)
 }
 
 function officeMime(name: string) {

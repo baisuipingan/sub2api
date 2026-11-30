@@ -20,6 +20,7 @@ var (
 	ErrNativeConversationConflict          = infraerrors.Conflict("NATIVE_CONVERSATION_CONFLICT", "Native conversation changed on another device")
 	ErrNativeConversationOperationConflict = infraerrors.Conflict("NATIVE_CONVERSATION_OPERATION_CONFLICT", "This operation ID belongs to another conversation mutation")
 	ErrNativeConversationCapacity          = infraerrors.New(413, "NATIVE_CONVERSATION_CAPACITY", "Native conversation history limit reached")
+	ErrNativeConversationFileRevoked       = infraerrors.New(410, "FILE_REVOKED", "This file has been permanently removed")
 )
 
 type NativeConversationMessage struct {
@@ -37,15 +38,17 @@ type NativeConversationCitation struct {
 }
 
 type NativeConversationFile struct {
-	VersionID      string `json:"version_id"`
-	State          string `json:"state"`
-	ResourceID     string `json:"resource_id,omitempty"`
-	CloudVersionID string `json:"cloud_version_id,omitempty"`
-	Name           string `json:"name"`
-	MIME           string `json:"mime"`
-	Bytes          int64  `json:"bytes,omitempty"`
-	SHA256         string `json:"sha256,omitempty"`
-	Source         string `json:"source,omitempty"`
+	VersionID            string `json:"version_id"`
+	State                string `json:"state"`
+	ResourceID           string `json:"resource_id,omitempty"`
+	CloudVersionID       string `json:"cloud_version_id,omitempty"`
+	ParentVersionID      string `json:"parent_version_id,omitempty"`
+	ParentLocalVersionID string `json:"parent_local_version_id,omitempty"`
+	Name                 string `json:"name"`
+	MIME                 string `json:"mime"`
+	Bytes                int64  `json:"bytes,omitempty"`
+	SHA256               string `json:"sha256,omitempty"`
+	Source               string `json:"source,omitempty"`
 }
 
 type NativeConversationSnapshot struct {
@@ -74,7 +77,7 @@ type NativeConversationSyncRepository interface {
 	Get(context.Context, int64, string) (NativeConversationRecord, error)
 	List(context.Context, int64, string, int) ([]NativeConversationRecord, string, error)
 	Put(context.Context, int64, string, int64, string, NativeConversationSnapshot) (NativeConversationRecord, bool, error)
-	Delete(context.Context, int64, string, int64) (NativeConversationRecord, bool, error)
+	Delete(context.Context, int64, string, int64, ...bool) (NativeConversationRecord, bool, error)
 }
 
 type NativeConversationSyncService struct {
@@ -100,8 +103,21 @@ func (s *NativeConversationSyncService) Put(ctx context.Context, userID int64, i
 	return s.repo.Put(ctx, userID, id, expectedRevision, branchFrom, snapshot)
 }
 
-func (s *NativeConversationSyncService) Delete(ctx context.Context, userID int64, id string, expectedRevision int64) (NativeConversationRecord, bool, error) {
-	return s.repo.Delete(ctx, userID, id, expectedRevision)
+func (s *NativeConversationSyncService) Delete(ctx context.Context, userID int64, id string, expectedRevision int64, keepFiles ...bool) (NativeConversationRecord, bool, error) {
+	return s.repo.Delete(ctx, userID, id, expectedRevision, keepFiles...)
+}
+
+func (s *NativeConversationSyncService) DeletePreview(ctx context.Context, userID int64, id string) (int, error) {
+	if !validNativeConversationUUID(id) || userID <= 0 {
+		return 0, ErrNativeConversationInvalid
+	}
+	repo, ok := s.repo.(interface {
+		DeletePreview(context.Context, int64, string) (int, error)
+	})
+	if !ok {
+		return 0, ErrNativeConversationInvalid
+	}
+	return repo.DeletePreview(ctx, userID, id)
 }
 
 func validNativeConversationSnapshot(snapshot NativeConversationSnapshot) bool {
@@ -117,13 +133,16 @@ func validNativeConversationSnapshot(snapshot NativeConversationSnapshot) bool {
 	}
 	for _, file := range snapshot.Files {
 		if !validNativeConversationUUID(file.VersionID) || file.Name == "" || len(file.Name) > 255 || len(file.MIME) > 128 ||
-			(file.State != "synced" && file.State != "local_unavailable") {
+			(file.State != "synced" && file.State != "local_unavailable" && file.State != "revoked") {
 			return false
 		}
 		if file.State == "synced" && (!validNativeConversationUUID(file.ResourceID) || !validNativeConversationUUID(file.CloudVersionID) || !validNativeConversationHash(file.SHA256) || file.Bytes <= 0) {
 			return false
 		}
 		if file.State == "local_unavailable" && (file.ResourceID != "" || file.CloudVersionID != "" || file.SHA256 != "") {
+			return false
+		}
+		if file.State == "revoked" && (!optionalNativeUUID(file.ResourceID) || file.CloudVersionID != "" || file.SHA256 != "" || file.Bytes != 0) {
 			return false
 		}
 	}
