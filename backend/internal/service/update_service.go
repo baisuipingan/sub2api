@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -64,10 +65,11 @@ type GitHubReleaseClient interface {
 
 // UpdateService handles software updates
 type UpdateService struct {
-	cache          UpdateCache
-	githubClient   GitHubReleaseClient
-	currentVersion string
-	buildType      string // source, release or managed-image
+	cache           UpdateCache
+	githubClient    GitHubReleaseClient
+	currentVersion  string
+	upstreamVersion string
+	buildType       string // source, release or managed-image
 }
 
 // NewUpdateService creates a new UpdateService
@@ -80,15 +82,26 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 	}
 }
 
+// WithUpstreamVersion supplies the official baseline of the deployed image.
+func (s *UpdateService) WithUpstreamVersion(version string) *UpdateService {
+	s.upstreamVersion = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	return s
+}
+
+func (s *UpdateService) CurrentVersion() string {
+	return s.currentVersion
+}
+
 // UpdateInfo contains update information
 type UpdateInfo struct {
-	CurrentVersion string       `json:"current_version"`
-	LatestVersion  string       `json:"latest_version"`
-	HasUpdate      bool         `json:"has_update"`
-	ReleaseInfo    *ReleaseInfo `json:"release_info,omitempty"`
-	Cached         bool         `json:"cached"`
-	Warning        string       `json:"warning,omitempty"`
-	BuildType      string       `json:"build_type"`
+	CurrentVersion  string       `json:"current_version"`
+	UpstreamVersion string       `json:"upstream_version,omitempty"`
+	LatestVersion   string       `json:"latest_version"`
+	HasUpdate       bool         `json:"has_update"`
+	ReleaseInfo     *ReleaseInfo `json:"release_info,omitempty"`
+	Cached          bool         `json:"cached"`
+	Warning         string       `json:"warning,omitempty"`
+	BuildType       string       `json:"build_type"`
 }
 
 // ReleaseInfo contains GitHub release details
@@ -134,8 +147,10 @@ type GitHubAsset struct {
 
 // CheckUpdate checks for available updates
 func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInfo, error) {
-	if s.buildType == managedImageBuildType {
-		return &UpdateInfo{CurrentVersion: s.currentVersion, LatestVersion: s.currentVersion, BuildType: s.buildType}, nil
+	if s.buildType == managedImageBuildType && !stableOfficialVersion.MatchString(s.upstreamVersion) {
+		info := s.updateInfo("", nil, false)
+		info.Warning = "The build does not identify a valid official baseline"
+		return info, nil
 	}
 	// Try cache first
 	if !force {
@@ -152,13 +167,12 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 			cached.Warning = "Using cached data: " + err.Error()
 			return cached, nil
 		}
-		return &UpdateInfo{
-			CurrentVersion: s.currentVersion,
-			LatestVersion:  s.currentVersion,
-			HasUpdate:      false,
-			Warning:        err.Error(),
-			BuildType:      s.buildType,
-		}, nil
+		info := s.updateInfo("", nil, false)
+		info.Warning = err.Error()
+		if s.buildType != managedImageBuildType {
+			info.LatestVersion = s.currentVersion
+		}
+		return info, nil
 	}
 
 	// Cache result
@@ -423,7 +437,18 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 		return nil, err
 	}
 
-	latestVersion := strings.TrimPrefix(release.TagName, "v")
+	if release == nil {
+		return nil, fmt.Errorf("GitHub did not return a release")
+	}
+	tag := strings.TrimSpace(release.TagName)
+	latestVersion := strings.TrimPrefix(tag, "v")
+	releaseURL := release.HTMLURL
+	if s.buildType == managedImageBuildType {
+		if release.Prerelease || release.Draft || !stableOfficialVersion.MatchString(latestVersion) {
+			return nil, fmt.Errorf("GitHub did not return a valid stable Sub2API release")
+		}
+		releaseURL = "https://github.com/" + githubRepo + "/releases/tag/" + tag
+	}
 
 	assets := make([]Asset, len(release.Assets))
 	for i, a := range release.Assets {
@@ -434,20 +459,13 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 		}
 	}
 
-	return &UpdateInfo{
-		CurrentVersion: s.currentVersion,
-		LatestVersion:  latestVersion,
-		HasUpdate:      compareVersions(s.currentVersion, latestVersion) < 0,
-		ReleaseInfo: &ReleaseInfo{
-			Name:        release.Name,
-			Body:        release.Body,
-			PublishedAt: release.PublishedAt,
-			HTMLURL:     release.HTMLURL,
-			Assets:      assets,
-		},
-		Cached:    false,
-		BuildType: s.buildType,
-	}, nil
+	return s.updateInfo(latestVersion, &ReleaseInfo{
+		Name:        release.Name,
+		Body:        release.Body,
+		PublishedAt: release.PublishedAt,
+		HTMLURL:     releaseURL,
+		Assets:      assets,
+	}, false), nil
 }
 
 func (s *UpdateService) downloadFile(ctx context.Context, downloadURL, dest string) error {
@@ -630,14 +648,33 @@ func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
 		return nil, fmt.Errorf("cache expired")
 	}
 
+	if s.buildType == managedImageBuildType && !stableOfficialVersion.MatchString(cached.Latest) {
+		return nil, fmt.Errorf("cache does not contain a stable Sub2API release")
+	}
+	if s.buildType == managedImageBuildType && cached.ReleaseInfo != nil {
+		cached.ReleaseInfo.HTMLURL = "https://github.com/" + githubRepo + "/releases/tag/v" + cached.Latest
+	}
+	return s.updateInfo(cached.Latest, cached.ReleaseInfo, true), nil
+}
+
+var stableOfficialVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+
+func (s *UpdateService) updateInfo(latest string, release *ReleaseInfo, cached bool) *UpdateInfo {
+	baseline := s.currentVersion
+	upstream := ""
+	if s.buildType == managedImageBuildType {
+		baseline = s.upstreamVersion
+		upstream = baseline
+	}
 	return &UpdateInfo{
-		CurrentVersion: s.currentVersion,
-		LatestVersion:  cached.Latest,
-		HasUpdate:      compareVersions(s.currentVersion, cached.Latest) < 0,
-		ReleaseInfo:    cached.ReleaseInfo,
-		Cached:         true,
-		BuildType:      s.buildType,
-	}, nil
+		CurrentVersion:  s.currentVersion,
+		UpstreamVersion: upstream,
+		LatestVersion:   latest,
+		HasUpdate:       latest != "" && compareVersions(baseline, latest) < 0,
+		ReleaseInfo:     release,
+		Cached:          cached,
+		BuildType:       s.buildType,
+	}
 }
 
 func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {

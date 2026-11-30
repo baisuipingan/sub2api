@@ -36,6 +36,13 @@ type systemHandlerUpdateServiceStub struct {
 	rollbackVersionsCall  int
 }
 
+func (s *systemHandlerUpdateServiceStub) CurrentVersion() string {
+	if s.updateInfo != nil {
+		return s.updateInfo.CurrentVersion
+	}
+	return ""
+}
+
 func (s *systemHandlerUpdateServiceStub) CheckUpdate(_ context.Context, force bool) (*service.UpdateInfo, error) {
 	s.checkForces = append(s.checkForces, force)
 	return s.updateInfo, s.checkErr
@@ -98,10 +105,24 @@ func newSystemHandlerTestRouter(t *testing.T, updateSvc *systemHandlerUpdateServ
 	handler := NewSystemHandler(updateSvc, lockSvc)
 
 	router := gin.New()
+	router.GET("/api/v1/admin/system/version", handler.GetVersion)
 	router.POST("/api/v1/admin/system/update", handler.PerformUpdate)
 	router.POST("/api/v1/admin/system/rollback", handler.Rollback)
 	router.GET("/api/v1/admin/system/rollback-versions", handler.GetRollbackVersions)
 	return router
+}
+
+func TestSystemHandlerGetVersionUsesLocalMetadata(t *testing.T) {
+	updateSvc := &systemHandlerUpdateServiceStub{
+		updateInfo: &service.UpdateInfo{CurrentVersion: "0.2.25-haha.27"},
+		checkErr:   errors.New("GitHub unavailable"),
+	}
+	router := newSystemHandlerTestRouter(t, updateSvc, newMemoryIdempotencyRepoStub())
+	result := httptest.NewRecorder()
+	router.ServeHTTP(result, httptest.NewRequest(http.MethodGet, "/api/v1/admin/system/version", nil))
+	require.Equal(t, http.StatusOK, result.Code)
+	require.Contains(t, result.Body.String(), `"version":"0.2.25-haha.27"`)
+	require.Empty(t, updateSvc.checkForces)
 }
 
 func requireSystemLockStatus(t *testing.T, repo *memoryIdempotencyRepoStub, wantStatus string) {

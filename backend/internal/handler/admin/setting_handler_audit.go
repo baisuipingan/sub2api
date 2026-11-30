@@ -437,6 +437,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.PurchaseSubscriptionURL != after.PurchaseSubscriptionURL {
 		changed = append(changed, "purchase_subscription_url")
 	}
+	if before.RechargeLinkMode != after.RechargeLinkMode {
+		changed = append(changed, "recharge_link_mode")
+	}
+	if before.RechargeCustomURL != after.RechargeCustomURL {
+		changed = append(changed, "recharge_custom_url")
+	}
 	if before.TableDefaultPageSize != after.TableDefaultPageSize {
 		changed = append(changed, "table_default_page_size")
 	}

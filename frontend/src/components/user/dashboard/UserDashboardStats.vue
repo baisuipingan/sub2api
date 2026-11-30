@@ -8,7 +8,10 @@
         <p class="balance-hero-value">{{ formatBalance(balance) }}</p>
       </div>
       <div class="balance-hero-actions">
-        <RouterLink v-if="canPurchase()" class="balance-hero-btn balance-hero-btn-solid" to="/purchase">
+        <a v-if="'url' in rechargeTarget" class="balance-hero-btn balance-hero-btn-solid" :href="rechargeTarget.url" target="_blank" rel="noopener noreferrer">
+          {{ t('nav.recharge') }}
+        </a>
+        <RouterLink v-else class="balance-hero-btn balance-hero-btn-solid" :to="rechargeTarget.path">
           {{ t('nav.recharge') }}
         </RouterLink>
         <RouterLink class="balance-hero-btn" to="/redeem">
@@ -229,7 +232,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { formatUSD } from '@/utils/format'
-import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
+import { useAppStore } from '@/stores/app'
+import { parseRechargeTarget } from '@/utils/rechargeTarget'
 import Icon from '@/components/icons/Icon.vue'
 import type { PlatformDashboardStats, UserDashboardStats as UserStatsType } from '@/api/usage'
 import type { PlatformQuotaItem } from '@/types'
@@ -251,7 +255,12 @@ const props = defineProps<{
   platformQuotas?: PlatformQuotaItem[] | null
 }>()
 const { t } = useI18n()
-const canPurchase = makeSidebarFlag(FeatureFlags.payment)
+const appStore = useAppStore()
+const rechargeTarget = computed(() => {
+  const settings = appStore.cachedPublicSettings
+  const custom = settings?.recharge_link_mode === 'custom' && parseRechargeTarget(settings.recharge_custom_url)
+  return custom || { path: '/purchase' }
+})
 
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',

@@ -282,6 +282,25 @@ func TestSettingService_GetPublicSettingsForInjection_MirrorsSubscriptionEnabled
 	}
 }
 
+func TestSettingService_PublicSettingsExposeRechargeTarget(t *testing.T) {
+	repo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeyRechargeLinkMode:  "custom",
+		SettingKeyRechargeCustomURL: "  /redeem?from=balance  ",
+	}}
+	svc := NewSettingService(repo, &config.Config{})
+
+	settings, err := svc.GetPublicSettings(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "custom", settings.RechargeLinkMode)
+	require.Equal(t, "/redeem?from=balance", settings.RechargeCustomURL)
+	raw, err := svc.GetPublicSettingsForInjection(t.Context())
+	require.NoError(t, err)
+	require.IsType(t, &PublicSettingsInjectionPayload{}, raw)
+	payload := raw.(*PublicSettingsInjectionPayload)
+	require.Equal(t, settings.RechargeLinkMode, payload.RechargeLinkMode)
+	require.Equal(t, settings.RechargeCustomURL, payload.RechargeCustomURL)
+}
+
 // payment_balance_disabled is exposed publicly so the user shell can derive the site
 // billing mode (recharge & subscription / recharge only / subscription only) before any
 // authenticated checkout call. Strict true, mirroring the payment-config parser.

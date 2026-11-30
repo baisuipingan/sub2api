@@ -89,6 +89,7 @@ vi.mock('@/stores', async () => {
       showError,
       showInfo,
       showWarning,
+      publicSettingsLoaded: true,
       get cachedPublicSettings() {
         return state.cachedPublicSettings
       },
@@ -837,6 +838,18 @@ describe('PaymentView subscription feature flag', () => {
 
     expect(tabLabels(wrapper)).toEqual(['payment.tabTopUp', 'payment.tabSubscribe'])
     expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(2)
+  })
+
+  it('shows the disabled checkout landing without fetching checkout data or resuming payment', async () => {
+    appStoreState.setPublicSettings({ payment_enabled: false })
+    const wrapper = await mountSubscriptionPlanList(2)
+
+    expect(getCheckoutInfo).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.billingUnavailable')
+    expect(wrapper.get('router-link-stub').attributes('to')).toBe('/redeem')
+    expect(createOrder).not.toHaveBeenCalled()
+    expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(0)
+    wrapper.unmount()
   })
 
   it('drops the subscribe tab, hides the switcher and ignores ?tab=subscription when subscriptions are disabled', async () => {

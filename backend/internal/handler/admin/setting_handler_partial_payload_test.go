@@ -203,3 +203,43 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
 }
+
+func TestUpdateSettingsRechargeTargetRoundTrip(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	update := func(values map[string]any) string {
+		rec := doUpdateSettings(t, h, values, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		return rec.Body.String()
+	}
+
+	saved := update(map[string]any{
+		"recharge_link_mode":  "custom",
+		"recharge_custom_url": "  /redeem?source=balance#codes  ",
+	})
+	require.Contains(t, saved, `"recharge_link_mode":"custom"`)
+	require.Contains(t, saved, `"recharge_custom_url":"/redeem?source=balance#codes"`)
+	require.Equal(t, "/redeem?source=balance#codes", repo.values[service.SettingKeyRechargeCustomURL])
+
+	update(map[string]any{"site_name": "Example Gateway"})
+	require.Equal(t, "custom", repo.values[service.SettingKeyRechargeLinkMode])
+	require.Equal(t, "/redeem?source=balance#codes", repo.values[service.SettingKeyRechargeCustomURL])
+
+	update(map[string]any{"recharge_custom_url": "https://shop.example.com/checkout#top-up"})
+	require.Equal(t, "https://shop.example.com/checkout#top-up", repo.values[service.SettingKeyRechargeCustomURL])
+	update(map[string]any{"recharge_link_mode": "internal", "recharge_custom_url": ""})
+	require.Equal(t, "internal", repo.values[service.SettingKeyRechargeLinkMode])
+	require.Empty(t, repo.values[service.SettingKeyRechargeCustomURL])
+}
+
+func TestUpdateSettingsRejectsInvalidRechargeTargets(t *testing.T) {
+	for _, target := range []string{"", "//shop.example.com", "javascript:", "https://", "https://user@shop.example.com", "/\\shop.example.com"} {
+		t.Run(target, func(t *testing.T) {
+			h, _ := newStepUpSwitchTestHandler(t, map[string]string{})
+			rec := doUpdateSettings(t, h, map[string]any{
+				"recharge_link_mode":  "custom",
+				"recharge_custom_url": target,
+			}, nil)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
+}
