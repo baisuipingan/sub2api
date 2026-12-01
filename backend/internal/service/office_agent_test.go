@@ -384,7 +384,8 @@ func TestWorkbenchModelCatalogNativeDeepSeekResponses(t *testing.T) {
 				account.Extra = map[string]any{"openai_responses_mode": tc.responsesMode}
 			}
 			accounts := &workbenchFixtureModelAccounts{accounts: []Account{account}}
-			catalog := NewWorkbenchChatModelCatalog(accounts, routes, nil).(*workbenchChatModelCatalog)
+			catalog, ok := NewWorkbenchChatModelCatalog(accounts, routes, nil).(*workbenchChatModelCatalog)
+			require.True(t, ok)
 			choices, err := catalog.modelRoutes(context.Background(), group)
 			require.NoError(t, err)
 			if tc.native {

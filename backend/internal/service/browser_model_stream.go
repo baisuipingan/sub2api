@@ -251,22 +251,22 @@ func redactDeepSeekReplay(replay string) string {
 			switch {
 			case strings.HasPrefix(line, "data:"):
 				if data.Len() > 0 {
-					data.WriteByte('\n')
+					_ = data.WriteByte('\n')
 				}
-				data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+				_, _ = data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			case strings.HasPrefix(line, "id:"):
-				headers.WriteString(line + "\n")
+				_, _ = headers.WriteString(line + "\n")
 			case strings.HasPrefix(line, "event:"):
 				event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-				headers.WriteString(line + "\n")
+				_, _ = headers.WriteString(line + "\n")
 			}
 		}
 		payload := redactDeepSeekReplayPayload(data.String(), event)
-		result.WriteString(headers.String())
+		_, _ = result.WriteString(headers.String())
 		for line := range strings.SplitSeq(payload, "\n") {
-			result.WriteString("data: " + line + "\n")
+			_, _ = result.WriteString("data: " + line + "\n")
 		}
-		result.WriteByte('\n')
+		_ = result.WriteByte('\n')
 	}
 	return result.String()
 }
