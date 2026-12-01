@@ -195,11 +195,23 @@ func nativeMutationDigest(kind string, value any) ([32]byte, error) {
 	return sha256.Sum256(append(append([]byte(kind), 0), encoded...)), nil
 }
 
+func nativeTurnMutationDigest(input service.NativeConversationAppend) ([32]byte, error) {
+	// Optional tool presentation is independent of the committed turn. Older
+	// images hash the same JSON without these fields. Keep that digest across a
+	// rollback so retrying a lost receipt with the original ID cannot branch.
+	input.Turn.Tools = slices.Clone(input.Turn.Tools)
+	for i := range input.Turn.Tools {
+		input.Turn.Tools[i].ToolName = ""
+		input.Turn.Tools[i].ParametersSummary = ""
+	}
+	return nativeMutationDigest("turn", input)
+}
+
 func (r *nativeConversationSyncRepository) AppendNativeConversationTurn(ctx context.Context, userID int64, id string, input service.NativeConversationAppend) (service.NativeConversationMutation, bool, error) {
 	if userID <= 0 || !validNativeConversationID(id) {
 		return service.NativeConversationMutation{}, false, service.ErrNativeConversationInvalid
 	}
-	digest, err := nativeMutationDigest("turn", input)
+	digest, err := nativeTurnMutationDigest(input)
 	if err != nil {
 		return service.NativeConversationMutation{}, false, err
 	}

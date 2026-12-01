@@ -252,9 +252,13 @@ func RegisterGatewayRoutes(
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
 		// OpenAI Responses API: auto-route based on group platform
 		gateway.POST("/responses", func(c *gin.Context) {
-			if native, _ := c.Request.Context().Value(ctxkey.WorkbenchNativeResponses).(bool); native && getGroupPlatform(c) != service.PlatformOpenAI {
+			ctx := c.Request.Context()
+			platform := getGroupPlatform(c)
+			provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string)
+			if native, _ := ctx.Value(ctxkey.WorkbenchNativeResponses).(bool); native &&
+				(service.WorkbenchNativeResponsesCapability(platform) == "" || provider != "" && provider != platform) {
 				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
-					"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native OpenAI Responses route is unavailable",
+					"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native Responses route is unavailable",
 				}})
 				return
 			}

@@ -53,10 +53,12 @@ export type NativeSyncedTool = {
   id: string
   batch_id?: string
   name: string
+  tool_name?: string
   state: NativeToolActivity['state']
   preview?: string
   title?: string
   input_summary?: string
+  parameters_summary?: string
   result_summary?: string
   duration_ms?: number
   sources?: { title: string; url?: string; snippet?: string }[]
@@ -201,7 +203,7 @@ function boundConversationTurn(turn: NativeConversationTurn): NativeConversation
   })) }
   if (nativeJSONBytes(withoutSnippets) <= maxVisibleBytes) return { ...withoutSnippets, context: turn.context }
   const withoutToolDetails = { ...withoutSnippets, tools: withoutSnippets.tools?.map(tool => ({
-    ...tool, input_summary: undefined, result_summary: undefined,
+    ...tool, input_summary: undefined, parameters_summary: undefined, result_summary: undefined,
   })) }
   if (nativeJSONBytes(withoutToolDetails) <= maxVisibleBytes) return { ...withoutToolDetails, context: turn.context }
   const limited = { ...withoutToolDetails, tools: withoutToolDetails.tools?.map(tool => ({ ...tool, sources: undefined })) }
@@ -277,19 +279,23 @@ export function completedConversationTurn(
       }
       const privateTool = privateActivity.has(item.id)
       const delivered = outputVersionIds.filter(id => item.deliveredVersionIds?.includes(id)).slice(0, 16)
+      const generated = [item.generatedVersionId, ...(item.generatedVersionIds ?? [])]
+        .find((id): id is string => !!id && outputs.has(id))
+      const parameters = item.parameters
       tools.push({
         id: item.id, batch_id: item.batchId && (batchBlock ? `${item.batchId}:${batchBlock}` : item.batchId),
         name: item.label, state: item.state, title: item.label,
+        tool_name: item.toolName && /^[A-Za-z0-9_-]{1,64}$/.test(item.toolName) ? item.toolName : undefined,
         preview: privateTool ? undefined : item.preview || undefined,
         ...(privateTool ? {} : {
           input_summary: item.input ? limitedText(item.input, 1536) : undefined,
+          parameters_summary: parameters && limitedText(parameters, 1536) === parameters ? parameters : undefined,
           result_summary: item.result ? limitedText(item.result, 1536) : undefined,
           sources: citations(item.sources, true),
         }),
         duration_ms: item.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(item.durationMs)),
         ...(segments.length > 1 ? { after_message_id: anchor } : {}),
-        generated_version_id: item.generatedVersionId && outputs.has(item.generatedVersionId)
-          ? item.generatedVersionId : undefined,
+        generated_version_id: generated,
         delivered_version_ids: delivered.length ? delivered : undefined,
       })
     }

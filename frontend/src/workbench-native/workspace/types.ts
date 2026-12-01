@@ -45,6 +45,10 @@ export interface NativeFileCommit extends NativeFileInput {
   checkpoint?: unknown
 }
 
+export type NativeFilePatch =
+  | { kind: 'write'; name: string; blob: Blob; parent?: NativeFileVersion }
+  | { kind: 'delete'; parent: NativeFileVersion; hiddenVersionIds: readonly string[]; retainedVersionIds: readonly string[] }
+
 export interface NativeProgressCommit {
   checkpoint?: unknown
   receipts?: ReadonlyArray<{ id: string; value: unknown }>
@@ -80,6 +84,7 @@ export interface NativeTurnDelivery {
   file: NativeFileVersion
   operationId: string
   cloudSessionId?: string
+  parentVersionId?: string
   status: 'pending' | 'synced' | 'revoked'
   cloud?: NativeCloudFile
   error?: string

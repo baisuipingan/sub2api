@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
@@ -111,6 +112,20 @@ func (h *BrowserModelOperationHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, errBrowserModelRoute)
 		return
 	}
+	provider := c.GetHeader("X-Workbench-Responses-Provider")
+	if provider == "" {
+		provider = service.PlatformOpenAI
+	} else if provider != service.PlatformDeepseek {
+		response.ErrorFrom(c, errBrowserModelInvalid)
+		return
+	}
+	if provider != service.PlatformDeepseek && slices.ContainsFunc(gjson.GetBytes(body, "input").Array(), func(item gjson.Result) bool {
+		return item.Get("type").String() == "reasoning" && item.Get("content").Exists()
+	}) {
+		response.ErrorFrom(c, errBrowserModelInvalid)
+		return
+	}
+	ctx = context.WithValue(ctx, ctxkey.WorkbenchResponsesProvider, provider)
 	key, err := h.keys.GetWorkbenchKey(ctx, userID, cfg.AgentGroupID)
 	if errors.Is(err, service.ErrOfficeRouteChanged) {
 		err = errBrowserModelRoute

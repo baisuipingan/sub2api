@@ -32,6 +32,7 @@ type WorkbenchChatStatus struct {
 }
 type WorkbenchChatModel struct {
 	Protocol                   workbenchProtocol `json:"protocol,omitempty"`
+	NativeResponsesProvider    string            `json:"native_responses_provider,omitempty"`
 	ID                         string            `json:"id"`
 	DisplayName                string            `json:"display_name"`
 	SupportsTools              bool              `json:"supports_tools"`
@@ -241,7 +242,10 @@ func isWorkbenchChatModelID(id string) bool {
 }
 
 func workbenchChatModelInfo(selection WorkbenchAgentModel, route workbenchModelRoute, profiles []WorkbenchModelProfile) (WorkbenchChatModel, string) {
-	model := WorkbenchChatModel{ID: selection.ID, Protocol: route.protocol, DisplayName: selection.ID, ReasoningEfforts: []string{}, nativeResponses: route.nativeResponses}
+	model := WorkbenchChatModel{
+		ID: selection.ID, Protocol: route.protocol, DisplayName: selection.ID, ReasoningEfforts: []string{},
+		NativeResponsesProvider: route.nativeResponsesProvider, nativeResponses: route.nativeResponses,
+	}
 	if selection.DisplayName != "" && validWorkbenchLabel(selection.DisplayName, 128) {
 		model.DisplayName = selection.DisplayName
 	}

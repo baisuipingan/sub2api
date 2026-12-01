@@ -360,6 +360,45 @@ func TestWorkbenchModelCatalogUsesProtocolSpecificRoutes(t *testing.T) {
 	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true, upstreamModel: "target"}, protocols["responses-only"])
 }
 
+func TestWorkbenchModelCatalogNativeDeepSeekResponses(t *testing.T) {
+	const model = "deepseek-v4.1-flash"
+	group := &Group{ID: 12, Platform: PlatformComposite}
+	routes := compositeRouteRepoStub{}
+	for _, tc := range []struct {
+		name, accountType, protocol, responsesMode string
+		native                                     bool
+	}{
+		{name: "adaptive", accountType: AccountTypeAPIKey, protocol: APIProtocolAdaptive, native: true},
+		{name: "responses", accountType: AccountTypeAPIKey, protocol: APIProtocolResponses, native: true},
+		{name: "chat only", accountType: AccountTypeAPIKey, protocol: APIProtocolChatCompletions},
+		{name: "anthropic only", accountType: AccountTypeAPIKey, protocol: APIProtocolAnthropic},
+		{name: "legacy default", accountType: AccountTypeAPIKey},
+		{name: "explicitly disabled", accountType: AccountTypeAPIKey, protocol: APIProtocolAdaptive, responsesMode: "force_chat_completions"},
+		{name: "oauth", accountType: AccountTypeOAuth, protocol: APIProtocolResponses},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := workbenchFixtureModelAccount(PlatformDeepseek, map[string]any{model: model})
+			account.Type = tc.accountType
+			account.Credentials["api_protocol"] = tc.protocol
+			if tc.responsesMode != "" {
+				account.Extra = map[string]any{"openai_responses_mode": tc.responsesMode}
+			}
+			accounts := &workbenchFixtureModelAccounts{accounts: []Account{account}}
+			catalog := NewWorkbenchChatModelCatalog(accounts, routes, nil).(*workbenchChatModelCatalog)
+			choices, err := catalog.modelRoutes(context.Background(), group)
+			require.NoError(t, err)
+			if tc.native {
+				require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true, nativeResponsesProvider: PlatformDeepseek, upstreamModel: model}, choices[model])
+				info, _ := workbenchChatModelInfo(WorkbenchAgentModel{ID: model}, choices[model], workbenchBuiltinProfiles())
+				require.Equal(t, PlatformDeepseek, info.NativeResponsesProvider)
+			} else {
+				require.NotEqual(t, workbenchProtocolResponses, choices[model].protocol)
+			}
+			require.Equal(t, tc.native, accountSupportsOpenAICapabilities(&account, WorkbenchNativeResponsesCapability(PlatformDeepseek), ""))
+		})
+	}
+}
+
 func TestOfficeBridgeCapacityDoesNotDispatchAnotherOperation(t *testing.T) {
 	svc, repo := officeBridgeFixture(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("must not dispatch") }))
 	svc.modelSlots <- struct{}{}

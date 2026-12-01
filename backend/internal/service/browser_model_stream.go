@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type browserModelStream struct {
@@ -234,6 +235,73 @@ func (w *browserModelWriter) withCursor(raw string) string {
 	w.frameBytes += len(frame)
 	w.framesWritten++
 	return frame
+}
+
+// DeepSeek returns plaintext reasoning on the live wire. Durable reconnect
+// retains the same cursor positions without retaining those reasoning bytes.
+func redactDeepSeekReplay(replay string) string {
+	var result strings.Builder
+	for frame := range strings.SplitSeq(replay, "\n\n") {
+		if frame == "" {
+			continue
+		}
+		var headers, data strings.Builder
+		event := ""
+		for line := range strings.SplitSeq(frame, "\n") {
+			switch {
+			case strings.HasPrefix(line, "data:"):
+				if data.Len() > 0 {
+					data.WriteByte('\n')
+				}
+				data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			case strings.HasPrefix(line, "id:"):
+				headers.WriteString(line + "\n")
+			case strings.HasPrefix(line, "event:"):
+				event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+				headers.WriteString(line + "\n")
+			}
+		}
+		payload := redactDeepSeekReplayPayload(data.String(), event)
+		result.WriteString(headers.String())
+		for line := range strings.SplitSeq(payload, "\n") {
+			result.WriteString("data: " + line + "\n")
+		}
+		result.WriteByte('\n')
+	}
+	return result.String()
+}
+
+func redactDeepSeekReplayPayload(payload, event string) string {
+	if !gjson.Valid(payload) {
+		return `{"type":"response.workbench_replay_redacted"}`
+	}
+	if value := gjson.Get(payload, "type").String(); value != "" {
+		event = value
+	}
+	if strings.HasPrefix(event, "response.reasoning_") {
+		return `{"type":"response.workbench_replay_redacted"}`
+	}
+	var paths []string
+	if gjson.Get(payload, "part.type").String() == "reasoning_text" {
+		paths = append(paths, "part.text")
+	}
+	if gjson.Get(payload, "item.type").String() == "reasoning" {
+		paths = append(paths, "item.content", "item.summary", "item.encrypted_content")
+	}
+	for index, item := range gjson.Get(payload, "response.output").Array() {
+		if item.Get("type").String() == "reasoning" {
+			prefix := fmt.Sprintf("response.output.%d.", index)
+			paths = append(paths, prefix+"content", prefix+"summary", prefix+"encrypted_content")
+		}
+	}
+	for _, path := range paths {
+		var err error
+		payload, err = sjson.Delete(payload, path)
+		if err != nil {
+			return `{"type":"response.workbench_replay_redacted"}`
+		}
+	}
+	return payload
 }
 
 func (w *browserModelWriter) result(ctx context.Context, outcome workbenchGatewayOutcome) BrowserModelReceipt {

@@ -25,6 +25,37 @@ describe('native turn activity', () => {
     expect(wrapper.text()).not.toContain('无效链接')
   })
 
+  it('shows technical tool details on expansion and keeps the summary compact', () => {
+    const parameters = '{\n  "name": "snake.html",\n  "text": "<img src=x onerror=alert(1)>…"\n}'
+    const wrapper = mount(NativeTurnActivity, { props: { items: [{
+      kind: 'tool', id: 'write', label: '生成文本文件', state: 'done', preview: 'snake.html',
+      toolName: 'write_text', parameters, result: 'snake.html', sources: [], durationMs: 5,
+    }] } })
+
+    expect(wrapper.get('summary').text()).not.toContain('write_text')
+    expect(wrapper.get('summary').text()).toContain('snake.html')
+    expect(wrapper.get('summary').text()).toContain('已完成')
+    expect(wrapper.get('.native-activity-invocation dd > code').text()).toBe('write_text')
+    expect(wrapper.get('.native-activity-invocation pre code').element.textContent).toBe(parameters)
+    expect(wrapper.get('.native-activity-detail').text()).toContain('snake.html')
+    expect(wrapper.get('.native-activity-time').text()).toBe('用时不到 1 秒')
+    expect(wrapper.find('img').exists()).toBe(false)
+  })
+
+  it('keeps different file ranges and parameters visible within a read batch', () => {
+    const wrapper = mount(NativeTurnActivity, { props: { items: [0, 8000].map(offset => ({
+      kind: 'tool', id: `read-${offset}`, batchId: 'reads', label: '读取文本', state: 'done',
+      preview: '读取 8000 个字符', input: `snake.html · 从字符 ${offset} 开始`,
+      toolName: 'read_text', parameters: JSON.stringify({ offset }), sources: [],
+    })) } })
+
+    expect(wrapper.get('summary .native-activity-excerpt').text()).toBe('snake.html · 从字符 0 开始 · snake.html · 从字符 8000 开始')
+    expect(wrapper.findAll('.native-activity-step-line .native-activity-excerpt').map(item => item.text())).toEqual([
+      'snake.html · 从字符 0 开始', 'snake.html · 从字符 8000 开始',
+    ])
+    expect(wrapper.findAll('.native-activity-invocation pre code').map(item => item.text())).toEqual(['{"offset":0}', '{"offset":8000}'])
+  })
+
   it('groups adjacent calls and lets the reader expand each call in order', () => {
     const wrapper = mount(NativeTurnActivity, {
       props: { items: [search('first', '上海天气预报'), search('second', '上海未来七天降雨')] },
@@ -71,6 +102,19 @@ describe('native turn activity', () => {
     ])
   })
 
+  it('reads emphasis as plain text without consuming literal punctuation or activating markup', () => {
+    const wrapper = mount(NativeTurnActivity, { props: { items: [{
+      kind: 'reasoning', id: 'summary',
+      summary: '**检查 *已有* 结果**\n\n读取 `snake_file.html`，核对 2 * 2。<img src=x onerror=alert(1)>',
+    }] } })
+
+    const text = '检查 已有 结果 读取 snake_file.html，核对 2 * 2。<img src=x onerror=alert(1)>'
+    expect(wrapper.get('summary .native-activity-excerpt').text()).toBe(text)
+    expect(wrapper.get('summary').attributes('title')).toBe(text)
+    expect(wrapper.get('p').element.textContent).toContain('检查 已有 结果\n\n读取')
+    expect(wrapper.find('img').exists()).toBe(false)
+  })
+
   it('keeps older calls separate when their original batch was not recorded', () => {
     const wrapper = mount(NativeTurnActivity, { props: { items: [
       { ...search('first', '当前天气'), batchId: undefined },
@@ -115,5 +159,18 @@ describe('native turn activity', () => {
     expect(wrapper.find('summary button').exists()).toBe(false)
     await buttons[1]!.trigger('click')
     expect(wrapper.emitted('preview')).toEqual([['two']])
+  })
+
+  it('offers preview for every available file produced by a patch', async () => {
+    const wrapper = mount(NativeTurnActivity, { props: { items: [{
+      kind: 'tool', id: 'patch', label: '应用文件补丁', state: 'done', preview: '2 个文件',
+      toolName: 'apply_patch', sources: [], generatedVersionId: 'first', generatedVersionIds: ['first', 'second', 'missing'],
+    }], previewableFileIds: new Set(['first', 'second']) } })
+
+    const buttons = wrapper.findAll('button')
+    expect(buttons).toHaveLength(2)
+    expect(wrapper.find('summary button').exists()).toBe(false)
+    await buttons[1]!.trigger('click')
+    expect(wrapper.emitted('preview')).toEqual([['second']])
   })
 })

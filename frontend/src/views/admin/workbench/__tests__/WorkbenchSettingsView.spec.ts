@@ -33,7 +33,7 @@ vi.mock('@/stores', () => ({ useAppStore: () => ({ showSuccess: mocks.showSucces
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) => {
-      const value = params?.id ?? params?.count ?? params?.name
+      const value = params?.id ?? params?.count ?? params?.name ?? params?.protocol
       return value === undefined ? key : key + ':' + value
     },
     n: (value: number) => value.toLocaleString('en-US'),
@@ -257,6 +257,33 @@ describe('WorkbenchSettingsView', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(wrapper.text()).toContain('admin.workbenchSettings.saveModelUnavailable')
+  })
+
+  it('distinguishes browser route support from models missing in the group', async () => {
+    mocks.getConfig.mockResolvedValueOnce({
+      ...structuredClone(base),
+      models: [...base.models, { id: 'missing-model' }, { id: 'unknown-protocol' }],
+    })
+    mocks.getModelOptions.mockResolvedValueOnce([
+      { id: 'routed-model', protocol: 'responses', reasoning_efforts: ['high'] },
+      { id: 'another-model', protocol: 'chat_completions', reasoning_efforts: [] },
+      { id: 'unknown-protocol', reasoning_efforts: [] },
+    ])
+    const wrapper = await mountSettings()
+    const card = (index: number) => wrapper.get('#workbench-model-id-' + index).element.closest('article')!
+    expect(card(0).textContent).toContain('admin.workbenchSettings.modelBrowserResponses')
+    expect(card(1).textContent).toContain('admin.workbenchSettings.modelBrowserUnsupported:Chat Completions')
+    expect(card(2).textContent).toContain('admin.workbenchSettings.modelUnavailable')
+    expect(card(3).textContent).not.toMatch(/modelBrowser|modelUnavailable/)
+    expect(wrapper.get('#workbench-model-name-1').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-testid="workbench-access-save"]').attributes('disabled')).toBeUndefined()
+
+    mocks.getModelOptions.mockRejectedValueOnce(new Error('Catalog unavailable'))
+    const refresh = wrapper.findAll('button').find(button => button.text() === 'admin.workbenchSettings.refreshModels')!
+    await refresh.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.workbenchSettings.catalogFailed')
+    expect(wrapper.text()).not.toMatch(/modelBrowser|modelUnavailable/)
   })
 
   it('shows a specific backend error when the server rejects chat without browser-native execution', async () => {

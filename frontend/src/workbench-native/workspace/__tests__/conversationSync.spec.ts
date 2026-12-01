@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NativeCheckPoint } from '../../protocol'
 import { nativeSegmentAnswer, projectCheckpoint, splitNativeTurn } from '../../presentation'
-import { completedConversationTurn, nativeJSONBytes, type NativeConversationTurn } from '../conversationRecord'
-import { projectNativeCheckpoint, projectPreviouslySyncedFiles, restoreConversationCheckpoint, selectedConversationTurns, syncTurnPresentation } from '../conversationSync'
+import { completedConversationTurn, nativeJSONBytes, type NativeConversationMutation, type NativeConversationRecord, type NativeConversationTurn } from '../conversationRecord'
+import { createNativeConversationSync, projectNativeCheckpoint, projectPreviouslySyncedFiles, restoreConversationCheckpoint, selectedConversationTurns, syncTurnPresentation } from '../conversationSync'
 import { safeFileName } from '../files'
+import type { NativeWorkspace } from '../index'
 import type { NativeFileVersion } from '../types'
 
 function checkpoint(overrides: Partial<NativeCheckPoint> = {}): NativeCheckPoint {
@@ -25,6 +26,72 @@ function checkpoint(overrides: Partial<NativeCheckPoint> = {}): NativeCheckPoint
     ...overrides,
   }
 }
+
+describe('native conversation sync against earlier servers', () => {
+  const sessionId = '2294478c-87ad-4b19-a485-07f59f829909'
+  const turnId = 'a98a415c-c5ec-447c-929d-9ebc12e14df9'
+  const now = new Date().toISOString()
+  const record: NativeConversationRecord = { id: sessionId, title: '对话', revision: 1, deleted: false, created_at: now, updated_at: now }
+  const entry = {
+    kind: 'turn', sessionId, operationId: '3778e233-f44a-42bb-9a3f-570a115cfe9e', sequence: 1, baseRevision: 0, title: record.title,
+    turn: { id: turnId, status: 'completed', messages: [{ id: 'first', turn_id: turnId, role: 'user', text: 'hi', created_at: now }],
+      tools: [{ id: 'search', name: '搜索文件', state: 'done', tool_name: 'search_text', parameters_summary: '{"query":"hi"}', input_summary: 'hi' }] },
+  } satisfies NativeConversationMutation
+
+  function fixture() {
+    const pending: NativeConversationMutation[] = [entry]
+    const workspace = {
+      userId: '42',
+      conversationState: vi.fn(async () => ({ revision: 1 })),
+      listConversationOutbox: vi.fn(async () => pending),
+      acknowledgeConversationMutation: vi.fn(async () => { pending.length = 0 }),
+      updatePendingConversationMutation: vi.fn(),
+    }
+    localStorage.setItem('auth_token', `header.${btoa(JSON.stringify({ user_id: 42 }))}.signature`)
+    vi.stubGlobal('indexedDB', { databases: async () => [] })
+    vi.stubGlobal('navigator', { locks: { request: async (_name: string, _options: LockOptions, run: () => Promise<void>) => run() } })
+    return { workspace, sync: createNativeConversationSync(42, workspace as unknown as NativeWorkspace) }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.removeItem('auth_token')
+  })
+
+  it('retries a legacy decoding error with the same operation ID and only the optional fields removed', async () => {
+    const { sync, workspace } = fixture()
+    const requests: Array<{ operation_id: string; turn: NativeConversationTurn }> = []
+    const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as typeof requests[number]
+      requests.push(body)
+      if (body.turn.tools?.some(tool => tool.tool_name || tool.parameters_summary)) {
+        return Response.json({ code: 400, reason: 'NATIVE_CONVERSATION_INVALID' }, { status: 400 })
+      }
+      return Response.json({ code: 0, data: { conversation: record, revision: 1, turn_id: turnId } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    await sync.flush()
+    sync.close()
+
+    expect(requests).toHaveLength(2)
+    const compatible = { ...entry.turn, tools: [{ id: 'search', name: '搜索文件', state: 'done', input_summary: 'hi' }] }
+    expect(requests[1]).toEqual({ ...requests[0], turn: compatible })
+    expect(requests[1]?.operation_id).toBe(entry.operationId)
+    expect(workspace.acknowledgeConversationMutation).toHaveBeenCalledTimes(1)
+    expect(workspace.acknowledgeConversationMutation).toHaveBeenCalledWith({ ...entry, turn: compatible }, record, 1)
+  })
+
+  it('preserves the request after an unrelated error', async () => {
+    const { sync, workspace } = fixture()
+    const fetch = vi.fn(async () => Response.json({ code: 400, reason: 'OTHER_ERROR' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetch)
+    await sync.flush()
+    sync.close()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(workspace.acknowledgeConversationMutation).not.toHaveBeenCalled()
+    expect(workspace.updatePendingConversationMutation).toHaveBeenCalledWith({ ...entry, blockedReason: expect.any(String) })
+  })
+})
 
 describe('projectNativeCheckpoint', () => {
   it('projects only committed user and assistant text without credentials or execution data', () => {
@@ -197,12 +264,16 @@ describe('native conversation rounds', () => {
     expect(saved.tools?.slice(0, 4).map(tool => tool.batch_id)).toEqual([
       'tool-batch-1', 'tool-batch-1', 'tool-batch-1:1', 'tool-batch-5',
     ])
-    expect(saved.tools?.[0]).toMatchObject({ input_summary: '最近更新', result_summary: '图表说明', sources: results, duration_ms: 1360 })
+    expect(saved.tools?.[0]).toMatchObject({
+      tool_name: 'web_search', input_summary: '最近更新', result_summary: '图表说明', sources: results, duration_ms: 1360,
+    })
+    expect(JSON.parse(saved.tools?.[0]?.parameters_summary ?? '{}')).toEqual({ query: '最近更新' })
     expect(saved.tools?.slice(4)).toMatchObject([
-      { id: 'tool-7-0', name: '生成文本文件' },
+      { id: 'tool-7-0', name: '生成文本文件', tool_name: 'write_text' },
       { generated_version_id: fileId },
       { delivered_version_ids: [fileId] },
     ])
+    expect(saved.tools?.[4]?.parameters_summary).toBeUndefined()
     expect(JSON.stringify(saved)).not.toMatch(/PRIVATE|REPORT_BYTES|内部过程摘要/)
     const wireTurn = JSON.parse(JSON.stringify(saved)) as NativeConversationTurn
     const changes = [{ revision: 1, kind: 'turn' as const, turn: wireTurn }]
@@ -211,9 +282,38 @@ describe('native conversation rounds', () => {
     expect(presented?.durationMs).toBe(3003)
     expect(presented?.references).toEqual(results)
     expect(presented?.items.map(item => item.kind)).toEqual([...Array(7).fill('tool'), 'assistant'])
-    expect(presented?.items[0]).toMatchObject({ batchId: 'tool-batch-1', input: '最近更新', result: '图表说明', sources: results })
+    expect(presented?.items[0]).toMatchObject({
+      batchId: 'tool-batch-1', toolName: 'web_search', input: '最近更新', result: '图表说明', sources: results,
+      parameters: saved.tools?.[0]?.parameters_summary,
+    })
+    expect(presented?.items[4]).toMatchObject({ toolName: 'write_text', parameters: undefined })
     expect(presented?.items[5]).toMatchObject({ generatedVersionId: fileId })
     expect(presented?.items[6]).toMatchObject({ deliveredVersionIds: [fileId] })
+  })
+
+  it('restores tool labels and input from older conversation records', () => {
+    const turn: NativeConversationTurn = { ...previous, tools: [{
+      id: 'legacy-search', name: '联网搜索', state: 'done', input_summary: '历史查询',
+    }] }
+    const changes = [{ revision: 1, kind: 'turn' as const, turn }]
+    const restored = restoreConversationCheckpoint(changes)!
+    const [presented] = syncTurnPresentation(projectCheckpoint(restored).turns, changes)
+    expect(presented?.items[0]).toMatchObject({ label: '联网搜索', input: '历史查询', toolName: undefined, parameters: undefined })
+  })
+
+  it('omits parameter summaries when the visible sync payload is full', () => {
+    const source = checkpoint().messages[2]!
+    if (source.role !== 'assistant') throw new Error('Expected a fixture assistant message')
+    const body = '<'.repeat(40_000)
+    const local = checkpoint({ runId: turnId, pending: undefined, turnsByMessage: { 0: { runId: turnId } }, messages: [
+      { role: 'user', content: body, timestamp: 2 },
+      { ...source, stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'one', name: 'web_search', arguments: { query: '状态检查' } }] },
+      { role: 'toolResult', toolCallId: 'one', toolName: 'web_search', isError: false, content: [], timestamp: 4 },
+      { ...source, content: [{ type: 'text', text: body }] },
+    ] })
+    const saved = completedConversationTurn(local, { promptIndex: 0 }, [], { revision: 0 })!
+    expect(nativeJSONBytes(saved)).toBeLessThanOrEqual(256 * 1024)
+    expect(saved.tools?.[0]).toMatchObject({ tool_name: 'web_search', parameters_summary: undefined })
   })
 
   it('keeps file extensions and bounds payload size as measured by Go JSON encoding', () => {

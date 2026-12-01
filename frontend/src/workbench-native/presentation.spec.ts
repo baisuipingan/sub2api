@@ -57,8 +57,10 @@ describe('browser activity projection', () => {
       runId: 'new-run', attachments: [attachment], durationMs: 200,
       items: [
         { kind: 'assistant', placement: 'commentary', message: { content: [{ text: 'Starting' }] } },
-        { kind: 'tool', id: 'tool-1-1', batchId: 'tool-batch-1', state: 'done', preview: 'browser reference · Duplicate', durationMs: 37 },
-        { kind: 'tool', id: 'tool-1-2', batchId: 'tool-batch-1', state: 'done', generatedVersionId: generated, result: 'draft.md' },
+        { kind: 'tool', id: 'tool-1-1', batchId: 'tool-batch-1', state: 'done', preview: 'browser reference · Duplicate', durationMs: 37,
+          toolName: 'web_search', parameters: JSON.stringify({ query: 'browser reference' }, null, 2) },
+        { kind: 'tool', id: 'tool-1-2', batchId: 'tool-batch-1', state: 'done', generatedVersionId: generated, result: 'draft.md',
+          toolName: 'write_text', parameters: JSON.stringify({ name: 'draft.md', text: '[省略正文 · 21 个字符]' }, null, 2) },
         { kind: 'assistant', placement: 'answer', message: { content: [{ text: 'Finished' }] } },
       ],
       references: [{ url: source.url, title: 'Duplicate', snippet: 'Short excerpt' }],
@@ -134,17 +136,44 @@ describe('browser activity projection', () => {
   })
 
   it('keeps a completed tool beside its own turn across later messages', () => {
-    const read = call('one', 'read_text', { version_id: attachment.versionId })
+    const read = call('one', 'read_text', { version_id: attachment.versionId, offset: 8000 })
     const projected = projectCheckpoint(checkpoint([
       { role: 'user', content: 'First', timestamp: 1000 },
       assistant([read], { stopReason: 'toolUse' }),
       result(read, { text: 'private file text' }),
       { role: 'user', content: 'Second', timestamp: 1200 },
     ], { status: 'running' }), [{ id: attachment.versionId, name: attachment.name }])
-    expect(projected.turns[0]?.items[0]).toMatchObject({ input: attachment.name, state: 'done', result: '读取 17 个字符' })
+    expect(projected.turns[0]?.items[0]).toMatchObject({
+      input: `${attachment.name} · 字符 8001–8017`, state: 'done', result: '读取 17 个字符', toolName: 'read_text',
+      parameters: JSON.stringify({ version_id: '[会话文件版本]', offset: 8000 }, null, 2),
+    })
     expect(projected.turns[1]).toMatchObject({ attachments: [], items: [] })
     expect(projected.turns[1]?.durationMs).toBeUndefined()
-    expect(JSON.stringify(projected)).not.toContain('private file text')
+    expect(JSON.stringify(projected)).not.toMatch(/private file text|abcd/)
+  })
+
+  it('shows line reads, search locations and patch results without revealing file bodies', () => {
+    const read = call('read', 'read_text', { version_id: 'source', start_line: 20, end_line: 80 })
+    const search = call('search', 'search_text', { query: 'setInterval', case_sensitive: false, context_lines: 2 })
+    const patch = call('patch', 'apply_patch', { patch: 'hidden patch body', version_ids: ['source'] })
+    const names = new Map([['source', 'snake.html']])
+    const readActivity = projectToolActivity('read', read, names, 'done', result(read, { start_line: 20, end_line: 26, text: 'hidden read body' }))
+    const searchActivity = projectToolActivity('search', search, names, 'done', result(search, { matches: [
+      { name: 'snake.html', line: 23, text: 'hidden match body' },
+    ], truncated: false }))
+    const patchActivity = projectToolActivity('patch', patch, names, 'done', result(patch, { files: [
+      { name: 'snake.html', status: 'moved', previous_name: 'draft.html', version_id: generated, parent_version_id: 'source' },
+      { name: 'styles.css', status: 'added', version_id: '5ba080ee-5875-4f50-9516-d5721ee18df6' },
+    ] }))
+
+    expect(readActivity).toMatchObject({ preview: 'snake.html · 第 20–26 行', toolName: 'read_text' })
+    expect(JSON.parse(readActivity.parameters!)).toEqual({ version_id: '[会话文件版本]', start_line: 20, end_line: 80 })
+    expect(searchActivity).toMatchObject({ toolName: 'search_text', input: 'setInterval', result: '命中 1 处 · snake.html:23' })
+    expect(JSON.parse(searchActivity.parameters!)).toEqual({ query: 'setInterval', case_sensitive: false, context_lines: 2 })
+    expect(patchActivity).toMatchObject({ toolName: 'apply_patch', generatedVersionId: generated,
+      generatedVersionIds: [generated, '5ba080ee-5875-4f50-9516-d5721ee18df6'], result: '2 个文件 · 重命名 draft.html → snake.html · 新增 styles.css' })
+    expect(JSON.parse(patchActivity.parameters!)).toEqual({ patch: '[省略补丁内容 · 17 个字符]', version_ids: '[1 项]' })
+    expect(JSON.stringify([readActivity, searchActivity, patchActivity])).not.toContain('hidden')
   })
 
   it('uses pending state only on the active turn and leaves interrupted tools stopped', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AssistantMessage, Message, Model, SystemMessage, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
-import { buildNativeReplayTurn, prepareNativeContext, restoreNativeReplayTurn } from './context'
+import type { AssistantMessage, Message, Model, SystemMessage, ThinkingContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
+import { buildNativeReplayTurn, prepareNativeContext, restoreNativeReplayTurn, storeNativeAssistant } from './context'
 import type { NativeCheckPoint } from './protocol'
 import { streamNativeResponses } from './responses'
 import { completedConversationTurn } from './workspace/conversationRecord'
@@ -33,6 +33,42 @@ function checkpoint(messages: Message[]): NativeCheckPoint {
 }
 
 describe('browser workbench replay context', () => {
+  it('passes DeepSeek plaintext reasoning only to the active tool continuation', async () => {
+    const reasoning = new WeakMap<ThinkingContent, ThinkingContent>()
+    const item = { type: 'reasoning', id: 'rs_current', content: [{ type: 'reasoning_text', text: 'ephemeral' }] }
+    const result = storeNativeAssistant(reply([
+      { type: 'thinking', thinking: 'ephemeral', thinkingSignature: JSON.stringify(item) },
+      { type: 'toolCall', id: callID, name: 'web_search', arguments: { query: 'current' } },
+    ], 'toolUse'), reasoning)
+    const state = checkpoint([user('earlier'), reply([
+      { type: 'toolCall', id: 'old', name: 'web_search', arguments: {} },
+      { type: 'text', text: 'prior result' },
+    ]), receipt('web_search', 'old receipt'), user('current'), result, receipt('web_search', 'current receipt')])
+
+    expect(JSON.stringify(state)).not.toContain('ephemeral')
+    const prepared = prepareNativeContext(state, system, 3, true, reasoning)
+    const model: Model<'openai-responses'> = {
+      id: 'gpt-workbench', name: 'Fixture', api: 'openai-responses', provider: 'openai', baseUrl: 'https://gateway.example.test/v1',
+      reasoning: true, input: ['text'], contextWindow: 128_000, maxTokens: 8_192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    }
+    let body = ''
+    await streamNativeResponses(model, { messages: prepared.messages }, { reasoning: 'max' }, async (_input, init) => {
+      body = String(init?.body)
+      return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_done', status: 'completed', output: [] } })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }, undefined, 'deepseek').result()
+    expect(JSON.parse(body)).toMatchObject({ reasoning: { effort: 'max' }, input: expect.arrayContaining([
+      item, expect.objectContaining({ type: 'function_call', call_id: 'call_search' }),
+      expect.objectContaining({ type: 'function_call_output', call_id: 'call_search' }),
+    ]) })
+    expect(body).toContain('prior result')
+    expect(body).not.toContain('old receipt')
+    expect(() => prepareNativeContext(state, system, 3, false, new WeakMap())).toThrow('临时推理上下文已丢失')
+    state.pending = { id: 'operation', attempts: 0 }
+    expect(JSON.stringify(prepareNativeContext(state, system, 3, false, new WeakMap()))).not.toContain('ephemeral')
+  })
+
   it('round-trips tool receipts and provider framing across cloud JSON and keeps private reasoning out', () => {
     const textSignature = JSON.stringify({ v: 1, id: 'msg_final', phase: 'final_answer' })
     const reasoning = JSON.stringify({ type: 'reasoning', id: 'rs_123', encrypted_content: 'opaque', content: [{ text: 'private chain-of-thought' }] })
@@ -135,6 +171,48 @@ describe('browser workbench replay context', () => {
     const visible = completedConversationTurn(state, { promptIndex: 0, ...shared }, [], { revision: 0 })
     expect(shared.replay.messages).toBeDefined()
     expect(visible?.tools?.[0]?.preview).toContain('shared.txt')
+  })
+
+  it('keeps a search private if it inspected a local draft even when the draft did not match', () => {
+    const found = { matches: [{ name: 'shared.txt', version_id: fileID, line: 1, text: 'text' }],
+      searched_version_ids: [fileID, imageID] }
+    const state = checkpoint([user('search files'), reply([
+      { type: 'toolCall', id: callID, name: 'search_text', arguments: { query: 'private search query' } },
+    ], 'toolUse'), { ...receipt('search_text', JSON.stringify(found)), details: found }, reply([{ type: 'text', text: 'done' }])])
+
+    const hidden = buildNativeReplayTurn(state, 0, new Set([fileID]))
+    expect(hidden.replay.messages).toBeUndefined()
+    const hiddenTurn = completedConversationTurn(state, { promptIndex: 0, ...hidden }, [], { revision: 0 })
+    expect(hiddenTurn?.tools).toMatchObject([{ tool_name: 'search_text', preview: undefined }])
+    expect(JSON.stringify(hiddenTurn)).not.toMatch(/private search query|shared.txt/)
+    const shared = buildNativeReplayTurn(state, 0, new Set([fileID, imageID]))
+    expect(shared.replay.messages).toBeDefined()
+    const visible = completedConversationTurn(state, { promptIndex: 0, ...shared }, [], { revision: 0 })
+    expect(visible?.tools?.[0]?.preview).toContain('shared.txt:1')
+
+    // A stopped workspace-wide search can reveal that other files existed
+    // even when every scanned version was already shared.
+    state.messages[2] = { ...receipt('search_text', JSON.stringify({ ...found, truncated: true })), details: found }
+    expect(buildNativeReplayTurn(state, 0, new Set([fileID, imageID])).privateToolActivityIds).toEqual(['tool-1-0'])
+  })
+
+  it('synchronizes a patch activity summary only for shared sources and delivered results', () => {
+    const change = { files: [{ name: 'result.html', status: 'updated', version_id: outputID, parent_version_id: fileID }] }
+    const state = checkpoint([user('fix file'), reply([
+      { type: 'toolCall', id: callID, name: 'apply_patch', arguments: { patch: 'unpublished source context' } },
+    ], 'toolUse'), { ...receipt('apply_patch', JSON.stringify(change)), details: change }, reply([{ type: 'text', text: 'done' }])])
+    state.turnsByMessage![0]!.deliveryVersionIds = [outputID]
+
+    const hidden = buildNativeReplayTurn(state, 0)
+    expect(hidden.privateToolActivityIds).toEqual(['tool-1-0'])
+    const hiddenTurn = completedConversationTurn(state, { promptIndex: 0, ...hidden }, [], { revision: 0 })
+    expect(JSON.stringify(hiddenTurn)).not.toContain('result.html')
+    const shared = buildNativeReplayTurn(state, 0, new Set([fileID]))
+    expect(shared.privateToolActivityIds).toEqual([])
+    expect(shared.replay.messages).toBeUndefined()
+    const visible = completedConversationTurn(state, { promptIndex: 0, ...shared }, [], { revision: 0 })
+    expect(visible?.tools?.[0]?.preview).toContain('result.html')
+    expect(JSON.stringify(visible)).not.toContain('unpublished source context')
   })
 
   it('requires a shared version for each nested presentation image reference', () => {

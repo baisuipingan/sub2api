@@ -81,7 +81,7 @@ export type NativeModelProgress =
 
 export type NativeRunPhase =
   | NativeModelProgress
-  | { kind: 'preparing-tools' | 'preparing-file' | 'executing-tools' | 'processing-results' | 'finalizing' }
+  | { kind: 'preparing-tools' | 'preparing-file' | 'preparing-patch' | 'executing-tools' | 'processing-results' | 'finalizing' }
 
 export type NativeTextPlacement = 'commentary' | 'answer'
 

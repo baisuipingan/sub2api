@@ -41,6 +41,34 @@ func mustAppendNativeRound(t *testing.T, svc *service.NativeConversationSyncServ
 	return result
 }
 
+func TestNativeConversationRoundSyncOptionalToolPresentationIsRollbackCompatible(t *testing.T) {
+	svc, owner := nativeRoundTestService(t)
+	id := uuid.NewString()
+	input := nativeRoundTestAppend(service.NativeConversationRecord{}, "shared first")
+	input.Turn.Tools = []service.NativeConversationTool{{Name: "Search", ToolName: "search_text", State: "done", ParametersSummary: "query"}}
+	ack := mustAppendNativeRound(t, svc, owner, id, input)
+
+	page, err := svc.Changes(t.Context(), owner, id, service.NativeConversationChangeQuery{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Changes, 1)
+	require.Equal(t, input.Turn.Tools, page.Changes[0].Turn.Tools)
+
+	// The previous server hashes the payload as decoded without these fields.
+	input.Turn.Tools[0].ToolName = ""
+	input.Turn.Tools[0].ParametersSummary = ""
+	previousDigest, err := nativeMutationDigest("turn", input)
+	require.NoError(t, err)
+	var storedDigest []byte
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT request_hash FROM hahacode_browser_conversation_operations
+		WHERE user_id=$1 AND conversation_id=$2 AND operation_id=$3`, owner, id, input.OperationID).Scan(&storedDigest))
+	require.Equal(t, previousDigest[:], storedDigest)
+	require.Equal(t, ack, mustAppendNativeRound(t, svc, owner, id, input))
+
+	input.Turn.Messages[0].Text = "a different message"
+	_, _, err = svc.Append(t.Context(), owner, id, input)
+	require.ErrorIs(t, err, service.ErrNativeConversationOperationConflict)
+}
+
 func TestNativeConversationRoundSyncBranchAndIdempotency(t *testing.T) {
 	svc, owner := nativeRoundTestService(t)
 	id := uuid.NewString()

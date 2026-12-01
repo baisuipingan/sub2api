@@ -12,6 +12,7 @@ const maximumTextBytes = 128 * 1024
 const maximumSummaryBytes = 8 * 1024
 const maxHistoricalTurns = 12
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+export const deepSeekReasoningUnavailable = '本轮 DeepSeek 的临时推理上下文已丢失，无法继续工具调用。请发起新一轮对话。'
 
 interface ContextPosition {
   turnId: string
@@ -81,6 +82,23 @@ export function nativeReasoningSignature(signature: string | undefined): string 
     ...(encryptedContent != null ? { encrypted_content: encryptedContent } : {}),
     ...(status !== undefined ? { status } : {}),
   })
+}
+
+// DeepSeek's stateless tool continuation needs the plaintext reasoning item.
+// Only the active worker keeps that item for replay.
+export function storeNativeAssistant(message: AssistantMessage, reasoning?: WeakMap<ThinkingContent, ThinkingContent>): AssistantMessage {
+  const { diagnostics: _diagnostics, ...entry } = message
+  return { ...entry, content: message.content.map(part => {
+    if (part.type !== 'thinking') return part
+    const sanitized = { type: 'thinking' as const, thinking: '', thinkingSignature: nativeReasoningSignature(part.thinkingSignature) }
+    if (reasoning && part.thinkingSignature) {
+      const item = parse(part.thinkingSignature)
+      if (object(item) && item.type === 'reasoning' && Array.isArray(item.content) && item.content.length) {
+        reasoning.set(sanitized, part)
+      }
+    }
+    return sanitized
+  }) }
 }
 
 function restoreContext(value: unknown): NativeContextState | undefined {
@@ -194,6 +212,9 @@ function replayMessage(message: Message): NativeReplayMessage | undefined {
     if (part.type === 'text') {
       content.push({ type: 'text', text: part.text, ...(part.textSignature ? { textSignature: part.textSignature } : {}) })
     } else if (part.type === 'toolCall') {
+      // Patches can include old context or removed text. The public activity
+      // summary and delivered files are synchronized separately.
+      if (part.name === 'apply_patch') return
       const { id, name, namespace } = part
       content.push({ type: 'toolCall', id, name, arguments: JSON.stringify(part.arguments), ...(namespace ? { namespace } : {}) })
     } else if (part.thinkingSignature) {
@@ -211,7 +232,7 @@ function privateToolActivities(
   const receipts = new Map(messages.flatMap(message => message.role === 'toolResult' ? [[message.toolCallId, message] as const] : []))
   const canShare = (id: unknown): id is string => typeof id === 'string' && (shared.has(id) || delivered.has(id))
   const privateIDs: string[] = []
-  function canReplay(call: ToolCall): boolean {
+  function canShareActivity(call: ToolCall): boolean {
     const office = Object.prototype.hasOwnProperty.call(officeActions, call.name) ? call.name as OfficeActionName : undefined
     if ((call.name === 'read_text' || (office && 'source' in officeActions[office])) && !canShare(call.arguments.version_id)) {
       return false
@@ -225,19 +246,36 @@ function privateToolActivities(
       const ids = call.arguments.version_ids
       return Array.isArray(ids) && ids.every(canShare)
     }
-    if (call.name !== 'list_workspace_files' && call.name !== 'write_text' && !(office && 'output' in officeActions[office])) return true
+    if (call.name !== 'list_workspace_files' && call.name !== 'write_text' && call.name !== 'search_text' &&
+      call.name !== 'apply_patch' && !(office && 'output' in officeActions[office])) return true
     const text = receipts.get(call.id)?.content.find(part => part.type === 'text')?.text
     const result = text ? parse(text) : undefined
     if (!object(result)) return false
+    if (call.name === 'search_text') {
+      const versionId = call.arguments.version_id
+      return (versionId === undefined || canShare(versionId)) &&
+        (versionId !== undefined || result.truncated !== true) &&
+        Array.isArray(result.searched_version_ids) && result.searched_version_ids.every(canShare) &&
+        Array.isArray(result.matches) && result.matches.every(match => object(match) && canShare(match.version_id))
+    }
+    if (call.name === 'apply_patch') {
+      return Array.isArray(result.files) && result.files.length > 0 && result.files.every(file => {
+        if (!object(file)) return false
+        if (file.status === 'deleted') return canShare(file.parent_version_id)
+        const deliveredVersion = typeof file.version_id === 'string' && delivered.has(file.version_id)
+        return deliveredVersion && (file.status === 'added' ||
+          (file.status === 'updated' || file.status === 'moved') && canShare(file.parent_version_id))
+      })
+    }
     if (call.name === 'list_workspace_files') {
-      return Array.isArray(result.files) && result.files.every(file => object(file) && canShare(file.version_id))
+      return result.truncated !== true && Array.isArray(result.files) && result.files.every(file => object(file) && canShare(file.version_id))
     }
     return typeof result.version_id === 'string' && delivered.has(result.version_id)
   }
   for (const [index, message] of messages.entries()) {
     if (message.role !== 'assistant') continue
     for (const [partIndex, call] of message.content.entries()) {
-      if (call.type === 'toolCall' && !canReplay(call)) privateIDs.push(toolActivityID(index, partIndex))
+      if (call.type === 'toolCall' && !canShareActivity(call)) privateIDs.push(toolActivityID(index, partIndex))
     }
   }
   return privateIDs
@@ -270,7 +308,7 @@ export async function buildNativeCompletedTurn(lease: NativeSessionLease, checkp
     if (typeof value === 'string') return [value]
     return value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' ? [value.id] : []
   })
-  const shared = new Set(cloudFiles.filter(file => file.state !== 'local_unavailable').map(file => file.version_id))
+  const shared = new Set(cloudFiles.filter(file => file.state === 'synced' || file.state === 'pending').map(file => file.version_id))
   return { promptIndex, replaceRunId, ...buildNativeReplayTurn(checkpoint, promptIndex, shared),
     deliveryVersionIds: metadata?.deliveryVersionIds, modelOperationIds: metadata?.modelOperationIds, remoteOperationIds,
   }
@@ -356,6 +394,31 @@ function promptMessages(system: SystemMessage, messages: Message[], start: numbe
   return [system, summaryMessage, ...recent]
 }
 
+function deepSeekPromptHistory(checkpoint: NativeCheckPoint, promptIndex: number, reasoning: WeakMap<ThinkingContent, ThinkingContent>): Message[] {
+  return checkpoint.messages.map((message, index) => {
+    if (index < promptIndex) {
+      // Closed turns retain their visible conversation. Their tool exchanges
+      // depend on private reasoning that is no longer available to replay.
+      if (message.role === 'toolResult') return { ...message, content: [] }
+      if (message.role === 'assistant') return { ...message, content: message.content.filter(part => part.type === 'text') }
+      return message
+    }
+    if (message.role !== 'assistant') return message
+    return { ...message, content: message.content.flatMap<AssistantMessage['content'][number]>(part => {
+      if (part.type !== 'thinking') return [part]
+      const saved = reasoning.get(part)
+      if (saved) return [saved]
+      if (checkpoint.pending) return [] // Reattach by ID without submitting this body.
+      throw new Error(deepSeekReasoningUnavailable)
+    }) }
+  })
+}
+
+export function missingDeepSeekReasoning(messages: readonly Message[], start: number, reasoning: WeakMap<ThinkingContent, ThinkingContent>): boolean {
+  return messages.slice(start).some(message => message.role === 'assistant' &&
+    message.content.some(part => part.type === 'thinking' && !reasoning.has(part)))
+}
+
 function promptUsage(messages: Message[]): { bytes: number; tokens: number } {
   let bytes = 0
   let tokens = 0
@@ -368,9 +431,9 @@ function promptUsage(messages: Message[]): { bytes: number; tokens: number } {
       }
       if (part.type === 'text') return part.text
       if (part.type === 'toolCall') return `${part.name}${JSON.stringify(part.arguments)}`
-      // Encrypted reasoning still occupies wire bytes. The opaque string is
-      // not ordinary text for the model's tokenizer.
+      // Plaintext reasoning also counts against the model input budget.
       bytes += byteLength(part.thinkingSignature ?? '') + 96
+      if (part.thinking) tokens += Math.ceil(byteLength(part.thinking) / 2.5)
       return ''
     }).join('')
     tokens += Math.ceil(byteLength(content) / 2.5) + 18
@@ -384,7 +447,8 @@ function promptUsage(messages: Message[]): { bytes: number; tokens: number } {
   return { tokens, bytes }
 }
 
-export function prepareNativeContext(checkpoint: NativeCheckPoint, system: SystemMessage, promptIndex: number, rebase = false): { messages: Message[]; state: NativeContextState } {
+export function prepareNativeContext(checkpoint: NativeCheckPoint, system: SystemMessage, promptIndex: number, rebase = false,
+  reasoning?: WeakMap<ThinkingContent, ThinkingContent>): { messages: Message[]; state: NativeContextState } {
   const turns = turnIndexes(checkpoint)
   const previous = restoreContext(checkpoint.context) ?? { version: 1 as const }
   const start = previous.fromTurnId ? turns.get(previous.fromTurnId) ?? 0 : 0
@@ -396,7 +460,13 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
   const rebasedPosition = { turnId: checkpoint.runId, offset: Math.max(0, current - promptIndex) }
   const state = requiresRebase ? { ...previous, unsignedBefore: rebasedPosition } : previous
   const leading = requiresRebase ? current : unsignedBefore
-  const initial = promptMessages(system, checkpoint.messages, start, leading, previous.summary)
+  const history = reasoning ? deepSeekPromptHistory(checkpoint, promptIndex, reasoning) : checkpoint.messages
+  const buildPrompt = (start: number, leading: number, summary: string | undefined) => {
+    const messages = promptMessages(system, history, start, reasoning ? Math.min(leading, promptIndex) : leading, summary)
+    if (!reasoning) return messages
+    return messages.filter(message => message.role !== 'toolResult' || message.content.length)
+  }
+  const initial = buildPrompt(start, leading, previous.summary)
   const model = checkpoint.policy.model
   const output = model.default_max_output_tokens || model.max_output_tokens || 8_192
   const budget = Math.min(model.max_input_tokens ?? 128_000, (model.context_window ?? 128_000) - output)
@@ -416,7 +486,7 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
     const middle = Math.floor((lower + upper) / 2)
     const [id, cut] = candidates[middle]!
     const summary = contextSummary(previous.summary, checkpoint.messages.slice(start, cut), checkpoint, start)
-    const messages = promptMessages(system, checkpoint.messages, cut, current, summary)
+    const messages = buildPrompt(cut, current, summary)
     const usage = promptUsage(messages)
     if (fits(usage)) {
       const compacted = { messages, state: { version: 1 as const, fromTurnId: id, summary, unsignedBefore: rebasedPosition } }
