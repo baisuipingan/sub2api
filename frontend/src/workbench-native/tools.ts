@@ -102,7 +102,12 @@ export function localTools(
     return file
   }
   const listSchema = obj({})
-  const readSchema = obj({ version_id: str(), offset: opt(int({ minimum: 0 })), start_line: opt(int({ minimum: 1 })), end_line: opt(int({ minimum: 1 })) })
+  const readSchema = obj({
+    version_id: str(),
+    offset: opt(int({ minimum: 0, description: 'Zero-based character offset for long lines. Omit when reading by line number.' })),
+    start_line: opt(int({ minimum: 1, description: 'First line, inclusive. Omit this and end_line to read from the start.' })),
+    end_line: opt(int({ minimum: 1, description: 'Last line, inclusive. Omit to let the tool bound the result.' })),
+  })
   const writeSchema = obj({ name: str(), text: str() })
   const searchSchema = obj({ query: str({ minLength: 1, maxLength: 200 }), version_id: opt(str()),
     case_sensitive: opt(bool()), context_lines: opt(int({ minimum: 0, maximum: 5 })), max_matches: opt(int({ minimum: 1, maximum: 50 })) })
@@ -132,11 +137,14 @@ export function localTools(
     name: 'read_text', label: '读取文件', description: 'Read specific 1-based inclusive lines using start_line/end_line, or read by zero-based offset when a long line requires it. Use the exact version_id from search_text or list_workspace_files.',
     parameters: readSchema, replay: 'safe',
     async execute(_id, args, signal) {
-      if ((args.start_line !== undefined || args.end_line !== undefined) && args.offset !== undefined) throw new Error('行号和字符偏移请二选一。')
+      const lineRange = args.start_line !== undefined || args.end_line !== undefined
+      // Zero is the default character offset. Accept it alongside a line range
+      // when the model explicitly supplies defaults for optional parameters.
+      if (lineRange && args.offset) throw new Error('行号和非零字符偏移请二选一。')
       const file = await openText(args.version_id, signal)
       const text = await file.text()
       signal?.throwIfAborted()
-      if (args.start_line !== undefined || args.end_line !== undefined) return toolValue({ ...boundedTextRead(readTextLines(text, args.start_line ?? 1, args.end_line)) })
+      if (lineRange) return toolValue({ ...boundedTextRead(readTextLines(text, args.start_line ?? 1, args.end_line)) })
       const offset = args.offset ?? 0
       const end = boundedTextEnd(text, offset, Math.min(offset + 8_000, text.length))
       return toolValue({ text: text.slice(offset, end), ...(end < text.length ? { next_offset: end } : {}) })

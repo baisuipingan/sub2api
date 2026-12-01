@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { searchPublicWeb } from './tools'
+import { localTools, searchPublicWeb } from './tools'
+import type { NativeSessionLease } from './workspace'
+import type { NativeRunInput } from './protocol'
+import type { BrowserOfficeClient } from './office/client'
 
 function response(status: string, httpStatus = 200) {
   return new Response(JSON.stringify({ code: 0, data: { status,
@@ -47,5 +50,25 @@ describe('metered search recovery', () => {
     expect(posts).toHaveLength(0)
     expect(gets).toBeGreaterThanOrEqual(1)
     expect(result.details).toMatchObject({ results: [{ title: 'Test' }] })
+  })
+})
+
+
+describe('workspace text reading', () => {
+  it('accepts an explicit offset of zero with a line range, while rejecting a nonzero offset', async () => {
+    const file = { name: 'notes.txt', size: 18, text: async () => 'first\nsecond\nthird' }
+    const lease = {
+      listConversationFiles: vi.fn().mockResolvedValue([]),
+      listHiddenFileIds: vi.fn().mockResolvedValue([]),
+      readFile: vi.fn().mockResolvedValue(file),
+    } as unknown as NativeSessionLease
+    const input = { policy: { webSearch: false, office: false, model: { supports_tools: true } } } as NativeRunInput
+    const reader = localTools(lease, input, 'turn', ['notes'], {} as BrowserOfficeClient, vi.fn())
+      .find(tool => tool.name === 'read_text')!
+    const selection = { version_id: 'notes', start_line: 2, end_line: 2 }
+    const implicit = await reader.execute('implicit', selection)
+    expect(await reader.execute('explicit', { ...selection, offset: 0 })).toEqual(implicit)
+    expect(implicit.details).toMatchObject({ text: 'second' })
+    await expect(reader.execute('conflict', { ...selection, offset: 7 })).rejects.toThrow('非零字符偏移')
   })
 })
