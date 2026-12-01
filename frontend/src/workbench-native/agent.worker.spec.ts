@@ -152,9 +152,9 @@ it.each(['terminal', 'text done', 'deltas', 'no reasoning start', 'redacted repl
         { headers: { 'content-type': 'text/event-stream' } })
     }
     const requests: Record<string, unknown>[] = []
-    const fetch = vi.fn(async (request: Request) => {
-      expect(request.method).toBe('POST')
-      requests.push(await request.json())
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(init.method).toBe('POST')
+      requests.push(JSON.parse(String(init.body)))
       if (requests.length === 1) return sse([
         { type: 'response.created', response: { id: 'resp_tool' } },
         ...(source === 'no reasoning start' ? [] : [{ type: 'response.output_item.added', output_index: 0,

@@ -146,6 +146,7 @@ export function restoreConversationCheckpoint(
       completedAt: turn.duration_ms === undefined ? undefined : restored[0].timestamp + turn.duration_ms,
       modelOperationIds: turn.model_operation_ids,
       deliveryVersionIds: turn.output_version_ids,
+      plannedItems: turn.plan?.slice(0, 16).map(item => ({ description: item.description, status: item.status })),
     }
     for (const id of turn.model_operation_ids ?? []) modelOperationIds.add(id)
     messages.push(...restored)
@@ -153,7 +154,7 @@ export function restoreConversationCheckpoint(
   return {
     version: 1, runId: latest.id, status: latest.status, policy: selected, messages, turnsByMessage,
     modelCalls: latest.model_operation_ids?.length ?? 0, toolCalls: latest.tools?.length ?? 0,
-    modelOperationIds: [...modelOperationIds], context: latestContext, contextNeedsRebase,
+    modelOperationIds: [...modelOperationIds], context: latestContext, contextNeedsRebase, error: latest.error_summary,
   }
 }
 
@@ -455,12 +456,11 @@ export function createNativeConversationSync(userId: string | number, workspace:
     try {
       return { result: await send(entry.turn), entry }
     } catch (error) {
-      const tools = entry.turn.tools
+      const { tools, plan, error_summary: errorSummary, ...compatible } = entry.turn
       if (statusOf(error) !== 400 || (error as APIError).reason !== 'NATIVE_CONVERSATION_INVALID' ||
-          !tools?.some(tool => tool.tool_name !== undefined || tool.parameters_summary !== undefined)) throw error
-      // Older servers reject the two optional fields at JSON decoding. Only
-      // retry that case and keep the identity and all committed turn data.
-      const turn = { ...entry.turn, tools: tools.map(({ tool_name: _name, parameters_summary: _parameters, ...tool }) => tool) }
+          (!plan?.length && !errorSummary && !tools?.some(tool => tool.tool_name !== undefined || tool.parameters_summary !== undefined))) throw error
+      // Older servers reject optional metadata at JSON decoding.
+      const turn = { ...compatible, tools: tools?.map(({ tool_name: _name, parameters_summary: _parameters, ...tool }) => tool) }
       return { result: await send(turn), entry: { ...entry, turn } }
     }
   }

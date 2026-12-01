@@ -63,7 +63,8 @@ function installUUIDs(ids: string[]) {
 function installFetch(implementation: (request: Request) => Promise<Response> | Response) {
   const requests: Request[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request && init === undefined ? input : new Request(input, init)
+    // Use the fake request's native signal to avoid mixing jsdom with Node 24.
+    const request = input instanceof Request && init === undefined ? input : new Request(input, init ? { ...init, signal: undefined } : undefined)
     requests.push(request)
     return implementation(request)
   }))

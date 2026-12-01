@@ -67,6 +67,11 @@ export type NativeSyncedTool = {
   delivered_version_ids?: string[]
 }
 
+export interface NativeSyncedPlanItem {
+  description: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
 export interface NativeConversationTurn {
   id: string
   parent_turn_id?: string
@@ -84,6 +89,8 @@ export interface NativeConversationTurn {
   output_version_ids?: string[]
   duration_ms?: number
   policy?: { model: string; reasoning: string; web_search: boolean }
+  plan?: NativeSyncedPlanItem[]
+  error_summary?: string
 }
 
 export type NativeConversationChange =
@@ -324,6 +331,11 @@ export function completedConversationTurn(
     attachment_version_ids: files.filter(file => attachmentIds.has(file.version_id)).map(file => file.version_id),
     output_version_ids: outputVersionIds,
     duration_ms: projected.durationMs === undefined ? undefined : Math.min(86_400_000, Math.round(projected.durationMs)),
+    plan: checkpoint.turnsByMessage?.[completed.promptIndex]?.plannedItems?.slice(0, 16).map(item => ({
+      description: limitedText(item.description, 350), status: item.status,
+    })),
+    error_summary: checkpoint.error && checkpoint.status === 'failed' ? '这轮任务执行失败。请查看已完成的步骤。'
+      : checkpoint.error && checkpoint.status === 'partial' ? '这轮任务只完成了一部分。请查看已保存的结果。' : undefined,
     policy: { model: checkpoint.policy.model.id, reasoning: checkpoint.policy.reasoning, web_search: checkpoint.policy.webSearch },
   })
 }

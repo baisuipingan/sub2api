@@ -66,6 +66,11 @@ interface TokenSession {
   refreshInFlight?: Promise<string | undefined>
 }
 
+interface NativeSessionRequest {
+  url: string
+  init: RequestInit
+}
+
 const maxSafeModelRetries = 5
 const maxAdmissionRetries = 5
 const maxStreamReconnects = 8
@@ -92,14 +97,15 @@ function requestHeaders(session: TokenSession, sessionId: string) {
 async function authenticatedFetch(
   session: TokenSession,
   sessionId: string,
-  makeRequest: () => Request,
+  makeRequest: () => NativeSessionRequest,
   signal?: AbortSignal | null,
 ): Promise<Response> {
   signal?.throwIfAborted()
   const send = () => {
     const request = makeRequest()
-    request.headers.set('X-Workbench-Session-ID', sessionId)
-    return fetch(request)
+    const headers = new Headers(request.init.headers)
+    headers.set('X-Workbench-Session-ID', sessionId)
+    return fetch(request.url, { ...request.init, headers })
   }
   let response = await send()
   if (response.status !== 401 || !session.refreshToken) return response
@@ -121,12 +127,12 @@ function sessionRequest(
   sessionId: string,
   url: string,
   init: RequestInit,
-): () => Request {
+): () => NativeSessionRequest {
   return () => {
     const headers = new Headers(init.headers)
     headers.set('Authorization', `Bearer ${session.value}`)
     headers.set('X-Workbench-Session-ID', sessionId)
-    return new Request(url, { ...init, headers })
+    return { url, init: { ...init, headers } }
   }
 }
 
@@ -336,7 +342,7 @@ async function postOperation(
   const request = () => {
     const headers = new Headers(requestHeaders(session, transport.sessionId))
     headers.set('Content-Type', 'application/json')
-    return new Request(endpoint(operation.id), { method: 'POST', headers, body, signal })
+    return { url: endpoint(operation.id), init: { method: 'POST', headers, body, signal } }
   }
   return authenticatedFetch(session, transport.sessionId, request, signal)
 }
