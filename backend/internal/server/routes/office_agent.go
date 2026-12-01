@@ -21,6 +21,7 @@ func registerOfficeChatRoutes(authenticated *gin.RouterGroup, h *handler.Handler
 	}
 	c.GET("/status", h.OfficeAgent.ChatStatus)
 	c.GET("/models", h.OfficeAgent.ChatModels)
+	c.GET("/extensions", h.OfficeAgent.WorkbenchExtensions)
 }
 
 func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware, limiter *middleware.PanelRateLimiter) {
@@ -31,6 +32,8 @@ func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, s
 	verify := gin.HandlerFunc(stepUpAuth)
 	workbench.GET("/config", h.Admin.Workbench.GetConfig)
 	workbench.PUT("/config", verify, h.Admin.Workbench.UpdateConfig)
+	workbench.GET("/extensions", h.Admin.Workbench.GetExtensions)
+	workbench.PUT("/extensions", verify, h.Admin.Workbench.UpdateExtensions)
 	workbench.GET("/models", limiter.Heavy(), h.OfficeAgent.AdminChatModelOptions)
 	workbench.GET("/model-profiles", h.Admin.Workbench.ModelProfiles)
 	workbench.GET("/model-profiles/catalog", h.Admin.Workbench.ExportModelProfileCatalog)

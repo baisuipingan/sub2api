@@ -6,19 +6,19 @@ const { openNativeWorkspace, streamNativeResponses } = vi.hoisted(() => ({
   openNativeWorkspace: vi.fn(),
   streamNativeResponses: vi.fn(),
 }))
-const { cancelModelOperation, createModelFetch } = vi.hoisted(() => ({
+const { cancelModelOperation, createModelFetch, replayCompletedModelOperation } = vi.hoisted(() => ({
   cancelModelOperation: vi.fn(),
-  createModelFetch: vi.fn((transport: { save(operation: { id: string; body: string; attempts: number }): Promise<void>; onOperation(id: string): void }) =>
+  replayCompletedModelOperation: vi.fn(),
+  createModelFetch: vi.fn((transport: { save(operation: { id: string; body: string; attempts: number }): Promise<void> }) =>
     async (_url: string, init: RequestInit) => {
       const id = crypto.randomUUID()
       await transport.save({ id, body: String(init.body), attempts: 0 })
-      transport.onOperation(id)
       return new Response('data: {}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
     }),
 }))
 vi.mock('./workspace', () => ({ openNativeWorkspace }))
 vi.mock('./responses', async importOriginal => ({ ...await importOriginal<typeof import('./responses')>(), streamNativeResponses }))
-vi.mock('./modelTransport', () => ({ cancelModelOperation, createModelFetch }))
+vi.mock('./modelTransport', () => ({ cancelModelOperation, createModelFetch, replayCompletedModelOperation }))
 
 function reply(text: string, stopReason: 'stop' | 'error' = 'stop') {
   const stream = createAssistantMessageEventStream()
@@ -42,7 +42,6 @@ afterEach(() => {
   createModelFetch.mockImplementation(transport => async (_url, init) => {
     const id = crypto.randomUUID()
     await transport.save({ id, body: String(init?.body), attempts: 0 })
-    transport.onOperation(id)
     const terminal = { type: 'response.completed', response: { id: 'fixture', status: 'completed', output: [] } }
     return new Response(`data: ${JSON.stringify(terminal)}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   })
@@ -219,11 +218,10 @@ it.each(['terminal', 'text done', 'deltas', 'no reasoning start', 'redacted repl
   },
 )
 
-it.each(['cancelled', 'unknown'] as const)('does not lose the original operation when remote stop is %s', async outcome => {
+it.each(['cancelled', 'unconfirmed'] as const)('persists the stop intent before the remote result is %s', async outcome => {
   createModelFetch.mockImplementation(transport => async (_url, init) => {
     const id = crypto.randomUUID()
     await transport.save({ id, body: String(init?.body), attempts: 0 })
-    transport.onOperation(id)
     return new Response('data: {}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
   })
   const worker = new EventTarget()
@@ -252,23 +250,67 @@ it.each(['cancelled', 'unknown'] as const)('does not lose the original operation
   await vi.waitFor(() => expect(saved?.pending?.id).toBeDefined())
   const operationID = saved!.pending!.id
   let confirmCancel!: (outcome: 'cancelled') => void
-  if (outcome === 'cancelled') {
-    cancelModelOperation.mockImplementationOnce(() => new Promise(resolve => { confirmCancel = resolve }))
-  } else {
-    cancelModelOperation.mockRejectedValueOnce(new Error('remote cancellation timed out'))
-  }
+  let rejectCancel!: (error: Error) => void
+  cancelModelOperation.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    expect(saved).toMatchObject({ status: 'interrupted', stopRequested: true, pending: { id: operationID } })
+    confirmCancel = resolve
+    rejectCancel = reject
+  }))
   worker.dispatchEvent(new MessageEvent('message', { data: { type: 'stop', expectedTurnId: saved!.runId } satisfies NativeWorkerCommand }))
   await vi.waitFor(() => expect(cancelModelOperation).toHaveBeenCalledWith(operationID, 'fixture', expect.any(Function)))
-  expect(events.at(-1)).toMatchObject({ type: 'phase', phase: { kind: 'stopping' } })
+  expect(events).toContainEqual({ type: 'phase', phase: { kind: 'stopping' } })
   expect(events.at(-1)?.type).not.toBe('idle')
   if (outcome === 'cancelled') confirmCancel('cancelled')
+  else rejectCancel(new Error('remote cancellation timed out'))
   await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
   if (outcome === 'cancelled') {
-    expect(saved).toMatchObject({ status: 'stopped', pending: undefined, modelOperationIds: [operationID] })
+    expect(saved).toMatchObject({ status: 'stopped', pending: undefined, stopRequested: undefined, modelOperationIds: [operationID] })
     expect(commitProgress).toHaveBeenCalledOnce()
   } else {
-    expect(saved).toMatchObject({ status: 'interrupted', pending: { id: operationID }, modelOperationIds: [operationID] })
+    expect(saved).toMatchObject({ status: 'interrupted', stopRequested: true, pending: { id: operationID }, modelOperationIds: [operationID] })
     expect(commitProgress).not.toHaveBeenCalled()
-    expect(events.some(event => event.type === 'error' && event.message.includes('远端取消尚未确认'))).toBe(true)
   }
 })
+
+it.each([{ status: 'interrupted', stopRequested: true }, { status: 'stopped' }] as const)(
+  'reconciles a stopped request after reload without executing its tool calls ($status)', async previous => {
+    const worker = new EventTarget()
+    const events: NativeWorkerEvent[] = []
+    const operationId = crypto.randomUUID()
+    const turnId = crypto.randomUUID()
+    const policy = { model: { id: 'fixture-model', supports_tools: true }, reasoning: '', webSearch: false,
+      office: false, maxModelCalls: 4, maxToolCalls: 4 }
+    let saved: NativeCheckPoint = { version: 1, runId: turnId, ...previous, policy, pending: { id: operationId, attempts: 0 },
+      modelOperationIds: [operationId], modelCalls: 1, toolCalls: 0, messages: [{ role: 'user', content: '生成文件', timestamp: 1 }],
+      turnsByMessage: { 0: { runId: turnId, modelOperationIds: [operationId] } } }
+    const commitProgress = vi.fn(async ({ checkpoint }: { checkpoint: NativeCheckPoint }) => { saved = structuredClone(checkpoint) })
+    const commitFile = vi.fn()
+    vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
+    openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
+      listFiles: async () => [], loadCheckpoint: async () => structuredClone(saved),
+      saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+      listRemoteRequests: async () => [], listConversationFiles: async () => [], commitProgress, commitFile,
+    }) })
+    cancelModelOperation.mockResolvedValue('succeeded')
+    replayCompletedModelOperation.mockResolvedValue(new Response())
+    streamNativeResponses.mockImplementation(() => {
+      const stream = createAssistantMessageEventStream()
+      void reply('原请求已完成').result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [
+        ...message.content, { type: 'toolCall', id: 'must-not-run', name: 'write_text', arguments: { name: 'stopped.txt', text: 'text' } },
+      ] }))
+      return stream
+    })
+    await import('./agent.worker')
+    const input = { sessionId: 'reload-conversation', sessionToken: 'fixture', userId: 1, policy }
+    worker.dispatchEvent(new MessageEvent('message', { data: { type: 'run', input } satisfies NativeWorkerCommand }))
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
+    expect(cancelModelOperation).toHaveBeenCalledWith(operationId, 'fixture', expect.any(Function))
+    expect(replayCompletedModelOperation).toHaveBeenCalledWith(operationId, 'fixture', expect.any(Function), expect.any(AbortSignal))
+    expect(createModelFetch).not.toHaveBeenCalled()
+    expect(commitFile).not.toHaveBeenCalled()
+    expect(commitProgress).toHaveBeenCalledOnce()
+    expect(saved).toMatchObject({ status: 'stopped', stopRequested: undefined, pending: undefined,
+      error: '模型调用已在停止前完成，剩余任务已停止。' })
+    expect(saved.messages[1]).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: '原请求已完成' }] })
+  },
+)

@@ -33,7 +33,7 @@ export interface NativeModelTransport {
   pending?: NativeModelOperation
   transientInput?: boolean
   save(operation: NativeModelOperation): Promise<void>
-  onOperation(id: string): void
+  onOperation?(id: string): void
   refreshToken?(failedToken: string): Promise<string | undefined>
   onFailure?(failure: NativeModelFailure): void
   onProgress?(progress: NativeModelProgress): void
@@ -304,7 +304,7 @@ async function persistOperation(transport: NativeModelTransport, operation: Nati
     return item?.type === 'reasoning' && Object.prototype.hasOwnProperty.call(item, 'content')
   })
   await transport.save(transport.transientInput || hasPrivateReasoning ? { id: operation.id, attempts: operation.attempts } : operation)
-  transport.onOperation(operation.id)
+  transport.onOperation?.(operation.id)
 }
 
 async function newOperation(transport: NativeModelTransport, body: string, attempts: number) {
@@ -860,7 +860,8 @@ export async function cancelModelOperation(id: string, token: string,
   const response = await mutateModelOperation(id, session, 'POST', 'cancel')
   const data = asRecord(asRecord(await response.json())?.data)
   if (!data?.cancel_requested) throw new Error('模型取消未确认。')
-  if (data.status !== 'running') return data.status as NativeCancelOutcome
+  if (data.status === 'cancelled' || data.status === 'failed' || data.status === 'succeeded' || data.status === 'unknown') return data.status
+  if (data.status !== 'running') throw new Error('模型取消回执状态无效。')
   const signal = AbortSignal.timeout(4_500)
   const operation = { id, attempts: 0 }
   for (;;) {
@@ -869,6 +870,17 @@ export async function cancelModelOperation(id: string, token: string,
     if (!receipt?.cancel_requested) throw new Error('模型取消未确认。')
     if (receipt.status !== 'running') return receipt.status
   }
+}
+
+export async function replayCompletedModelOperation(
+  id: string,
+  token: string,
+  refreshToken?: (failedToken: string) => Promise<string | undefined>,
+  signal = AbortSignal.timeout(8_000),
+) {
+  const session: TokenSession = { value: token, refreshToken }
+  const response = await openEvents({ id, attempts: 0 }, 0, session, '', signal)
+  return normalizeResponsesStream(response)
 }
 
 export async function deleteModelOperation(id: string, token: string, refreshToken?: (failedToken: string) => Promise<string | undefined>) {

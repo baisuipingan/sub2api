@@ -3,6 +3,7 @@ import { officeActions, officeAttachmentIDs, type OfficeActionName } from './off
 import { toolActivityID } from './presentation'
 import type { NativeCheckPoint } from './protocol'
 import type { NativeCompletedTurn, NativeSessionLease } from './workspace'
+import { nativeDirectoryToolNames } from './workspace/directoryProtocol'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -12,7 +13,7 @@ const maximumTextBytes = 128 * 1024
 const maximumSummaryBytes = 8 * 1024
 const maxHistoricalTurns = 12
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-export const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files'])
+export const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files', ...nativeDirectoryToolNames])
 export const nativeContinuationUnavailable = '本轮模型的临时接续信息已丢失，无法继续工具调用。请发起新一轮对话。'
 
 interface ContextPosition {

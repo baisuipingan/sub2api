@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   files: vi.fn(),
   manifest: vi.fn(),
   version: vi.fn(),
+  checkpoint: vi.fn(),
   read: vi.fn(),
   observe: vi.fn(),
   hydrate: vi.fn(),
@@ -40,6 +41,10 @@ vi.mock('@/api/workbenchChat', () => ({
   },
 }))
 vi.mock('@/workbench-native/workspace', () => ({ openNativeWorkspace: mocks.openWorkspace }))
+vi.mock('@/workbench-native/workspace/cloud', async importOriginal => ({
+  ...await importOriginal<typeof import('@/workbench-native/workspace/cloud')>(),
+  assertWorkbenchAccountToken: () => 'fixture-session',
+}))
 vi.mock('@/workbench-native/workspace/conversationSync', () => ({
   createNativeConversationSync: () => ({
     open: async () => 'synced',
@@ -69,7 +74,7 @@ let wrapper: VueWrapper | undefined
 const compact = ref(false)
 const runtime = reactive({
   busy: false, accountId: 42, sessionId: 'thread-1', phase: undefined as NativeRunPhase | undefined,
-  commentary: '', output: '', recoverableSteering: new Map(),
+  commentary: '', output: '', recoverableSteering: new Map(), start: vi.fn(),
 })
 
 async function setup() {
@@ -100,6 +105,7 @@ beforeEach(() => {
   Object.assign(runtime, { busy: false, phase: undefined, commentary: '', output: '' })
   mocks.media.mockReturnValue(compact)
   mocks.files.mockResolvedValue([local])
+  mocks.checkpoint.mockResolvedValue(undefined)
   mocks.manifest.mockResolvedValue([remote])
   mocks.version.mockImplementation(async id => id === local.id ? local : undefined)
   mocks.read.mockResolvedValue({ name: local.name, arrayBuffer: async () => new ArrayBuffer(12) })
@@ -108,7 +114,7 @@ beforeEach(() => {
   mocks.openWorkspace.mockResolvedValue({
     listSessions: async () => [{ id: 'thread-1', title: '测试对话', createdAt, updatedAt: createdAt }],
     listFiles: mocks.files,
-    loadCheckpoint: async () => undefined,
+    loadCheckpoint: mocks.checkpoint,
     conversationState: async () => ({}),
     listConversationChanges: async () => [],
     listConversationFiles: mocks.manifest,
@@ -152,6 +158,19 @@ it('distinguishes the first wait, model reasoning, streamed text and file prepar
   runtime.phase = { kind: 'reconnecting', attempt: 2, limit: 8 }
   await nextTick()
   expect(progress().text()).toBe('正在接回模型响应… 2/8')
+})
+
+it('offers only stop reconciliation for an interrupted turn with a saved stop intent', async () => {
+  const policy = { model: { id: 'fixture' }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 }
+  mocks.checkpoint.mockResolvedValue({ version: 1, status: 'interrupted', stopRequested: true, runId: 'original-turn',
+    modelCalls: 1, toolCalls: 0, policy, messages: [{ role: 'user', content: '保存结果', timestamp: 1 }] })
+  const view = await setup()
+  const controls = view.get('.native-resume')
+  expect(controls.text()).toContain('远端停止状态待确认')
+  expect(controls.findAll('button').map(button => button.text())).toEqual(['确认停止状态'])
+  await controls.get('button').trigger('click')
+  expect(runtime.start).toHaveBeenCalledWith({ userId: 42, sessionId: 'thread-1', sessionToken: 'fixture-session', policy,
+    stopTurnId: 'original-turn' })
 })
 
 describe('native workbench document preview', () => {

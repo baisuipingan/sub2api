@@ -29,8 +29,8 @@ function activeSync(record: FileSyncRecord): record is NativeFileSync {
   return record.status !== 'cancelled'
 }
 
-function publicSession({ id, title, createdAt, updatedAt }: SessionRecord): NativeSession {
-  return { id, title, createdAt, updatedAt }
+function publicSession({ id, title, createdAt, updatedAt, archived }: SessionRecord): NativeSession {
+  return { id, title, createdAt, updatedAt, ...(archived && { archived }) }
 }
 
 export interface NativeSessionLease {
@@ -137,7 +137,8 @@ export class NativeWorkspace {
   async updateConversationHeader(record: NativeConversationRecord): Promise<void> {
     await this.tx(['conversationState', 'sessions', 'retiredSessions', 'conversationOutbox'], 'readwrite', async tx => {
       const state = await this.readConversationState(tx, record.id)
-      if (state.deleted || (state.remote?.revision ?? 0) > record.revision) return
+      if (state.deleted || (state.remote?.revision ?? 0) > record.revision ||
+        (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)) return
       if (await readRecord(tx.objectStore('retiredSessions'), record.id)) return
       tx.objectStore('conversationState').put({ ...state, remote: record })
       const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
@@ -146,6 +147,7 @@ export class NativeWorkspace {
       tx.objectStore('sessions').put({
         ...previous,
         id: record.id, title: pending.length && previous ? previous.title : record.title,
+        archived: record.archived,
         createdAt: record.created_at, updatedAt: pending.length && previous ? previous.updatedAt : record.updated_at,
       })
     })
@@ -197,13 +199,15 @@ export class NativeWorkspace {
         }
         const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
         const title = pending.some(item => item.kind === 'rename') && session ? session.title : record.title
-        tx.objectStore('sessions').put({ ...session, id: record.id, title, createdAt: record.created_at, updatedAt: record.updated_at })
+        const newerArchive = (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)
+        tx.objectStore('sessions').put({ ...session, id: record.id, title, archived: newerArchive ? session?.archived : record.archived,
+          createdAt: record.created_at, updatedAt: newerArchive ? session?.updatedAt ?? record.updated_at : record.updated_at })
         const head = entries.find(entry => entry.kind === 'turn' && entry.turn.id === record.head_turn_id)
         const localHead = {
           revision: record.revision, head: record.head_turn_id, contextVersion: record.context_version,
           parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
         }
-        tx.objectStore('conversationState').put({ sessionId: record.id, remote: record, revision: record.revision,
+        tx.objectStore('conversationState').put({ sessionId: record.id, remote: newerArchive ? state.remote : record, revision: record.revision,
           oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId })
         locked.throwIfAborted()
         return true
@@ -426,8 +430,10 @@ export class NativeWorkspace {
         }
       }
       const head = destination.localHead
+      const latest = (destination.remote?.revision ?? 0) > record.revision ||
+        (destination.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0) ? destination.remote : record
       tx.objectStore('conversationState').put({
-        ...destination, remote: (destination.remote?.revision ?? 0) > record.revision ? destination.remote : record,
+        ...destination, remote: latest,
         // A metadata update or unknown revisions between the used base and
         // this ACK still need to be read through the changes endpoint.
         revision: entry.kind === 'legacy' || revision === destination.revision + 1 ? revision : destination.revision,
@@ -436,7 +442,7 @@ export class NativeWorkspace {
       })
       if (!remaining.some(item => item.operationId !== entry.operationId && item.kind === 'rename')) {
         const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
-        if (session) tx.objectStore('sessions').put({ ...session, title: record.title, updatedAt: record.updated_at })
+        if (session && latest) tx.objectStore('sessions').put({ ...session, title: latest.title, archived: latest.archived, updatedAt: latest.updated_at })
       }
       outbox.delete(entry.operationId)
     }))

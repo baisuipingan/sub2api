@@ -3,6 +3,7 @@ import {
   cancelModelOperation,
   createModelFetch,
   deleteModelOperation,
+  replayCompletedModelOperation,
   NativeModelOperationError,
   type NativeModelFailure,
   type NativeModelOperation,
@@ -444,6 +445,19 @@ describe('browser-native model transport', () => {
     expect(requests.map(request => [request.method, request.url])).toEqual([
       ['POST', `http://localhost:3000${'/api/v1/workbench/model-operations'}/${originalID}/cancel`],
       ['DELETE', `http://localhost:3000${'/api/v1/workbench/model-operations'}/${originalID}`],
+    ])
+  })
+
+  it('reads a completed operation after cancellation without submitting a model request', async () => {
+    const requests = installFetch(request => {
+      expect(request.headers.get('Authorization')).toBe('Bearer jwt-old')
+      return sse(responseText())
+    })
+    const response = await replayCompletedModelOperation(originalID, 'jwt-old')
+
+    expect(await response.text()).toContain('response.completed')
+    expect(requests.map(request => [request.method, request.url])).toEqual([
+      ['GET', `http://localhost:3000/api/v1/workbench/model-operations/${originalID}/events?after=0`],
     ])
   })
 })

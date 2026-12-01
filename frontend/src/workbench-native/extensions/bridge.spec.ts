@@ -7,7 +7,11 @@ import { installNativePlugin, listBuiltinExtensions, setNativeConnector, setNati
 const { readResource } = vi.hoisted(() => ({ readResource: vi.fn() }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 71 } }) }))
 vi.mock('../workspace/accountOutbox', () => ({ getNativeAccountOutbox: () => ({ flush: vi.fn(), close: vi.fn() }), closeNativeAccountOutbox: vi.fn() }))
-vi.mock('./mcp', () => ({ closeNativeMCPConnection: vi.fn(), readNativeExtensionResource: readResource }))
+vi.mock('./mcp', () => ({ closeNativeMCPConnection: vi.fn(), nativeMCPConnectionAllowed: () => true, readNativeExtensionResource: readResource }))
+vi.mock('./policy', async importOriginal => ({
+  ...await importOriginal<typeof import('./policy')>(),
+  getNativeExtensionPolicy: vi.fn().mockResolvedValue({ allow_imports: true, allow_direct_mcp: true, disabled_builtins: [] }),
+}))
 
 class TestWorker {
   static instance: TestWorker
@@ -67,7 +71,7 @@ describe('Workbench extension bridge', () => {
       return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
     })
     worker.emit({ type: 'extension-request', id: 'authorized', grant, uri })
-    expect(lookupSignal?.aborted).toBe(false)
+    await vi.waitFor(() => expect(lookupSignal?.aborted).toBe(false))
     store.stop()
     expect(lookupSignal?.aborted).toBe(true)
     await vi.waitFor(() => expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'extension-result', id: 'authorized', allowed: false }))

@@ -205,7 +205,11 @@ function routeFor(id: string) { return `${endpoint}/${encodeURIComponent(id)}` }
 
 function validateRecord(record: NativeConversationRecord) {
   if (!record || !/^[0-9a-f-]{36}$/.test(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1 ||
-      typeof record.deleted !== 'boolean' || typeof record.updated_at !== 'string') throw new Error('云端对话记录格式有误')
+      typeof record.deleted !== 'boolean' || typeof record.updated_at !== 'string' ||
+      (record.archived !== undefined && typeof record.archived !== 'boolean') ||
+      (record.archive_revision !== undefined && (!Number.isSafeInteger(record.archive_revision) || record.archive_revision < 0))) {
+    throw new Error('云端对话记录格式有误')
+  }
 }
 
 type SyncOptions = {
@@ -225,6 +229,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
   let retryDelay = 1000
   let listCursor: string | undefined
   let moreSessions = false
+  const pendingForkIds = new Map<string, string>()
   let queriedOldQueue: Promise<Map<string, PreviousConversationState>> | undefined
 
   type PreviousConversationState = {
@@ -283,14 +288,14 @@ export function createNativeConversationSync(userId: string | number, workspace:
       // Only send an ETag for history committed locally, never one that came
       // just from a list response or a mutation ACK with missing revisions.
       const remote = state?.revision
-        ? await requestIfChanged<NativeConversationRecord>(`${routeFor(id)}?view=sync`, state.revision, abort)
+        ? await requestIfChanged<NativeConversationRecord>(`${routeFor(id)}?view=sync`, state.revision, abort, state.remote?.archive_revision)
         : await request<NativeConversationRecord>(`${routeFor(id)}?view=sync`, { signal: abort })
       if (!remote) return (await workspace.listConversationOutbox(id)).length ? 'pending' : 'synced'
       validateRecord(remote)
       if (remote.deleted) { await acceptDeletion(remote); return 'deleted' }
+      await workspace.updateConversationHeader(remote)
       const previous = oldStates.get(id)?.outbox
       if (previous?.kind === 'put' && previous.snapshot) {
-        await workspace.updateConversationHeader(remote)
         if (remote.sync_version === 1 && previous.expectedRevision === remote.revision) {
           if (await workspace.queueLegacyConversation(id, previous.snapshot, remote.revision)) {
             void flush().catch(() => {})
@@ -309,7 +314,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
         }
       }
       if ((await workspace.listConversationOutbox(id)).some(item => item.kind !== 'rename')) return 'pending'
-      if (remote.revision < (state?.revision ?? 0)) return 'synced'
+      if (remote.revision <= (state?.revision ?? 0)) return 'synced'
       // The previous V1 client may change its snapshot without emitting any
       // round deltas. A fresh seed is needed until the first V2 change.
       if (remote.sync_version === 1 && state?.revision && !remote.head_turn_id) {
@@ -320,7 +325,6 @@ export function createNativeConversationSync(userId: string | number, workspace:
           { baseRevision: state.revision, legacy: page.legacy_snapshot }, abort)
         return applied ? 'synced' : 'offline'
       }
-      await workspace.updateConversationHeader(remote)
       return await loadChanges(id, remote, state?.revision ?? 0, state?.oldestBefore, abort) ? 'synced' : 'deleted'
     } catch (error) {
       if (scope.aborted) return 'local_only'
@@ -574,7 +578,48 @@ export function createNativeConversationSync(userId: string | number, workspace:
     await flush()
   }
 
-  return { open, list, loadEarlier, flush, delete: remove, rename, close() {
+  async function archive(id: string, archived: boolean) {
+    await flush()
+    const state = await workspace.conversationState(id)
+    if (!state?.remote || state.deleted) throw new Error('请先同步这条对话再操作。')
+    try {
+      const result = await request<NativeConversationMutationResult>(`${routeFor(id)}/archive`, wire({
+        archived, expected_archive_revision: state.remote.archive_revision ?? 0,
+      }, 'PUT'))
+      validateRecord(result.conversation)
+      await workspace.updateConversationHeader(result.conversation)
+    } catch (error) {
+      const conflict = (error as APIError).data
+      if (statusOf(error) !== 409 || !conflict) throw error
+      validateRecord(conflict)
+      if (conflict.deleted) await acceptDeletion(conflict)
+      else await workspace.updateConversationHeader(conflict)
+      throw new Error('对话状态已在另一设备更新，请查看后再操作。')
+    }
+  }
+
+  async function fork(id: string, turnId: string) {
+    const key = `${id}:${turnId}`
+    const operationId = pendingForkIds.get(key) ?? crypto.randomUUID()
+    pendingForkIds.set(key, operationId)
+    const result = await request<NativeConversationMutationResult>(`${routeFor(id)}/forks`, wire({
+      operation_id: operationId, turn_id: turnId,
+    }, 'POST')).catch(error => {
+      if ((error as APIError)?.reason === 'NATIVE_CONVERSATION_FORK_FILES_PENDING') {
+        throw new Error('此轮或更早的文件仍在同步。请在生成文件的浏览器中完成同步，再创建分支。')
+      }
+      throw error
+    })
+    validateRecord(result.conversation)
+    if (!result.branched || result.conversation.branch_from !== id || result.turn_id !== turnId) {
+      throw new Error('云端分支记录格式有误')
+    }
+    await workspace.updateConversationHeader(result.conversation)
+    pendingForkIds.delete(key)
+    return result.conversation
+  }
+
+  return { open, list, loadEarlier, flush, delete: remove, rename, archive, fork, close() {
     lifetime.abort()
     if (retryTimer) clearTimeout(retryTimer)
   } }

@@ -1,3 +1,4 @@
+import type { NativeExtensionPolicy } from '@/workbench-native/extensions/policy'
 import { apiClient } from '../client'
 import type { ChatArtifact, ChatResourceAccess } from '@/types/workbenchChat'
 
@@ -203,4 +204,14 @@ export async function listWorkbenchChatResources(params: { page?: number; page_s
 export async function getWorkbenchChatResourceAccess(versionId: string, variant: 'preview' | 'original', signal?: AbortSignal): Promise<ChatResourceAccess> {
   const { data } = await apiClient.post<ChatResourceAccess>(`/admin/workbench/chat/resources/${encodeURIComponent(versionId)}/access`, undefined, { params: { variant }, signal })
   return data
+}
+
+const extensionPolicyPath = '/admin/workbench/extensions'
+
+export async function getWorkbenchExtensionPolicy() {
+  return (await apiClient.get<NativeExtensionPolicy>(extensionPolicyPath)).data
+}
+
+export async function updateWorkbenchExtensionPolicy(policy: NativeExtensionPolicy) {
+  return (await apiClient.put<NativeExtensionPolicy>(extensionPolicyPath, policy)).data
 }

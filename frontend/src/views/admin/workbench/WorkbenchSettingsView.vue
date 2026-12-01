@@ -209,6 +209,7 @@
 
       <WorkbenchSearchSettings @configured="searchConfigured = $event" />
       <OfficeStorageSettings />
+      <WorkbenchExtensionSettings :step-up="stepUp" />
 
       <section class="rounded-xl border border-gray-200 p-5 dark:border-dark-700">
         <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'routingTitle') }}</h2>
@@ -231,6 +232,7 @@ import { adminAPI } from '@/api'
 import { getWorkbenchConfig, getWorkbenchModelOptions, getWorkbenchModelProfiles, updateWorkbenchConfig, type WorkbenchConfig, type WorkbenchModelConfig, type WorkbenchModelOption, type WorkbenchModelProfileCatalog } from '@/api/admin/workbench'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import OfficeStorageSettings from '@/components/admin/workbench/OfficeStorageSettings.vue'
+import WorkbenchExtensionSettings from '@/components/admin/workbench/WorkbenchExtensionSettings.vue'
 import WorkbenchSearchSettings from '@/components/admin/workbench/WorkbenchSearchSettings.vue'
 import WorkbenchModelSettingsCard from '@/components/admin/workbench/WorkbenchModelSettingsCard.vue'
 import WorkbenchProfileCatalogSettings from '@/components/admin/workbench/WorkbenchProfileCatalogSettings.vue'

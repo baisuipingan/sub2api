@@ -44,6 +44,8 @@ export interface NativeConversationRecord {
   context_version?: string
   sync_version?: number
   branch_from?: string
+  archived?: boolean
+  archive_revision?: number
   deleted: boolean
   created_at: string
   updated_at: string

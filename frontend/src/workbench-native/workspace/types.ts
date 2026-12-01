@@ -3,6 +3,7 @@ export interface NativeSession {
   title: string
   createdAt: string
   updatedAt: string
+  archived?: boolean
 }
 
 export interface NativeFileVersion {

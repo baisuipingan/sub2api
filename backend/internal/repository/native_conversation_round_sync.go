@@ -421,16 +421,7 @@ func writeNativeConversationTurn(ctx context.Context, tx *sql.Tx, userID int64, 
 		return record, err
 	}
 	if source.ID != "" && source.ID != target.ID {
-		if err := copyNativeConversationBranch(ctx, tx, userID, source.ID, target.ID, input.BaseRevision); err != nil {
-			return record, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO hahacode_browser_legacy_file_refs
-			(user_id,conversation_id,local_version_id,resource_id,cloud_version_id)
-			SELECT f.user_id,$3,f.local_version_id,f.resource_id,f.cloud_version_id
-			FROM hahacode_browser_legacy_file_refs f JOIN hahacode_browser_conversations c
-			ON c.user_id=f.user_id AND c.id=f.conversation_id
-			WHERE f.user_id=$1 AND f.conversation_id=$2 AND c.legacy_revision<=$4`,
-			userID, source.ID, target.ID, input.BaseRevision); err != nil {
+		if err := copyNativeConversationBranch(ctx, tx, userID, source.ID, target.ID, input.BaseRevision, false); err != nil {
 			return record, err
 		}
 	}
@@ -440,11 +431,14 @@ func writeNativeConversationTurn(ctx context.Context, tx *sql.Tx, userID int64, 
 	return record, insertNativeConversationFiles(ctx, tx, userID, record.ID, input.Turn)
 }
 
-func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64, sourceID, targetID string, baseRevision int64) error {
+func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64, sourceID, targetID string, baseRevision int64, omitOperationIDs bool) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO hahacode_browser_conversation_changes
 		(user_id,conversation_id,revision,kind,turn_id,payload,head_turn_id,context_version)
 		SELECT c.user_id,$3,c.revision,c.kind,c.turn_id,
-			CASE WHEN c.kind='turn' AND c.payload ? 'files' THEN
+			CASE WHEN $5 AND c.kind='turn' THEN branch.payload-'model_operation_ids'-'remote_operation_ids' ELSE branch.payload END,
+			c.head_turn_id,c.context_version
+		FROM hahacode_browser_conversation_changes c
+		CROSS JOIN LATERAL (SELECT CASE WHEN c.kind='turn' AND c.payload ? 'files' THEN
 				jsonb_set(c.payload,'{files}',COALESCE((
 					SELECT jsonb_agg(
 						CASE WHEN revoked.version_id IS NOT NULL THEN
@@ -462,9 +456,8 @@ func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64,
 					LEFT JOIN office_resource_versions v ON v.user_id=f.user_id AND v.resource_id=f.resource_id AND v.id=f.cloud_version_id
 					LEFT JOIN hahacode_browser_revoked_file_versions revoked ON revoked.user_id=c.user_id AND revoked.version_id::text=item->>'version_id'
 				),'[]'::jsonb))
-			ELSE c.payload END,c.head_turn_id,c.context_version
-		FROM hahacode_browser_conversation_changes c
-		WHERE c.user_id=$1 AND c.conversation_id=$2 AND c.revision<=$4`, userID, sourceID, targetID, baseRevision)
+			ELSE c.payload END AS payload) branch
+		WHERE c.user_id=$1 AND c.conversation_id=$2 AND c.revision<=$4`, userID, sourceID, targetID, baseRevision, omitOperationIDs)
 	if err != nil {
 		return err
 	}
@@ -476,6 +469,15 @@ func copyNativeConversationBranch(ctx context.Context, tx *sql.Tx, userID int64,
 		JOIN office_resources r ON r.user_id=f.user_id AND r.id=f.resource_id AND r.deleted_at IS NULL
 		JOIN office_resource_versions v ON v.user_id=f.user_id AND v.resource_id=f.resource_id AND v.id=f.cloud_version_id AND v.state='ready'
 		WHERE f.user_id=$1 AND f.conversation_id=$2 AND c.revision<=$4`, userID, sourceID, targetID, baseRevision)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO hahacode_browser_legacy_file_refs
+		(user_id,conversation_id,local_version_id,resource_id,cloud_version_id)
+		SELECT f.user_id,$3,f.local_version_id,f.resource_id,f.cloud_version_id
+		FROM hahacode_browser_legacy_file_refs f JOIN hahacode_browser_conversations c
+		ON c.user_id=f.user_id AND c.id=f.conversation_id
+		WHERE f.user_id=$1 AND f.conversation_id=$2 AND c.legacy_revision<=$4`, userID, sourceID, targetID, baseRevision)
 	return err
 }
 

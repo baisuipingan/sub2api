@@ -4,6 +4,7 @@ import type { NativeModelOperation } from './modelTransport'
 import type { NativePresentedCheckPoint, NativeToolActivity } from './presentation'
 import type { NativeContextState } from './context'
 import type { NativeExtensionEvent, NativeExtensionGrant, NativeExtensionResource, NativeExtensionSelection } from './extensions/definitions'
+import type { NativeDirectoryAction, NativeDirectoryGrant } from './workspace/directoryProtocol'
 
 export interface NativeRunPolicy {
   model: ChatModel
@@ -23,8 +24,10 @@ export interface NativeRunInput {
   prompt?: string
   files?: string[]
   replaceRunId?: string
+  stopTurnId?: string
   commandId?: string
   extensions?: NativeExtensionSelection
+  directoryGrant?: NativeDirectoryGrant
 }
 
 export interface NativeAttachmentLabel {
@@ -82,6 +85,7 @@ export interface NativeCheckPoint {
   policy: NativeRunPolicy
   messages: Message[]
   pending?: NativeModelOperation
+  stopRequested?: true
   modelOperationIds?: string[]
   modelCalls: number
   toolCalls: number
@@ -93,6 +97,7 @@ export interface NativeCheckPoint {
   error?: string
   extensions?: NativeExtensionSelection
   privateOutputUnavailable?: boolean
+  directoryGrantId?: string
   execution?: { sequence: number; items: NativeExecutionItem[] }
 }
 
@@ -102,6 +107,7 @@ export type NativeWorkerCommand =
   | { type: 'steer'; id: string; text: string; expectedTurnId: string }
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
   | { type: 'extension-result'; id: string; allowed?: boolean; resource?: NativeExtensionResource }
+  | { type: 'directory-result'; id: string; value?: object; error?: string }
   | { type: 'approval-decision'; turnId: string; itemId: string; allowed: boolean }
 
 type NativeModelRecovery = { kind: 'reconnecting' | 'retrying' | 'waiting-for-capacity'; attempt: number; limit: number }
@@ -128,6 +134,7 @@ export type NativeWorkerEvent =
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }
   | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string }
+  | { type: 'directory-request'; id: string; turnId: string; itemId: string; grantId: string; action: NativeDirectoryAction }
   | { type: 'extension-event'; event: NativeExtensionEvent }
   | { type: 'approval'; approval: NativeApproval }
   | { type: 'approval-settled'; turnId: string; itemId: string }

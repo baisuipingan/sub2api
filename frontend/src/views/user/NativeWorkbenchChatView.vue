@@ -1,13 +1,20 @@
 <template>
   <WorkbenchChatLayout :files-enabled="status?.files_enabled" @new-conversation="newConversation">
     <template #history="{ close }">
-      <section v-if="sessions.length" class="bs-chat-history native-history" aria-label="对话记录">
+      <section v-if="sessions.length || moreSessions" class="bs-chat-history native-history" aria-label="对话记录">
         <div class="bs-chat-history-heading">对话记录</div>
         <div class="bs-chat-history-scroll">
-          <div v-for="session in sessions" :key="session.id" class="bs-chat-history-row" :class="{ active: session.id === sessionId }">
+          <div v-for="session in activeSessions" :key="session.id" class="bs-chat-history-row" :class="{ active: session.id === sessionId }">
             <RouterLink class="bs-chat-history-title" :to="sessionRoute(session.id)" :title="session.title" @click="close">{{ session.title }}</RouterLink>
             <span v-if="runtime.busy && runtime.sessionId === session.id" class="native-running-dot" aria-label="正在运行" />
           </div>
+          <details v-if="archivedSessions.length" class="native-history-archive">
+            <summary>已归档</summary>
+            <div v-for="session in archivedSessions" :key="session.id" class="bs-chat-history-row" :class="{ active: session.id === sessionId }">
+              <RouterLink class="bs-chat-history-title" :to="sessionRoute(session.id)" :title="session.title" @click="close">{{ session.title }}</RouterLink>
+              <span v-if="runtime.busy && runtime.sessionId === session.id" class="native-running-dot" aria-label="正在运行" />
+            </div>
+          </details>
           <button v-if="moreSessions" type="button" class="bs-chat-text-button" :disabled="listLoading" @click="loadConversationList(true)">更多对话</button>
         </div>
       </section>
@@ -23,14 +30,18 @@
         <header class="bs-chat-header native-header">
           <div class="native-title">
             <h1 :title="currentSession?.title">{{ currentSession?.title || '对话助手' }}</h1>
+            <span v-if="currentSession?.archived">已归档</span>
             <span v-if="currentSession" role="status">{{ conversationSyncLabel }}</span>
           </div>
           <div class="native-header-actions">
             <button v-if="auth.user?.id" type="button" class="bs-chat-text-button" @click="extensionsOpen = true">技能与插件</button>
+            <button v-if="currentSession && auth.user?.id" type="button" class="bs-chat-text-button" @click="directoryOpen = true">本机目录</button>
             <button v-if="currentSession && !active && canRetrySync" type="button" class="bs-chat-text-button native-sync-button" aria-label="重试同步" :disabled="pending || retryingSync" @click="retrySync">
               <Icon name="upload" size="sm" /><span>重试同步</span>
             </button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="重命名对话" title="重命名对话" @click="renameOpen = true"><Icon name="edit" size="sm" /></button>
+            <button v-if="currentSession && !active && conversationSyncStatus === 'synced'" type="button" class="bs-chat-text-button" :disabled="pending"
+              @click="setConversationArchive(!currentSession.archived)">{{ currentSession.archived ? '取消归档' : '归档' }}</button>
             <button v-if="exportMessages.length" type="button" class="bs-chat-icon" aria-label="导出对话" title="导出对话" @click="chatExportOpen = true"><Icon name="download" size="sm" /></button>
             <button v-if="currentSession && !active" type="button" class="bs-chat-icon" aria-label="删除对话" title="删除对话" @click="deleteOpen = true"><Icon name="trash" size="sm" /></button>
             <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="对话文件" title="对话文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : openFiles()">
@@ -45,6 +56,17 @@
         </div>
         <NativeExtensionsPanel v-if="extensionsOpen && auth.user?.id" :show="extensionsOpen" :user-id="auth.user.id"
           :session-id="sessionId" :events="runtime.sessionId === sessionId ? runtime.extensionEvents : []" @close="extensionsOpen = false" />
+        <NativeDirectoryDialog v-if="directoryOpen && auth.user?.id" :show="directoryOpen" :user-id="auth.user.id"
+          :session-id="sessionId" :busy="active" @close="directoryOpen = false" />
+        <BaseDialog v-if="active && runtime.directoryApproval" :show="true" title="确认写回本机文件" width="reading"
+          @close="runtime.decideDirectoryApproval(runtime.directoryApproval.id, false)">
+          <p class="break-all text-sm">{{ runtime.directoryApproval.directory }}/{{ runtime.directoryApproval.path }}</p>
+          <pre class="my-3 max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800">{{ runtime.directoryApproval.patch }}</pre>
+          <div class="flex justify-end gap-2">
+            <button type="button" class="btn btn-secondary" @click="runtime.decideDirectoryApproval(runtime.directoryApproval.id, false)">拒绝</button>
+            <button type="button" class="btn btn-primary" @click="runtime.decideDirectoryApproval(runtime.directoryApproval.id, true)">写回文件</button>
+          </div>
+        </BaseDialog>
 
         <div class="native-body">
           <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="filesOpen && (compactFiles || previewExpanded)">
@@ -110,15 +132,21 @@
                       />
                     </TurnProcess>
                   </div>
+                  <button v-if="!active && turn.runId && committedTurnIds.has(turn.runId)" type="button"
+                    class="bs-chat-text-button native-turn-fork" :disabled="pending || checkingSession"
+                    @click="forkConversation(turn.runId)">从此轮创建分支</button>
                 </section>
                 <TurnProcess v-if="active && !hasLiveTurn" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
                 <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容。你可以继续追问。</p>
-                <p v-else-if="checkpoint?.status === 'stopped'" class="native-subtle">已停止这轮任务。</p>
+                <p v-else-if="checkpoint?.status === 'stopped' && !checkpoint.stopRequested" class="native-subtle">已停止这轮任务。</p>
                 <div v-if="!active && resumable" class="native-resume">
-                  <p>有一条未完成的任务。可以从本机检查点继续。</p>
+                  <p>{{ checkpoint?.stopRequested ? '远端停止状态待确认。' : '有一条未完成的任务。可以从本机检查点继续。' }}</p>
                   <div class="native-actions">
-                    <button type="button" class="btn btn-primary btn-sm" :disabled="pending || runtime.busy" @click="resume">继续任务</button>
-                    <button type="button" class="btn btn-secondary btn-sm" :disabled="pending || runtime.busy" @click="abandon">结束这轮</button>
+                    <button v-if="checkpoint?.stopRequested" type="button" class="btn btn-primary btn-sm" :disabled="pending || runtime.busy" @click="resume(true)">确认停止状态</button>
+                    <template v-else>
+                      <button type="button" class="btn btn-primary btn-sm" :disabled="pending || runtime.busy" @click="resume()">继续任务</button>
+                      <button type="button" class="btn btn-secondary btn-sm" :disabled="pending || runtime.busy" @click="resume(true)">结束这轮</button>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -290,16 +318,16 @@ import { chatError } from '@/utils/workbenchChatError'
 import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
 import { sanitizeUrl } from '@/utils/url'
 import { acceptsChatAttachment, type ChatArtifact, type ChatCitation, type ChatMessage, type ChatModel, type ChatResource, type ChatStatus } from '@/types/workbenchChat'
-import { cancelModelOperation, deleteModelOperation } from '@/workbench-native/modelTransport'
-import { activityReferences, nativeSegmentAnswer, projectCheckpoint, restoreReplacedTurn, splitNativeTurn, type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
+import { deleteModelOperation } from '@/workbench-native/modelTransport'
+import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn, type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy } from '@/workbench-native/protocol'
-import { buildNativeCompletedTurn } from '@/workbench-native/context'
 import { imageInputEnabled, maxWorkbenchImageCount } from '@/workbench-native/images'
 import { openNativeWorkspace, type NativeFileVersion, type NativeSession, type NativeWorkspace } from '@/workbench-native/workspace'
 import { assertWorkbenchAccountToken, createNativeCloudFiles, createWorkbenchAccountRequest, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
 import { createNativeConversationSync, selectedConversationTurns, syncTurnPresentation, type NativeConversationFile, type NativeConversationSyncStatus } from '@/workbench-native/workspace/conversationSync'
 import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
 import NativeExtensionsPanel from '@/workbench-native/extensions/NativeExtensionsPanel.vue'
+import NativeDirectoryDialog from '@/components/workbench/chat/NativeDirectoryDialog.vue'
 import type { NativeConversationChange } from '@/workbench-native/workspace/conversationRecord'
 import '@/components/workbench/chat/chat.css'
 
@@ -318,6 +346,7 @@ const modelId = ref('')
 const effort = ref('')
 const searchPreference = ref(true)
 const extensionsOpen = ref(false)
+const directoryOpen = ref(false)
 const explicitSearchPreference = ref(false)
 const conversationSearchPreference = ref<boolean>()
 const loading = ref(true)
@@ -385,6 +414,9 @@ let selectionScope: AbortController | undefined
 
 const sessionId = computed(() => typeof route.params.conversationId === 'string' ? route.params.conversationId : '')
 const currentSession = computed(() => sessions.value.find(s => s.id === sessionId.value))
+const activeSessions = computed(() => sessions.value.filter(session => !session.archived))
+const archivedSessions = computed(() => sessions.value.filter(session => session.archived))
+const committedTurnIds = computed(() => new Set(conversationChanges.value.flatMap(change => change.kind === 'turn' ? [change.turn.id] : [])))
 const conversationSyncStatus = computed(() => conversationSyncStates.value[sessionId.value] ?? 'local_only')
 const canRetrySync = computed(() => conversationSyncStatus.value === 'pending' || conversationSyncStatus.value === 'offline' ||
   !!deliveryError.value || Object.keys(deliveryFailures.value).length > 0 ||
@@ -405,7 +437,7 @@ const active = computed(() => runtime.busy && runtime.sessionId === sessionId.va
 const landing = computed(() => !currentSession.value && !active.value)
 const siteLogo = computed(() => sanitizeUrl(app.siteLogo || '', { allowRelative: true, allowDataUrl: true }) || '/logo.svg')
 const checkpoint = computed(() => active.value && runtime.checkpoint ? runtime.checkpoint : diskCheckpoint.value)
-const resumable = computed(() => !active.value && (checkpoint.value?.status === 'running' || checkpoint.value?.status === 'interrupted'))
+const resumable = computed(() => !active.value && (checkpoint.value?.stopRequested || checkpoint.value?.status === 'running' || checkpoint.value?.status === 'interrupted'))
 const turns = computed(() => syncTurnPresentation(active.value && runtime.checkpoint ? runtime.turns : diskCheckpoint.value?.turns ?? [], conversationChanges.value))
 const hasLiveTurn = computed(() => active.value && !!runtime.checkpoint && turns.value.at(-1)?.runId === runtime.checkpoint.runId)
 const retryTarget = computed(() => {
@@ -1068,41 +1100,16 @@ async function regenerate() {
   }
   catch (error) { report(error) }
 }
-async function resume() {
+function resume(stop = false) {
   const saved = diskCheckpoint.value
   if (!saved || pending.value || !resumable.value) return
-  pending.value = true
-  actionError.value = ''
-  try { run(sessionId.value, saved.policy) }
-  catch (error) { report(error) }
-  finally { pending.value = false }
-}
-async function abandon() {
-  if (!workspace.value || !resumable.value || pending.value) return
-  pending.value = true
   actionError.value = ''
   try {
-    await workspace.value.withSession(sessionId.value, async lease => {
-      const saved = await lease.loadCheckpoint<NativeCheckPoint>()
-      if (!saved || !['running', 'interrupted'].includes(saved.status)) return
-      const cancelOutcome = saved.pending ? await cancelModelOperation(saved.pending.id, token(), refreshToken) : undefined
-      if (saved.pending && cancelOutcome !== 'cancelled') {
-        const awaitingReceipt: NativeCheckPoint = { ...saved, status: 'interrupted',
-          error: '远端请求结果已保留，继续任务会查询同一请求，不会自动重发。' }
-        await lease.saveCheckpoint(awaitingReceipt)
-        actionError.value = '远端请求结果已保留，继续任务会查询同一请求，不会自动重发。'
-        return
-      }
-      const replaced = restoreReplacedTurn(saved)
-      if (replaced) { await lease.saveCheckpoint(replaced); return }
-      const stopped: NativeCheckPoint = { ...saved, pending: undefined, status: 'stopped', error: undefined }
-      const index = Number(Object.keys(saved.turnsByMessage ?? {}).find(key => saved.turnsByMessage?.[Number(key)]?.runId === saved.runId))
-      if (!Number.isInteger(index)) { await lease.saveCheckpoint(stopped); return }
-      await lease.commitProgress({ checkpoint: stopped, completedTurn: await buildNativeCompletedTurn(lease, stopped, index) })
-    })
-    await refresh()
+    const userId = auth.user?.id
+    if (!userId) throw new Error('请重新登录后继续。')
+    runtime.start({ userId, sessionId: sessionId.value, sessionToken: token(), policy: saved.policy,
+      stopTurnId: stop ? saved.runId : undefined })
   } catch (error) { report(error) }
-  finally { pending.value = false }
 }
 function steer() {
   const text = draft.value.trim()
@@ -1161,6 +1168,46 @@ async function renameConversation() {
     renameOpen.value = false
   } catch (error) { report(error) }
 }
+async function setConversationArchive(archived: boolean) {
+  const sync = conversationSync.value
+  const id = sessionId.value
+  if (!sync || !id || active.value || pending.value) return
+  pending.value = true
+  actionError.value = ''
+  try {
+    await sync.archive(id, archived)
+    if (sync !== conversationSync.value || sessionId.value !== id) return
+    if (archived) await router.replace(sessionRoute())
+    await refresh()
+  } catch (error) {
+    if (sync === conversationSync.value) report(error)
+  } finally { pending.value = false }
+}
+
+async function forkConversation(turnId: string) {
+  const sync = conversationSync.value
+  const current = workspace.value
+  const id = sessionId.value
+  if (!sync || !current || !id || active.value || pending.value) return
+  pending.value = true
+  actionError.value = ''
+  try {
+    const prefix = selectedConversationTurns(conversationChanges.value)
+    const boundary = prefix.findIndex(turn => turn.id === turnId)
+    if (boundary < 0) return
+    const pendingIds = new Set(prefix.slice(0, boundary + 1).flatMap(turn =>
+      (turn.files ?? []).filter(file => file.state === 'pending').map(file => file.version_id)))
+    if (status.value?.uploads_enabled && sessionFiles.value.some(file => pendingIds.has(file.id))) {
+      await pumpSync(true)
+    }
+    if (sync !== conversationSync.value || sessionId.value !== id) return
+    const branch = await sync.fork(id, turnId)
+    if (sync === conversationSync.value && sessionId.value === id) await router.push(sessionRoute(branch.id))
+  } catch (error) {
+    if (sync === conversationSync.value) report(error)
+  } finally { pending.value = false }
+}
+
 function attachmentUnavailableReason(file: ChatResource) {
   if (!acceptsChatAttachment(file, extensions.value)) return '当前模型或工作台不支持此格式'
   const maxBytes = status.value?.max_file_bytes ?? 24 * 1024 * 1024
@@ -1416,6 +1463,8 @@ async function downloadById(id: string) {
 <style scoped>
 .native-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .native-history { height: 100%; }
+.native-history-archive { margin: 8px 0; }
+.native-history-archive > summary { cursor: pointer; color: var(--bc-muted); padding: 6px 10px; font-size: 12px; }
 .native-running-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #22a875; }
 .native-header {
   height: 50px;
@@ -1446,6 +1495,7 @@ async function downloadById(id: string) {
 .native-welcome h2 { margin: 0; font-size: clamp(22px, 4cqw, 30px); font-weight: 600; line-height: 1.25; }
 .native-turn { margin: 16px 0 30px; }
 .native-turn + .native-turn { margin-top: 32px; }
+.native-turn-fork { margin-top: 8px; }
 .native-turn-response { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .native-turn .bs-chat-user-files button { min-width: 0; padding: 6px 10px; font-size: 13px; }
 .native-turn .bs-chat-user-files button > svg { flex: none; }

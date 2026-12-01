@@ -21,6 +21,7 @@ var (
 	ErrNativeConversationOperationConflict = infraerrors.Conflict("NATIVE_CONVERSATION_OPERATION_CONFLICT", "This operation ID belongs to another conversation mutation")
 	ErrNativeConversationCapacity          = infraerrors.New(413, "NATIVE_CONVERSATION_CAPACITY", "Native conversation history limit reached")
 	ErrNativeConversationFileRevoked       = infraerrors.New(410, "FILE_REVOKED", "This file has been permanently removed")
+	ErrNativeConversationForkFilesPending  = infraerrors.Conflict("NATIVE_CONVERSATION_FORK_FILES_PENDING", "Files at the selected turn are still syncing")
 )
 
 type NativeConversationMessage struct {
@@ -61,17 +62,19 @@ type NativeConversationSnapshot struct {
 }
 
 type NativeConversationRecord struct {
-	ID             string                      `json:"id"`
-	Title          string                      `json:"title"`
-	Revision       int64                       `json:"revision"`
-	HeadTurnID     string                      `json:"head_turn_id,omitempty"`
-	ContextVersion string                      `json:"context_version,omitempty"`
-	SyncVersion    int                         `json:"sync_version,omitempty"`
-	BranchFrom     string                      `json:"branch_from,omitempty"`
-	Snapshot       *NativeConversationSnapshot `json:"snapshot,omitempty"`
-	Deleted        bool                        `json:"deleted"`
-	CreatedAt      time.Time                   `json:"created_at"`
-	UpdatedAt      time.Time                   `json:"updated_at"`
+	ID              string                      `json:"id"`
+	Title           string                      `json:"title"`
+	Revision        int64                       `json:"revision"`
+	HeadTurnID      string                      `json:"head_turn_id,omitempty"`
+	ContextVersion  string                      `json:"context_version,omitempty"`
+	SyncVersion     int                         `json:"sync_version,omitempty"`
+	BranchFrom      string                      `json:"branch_from,omitempty"`
+	Archived        bool                        `json:"archived,omitempty"`
+	ArchiveRevision int64                       `json:"archive_revision,omitempty"`
+	Snapshot        *NativeConversationSnapshot `json:"snapshot,omitempty"`
+	Deleted         bool                        `json:"deleted"`
+	CreatedAt       time.Time                   `json:"created_at"`
+	UpdatedAt       time.Time                   `json:"updated_at"`
 }
 
 type NativeConversationSyncRepository interface {
@@ -83,6 +86,37 @@ type NativeConversationSyncRepository interface {
 
 type NativeConversationSyncService struct {
 	repo NativeConversationSyncRepository
+}
+
+type NativeConversationArchive struct {
+	Archived                *bool `json:"archived"`
+	ExpectedArchiveRevision int64 `json:"expected_archive_revision"`
+}
+
+type NativeConversationFork struct {
+	OperationID string `json:"operation_id"`
+	TurnID      string `json:"turn_id"`
+}
+
+type nativeConversationOrganizationRepository interface {
+	ArchiveNativeConversation(context.Context, int64, string, NativeConversationArchive) (NativeConversationMutation, bool, error)
+	ForkNativeConversation(context.Context, int64, string, NativeConversationFork) (NativeConversationMutation, bool, error)
+}
+
+func (s *NativeConversationSyncService) Archive(ctx context.Context, userID int64, id string, input NativeConversationArchive) (NativeConversationMutation, bool, error) {
+	repo, ok := s.repo.(nativeConversationOrganizationRepository)
+	if !ok || userID <= 0 || !validNativeConversationUUID(id) || input.Archived == nil || input.ExpectedArchiveRevision < 0 {
+		return NativeConversationMutation{}, false, ErrNativeConversationInvalid
+	}
+	return repo.ArchiveNativeConversation(ctx, userID, id, input)
+}
+
+func (s *NativeConversationSyncService) Fork(ctx context.Context, userID int64, id string, input NativeConversationFork) (NativeConversationMutation, bool, error) {
+	repo, ok := s.repo.(nativeConversationOrganizationRepository)
+	if !ok || userID <= 0 || !validNativeConversationUUID(id) || !validNativeConversationUUID(input.OperationID) || !validNativeConversationUUID(input.TurnID) {
+		return NativeConversationMutation{}, false, ErrNativeConversationInvalid
+	}
+	return repo.ForkNativeConversation(ctx, userID, id, input)
 }
 
 func NewNativeConversationSyncService(repo NativeConversationSyncRepository) *NativeConversationSyncService {

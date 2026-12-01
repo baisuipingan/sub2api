@@ -2,6 +2,8 @@ import { boundedText, record, validateConnectorResource } from './definitions'
 import type { NativeConnectorResource, NativeExtensionGrant, NativeExtensionResource } from './definitions'
 import { isNativeExtensionGrantActive, readNativeExtensionCatalog, setNativeConnector, validateConnectorEndpoint } from './catalog'
 import { combineNativeSignals } from '../abort'
+import { sameNativeMCPClient, type NativeMCPLogin } from './oauth'
+import { nativePluginAllowed, type NativeExtensionPolicy, type NativeMCPPublicClient } from './policy'
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26']
 const maximumBody = 96 * 1024
@@ -12,6 +14,8 @@ interface ReadonlyMCPConnection {
   endpoint: string
   state: AbortController
   token?: string
+  oauth?: NativeMCPPublicClient
+  expiresAt?: number
   protocol: string
   remoteSession?: string
   nextRequestId: number
@@ -33,6 +37,7 @@ async function postMCP(connection: ReadonlyMCPConnection, method: string, params
   const signals = [connection.state.signal, AbortSignal.timeout(12_000)]
   if (signal) signals.push(signal)
   const combined = combineNativeSignals(signals)
+  if (connection.expiresAt !== undefined && Date.now() >= connection.expiresAt) throw new Error('连接器登录已过期，请重新授权。')
   const id = notification ? undefined : connection.nextRequestId++
   const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' })
   if (method !== 'initialize') headers.set('MCP-Protocol-Version', connection.protocol)
@@ -138,13 +143,14 @@ async function discoverResources(connection: ReadonlyMCPConnection, signal?: Abo
   return [...resources.values()]
 }
 
-export async function discoverNativeMCPResources(userId: number, input: { endpoint: string; token?: string }, signal?: AbortSignal): Promise<NativeMCPDiscovery> {
+export async function discoverNativeMCPResources(userId: number, input: { endpoint: string; token?: string; login?: NativeMCPLogin }, signal?: AbortSignal): Promise<NativeMCPDiscovery> {
   const endpoint = validateConnectorEndpoint(input.endpoint)
-  const token = input.token?.trim()
+  if (input.login && input.login.client.resource !== endpoint) throw new Error('连接器令牌与资源地址不匹配。')
+  const token = input.login?.token ?? input.token?.trim()
   if (!Number.isSafeInteger(userId) || userId < 1) throw new Error('请选择有效的工作台账号。')
   if (token && !/^[!-~]{1,4096}$/.test(token)) throw new Error('访问令牌格式无效。')
   connections.get(userId)?.state.abort()
-  const connection: ReadonlyMCPConnection = { userId, endpoint, token, state: new AbortController(), protocol: versions[0]!, nextRequestId: 1 }
+  const connection: ReadonlyMCPConnection = { userId, endpoint, token, oauth: input.login?.client, expiresAt: input.login?.expiresAt, state: new AbortController(), protocol: versions[0]!, nextRequestId: 1 }
   connections.set(userId, connection)
   try {
     await initialize(connection, signal)
@@ -167,6 +173,13 @@ export async function approveNativeMCPResources(userId: number, sessionId: strin
   await setNativeConnector(userId, { id: crypto.randomUUID(), revision, sessionId, endpoint: connection.endpoint,
     name: new URL(connection.endpoint).hostname, resources })
   connection.revision = revision
+}
+
+export function nativeMCPConnectionAllowed(userId: number, policy: NativeExtensionPolicy): boolean {
+  const connection = connections.get(userId)
+  if (!connection || !nativePluginAllowed(policy, 'builtin-readonly-mcp')) return false
+  if (connection.oauth) return sameNativeMCPClient(connection.oauth, policy.oauth)
+  return policy.allow_direct_mcp
 }
 
 export function closeNativeMCPConnection(userId: number): void {

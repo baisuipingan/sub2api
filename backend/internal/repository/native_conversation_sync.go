@@ -26,7 +26,7 @@ func validNativeConversationID(raw string) bool {
 }
 
 const nativeConversationMetadataColumns = `id::text,title,revision,COALESCE(branch_from::text,''),deleted_at,created_at,updated_at,
-	COALESCE(head_turn_id::text,''),context_version,sync_version`
+	COALESCE(head_turn_id::text,''),context_version,sync_version,archived,archive_revision`
 
 const nativeConversationColumns = nativeConversationMetadataColumns + `,snapshot`
 
@@ -37,7 +37,7 @@ func scanNativeConversation(row interface{ Scan(...any) error }, includeSnapshot
 		deleted sql.NullTime
 	)
 	fields := []any{&record.ID, &record.Title, &record.Revision, &record.BranchFrom, &deleted, &record.CreatedAt, &record.UpdatedAt,
-		&record.HeadTurnID, &record.ContextVersion, &record.SyncVersion}
+		&record.HeadTurnID, &record.ContextVersion, &record.SyncVersion, &record.Archived, &record.ArchiveRevision}
 	if includeSnapshot {
 		fields = append(fields, &payload)
 	}

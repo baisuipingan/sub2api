@@ -76,6 +76,11 @@ const toolLabels = new Map(Object.entries({
   web_search: '联网搜索',
   web_read: '读取网页',
   update_plan: '更新计划',
+  list_local_files: '列出本机目录',
+  read_local_text: '读取本机文本',
+  search_local_text: '搜索本机文本',
+  read_local_guidance: '读取本机项目约定',
+  apply_local_patch: '保存到本机文件',
   load_skill: '加载技能',
   project_guidance: '读取项目约定',
   parallel_read_files: '并行核对文件',
@@ -145,6 +150,8 @@ function toolInput(call: ToolCall, fileNames: ReadonlyMap<string, string>, detai
   const args = call.arguments
   if (call.name === 'web_search') return line(args.query)
   if (call.name === 'web_read') return source({ url: args.url })?.url ?? ''
+  if (call.name === 'list_local_files' || call.name === 'read_local_text' || call.name === 'search_local_text' ||
+      call.name === 'read_local_guidance' || call.name === 'apply_local_patch') return line(args.path, 180)
   if (!toolLabels.has(call.name)) return ''
   const file = typeof args.version_id === 'string' ? line(fileNames.get(args.version_id) ?? details.name, 100) : ''
   const name = line(args.name, 100)
@@ -198,7 +205,9 @@ function toolParameters(call: ToolCall): string | undefined {
   if (typeof args.case_sensitive === 'boolean') summary.case_sensitive = args.case_sensitive
   if (typeof args.keep_template_slides === 'boolean') summary.keep_template_slides = args.keep_template_slides
   if (call.name === 'write_text' && typeof args.text === 'string') summary.text = `[省略正文 · ${args.text.length} 个字符]`
-  if (call.name === 'apply_patch' && typeof args.patch === 'string') summary.patch = `[省略补丁内容 · ${args.patch.length} 个字符]`
+  if ((call.name === 'apply_patch' || call.name === 'apply_local_patch') && typeof args.patch === 'string') {
+    summary.patch = `[省略补丁内容 · ${args.patch.length} 个字符]`
+  }
   for (const key of ['version_ids', 'paragraphs', 'edits', 'sheets', 'cells', 'ranges', 'slides', 'replacements', 'replace_images', 'remove_slides', 'add_slides']) {
     const items = args[key]
     if (Array.isArray(items)) summary[key] = `[${items.length} 项]`
@@ -445,7 +454,10 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
   }
 
   const { version, runId, status, policy, modelCalls, toolCalls, error } = checkpoint
-  return { version, runId, status, policy, modelCalls, toolCalls, error, messages, turns }
+  // A previously shipped client could save `stopped` before it finished
+  // reconciling the pending model operation.
+  const stopRequested = checkpoint.stopRequested || (status === 'stopped' && checkpoint.pending ? true : undefined)
+  return { version, runId, status, policy, modelCalls, toolCalls, error, stopRequested, messages, turns }
 }
 
 export function restoreReplacedTurn(checkpoint: NativeCheckPoint): NativeCheckPoint | undefined {
@@ -457,7 +469,7 @@ export function restoreReplacedTurn(checkpoint: NativeCheckPoint): NativeCheckPo
   turnsByMessage[turn.messageIndex] = turn.metadata
   return {
     ...checkpoint,
-    pending: undefined, error: undefined, replacedTurn: undefined, status: 'completed',
+    pending: undefined, stopRequested: undefined, error: undefined, replacedTurn: undefined, status: 'completed',
     runId: turn.runId, policy: turn.policy, messages: [...earlier, ...turn.messages], turnsByMessage,
     modelCalls: turn.modelCalls, toolCalls: turn.toolCalls, activeFileIds: turn.activeFileIds,
     context: turn.context, contextNeedsRebase: turn.contextNeedsRebase,

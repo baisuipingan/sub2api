@@ -38,6 +38,9 @@ export HAHACODE_IMAGE_REPOSITORY=ghcr.io/your-org/hahacode
 
 独立联网搜索可在后台配置供应商与美元单价。调用和结算规则见 [HaHaCode 联网搜索 API](../docs/HAHACODE_SEARCH_API.md)。
 
+「工作台设置 → 扩展与连接器」可控制内置插件、用户导入和只读 MCP 连接。部署默认关闭用户自行填写的 MCP 地址。启用平台 OAuth 连接器时，在授权服务注册支持 PKCE S256 的公开客户端，将后台显示的回调地址加入允许列表，并配置 MCP 资源、授权和令牌端点及只读 scope。MCP 和令牌端点须允许工作台来源的跨域读取。用户在会话内登录后选择可读的资源，访问令牌保存在当前浏览器标签页的内存中。关闭标签页、更换浏览器或令牌失效后可重新登录。
+
+
 发布会备份当前 PostgreSQL 和环境文件，校验 gzip 和 PostgreSQL 归档目录，记录待发布信息后只重建应用容器。健康检查会验证实际运行的镜像 ID、应用版本及健康端点。通过后在 `hahacode-releases/` 留存当前、上一版及历史记录。备份和环境文件包含敏感数据，保存时保留文件权限。
 
 每次发布或回滚成功后，本机发布备份保留至少最近 7 份、最近 14 天内的全部备份，以及当前、上一版或待处理发布引用的备份。`HAHACODE_KEEP_RELEASE_BACKUPS` 和 `HAHACODE_RELEASE_BACKUP_GRACE_DAYS` 可按容量调整。应用后台的独立备份使用自己的保留设置。

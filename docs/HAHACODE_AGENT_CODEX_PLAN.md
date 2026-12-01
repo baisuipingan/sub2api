@@ -103,6 +103,8 @@ Codex 源码有独立的连接和请求重试口径。HaHaCode 的网关回执�
 
 文件沿用现有本地工作区、SHA 校验、版本引用和私有对象存储。两个会话拿同一个云文件时，各自持有可编辑版本头，底层不可变内容可共享。交付前校验本机格式和云端约束。同步独立于聊天页生命周期，有超时、稳定操作 ID、单会话失败隔离和网络恢复后的补传。删除时清理独占会话数据、模型回放与文件引用，按引用回收文件，保留账务及必要去重记录。 [现有工具](../frontend/src/workbench-native/tools.ts) · [现有文件事务](../frontend/src/workbench-native/workspace/index.ts) · [现有云同步](../frontend/src/workbench-native/workspace/conversationSync.ts) · [现有 Office 浏览器验收](../frontend/tooling/office-smoke/README.md) · [浏览器目录授权](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker)
 
+「本机目录」由浏览器文件选择器授权，限当前标签页、账号和对话。用户可授予只读权限或允许写回。本机工具支持列出目录、按行读取、搜索和发现根目录及各级 `AGENTS.md`。写回只修改单个现有 UTF-8 文件，每份补丁按路径和原始文件 SHA-256 逐次确认，在提交前重新校验文件版本。浏览器可暂存一次单文件写入，系统中的其他编辑器仍可能在最后一次校验之后保存。不支持目录授权的浏览器可将文件加到对话后下载修改结果。 [本机目录实现](../frontend/src/workbench-native/workspace/directory.ts) · [浏览器写入 API](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle/createWritable)
+
 每个工具声明参数、权限、是否产生外部效果、并发方式、超时、回执方式和可恢复条件。内部文件改动按会话和文件版本串行提交，独立读操作按预算并行。跨系统写操作只有在服务支持原 ID 查询或幂等时才自动复原。其他情况把实际结果标为待确认，由用户决定是否再发一次。压缩包导入限制总大小、解包大小和文件数，并逐项校验相对路径。
 
 贪吃蛇的 `hahacode-playable` 清单是 HTML 内的 `application/json` 数据，使用 `{"version":1,"engine":"snake"}`，可选标题、棋盘尺寸、步进时间和三个十六进制颜色。工作台的内置玩法与原件使用同一个文件。下载保留完整原件，其他 HTML 可通过静态预览、源码或原件查看。通用脚本交互涉及浏览器导航、联网和资源限制，需通过独立隔离验证后再开放。 [玩法清单校验](../frontend/src/components/workbench/chat/playableHtml.ts)

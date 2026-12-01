@@ -3,7 +3,7 @@
     <div class="space-y-5">
       <section v-if="catalog" class="space-y-3" aria-labelledby="extension-plugins-title">
         <h4 id="extension-plugins-title" class="font-semibold">技能与插件</h4>
-        <div class="flex flex-wrap gap-2">
+        <div v-if="policy?.allow_imports" class="flex flex-wrap gap-2">
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="skillInput?.click()">导入 SKILL.md 或 ZIP</button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="skillDirectory?.click()">导入技能文件夹</button>
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="pluginInput?.click()">导入插件清单</button>
@@ -17,13 +17,14 @@
               <p class="font-medium">{{ plugin.name }} <small class="text-gray-500">v{{ plugin.version }}</small></p>
               <p class="text-sm text-gray-500">{{ plugin.description }}</p>
             </div>
-            <button v-if="!installed(plugin.id)" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="act(() => installNativePlugin(userId, plugin))">安装</button>
+            <button v-if="!installed(plugin.id)" type="button" class="btn btn-secondary btn-sm" :disabled="busy || !pluginAllowed(plugin.id)" @click="act(() => installNativePlugin(userId, plugin))">安装</button>
             <button v-else type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="act(() => removePlugin(plugin.id))">卸载</button>
           </div>
           <div v-if="installed(plugin.id)" class="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-sm">
-            <label class="flex items-center gap-2"><input type="checkbox" :checked="installed(plugin.id)?.enabled" :disabled="busy" @change="togglePlugin(plugin.id, $event)" /> 在账号中启用</label>
-            <label class="flex items-center gap-2"><input type="checkbox" :checked="!!installed(plugin.id)?.sessions[sessionId]" :disabled="busy || !sessionId || !installed(plugin.id)?.enabled" @change="togglePlugin(plugin.id, $event, sessionId)" /> 在此对话启用</label>
+            <label class="flex items-center gap-2"><input type="checkbox" :checked="installed(plugin.id)?.enabled" :disabled="busy || (!installed(plugin.id)?.enabled && !pluginAllowed(plugin.id))" @change="togglePlugin(plugin.id, $event)" /> 在账号中启用</label>
+            <label class="flex items-center gap-2"><input type="checkbox" :checked="!!installed(plugin.id)?.sessions[sessionId]" :disabled="busy || !sessionId || !installed(plugin.id)?.enabled || (!installed(plugin.id)?.sessions[sessionId] && !pluginAllowed(plugin.id))" @change="togglePlugin(plugin.id, $event, sessionId)" /> 在此对话启用</label>
           </div>
+          <p v-if="policy && !pluginAllowed(plugin.id)" class="mt-2 text-xs text-gray-500">平台尚未开放此插件。</p>
           <p v-if="plugin.skills.length" class="mt-2 text-sm text-gray-500">{{ plugin.skills.map(skill => '$' + skill.name).join(' · ') }}</p>
           <p v-if="plugin.hooks?.length" class="mt-1 text-sm text-gray-500">{{ plugin.hooks.length }} 项生命周期检查</p>
         </div>
@@ -47,10 +48,13 @@
         </div>
       </section>
 
-      <section v-if="connectorEnabled" class="space-y-3" aria-labelledby="extension-connector-title">
+      <section v-if="connectorEnabled || catalog?.connector" class="space-y-3" aria-labelledby="extension-connector-title">
         <h4 id="extension-connector-title" class="font-semibold">只读 MCP 连接</h4>
         <p v-if="catalog?.connector" class="text-sm text-gray-500">{{ catalog.connector.name }} · {{ catalog.connector.resources.length }} 项已授权 · {{ catalog.connector.sessionId === sessionId ? '此对话' : '其他对话' }}</p>
-        <form v-if="sessionId" class="space-y-2" @submit.prevent="discover">
+        <button v-if="sessionId && connectorEnabled && policy?.oauth" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="discoverOAuth">
+          登录 {{ policy.oauth.name }} 并列出资源
+        </button>
+        <form v-if="sessionId && connectorEnabled && policy?.allow_direct_mcp" class="space-y-2" @submit.prevent="discover">
           <label class="block text-sm">MCP 服务地址<input v-model.trim="endpoint" type="url" class="input mt-1" placeholder="https://example.com/mcp" maxlength="2048" required /></label>
           <label class="block text-sm">访问令牌（选填）<input v-model="accessToken" type="password" class="input mt-1" autocomplete="off" maxlength="4096" /></label>
           <button type="submit" class="btn btn-secondary btn-sm" :disabled="busy || !endpoint">连接并列出资源</button>
@@ -86,10 +90,15 @@ import {
 import { importNativePlugin, importNativeSkillFiles, importProjectGuidance } from './import'
 import { approveNativeMCPResources, closeNativeMCPConnection, discoverNativeMCPResources, revokeNativeMCPResources, type NativeMCPDiscovery } from './mcp'
 import type { NativeExtensionEvent } from './definitions'
+import { getNativeExtensionPolicy, nativePluginAllowed, type NativeExtensionPolicy } from './policy'
+import { authorizeNativeMCP } from './oauth'
+import { assertWorkbenchAccountToken } from '../workspace/cloud'
 
 const props = defineProps<{ show: boolean; userId: number; sessionId: string; events?: NativeExtensionEvent[] }>()
 defineEmits<{ (event: 'close'): void }>()
 const catalog = shallowRef<NativeExtensionCatalog>()
+const policy = shallowRef<NativeExtensionPolicy>()
+const pluginAllowed = (id: string) => !!policy.value && nativePluginAllowed(policy.value, id)
 const builtins = listBuiltinExtensions()
 const skillInput = ref<HTMLInputElement>()
 const skillDirectory = ref<HTMLInputElement>()
@@ -107,7 +116,7 @@ const plugins = computed(() => [...builtins, ...(catalog.value?.plugins ?? []).f
 const installed = (id: string) => catalog.value?.plugins.find(item => item.plugin.id === id)
 const connectorEnabled = computed(() => {
   const plugin = installed('builtin-readonly-mcp')
-  return plugin?.enabled && plugin.sessions[props.sessionId]
+  return plugin?.enabled && plugin.sessions[props.sessionId] && pluginAllowed('builtin-readonly-mcp')
 })
 const activity = computed(() => {
   const latest = new Map<string, string>()
@@ -140,7 +149,18 @@ watch(() => [props.show, props.userId, props.sessionId] as const, () => {
   accessToken.value = ''
   discovery.value = undefined
   resourceSelection.value = []
+  policy.value = undefined
   reload()
+  const signal = panelScope.signal
+  const userId = props.userId
+  if (props.show && userId) {
+    void getNativeExtensionPolicy(signal).then(result => {
+      if (!signal.aborted) {
+        assertWorkbenchAccountToken(userId)
+        policy.value = result
+      }
+    }).catch(() => { if (!signal.aborted) error.value = '暂时无法读取平台扩展策略。' })
+  }
 }, { immediate: true })
 onMounted(() => window.addEventListener('storage', reload))
 onUnmounted(() => { panelScope.abort(); window.removeEventListener('storage', reload) })
@@ -210,13 +230,30 @@ async function removePlugin(id: string) {
   await removeNativePlugin(userId, id)
 }
 
+function discoverOAuth() {
+  const userId = props.userId
+  const client = policy.value?.oauth
+  if (!client || !connectorEnabled.value) return
+  void act(async signal => {
+    discovery.value = undefined
+    resourceSelection.value = []
+    const login = await authorizeNativeMCP(client, signal)
+    assertWorkbenchAccountToken(userId)
+    const result = await discoverNativeMCPResources(userId, { endpoint: login.client.resource, login }, signal)
+    signal.throwIfAborted()
+    discovery.value = result
+  })
+}
+
 function discover() {
+  if (!connectorEnabled.value || !policy.value?.allow_direct_mcp) return
   const userId = props.userId
   const requested = { endpoint: endpoint.value, token: accessToken.value }
   accessToken.value = ''
   void act(async signal => {
     discovery.value = undefined
     resourceSelection.value = []
+    assertWorkbenchAccountToken(userId)
     const result = await discoverNativeMCPResources(userId, requested, signal)
     signal.throwIfAborted()
     discovery.value = result
@@ -228,6 +265,7 @@ function approve() {
   const { userId, sessionId } = props
   if (selected) void act(async signal => {
     signal.throwIfAborted()
+    assertWorkbenchAccountToken(userId)
     await approveNativeMCPResources(userId, sessionId, selected, resourceSelection.value)
     signal.throwIfAborted()
     discovery.value = undefined

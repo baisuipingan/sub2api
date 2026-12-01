@@ -1,10 +1,10 @@
 import { runAgentLoopContinue, runToolCall } from '@earendil-works/pi-agent-core'
 import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, StreamFn } from '@earendil-works/pi-agent-core'
-import { toToolDeclaration } from '@earendil-works/pi-ai'
+import { normalizeContext, toToolDeclaration } from '@earendil-works/pi-ai'
 import { arr, lit, obj, str, union } from '@earendil-works/pi-schema'
 import type { ImageContent, Message, Model, ThinkingContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
 import { openNativeWorkspace, type NativeSessionLease } from './workspace'
-import { cancelModelOperation, createModelFetch, type NativeCancelOutcome, type NativeModelFailure } from './modelTransport'
+import { cancelModelOperation, createModelFetch, replayCompletedModelOperation, type NativeCancelOutcome, type NativeModelFailure } from './modelTransport'
 import type { NativeCheckPoint, NativeModelOutputPhase, NativeModelProgress, NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeTurnMetadata, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
 import { buildNativeCompletedTurn, nativeContinuationUnavailable, missingNativeContinuation, prepareNativeContext, privateExtensionTools, storeNativeAssistant } from './context'
 import { localTools } from './tools'
@@ -17,6 +17,8 @@ import { makeUserMessage } from './images'
 import { createNativeExtensionsRuntime } from './extensions/runtime'
 import { loadConversationImageInputs } from './workspace/historyImages'
 import type { NativeApproval, NativeExecutionItem } from './protocol'
+import { nativeDirectoryTools } from './workspace/directoryTools'
+import type { NativeDirectoryAction } from './workspace/directoryProtocol'
 
 const post = (event: NativeWorkerEvent) => self.postMessage(event)
 const fileWritingTools = new Set(['write_text', ...Object.entries(officeActions).flatMap(([name, action]) => 'output' in action ? [name] : [])])
@@ -39,12 +41,11 @@ Verify important results with the tools available. State what was completed and 
 interface WorkerTask {
   stop: AbortController
   steering: Array<{ id: string; text: string }>
-  operation?: string
   token: string
   userId: number
   turnId?: string
   cancellation?: Promise<NativeCancelOutcome | undefined>
-  stopWarning?: string
+  persistStop?: () => void
   persistSteering?: (entry: { id: string; text: string }) => Promise<void>
 }
 
@@ -52,6 +53,8 @@ let live: WorkerTask | undefined
 const pendingRefresh = new Map<string, (token?: string) => void>()
 type ExtensionReply = Extract<NativeWorkerCommand, { type: 'extension-result' }>
 const extensionReplies = new Map<string, (reply: ExtensionReply) => void>()
+type DirectoryReply = Extract<NativeWorkerCommand, { type: 'directory-result' }>
+const directoryReplies = new Map<string, (reply: DirectoryReply) => void>()
 const pendingApprovals = new Map<string, (allowed: boolean) => void>()
 
 self.addEventListener('message', ({ data }: MessageEvent<NativeWorkerCommand>) => {
@@ -60,18 +63,16 @@ self.addEventListener('message', ({ data }: MessageEvent<NativeWorkerCommand>) =
     pendingRefresh.delete(data.requestId)
   } else if (data.type === 'extension-result') {
     extensionReplies.get(data.id)?.(data)
+  } else if (data.type === 'directory-result') {
+    directoryReplies.get(data.id)?.(data)
   } else if (data.type === 'approval-decision') {
     if (live?.turnId === data.turnId) pendingApprovals.get(data.itemId)?.(data.allowed)
   } else if (data.type === 'stop') {
     const task = live
     if (!task || task.stop.signal.aborted || (data.expectedTurnId && task.turnId !== data.expectedTurnId)) return
     post({ type: 'phase', phase: { kind: 'stopping' } })
-    const operation = task.operation
-    if (operation) task.cancellation = cancelModelOperation(operation, task.token,
-      failedToken => refreshSessionToken(task, task.userId, failedToken))
-      .then(outcome => outcome, () => { task.stopWarning = '远端取消尚未确认。已保留原请求供继续恢复。'; return 'unknown' })
-    else task.cancellation = Promise.resolve(undefined)
     task.stop.abort()
+    task.persistStop?.()
   } else if (data.type === 'steer') {
     if (live && live.turnId === data.expectedTurnId && !live.stop.signal.aborted && data.text.trim() && data.text.length <= 16_000) {
       const entry = { id: data.id, text: data.text }
@@ -85,9 +86,7 @@ self.addEventListener('message', ({ data }: MessageEvent<NativeWorkerCommand>) =
     live = task
     void execute(data.input, task).catch(error => {
       post({ type: 'error', message: errorText(error) })
-    }).finally(async () => {
-      await task.cancellation
-      if (task.stopWarning) post({ type: 'error', message: task.stopWarning })
+    }).finally(() => {
       live = undefined
       post({ type: 'idle' })
     })
@@ -122,6 +121,25 @@ function extensionRequest(grant: Extract<NativeWorkerEvent, { type: 'extension-r
     extensionReplies.set(id, reply => { cleanup(); resolve(reply) })
     signal.addEventListener('abort', abort, { once: true })
     post({ type: 'extension-request', id, grant, uri })
+  })
+}
+
+function directoryRequest(turnId: string, itemId: string, grantId: string, action: NativeDirectoryAction, signal: AbortSignal) {
+  return new Promise<object>((resolve, reject) => {
+    signal.throwIfAborted()
+    const id = crypto.randomUUID()
+    const cleanup = () => {
+      directoryReplies.delete(id)
+      signal.removeEventListener('abort', abort)
+    }
+    const abort = () => { cleanup(); reject(signal.reason) }
+    directoryReplies.set(id, reply => {
+      cleanup()
+      if (reply.value) resolve(reply.value)
+      else reject(new Error(reply.error || '本机目录操作未完成。'))
+    })
+    signal.addEventListener('abort', abort, { once: true })
+    post({ type: 'directory-request', id, turnId, itemId, grantId, action })
   })
 }
 
@@ -165,14 +183,16 @@ async function execute(input: NativeRunInput, task: NonNullable<typeof live>) {
 async function runSession(lease: NativeSessionLease, input: NativeRunInput, task: NonNullable<typeof live>) {
   const previous = await lease.loadCheckpoint<NativeCheckPoint>()
   const resuming = input.prompt === undefined
+  const stopping = previous?.stopRequested || (previous?.status === 'stopped' && previous.pending ? true : undefined)
+  if (input.stopTurnId && (!resuming || input.stopTurnId !== previous?.runId)) throw new Error('这轮任务已更新，请重新打开对话。')
   if (!resuming && input.commandId && Object.values(previous?.turnsByMessage ?? {}).some(turn => turn.runId === input.commandId)) {
     if (previous) post({ type: 'state', checkpoint: projectCheckpoint(previous) })
     return
   }
-  if (resuming && (!previous || !['running', 'interrupted'].includes(previous.status))) {
+  if (resuming && (!previous || (!stopping && !['running', 'interrupted'].includes(previous.status)))) {
     throw new Error('当前会话没有可恢复的任务。')
   }
-  if (!resuming && previous && ['running', 'interrupted'].includes(previous.status)) {
+  if (!resuming && previous && (stopping || ['running', 'interrupted'].includes(previous.status))) {
     throw new Error('请继续或停止这条未完成的任务。')
   }
   const previousMessages = previous?.messages ?? []
@@ -191,7 +211,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
           .filter(([index]) => Number(index) < boundary)),
       }
   task.turnId = checkpoint.runId
-  task.operation = checkpoint.pending?.id
   const promptIndex = resuming ? promptIndexForRun(checkpoint) : checkpoint.messages.length
   if (resuming && promptIndex < 0) throw new Error('找不到本轮的原始输入。')
   if (previous && input.replaceRunId) {
@@ -227,6 +246,19 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     publishState()
   }
   const signal = task.stop.signal
+  const model: Model<'openai-responses'> = {
+    id: policy.model.id, name: policy.model.display_name || policy.model.id, api: 'openai-responses', provider: 'openai',
+    baseUrl: buildGatewayUrl('/v1'), reasoning: !!policy.model.reasoning_efforts?.length,
+    input: policy.model.supports_vision ? ['text', 'image'] : ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: policy.model.context_window ?? 128_000,
+    maxTokens: policy.model.max_output_tokens ?? 16_384,
+  }
+  if (resuming && (stopping || input.stopTurnId)) {
+    post({ type: 'phase', phase: { kind: 'stopping' } })
+    await settleStop()
+    return
+  }
   signal.throwIfAborted()
   let lastPhase: NativeRunPhase | undefined
   let modelPhase: NativeModelOutputPhase = 'waiting-for-model'
@@ -269,6 +301,12 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     await lease.saveCheckpoint(checkpoint)
   }, () => [...(promptMetadata().deliveryVersionIds ?? []), ...(promptMetadata().attachments ?? []).map(file => file.versionId)],
   message => { searchReceiptPending = message }) : []
+  const directory = !resuming || input.directoryGrant?.id === checkpoint.directoryGrantId ? input.directoryGrant : undefined
+  if (policy.model.supports_tools && directory) {
+    checkpoint.directoryGrantId = directory.id
+    builtins.push(...nativeDirectoryTools(directory, (itemId, action, toolSignal) =>
+      directoryRequest(checkpoint.runId, itemId, directory.id, action, toolSignal ?? signal)))
+  }
   if (policy.model.supports_tools) {
     const parameters = obj({ plan: arr(obj({ description: str({ minLength: 1, maxLength: 350 }),
       status: union([lit('pending'), lit('in_progress'), lit('completed')]) }), { minItems: 1, maxItems: 16 }) })
@@ -313,14 +351,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     previous.policy.webSearch !== policy.webSearch || previous.policy.office !== policy.office ||
     (previous.policy.model.supports_tools !== undefined && previous.policy.model.supports_tools !== policy.model.supports_tools) ||
     previous.policy.reasoning !== policy.reasoning))
-  const model: Model<'openai-responses'> = {
-    id: policy.model.id, name: policy.model.display_name || policy.model.id, api: 'openai-responses', provider: 'openai',
-    baseUrl: buildGatewayUrl('/v1'), reasoning: !!policy.model.reasoning_efforts?.length,
-    input: policy.model.supports_vision ? ['text', 'image'] : ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: policy.model.context_window ?? 128_000,
-    maxTokens: policy.model.max_output_tokens ?? 16_384,
-  }
   const steeringIds = new WeakMap<UserMessage, string>()
   let steeringWrites = Promise.resolve()
   function recordExecution(item: NativeExecutionItem) {
@@ -427,6 +457,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       refreshToken: failedToken => refreshSessionToken(task, input.userId, failedToken),
       pending: checkpoint.pending,
       async save(operation) {
+        signal.throwIfAborted()
         if (checkpoint.pending && checkpoint.pending.id !== operation.id) {
           recordExecution({ kind: 'model', id: checkpoint.pending.id, step: checkpoint.modelCalls, state: 'failed' })
         }
@@ -439,7 +470,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         if (!operationIds.includes(operation.id)) operationIds.push(operation.id)
         await lease.saveCheckpoint(checkpoint)
       },
-      onOperation(id) { task.operation = id },
       onFailure(failure) { modelFailure = failure },
       onProgress(progress) {
         transportProgress = progress
@@ -453,16 +483,16 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
 
   function recordFailure(error?: string) {
+    if (signal.aborted) return
     const failure = modelFailure?.operationId === checkpoint.pending?.id ? modelFailure : undefined
     const rejected = failure?.kind === 'permanent' && (failure.phase === 'admission' || failure.phase === 'receipt')
-    if (!signal.aborted && (rejected || failure?.kind === 'cancelled' || failure?.code === 'MODEL_RETRY_LIMIT_REACHED')) {
+    if (rejected || failure?.kind === 'cancelled' || failure?.code === 'MODEL_RETRY_LIMIT_REACHED') {
       if (checkpoint.pending) recordExecution({ kind: 'model', id: checkpoint.pending.id,
-        step: checkpoint.modelCalls, state: signal.aborted || failure?.kind === 'cancelled' ? 'stopped' : 'failed' })
+        step: checkpoint.modelCalls, state: failure?.kind === 'cancelled' ? 'stopped' : 'failed' })
       checkpoint.pending = undefined
-      task.operation = undefined
     }
-    checkpoint.status = signal.aborted || failure?.kind === 'cancelled' ? 'stopped' : checkpoint.pending ? 'interrupted' : 'failed'
-    checkpoint.error = signal.aborted ? undefined : failure?.message || error
+    checkpoint.status = failure?.kind === 'cancelled' ? 'stopped' : checkpoint.pending ? 'interrupted' : 'failed'
+    checkpoint.error = failure?.message || error
   }
 
   function storeToolResult(result: ToolResultMessage) {
@@ -510,6 +540,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     if (event.type === 'message_end' && asMessage(event.message) && event.message.role !== 'system') {
       const message = event.message
       if (message.role === 'assistant') {
+        if (signal.aborted && checkpoint.pending) return
         if (message.stopReason === 'error' || message.stopReason === 'aborted') {
           recordFailure(message.errorMessage)
           await save()
@@ -517,7 +548,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         }
         if (checkpoint.pending) recordExecution({ kind: 'model', id: checkpoint.pending.id, step: checkpoint.modelCalls, state: 'completed' })
         checkpoint.pending = undefined
-        task.operation = undefined
         if (message.stopReason !== 'length' && message.content.some(part => part.type === 'toolCall')) {
           const phase = modelPhase === 'preparing-file' || modelPhase === 'preparing-patch' ? modelPhase : 'preparing-tools'
           postPhase({ kind: phase })
@@ -543,6 +573,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       await save()
       if (steeringId) post({ type: 'steering-saved', id: steeringId })
     } else if (event.type === 'turn_end' && event.message.role === 'assistant' && event.message.stopReason !== 'length') {
+      if (signal.aborted && checkpoint.pending) return
       if (!searchReceiptPending) checkpoint.messages.push(...event.toolResults.map(storeToolResult))
       if (event.toolResults.length) {
         postPhase({ kind: 'processing-results' })
@@ -581,6 +612,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       await save()
       saved = true
     }
+    task.persistStop = () => { void startStop() }
+    signal.throwIfAborted()
     task.persistSteering = entry => {
       const queued = steeringWrites.then(async () => {
         signal.throwIfAborted()
@@ -677,28 +710,79 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
 
   async function settleTurn() {
     task.persistSteering = undefined
+    task.persistStop = undefined
     task.turnId = undefined
     await steeringWrites
-    if (signal.aborted && checkpoint.status !== 'completed') {
-      const outcome = await task.cancellation
-      if (!checkpoint.pending || outcome === 'cancelled') {
-        checkpoint.pending = undefined
-        task.operation = undefined
-        checkpoint.status = 'stopped'
-        checkpoint.error = undefined
-      } else if (outcome === 'failed') {
-        checkpoint.pending = undefined
-        task.operation = undefined
-        checkpoint.status = 'failed'
-        checkpoint.error = '原模型调用已失败，不能把它当作取消完成。'
-      } else {
-        checkpoint.status = 'interrupted'
-        checkpoint.error = task.stopWarning ?? '远端状态尚未确认。继续任务会接回原请求。'
-      }
+    if (signal.aborted) {
+      await settleStop()
+      return
     }
+    await commitTurn()
+  }
+
+  function startStop() {
+    if (task.cancellation) return task.cancellation
+    checkpoint.stopRequested = true
+    checkpoint.status = 'interrupted'
+    checkpoint.error = undefined
+    const operation = checkpoint.pending
+    // The pending operation and stop intent must be committed before cancel.
+    // If this Worker exits, the checkpoint can only enter this same stop path.
+    task.cancellation = lease.saveCheckpoint(checkpoint).then(() => operation ? cancelModelOperation(operation.id, task.token,
+      failedToken => refreshSessionToken(task, input.userId, failedToken)).catch(() => undefined) : undefined)
+    // The live stop handler starts persistence while the Pi loop winds down.
+    // The loop awaits the same promise before settling the turn.
+    void task.cancellation.catch(() => {})
+    return task.cancellation
+  }
+
+  async function settleStop() {
+    const outcome = await startStop()
+    const operation = checkpoint.pending
+    if (operation && outcome === undefined) {
+      await save()
+      return
+    }
+    let error: string | undefined
+    if (operation && outcome === 'succeeded') {
+      error = await restoreStoppedAnswer(operation.id)
+    } else if (operation && outcome === 'failed') {
+      error = '停止前，远端模型调用已失败。'
+    } else if (operation && outcome === 'unknown') {
+      error = '本轮已停止，原模型调用的最终结果无法确认。'
+    }
+    if (operation) {
+      const state = outcome === 'succeeded' ? 'completed' : outcome === 'failed' ? 'failed' : 'stopped'
+      recordExecution({ kind: 'model', id: operation.id, step: checkpoint.modelCalls, state })
+    }
+    checkpoint.pending = undefined
+    checkpoint.stopRequested = undefined
+    checkpoint.status = outcome === 'failed' ? 'failed' : 'stopped'
+    checkpoint.error = error
+    await commitTurn()
+  }
+
+  async function restoreStoppedAnswer(id: string) {
+    const deadline = AbortSignal.timeout(8_000)
+    try {
+      const response = await replayCompletedModelOperation(id, task.token,
+        failedToken => refreshSessionToken(task, input.userId, failedToken), deadline)
+      const recovered = await streamNativeResponses(model, normalizeContext({ messages: [] }),
+        { signal: deadline }, async () => response).result()
+      if (recovered.stopReason === 'aborted' || recovered.stopReason === 'error') throw new Error('原模型回答不可读。')
+      const content = recovered.content.flatMap(part => part.type === 'text' ? [{ type: 'text' as const, text: part.text }] : [])
+      if (content.length) checkpoint.messages.push({ ...recovered, content, stopReason: 'stop' })
+      return '模型调用已在停止前完成，剩余任务已停止。'
+    } catch {
+      return '模型调用已在停止前完成，回答无法恢复。'
+    }
+  }
+
+  async function commitTurn() {
     if (checkpoint.status !== 'running' && checkpoint.status !== 'interrupted') {
       delete checkpoint.extensions
       delete checkpoint.privateOutputUnavailable
+      delete checkpoint.directoryGrantId
       if (promptIndex >= 0) {
         const metadata = promptMetadata()
         metadata.completedAt = Date.now()
