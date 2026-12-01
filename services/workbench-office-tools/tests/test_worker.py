@@ -5,6 +5,7 @@ from hashlib import md5, sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
+from html import unescape
 import os
 import random
 import shutil
@@ -146,6 +147,33 @@ class ToolTest(unittest.TestCase):
         args["ranges"][0]["values"] = [[1, 2], [3]]
         with self.assertRaisesRegex(OfficeError, "行列数"):
             self.operation("edit_xlsx", args, source)
+
+    def test_xlsx_creates_and_preserves_native_chart_relationships(self):
+        chart = {"type": "bar", "title": "月度收入", "data_range": "B1:B3", "categories_range": "A2:A3", "anchor": "D2"}
+        _, summary, _ = self.operation("create_xlsx", {"sheets": [{"name": "收入", "rows": [["月份", "金额"], ["一月", 14], ["二月", 21]],
+                                                               "charts": [chart]}]})
+        self.assertEqual(1, summary["charts_added"])
+        source = self.root / "月报模板.xlsx"
+        self.output.replace(source)
+        second = {**chart, "sheet": "收入", "type": "line", "title": "收入趋势", "anchor": "D20"}
+        _, edited, _ = self.operation("edit_xlsx", {"cells": [{"sheet": "收入", "cell": "B3", "value": 26}], "charts": [second]}, source)
+        self.assertEqual((1, 1), (edited["cells_changed"], edited["charts_added"]))
+        with self.output.open("rb") as handle:
+            workbook = load_workbook(handle)
+            self.assertEqual(26, workbook["收入"]["B3"].value)
+            self.assertEqual(2, len(workbook["收入"]._charts))
+            workbook.close()
+        with zipfile.ZipFile(self.output) as archive:
+            workbook_xml = archive.read("xl/worksheets/sheet1.xml").decode()
+            self.assertRegex(workbook_xml, r'<drawing\b[^>]*\br:id="rId1"')
+            for index, tag, title in [(1, "barChart", "月度收入"), (2, "lineChart", "收入趋势")]:
+                chart_xml = unescape(archive.read(f"xl/charts/chart{index}.xml").decode())
+                self.assertIn(tag, chart_xml)
+                self.assertIn(title, chart_xml)
+                self.assertIn("'收入'!$A$2:$A$3", chart_xml)
+                self.assertIn("'收入'!$B$2:$B$3", chart_xml)
+        with self.assertRaisesRegex(OfficeError, "分类"):
+            self.operation("edit_xlsx", {"charts": [{**second, "categories_range": "A1:A3"}]}, source)
 
     def test_xlsx_rejects_oversized_source_cells_and_merged_regions(self):
         spreadsheet_namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"

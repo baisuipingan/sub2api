@@ -131,28 +131,50 @@ func browserModelRequestID(userID int64, id string) string {
 	return "hahacode-model-" + hex.EncodeToString(digest[:20])
 }
 
-func checkBrowserModelDigest(prior, requested BrowserModelReceipt) error {
+func legacyBrowserModelDigest(body []byte) []byte {
+	digest := sha256.New()
+	_, _ = digest.Write([]byte("deepseek\x00"))
+	_, _ = digest.Write(body)
+	return digest.Sum(nil)
+}
+
+func checkBrowserModelDigest(prior, requested BrowserModelReceipt, body []byte) error {
 	// A cancellation tombstone can be created before a delayed POST arrives.
-	if prior.APIKeyID != 0 && (prior.APIKeyID != requested.APIKeyID || !bytes.Equal(prior.Digest, requested.Digest)) {
+	if prior.APIKeyID == 0 {
+		return nil
+	}
+	if prior.APIKeyID != requested.APIKeyID {
 		return ErrBrowserModelConflict
 	}
-	return nil
+	if bytes.Equal(prior.Digest, requested.Digest) {
+		return nil
+	}
+	// Accept both fingerprint versions for an existing operation with the
+	// same body and key. Header changes must never cause redispatch.
+	digest := sha256.Sum256(body)
+	counterpart := digest[:]
+	if bytes.Equal(requested.Digest, counterpart) {
+		counterpart = legacyBrowserModelDigest(body)
+	}
+	if bytes.Equal(prior.Digest, counterpart) {
+		return nil
+	}
+	return ErrBrowserModelConflict
 }
 
 // Start commits ownership of one model call before invoking the gateway. The
 // supplied function must only capture request values independent of Gin.
 func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, groupID int64, id string, body []byte,
 	dispatch func(context.Context, http.ResponseWriter)) (BrowserModelReceipt, error) {
-	provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string)
-	digest := sha256.New()
-	if provider == PlatformDeepseek {
-		_, _ = digest.Write([]byte("deepseek\x00"))
+	legacyProvider, _ := ctx.Value(ctxkey.WorkbenchLegacyResponsesProvider).(string)
+	digest := sha256.Sum256(body)
+	requested := BrowserModelReceipt{OperationID: id, APIKeyID: keyID, RequestID: browserModelRequestID(userID, id), Digest: digest[:]}
+	if legacyProvider == PlatformDeepseek {
+		requested.Digest = legacyBrowserModelDigest(body)
 	}
-	_, _ = digest.Write(body)
-	requested := BrowserModelReceipt{OperationID: id, APIKeyID: keyID, RequestID: browserModelRequestID(userID, id), Digest: digest.Sum(nil)}
 	prior, err := s.repo.Get(ctx, userID, id, false)
 	if err == nil {
-		return prior, checkBrowserModelDigest(prior, requested)
+		return prior, checkBrowserModelDigest(prior, requested, body)
 	}
 	if !errors.Is(err, ErrBrowserModelNotFound) {
 		return prior, err
@@ -168,7 +190,7 @@ func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, group
 	if err != nil || !created {
 		<-s.slots
 		if err == nil {
-			err = checkBrowserModelDigest(prior, requested)
+			err = checkBrowserModelDigest(prior, requested, body)
 		}
 		return prior, err
 	}
@@ -180,7 +202,7 @@ func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, group
 		return prior, ErrBrowserModelCapacity
 	}
 	callCtx, cancel := context.WithTimeout(s.ctx, browserModelCallTimeout)
-	callCtx = context.WithValue(callCtx, ctxkey.WorkbenchResponsesProvider, provider)
+	callCtx = context.WithValue(callCtx, ctxkey.WorkbenchLegacyResponsesProvider, legacyProvider)
 	stream := newBrowserModelStream(prior, cancel)
 	s.live[key] = stream
 	s.wg.Go(func() {
@@ -227,9 +249,7 @@ func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, g
 		}()
 	}
 	result := writer.result(ctx, outcome)
-	if provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string); provider == PlatformDeepseek {
-		result.Events = redactDeepSeekReplay(result.Events)
-	}
+	result.Events = redactBrowserModelReplay(result.Events, outcome.privateModelReasoning)
 	storeCtx, stopStore := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stopStore()
 	stored, err := s.repo.Finish(storeCtx, key.userID, result)

@@ -1,5 +1,5 @@
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
-import type { NativeAttachmentLabel, NativeCheckPoint } from './protocol'
+import type { NativeAttachmentLabel, NativeCheckPoint, NativePlanItem } from './protocol'
 
 export interface NativeActivitySource {
   title: string
@@ -40,6 +40,7 @@ export interface NativePresentedTurn {
   references: NativeActivitySource[]
   deliveryVersionIds?: string[]
   durationMs?: number
+  plan?: NativePlanItem[]
 }
 
 export interface NativePresentedCheckPoint extends NativeCheckPoint {
@@ -74,6 +75,17 @@ const toolLabels = new Map(Object.entries({
   deliver_files: '交付最终文件',
   web_search: '联网搜索',
   web_read: '读取网页',
+  update_plan: '更新计划',
+  list_local_files: '列出本机目录',
+  read_local_text: '读取本机文本',
+  search_local_text: '搜索本机文本',
+  read_local_guidance: '读取本机项目约定',
+  apply_local_patch: '保存到本机文件',
+  load_skill: '加载技能',
+  project_guidance: '读取项目约定',
+  parallel_read_files: '并行核对文件',
+  list_connected_resources: '查看已授权资源',
+  read_connected_resource: '读取已授权资源',
   create_docx: '新建 Word 文档',
   read_docx: '读取 Word 文档',
   edit_docx: '修改 Word 文档',
@@ -138,6 +150,8 @@ function toolInput(call: ToolCall, fileNames: ReadonlyMap<string, string>, detai
   const args = call.arguments
   if (call.name === 'web_search') return line(args.query)
   if (call.name === 'web_read') return source({ url: args.url })?.url ?? ''
+  if (call.name === 'list_local_files' || call.name === 'read_local_text' || call.name === 'search_local_text' ||
+      call.name === 'read_local_guidance' || call.name === 'apply_local_patch') return line(args.path, 180)
   if (!toolLabels.has(call.name)) return ''
   const file = typeof args.version_id === 'string' ? line(fileNames.get(args.version_id) ?? details.name, 100) : ''
   const name = line(args.name, 100)
@@ -191,7 +205,9 @@ function toolParameters(call: ToolCall): string | undefined {
   if (typeof args.case_sensitive === 'boolean') summary.case_sensitive = args.case_sensitive
   if (typeof args.keep_template_slides === 'boolean') summary.keep_template_slides = args.keep_template_slides
   if (call.name === 'write_text' && typeof args.text === 'string') summary.text = `[省略正文 · ${args.text.length} 个字符]`
-  if (call.name === 'apply_patch' && typeof args.patch === 'string') summary.patch = `[省略补丁内容 · ${args.patch.length} 个字符]`
+  if ((call.name === 'apply_patch' || call.name === 'apply_local_patch') && typeof args.patch === 'string') {
+    summary.patch = `[省略补丁内容 · ${args.patch.length} 个字符]`
+  }
   for (const key of ['version_ids', 'paragraphs', 'edits', 'sheets', 'cells', 'ranges', 'slides', 'replacements', 'replace_images', 'remove_slides', 'add_slides']) {
     const items = args[key]
     if (Array.isArray(items)) summary[key] = `[${items.length} 项]`
@@ -269,7 +285,10 @@ export function projectToolActivity(
 ): NativeToolActivity {
   const details = state === 'done' ? resultDetails(result) : {}
   const input = toolInput(call, fileNames, details)
-  const { text, sources } = toolResult(call.name, details, input)
+  const outcome = toolResult(call.name, details, input)
+  const text = state === 'failed' && call.name !== 'read_connected_resource'
+    ? line(result?.content.find(part => part.type === 'text')?.text, 300) || outcome.text : outcome.text
+  const sources = outcome.sources
   const preview = call.name === 'web_search' ? [input, sources.slice(0, 2).map(entry => entry.title).join('、')].filter(Boolean).join(' · ')
     : call.name === 'web_read' ? input || text : text || input
   const isVersionId = (id: unknown): id is string => typeof id === 'string' &&
@@ -352,6 +371,7 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
   const turns: NativePresentedTurn[] = []
   const messages: Message[] = []
   let current: NativePresentedTurn | undefined
+  let currentMessageIndex: number | undefined
   let calls = new Map<string, { call: ToolCall; index: number; batchId: string }>()
   let endedAt = 0
   let completedAt: number | undefined
@@ -383,8 +403,10 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       finishTurn()
       current = { id: `turn-${messageIndex}`, runId: metadata?.runId, user,
         attachments: metadata?.attachments ?? [], items: [], references: [],
+        ...(metadata?.plannedItems?.length ? { plan: metadata.plannedItems } : {}),
         ...(metadata?.deliveryVersionIds ? { deliveryVersionIds: metadata.deliveryVersionIds } : {}) }
       turns.push(current)
+      currentMessageIndex = messageIndex
       calls = new Map()
       endedAt = 0
       completedAt = metadata?.completedAt
@@ -421,6 +443,10 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       endedAt = Math.max(endedAt, message.timestamp)
     }
   })
+  if (current && currentMessageIndex !== undefined) {
+    const plan = checkpoint.turnsByMessage?.[currentMessageIndex]?.plannedItems
+    if (plan?.length) current.plan = plan
+  }
   finishTurn(checkpoint.status === 'running')
   if (checkpoint.status === 'running' || checkpoint.status === 'interrupted') {
     const latest = turns[turns.length - 1]
@@ -428,7 +454,10 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
   }
 
   const { version, runId, status, policy, modelCalls, toolCalls, error } = checkpoint
-  return { version, runId, status, policy, modelCalls, toolCalls, error, messages, turns }
+  // A previously shipped client could save `stopped` before it finished
+  // reconciling the pending model operation.
+  const stopRequested = checkpoint.stopRequested || (status === 'stopped' && checkpoint.pending ? true : undefined)
+  return { version, runId, status, policy, modelCalls, toolCalls, error, stopRequested, messages, turns }
 }
 
 export function restoreReplacedTurn(checkpoint: NativeCheckPoint): NativeCheckPoint | undefined {
@@ -440,9 +469,10 @@ export function restoreReplacedTurn(checkpoint: NativeCheckPoint): NativeCheckPo
   turnsByMessage[turn.messageIndex] = turn.metadata
   return {
     ...checkpoint,
-    pending: undefined, error: undefined, replacedTurn: undefined, status: 'completed',
+    pending: undefined, stopRequested: undefined, error: undefined, replacedTurn: undefined, status: 'completed',
     runId: turn.runId, policy: turn.policy, messages: [...earlier, ...turn.messages], turnsByMessage,
     modelCalls: turn.modelCalls, toolCalls: turn.toolCalls, activeFileIds: turn.activeFileIds,
     context: turn.context, contextNeedsRebase: turn.contextNeedsRebase,
+    execution: turn.execution,
   }
 }

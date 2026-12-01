@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -469,6 +470,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
+	}
+	if service.IsBrowserModelGatewayRequest(c.Request.Context()) {
+		platform, _ := c.Request.Context().Value(ctxkey.WorkbenchResponsesProvider).(string)
+		if platform != service.PlatformDeepseek && slices.ContainsFunc(gjson.GetBytes(body, "input").Array(), func(item gjson.Result) bool {
+			return item.Get("type").String() == "reasoning" && item.Get("content").Exists()
+		}) {
+			service.MarkWorkbenchGatewayFailure(c.Request.Context(), http.StatusBadRequest, "MODEL_OPERATION_INVALID")
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "The selected route does not accept plaintext reasoning")
+			return
+		}
 	}
 
 	// 使用 gjson 只读提取字段做校验，避免完整 Unmarshal

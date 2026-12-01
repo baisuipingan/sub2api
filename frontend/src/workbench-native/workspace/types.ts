@@ -3,6 +3,7 @@ export interface NativeSession {
   title: string
   createdAt: string
   updatedAt: string
+  archived?: boolean
 }
 
 export interface NativeFileVersion {
@@ -88,6 +89,7 @@ export interface NativeTurnDelivery {
   status: 'pending' | 'synced' | 'revoked'
   cloud?: NativeCloudFile
   error?: string
+  retryable?: boolean
 }
 
 export interface NativeFileSync {

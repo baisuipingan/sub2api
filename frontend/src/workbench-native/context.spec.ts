@@ -33,17 +33,18 @@ function checkpoint(messages: Message[]): NativeCheckPoint {
 }
 
 describe('browser workbench replay context', () => {
-  it('passes DeepSeek plaintext reasoning only to the active tool continuation', async () => {
+  it('passes plaintext reasoning only to the active tool continuation', async () => {
     const reasoning = new WeakMap<ThinkingContent, ThinkingContent>()
     const item = { type: 'reasoning', id: 'rs_current', content: [{ type: 'reasoning_text', text: 'ephemeral' }] }
     const result = storeNativeAssistant(reply([
       { type: 'thinking', thinking: 'ephemeral', thinkingSignature: JSON.stringify(item) },
       { type: 'toolCall', id: callID, name: 'web_search', arguments: { query: 'current' } },
     ], 'toolUse'), reasoning)
-    const state = checkpoint([user('earlier'), reply([
+    const state = checkpoint([user('earlier'), storeNativeAssistant(reply([
+      { type: 'thinking', thinking: 'past', thinkingSignature: JSON.stringify(item) },
       { type: 'toolCall', id: 'old', name: 'web_search', arguments: {} },
       { type: 'text', text: 'prior result' },
-    ]), receipt('web_search', 'old receipt'), user('current'), result, receipt('web_search', 'current receipt')])
+    ])), { ...receipt('web_search', 'old receipt'), toolCallId: 'old' }, user('current'), result, receipt('web_search', 'current receipt')])
 
     expect(JSON.stringify(state)).not.toContain('ephemeral')
     const prepared = prepareNativeContext(state, system, 3, true, reasoning)
@@ -57,14 +58,14 @@ describe('browser workbench replay context', () => {
       return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_done', status: 'completed', output: [] } })}\n\n`, {
         headers: { 'content-type': 'text/event-stream' },
       })
-    }, undefined, 'deepseek').result()
+    }).result()
     expect(JSON.parse(body)).toMatchObject({ reasoning: { effort: 'max' }, input: expect.arrayContaining([
       item, expect.objectContaining({ type: 'function_call', call_id: 'call_search' }),
       expect.objectContaining({ type: 'function_call_output', call_id: 'call_search' }),
     ]) })
     expect(body).toContain('prior result')
     expect(body).not.toContain('old receipt')
-    expect(() => prepareNativeContext(state, system, 3, false, new WeakMap())).toThrow('临时推理上下文已丢失')
+    expect(() => prepareNativeContext(state, system, 3, false, new WeakMap())).toThrow('临时接续信息已丢失')
     state.pending = { id: 'operation', attempts: 0 }
     expect(JSON.stringify(prepareNativeContext(state, system, 3, false, new WeakMap()))).not.toContain('ephemeral')
   })

@@ -35,13 +35,18 @@ void (async () => {
     assert(xml(batch.file!.bytes, 'existing.txt') === 'preserve' && xml(batch.file!.bytes, 'workbench-result.json').includes('folder/源文件.docx'), 'ZIP readback')
 
     const sheetStarted = performance.now()
-    const sheet = await office.run({ action: 'create_xlsx', args: { name: '工作簿.xlsx', sheets: [{ name: '收入', rows: [['月份', '金额'], ['十一月', 18], ['十二月', 15], ['合计', '=SUM(B2:B3)']] }] } })
-    const sheetEdit = await office.run({ action: 'edit_xlsx', source: sheet.file, args: { cells: [{ sheet: '收入', cell: 'B3', value: 21, format: '0.00', bold: true }] } })
+    const chart = { type: 'bar', title: '月度收入', data_range: 'B1:B3', categories_range: 'A2:A3', anchor: 'D2' }
+    const sheet = await office.run({ action: 'create_xlsx', args: { name: '工作簿.xlsx', sheets: [{ name: '收入', rows: [['月份', '金额'], ['十一月', 18], ['十二月', 15], ['合计', '=SUM(B2:B3)']], charts: [chart] }] } })
+    const sheetEdit = await office.run({ action: 'edit_xlsx', source: sheet.file, args: { cells: [{ sheet: '收入', cell: 'B3', value: 21, format: '0.00', bold: true }],
+      charts: [{ ...chart, sheet: '收入', type: 'line', title: '收入趋势', anchor: 'D20' }] } })
     const sheetRead = await office.run({ action: 'read_xlsx', source: sheetEdit.file, args: { sheet: '收入', range: 'A1:B4' } })
     const sheetCache = await office.run({ action: 'read_xlsx', source: sheetEdit.file, args: { sheet: '收入', range: 'A1:B4', data_only: true } })
     assert((sheetRead.summary.rows as unknown[][])[3][1] === '=SUM(B2:B3)', 'Formula preserved')
     assert((sheetCache.summary.rows as unknown[][])[3][1] === null, 'No falsely verified formula cache')
     assert(xml(sheetEdit.file!.bytes, 'xl/worksheets/sheet1.xml').includes('r="B3" s="1"'), 'Style assigned')
+    assert(sheet.summary.charts_added === 1 && sheetEdit.summary.charts_added === 1 &&
+      xml(sheetEdit.file!.bytes, 'xl/charts/chart1.xml').includes('月度收入') &&
+      xml(sheetEdit.file!.bytes, 'xl/charts/chart2.xml').includes('收入趋势'), 'Native workbook charts retained and added')
     log('firstXlsxCreateEditReadMs', sheetStarted)
 
     const slidesStarted = performance.now()

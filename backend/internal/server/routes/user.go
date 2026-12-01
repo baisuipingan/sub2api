@@ -98,6 +98,8 @@ func RegisterUserRoutes(
 			nativeConversations.GET("/:id/delete-preview", h.NativeConversationSync.DeletePreview)
 			nativeConversations.GET("/:id/changes", panelRateLimiter.Heavy(), h.NativeConversationSync.Changes)
 			nativeConversations.POST("/:id/turns", panelRateLimiter.Heavy(), h.NativeConversationSync.AppendTurn)
+			nativeConversations.POST("/:id/forks", panelRateLimiter.Heavy(), h.NativeConversationSync.Fork)
+			nativeConversations.PUT("/:id/archive", h.NativeConversationSync.Archive)
 			nativeConversations.POST("/:id/files", h.NativeConversationSync.FileReady)
 			nativeConversations.PATCH("/:id", h.NativeConversationSync.Rename)
 			nativeConversations.PUT("/:id", panelRateLimiter.Heavy(), h.NativeConversationSync.Put)

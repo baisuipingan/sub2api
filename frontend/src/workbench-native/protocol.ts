@@ -3,6 +3,8 @@ import type { ChatModel } from '@/types/workbenchChat'
 import type { NativeModelOperation } from './modelTransport'
 import type { NativePresentedCheckPoint, NativeToolActivity } from './presentation'
 import type { NativeContextState } from './context'
+import type { NativeExtensionEvent, NativeExtensionGrant, NativeExtensionResource, NativeExtensionSelection } from './extensions/definitions'
+import type { NativeDirectoryAction, NativeDirectoryGrant } from './workspace/directoryProtocol'
 
 export interface NativeRunPolicy {
   model: ChatModel
@@ -22,6 +24,10 @@ export interface NativeRunInput {
   prompt?: string
   files?: string[]
   replaceRunId?: string
+  stopTurnId?: string
+  commandId?: string
+  extensions?: NativeExtensionSelection
+  directoryGrant?: NativeDirectoryGrant
 }
 
 export interface NativeAttachmentLabel {
@@ -36,6 +42,26 @@ export interface NativeTurnMetadata {
   steeringMessageIndexes?: number[]
   deliveryVersionIds?: string[]
   modelOperationIds?: string[]
+  approvals?: Record<string, { uri: string; revision: string; allowed: boolean }>
+  queuedSteering?: { id: string; text: string }[]
+  steeringIds?: string[]
+  plannedItems?: NativePlanItem[]
+}
+
+export interface NativePlanItem {
+  description: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
+export type NativeExecutionItem =
+  | { kind: 'model'; id: string; step: number; state: 'submitted' | 'completed' | 'failed' | 'stopped' }
+  | { kind: 'tool'; id: string; name: string; state: 'ready' | 'completed' | 'failed' | 'stopped' }
+  | { kind: 'steering'; id: string; state: 'queued' | 'applied' }
+
+export interface NativeApproval {
+  turnId: string
+  itemId: string
+  uri: string
 }
 
 export interface NativeReplacedTurn {
@@ -49,6 +75,7 @@ export interface NativeReplacedTurn {
   activeFileIds?: string[]
   context?: NativeContextState
   contextNeedsRebase?: boolean
+  execution?: { sequence: number; items: NativeExecutionItem[] }
 }
 
 export interface NativeCheckPoint {
@@ -58,6 +85,7 @@ export interface NativeCheckPoint {
   policy: NativeRunPolicy
   messages: Message[]
   pending?: NativeModelOperation
+  stopRequested?: true
   modelOperationIds?: string[]
   modelCalls: number
   toolCalls: number
@@ -67,21 +95,31 @@ export interface NativeCheckPoint {
   context?: NativeContextState
   contextNeedsRebase?: boolean
   error?: string
+  extensions?: NativeExtensionSelection
+  privateOutputUnavailable?: boolean
+  directoryGrantId?: string
+  execution?: { sequence: number; items: NativeExecutionItem[] }
 }
 
 export type NativeWorkerCommand =
   | { type: 'run'; input: NativeRunInput }
-  | { type: 'stop' }
-  | { type: 'steer'; id: string; text: string }
+  | { type: 'stop'; expectedTurnId?: string }
+  | { type: 'steer'; id: string; text: string; expectedTurnId: string }
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
+  | { type: 'extension-result'; id: string; allowed?: boolean; resource?: NativeExtensionResource }
+  | { type: 'directory-result'; id: string; value?: object; error?: string }
+  | { type: 'approval-decision'; turnId: string; itemId: string; allowed: boolean }
 
-export type NativeModelProgress =
-  | { kind: 'generating' }
-  | { kind: 'reconnecting' | 'retrying' | 'waiting-for-capacity'; attempt: number; limit: number }
+type NativeModelRecovery = { kind: 'reconnecting' | 'retrying' | 'waiting-for-capacity'; attempt: number; limit: number }
+
+export type NativeModelProgress = { kind: 'generating' } | NativeModelRecovery
+
+export type NativeModelOutputPhase = 'waiting-for-model' | 'reasoning' | 'streaming-answer' |
+  'preparing-tools' | 'preparing-file' | 'preparing-patch'
 
 export type NativeRunPhase =
-  | NativeModelProgress
-  | { kind: 'preparing-tools' | 'preparing-file' | 'preparing-patch' | 'executing-tools' | 'processing-results' | 'finalizing' }
+  | NativeModelRecovery
+  | { kind: NativeModelOutputPhase | 'executing-tools' | 'processing-results' | 'finalizing' | 'stopping' | 'waiting-for-approval' }
 
 export type NativeTextPlacement = 'commentary' | 'answer'
 
@@ -89,8 +127,15 @@ export type NativeWorkerEvent =
   | { type: 'state'; checkpoint: NativePresentedCheckPoint }
   | { type: 'phase'; phase: NativeRunPhase }
   | { type: 'steering-saved'; id: string }
+  | { type: 'steering-queued'; id: string }
+  | { type: 'steering-rejected'; id: string }
   | { type: 'output'; index: number; placement: NativeTextPlacement; text: string; replace?: boolean }
   | { type: 'tool'; activity: NativeToolActivity }
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }
+  | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string }
+  | { type: 'directory-request'; id: string; turnId: string; itemId: string; grantId: string; action: NativeDirectoryAction }
+  | { type: 'extension-event'; event: NativeExtensionEvent }
+  | { type: 'approval'; approval: NativeApproval }
+  | { type: 'approval-settled'; turnId: string; itemId: string }
   | { type: 'idle' }

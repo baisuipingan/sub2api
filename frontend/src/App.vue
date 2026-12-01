@@ -12,6 +12,7 @@ import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { nativeWorkspaceMarkerPrefix } from '@/workbench-native/workspace/database'
 
 const router = useRouter()
 const route = useRoute()
@@ -22,6 +23,42 @@ const announcementStore = useAnnouncementStore()
 const adminComplianceStore = useAdminComplianceStore()
 const adminSettingsStore = useAdminSettingsStore()
 const ticketStore = useTicketStore()
+
+watch(() => authStore.user?.id, (userId, _previous, onCleanup) => {
+  if (!userId) return
+  let active = true
+  let stopOutbox: (() => void) | undefined
+  const bootstrap = async () => {
+    try {
+      if (!active || authStore.user?.id !== userId) return
+      const marker = localStorage.getItem(nativeWorkspaceMarkerPrefix + userId)
+      if (marker !== '1') {
+        if (!globalThis.indexedDB?.databases) return
+        const workspaceName = `hahacode-native-workspace-${userId}`
+        if (!(await indexedDB.databases()).some(database => database.name === workspaceName)) return
+      }
+      const outbox = await import('@/workbench-native/workspace/accountOutbox')
+      if (!active || authStore.user?.id !== userId) return
+      stopOutbox = () => outbox.closeNativeAccountOutbox(userId)
+      void outbox.getNativeAccountOutbox(userId).flush()
+    } catch { /* Workbench opens its own workspace when selected. */ }
+  }
+  const schedule = () => { void bootstrap() }
+  const cancel = typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function'
+    ? (() => {
+      const idle = window.requestIdleCallback(schedule, { timeout: 2000 })
+      return () => window.cancelIdleCallback(idle)
+    })()
+    : (() => {
+      const timer = window.setTimeout(schedule, 0)
+      return () => window.clearTimeout(timer)
+    })()
+  onCleanup(() => {
+    active = false
+    cancel()
+    stopOutbox?.()
+  })
+}, { immediate: true, flush: 'sync' })
 
 function updateDocumentTitle() {
   const customMenuItems = [

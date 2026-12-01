@@ -1,4 +1,5 @@
-import { createNativeCloudFiles, createWorkbenchAccountRequest } from './cloud'
+import { createNativeCloudFiles, createWorkbenchAccountRequest, isRetryableWorkbenchRequest } from './cloud'
+import { combineNativeSignals } from '../abort'
 import { safeFileName } from './files'
 import type { NativeWorkspace } from './index'
 import type { NativeFileVersion, NativeTurnDelivery } from './types'
@@ -8,6 +9,8 @@ export interface NativeDeliveryManifest {
   state: 'pending' | 'synced' | 'local_unavailable' | 'revoked'
   resource_id?: string
   cloud_version_id?: string
+  parent_version_id?: string
+  parent_local_version_id?: string
   name: string
   mime: string
   bytes?: number
@@ -22,7 +25,8 @@ export function remoteDeliveryVersion(file: NativeDeliveryManifest): NativeFileV
     throw new Error('文件还未同步到账号。')
   }
   return {
-    id: file.version_id, resourceId: file.version_id, name: safeFileName(file.name), mime: file.mime,
+    id: file.version_id, resourceId: file.resource_id, parentVersionId: file.parent_local_version_id,
+    name: safeFileName(file.name), mime: file.mime,
     bytes: file.bytes, sha256: file.sha256, source: file.source ?? 'upload', createdAt: new Date().toISOString(), inLibrary: false,
     cloud: { resourceId: file.resource_id, versionId: file.cloud_version_id, bytes: file.bytes, sha256: file.sha256 },
   }
@@ -53,8 +57,8 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
     await workspace.markDeliveryUploaded(entry, uploaded)
   }
 
-  function flush(options: { signal?: AbortSignal; onSynced?: (sessionId: string) => void; retry?: boolean } = {}): Promise<void> {
-    const { signal, onSynced, retry } = options
+  function flush(options: { signal?: AbortSignal; onSynced?: (sessionId: string) => void; retry?: boolean; retryFailed?: boolean } = {}): Promise<void> {
+    const { signal, onSynced, retry, retryFailed = !options.retry } = options
     if (inFlight) return inFlight
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
     return inFlight ??= navigator.locks.request(`hahacode-file-deliveries:${userId}`, { signal }, async () => {
@@ -79,6 +83,10 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
       for (const entry of ordered) {
         signal?.throwIfAborted()
         if (!entry.cloudSessionId) continue
+        if (entry.retryable === false && !retryFailed) {
+          waiting.delete(entry.operationId)
+          continue
+        }
         const parent = parentOf(entry)
         if (parent && waiting.has(parent.operationId)) {
           blocked.add(entry.operationId)
@@ -87,7 +95,7 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
         blocked.delete(entry.operationId)
         try {
           const timeout = AbortSignal.timeout(90_000)
-          await publish(entry, entry.cloudSessionId, signal ? AbortSignal.any([signal, timeout]) : timeout)
+          await publish(entry, entry.cloudSessionId, signal ? combineNativeSignals([signal, timeout]) : timeout)
           waiting.delete(entry.operationId)
           onSynced?.(entry.cloudSessionId)
         } catch (error) {
@@ -99,11 +107,10 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
             onSynced?.(entry.cloudSessionId)
             continue
           }
-          const canRetry = status === 408 || status === 429 || (status !== undefined && status >= 500) || error instanceof TypeError ||
-            (error instanceof DOMException && error.name === 'TimeoutError')
+          const canRetry = isRetryableWorkbenchRequest(error)
           if (canRetry) retryable = true
           else waiting.delete(entry.operationId)
-          await workspace.recordDeliveryFailure(entry, error instanceof Error ? error.message : '文件未能保存到账号。')
+          await workspace.recordDeliveryFailure(entry, error instanceof Error ? error.message : '文件未能保存到账号。', canRetry)
           errors.push(error)
         }
       }
@@ -111,7 +118,7 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
       if (retry && retryable && !signal?.aborted) {
         retryTimer = setTimeout(() => {
           retryTimer = undefined
-          if (!signal?.aborted) void flush(options).catch(() => {})
+          if (!signal?.aborted) void flush({ ...options, retryFailed: false }).catch(() => {})
         }, retryDelay)
         retryDelay = Math.min(30_000, retryDelay * 2)
       } else retryDelay = 1000

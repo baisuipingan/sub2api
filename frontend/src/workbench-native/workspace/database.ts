@@ -1,5 +1,7 @@
 import type { NativeFileVersion } from './types'
 
+export const nativeWorkspaceMarkerPrefix = 'hahacode-native-workspace-present:'
+
 export interface FileVersionRecord extends NativeFileVersion {
   ownerSessionId?: string
 }

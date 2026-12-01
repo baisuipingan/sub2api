@@ -77,7 +77,11 @@ func (h *NativeConversationSyncHandler) Get(c *gin.Context) {
 		if response.ErrorFrom(c, err) {
 			return
 		}
-		etag := strconv.Quote(strconv.FormatInt(record.Revision, 10))
+		version := strconv.FormatInt(record.Revision, 10)
+		if record.ArchiveRevision > 0 {
+			version += ":" + strconv.FormatInt(record.ArchiveRevision, 10)
+		}
+		etag := strconv.Quote(version)
 		c.Header("ETag", etag)
 		if service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), etag) {
 			c.Status(http.StatusNotModified)
@@ -235,6 +239,40 @@ func (h *NativeConversationSyncHandler) Rename(c *gin.Context) {
 		return
 	}
 	result, conflict, err := h.service.Rename(c.Request.Context(), userID, id, input)
+	writeNativeConversationMutation(c, result, conflict, err)
+}
+
+func (h *NativeConversationSyncHandler) Archive(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	var input service.NativeConversationArchive
+	if !decodeNativeConversationMutation(c, &input, 4096) {
+		return
+	}
+	result, conflict, err := h.service.Archive(c.Request.Context(), userID, id, input)
+	writeNativeConversationMutation(c, result, conflict, err)
+}
+
+func (h *NativeConversationSyncHandler) Fork(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	var input service.NativeConversationFork
+	if !decodeNativeConversationMutation(c, &input, 4096) {
+		return
+	}
+	result, conflict, err := h.service.Fork(c.Request.Context(), userID, id, input)
 	writeNativeConversationMutation(c, result, conflict, err)
 }
 

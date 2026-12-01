@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NativeRunPhase } from '@/workbench-native/protocol'
 import type { NativeFileVersion } from '@/workbench-native/workspace'
 import type { NativeConversationFile } from '@/workbench-native/workspace/conversationSync'
 import NativeWorkbenchChatView from '../NativeWorkbenchChatView.vue'
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   files: vi.fn(),
   manifest: vi.fn(),
   version: vi.fn(),
+  checkpoint: vi.fn(),
   read: vi.fn(),
   observe: vi.fn(),
   hydrate: vi.fn(),
@@ -30,7 +32,7 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => ({ user: { id: 42 } }),
 }))
 vi.mock('@/stores/nativeWorkbench', () => ({
-  useNativeWorkbenchStore: () => ({ busy: false, recoverableSteering: new Map() }),
+  useNativeWorkbenchStore: () => runtime,
 }))
 vi.mock('@/api/workbenchChat', () => ({
   workbenchChatApi: {
@@ -39,6 +41,10 @@ vi.mock('@/api/workbenchChat', () => ({
   },
 }))
 vi.mock('@/workbench-native/workspace', () => ({ openNativeWorkspace: mocks.openWorkspace }))
+vi.mock('@/workbench-native/workspace/cloud', async importOriginal => ({
+  ...await importOriginal<typeof import('@/workbench-native/workspace/cloud')>(),
+  assertWorkbenchAccountToken: () => 'fixture-session',
+}))
 vi.mock('@/workbench-native/workspace/conversationSync', () => ({
   createNativeConversationSync: () => ({
     open: async () => 'synced',
@@ -66,6 +72,10 @@ const remote: NativeConversationFile = {
 
 let wrapper: VueWrapper | undefined
 const compact = ref(false)
+const runtime = reactive({
+  busy: false, accountId: 42, sessionId: 'thread-1', phase: undefined as NativeRunPhase | undefined,
+  commentary: '', output: '', recoverableSteering: new Map(), start: vi.fn(),
+})
 
 async function setup() {
   const view = mount(NativeWorkbenchChatView, {
@@ -92,8 +102,10 @@ async function activate(view: VueWrapper, selector: string) {
 beforeEach(() => {
   vi.clearAllMocks()
   compact.value = false
+  Object.assign(runtime, { busy: false, phase: undefined, commentary: '', output: '' })
   mocks.media.mockReturnValue(compact)
   mocks.files.mockResolvedValue([local])
+  mocks.checkpoint.mockResolvedValue(undefined)
   mocks.manifest.mockResolvedValue([remote])
   mocks.version.mockImplementation(async id => id === local.id ? local : undefined)
   mocks.read.mockResolvedValue({ name: local.name, arrayBuffer: async () => new ArrayBuffer(12) })
@@ -102,7 +114,7 @@ beforeEach(() => {
   mocks.openWorkspace.mockResolvedValue({
     listSessions: async () => [{ id: 'thread-1', title: '测试对话', createdAt, updatedAt: createdAt }],
     listFiles: mocks.files,
-    loadCheckpoint: async () => undefined,
+    loadCheckpoint: mocks.checkpoint,
     conversationState: async () => ({}),
     listConversationChanges: async () => [],
     listConversationFiles: mocks.manifest,
@@ -120,7 +132,79 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
+it('distinguishes the first wait, model reasoning, streamed text and file preparation', async () => {
+  runtime.busy = true
+  runtime.phase = { kind: 'waiting-for-model' }
+  const view = await setup()
+  const progress = () => view.find('.bso-breathing')
+  expect(progress().text()).toBe('正在等待模型响应…')
+
+  runtime.phase = { kind: 'reasoning' }
+  await nextTick()
+  expect(progress().text()).toBe('模型正在推理…')
+
+  runtime.phase = { kind: 'streaming-answer' }
+  await nextTick()
+  expect(progress().text()).toBe('正在接收回答…')
+
+  runtime.output = '准备写文件'
+  await nextTick()
+  expect(progress().exists()).toBe(false)
+
+  runtime.phase = { kind: 'preparing-file' }
+  await nextTick()
+  expect(progress().text()).toBe('模型正在编写文件内容…')
+
+  runtime.phase = { kind: 'reconnecting', attempt: 2, limit: 8 }
+  await nextTick()
+  expect(progress().text()).toBe('正在接回模型响应… 2/8')
+})
+
+it('offers only stop reconciliation for an interrupted turn with a saved stop intent', async () => {
+  const policy = { model: { id: 'fixture' }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 }
+  mocks.checkpoint.mockResolvedValue({ version: 1, status: 'interrupted', stopRequested: true, runId: 'original-turn',
+    modelCalls: 1, toolCalls: 0, policy, messages: [{ role: 'user', content: '保存结果', timestamp: 1 }] })
+  const view = await setup()
+  const controls = view.get('.native-resume')
+  expect(controls.text()).toContain('远端停止状态待确认')
+  expect(controls.findAll('button').map(button => button.text())).toEqual(['确认停止状态'])
+  await controls.get('button').trigger('click')
+  expect(runtime.start).toHaveBeenCalledWith({ userId: 42, sessionId: 'thread-1', sessionToken: 'fixture-session', policy,
+    stopTurnId: 'original-turn' })
+})
+
 describe('native workbench document preview', () => {
+  it('shows the diff against the exact cloud parent and returns to the current file preview', async () => {
+    const parent = { ...remote, version_id: 'parent', name: '结果.txt' }
+    const parentVersion = { ...local, id: parent.version_id, name: parent.name }
+    const result = { ...local, id: 'updated', parentVersionId: parent.version_id, name: parent.name }
+    const bytes = new TextEncoder()
+    mocks.files.mockResolvedValue([result])
+    mocks.manifest.mockResolvedValue([parent])
+    mocks.version.mockImplementation(async id => id === result.id ? result : undefined)
+    mocks.hydrate.mockResolvedValue(parentVersion)
+    mocks.read.mockImplementation(async id => {
+      const text = id === result.id ? '保留\n<script>source</script>\n' : '保留\n旧版本\n'
+      return { name: result.name, size: bytes.encode(text).length, slice: () => ({ text: async () => text }),
+        arrayBuffer: async () => bytes.encode(text).buffer }
+    })
+    const view = await setup()
+    await activate(view, '[aria-label="对话文件"]')
+    await activate(view, '.native-local-drafts [title="结果.txt"]')
+    await flushPromises()
+    const toggle = view.get('button[aria-pressed="false"]')
+    expect(toggle.text()).toBe('查看差异')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(mocks.hydrate).toHaveBeenCalledWith('thread-1', parent, expect.any(AbortSignal))
+    expect(mocks.read).toHaveBeenCalledWith(parentVersion.id, expect.any(AbortSignal))
+    expect(view.get('.native-diff-removed code').text()).toBe('旧版本')
+    expect(view.get('.native-diff-added code').text()).toBe('<script>source</script>')
+    expect(view.find('.native-diff script').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(view.get('.native-preview-text').text()).toContain('<script>source</script>')
+  })
+
   it('opens a local Word file in the desktop reader, enlarges without rereading, and returns focus', async () => {
     const view = await setup()
     const panelToggle = await activate(view, '[aria-label="对话文件"]')

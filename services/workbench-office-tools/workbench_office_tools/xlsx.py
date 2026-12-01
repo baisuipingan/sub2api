@@ -9,6 +9,7 @@ import warnings
 from xml.etree import ElementTree
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.cell.cell import MergedCell
 from openpyxl.styles.numbers import is_timedelta_format
 from openpyxl.utils.cell import coordinate_to_tuple, range_boundaries
@@ -25,6 +26,9 @@ MAX_WORKBOOK_SHEETS = 64
 MAX_SHARED_STRINGS = 100_000
 MAX_STYLES = 10_000
 MAX_READ_CELLS = 2000
+MAX_NEW_CHARTS = 8
+MAX_CHART_ROWS = 500
+MAX_CHART_SERIES = 12
 
 
 def checked_cell(value: object) -> str:
@@ -88,15 +92,18 @@ def open_xlsx(source: Path, **options):
             workbook.close()
 
 
-def verify_xlsx(output: Path, expected: dict) -> None:
+def verify_xlsx(output: Path, expected: dict, charts: dict[str, int] | None = None) -> None:
     with checked_zip(output, ".xlsx"):
         pass
-    with open_xlsx(output, read_only=not expected, keep_links=False, rich_text=True) as reloaded:
+    with open_xlsx(output, read_only=not (expected or charts), keep_links=False, rich_text=True) as reloaded:
         for (sheet, coord), (value, num_format, bold) in expected.items():
             cell = reloaded[sheet][coord]
             actual_bold = bool(cell.font and cell.font.b)
             if (cell.value, cell.number_format, actual_bold) != (value, num_format, bold):
                 raise OfficeError("保存后无法核对单元格修改。", "VERIFY_FAILED")
+        for name, count in (charts or {}).items():
+            if len(reloaded[name]._charts) != count:
+                raise OfficeError("保存后无法核对工作表图表。", "VERIFY_FAILED")
 
 
 def count_xml_items(archive, entry, item_name: str, limit: int, message: str) -> int:
@@ -172,11 +179,42 @@ def xlsx_resource_budget(source: Path) -> int:
     return workbook_cost
 
 
+def add_xlsx_chart(worksheet, spec: dict) -> None:
+    chart_type = spec.get("type")
+    if chart_type == "bar":
+        chart = BarChart()
+        chart.type = "col"
+    elif chart_type == "line":
+        chart = LineChart()
+    else:
+        raise OfficeError("图表类型应为柱状图或折线图。", "INVALID_ARGUMENT")
+    start_col, start_row, end_col, end_row = checked_range(spec.get("data_range"))
+    data_rows = end_row - start_row + 1
+    headers = spec.get("headers", True)
+    if type(headers) is not bool or data_rows <= int(headers) or data_rows > MAX_CHART_ROWS or end_col - start_col + 1 > MAX_CHART_SERIES:
+        raise OfficeError("图表数据范围或表头设置无效。", "INVALID_ARGUMENT")
+    if end_row > worksheet.max_row or end_col > worksheet.max_column:
+        raise OfficeError("图表数据范围应在已有单元格内。", "INVALID_ARGUMENT")
+    chart.title = plain_text(spec.get("title"), 120, empty=False)
+    chart.add_data(Reference(worksheet, min_col=start_col, min_row=start_row, max_col=end_col, max_row=end_row),
+                   titles_from_data=headers)
+    if "categories_range" in spec:
+        first_col, first_row, last_col, last_row = checked_range(spec["categories_range"])
+        if first_col != last_col or last_row - first_row + 1 != data_rows - int(headers) or (
+            last_row > worksheet.max_row or last_col > worksheet.max_column
+        ):
+            raise OfficeError("图表分类应是一列，与不含表头的数据行数一致。", "INVALID_ARGUMENT")
+        chart.set_categories(Reference(worksheet, min_col=first_col, min_row=first_row, max_col=last_col, max_row=last_row))
+    worksheet.add_chart(chart, checked_cell(spec.get("anchor")))
+
+
 def create_xlsx(args: dict, output: Path) -> tuple[dict, str]:
     name = file_name(args.get("name") or "工作簿.xlsx", ".xlsx")
     workbook = Workbook()
     workbook.remove(workbook.active)
     cells = 0
+    charts = 0
+    expected_charts = {}
     sheets = object_list(args.get("sheets"), 32)
     for sheet in sheets:
         title = plain_text(sheet.get("name"), 31, empty=False)
@@ -195,9 +233,20 @@ def create_xlsx(args: dict, output: Path) -> tuple[dict, str]:
             worksheet.append([cell_value(value) for value in row])
         for style in object_list(sheet.get("styles", []), 512, allow_empty=True):
             set_cell(worksheet[checked_cell(style.get("cell"))], style)
+        definitions = object_list(sheet.get("charts", []), MAX_NEW_CHARTS, allow_empty=True)
+        charts += len(definitions)
+        if charts > MAX_NEW_CHARTS:
+            raise OfficeError("一次最多可以创建 8 个图表。", "INVALID_ARGUMENT")
+        for definition in definitions:
+            add_xlsx_chart(worksheet, definition)
+        if definitions:
+            expected_charts[title] = len(definitions)
     workbook.save(output)
-    verify_xlsx(output, {})
-    return {"verified": True, "sheets": workbook.sheetnames}, name
+    verify_xlsx(output, {}, expected_charts)
+    result = {"verified": True, "sheets": workbook.sheetnames}
+    if charts:
+        result["charts_added"] = charts
+    return result, name
 
 
 def read_xlsx(source: Path, args: dict) -> dict:
@@ -239,8 +288,9 @@ def edit_xlsx(source: Path, output: Path, args: dict) -> dict:
     source_cell_budget = xlsx_resource_budget(source)
     cells = object_list(args.get("cells", []), 1000, allow_empty=True)
     ranges = object_list(args.get("ranges", []), 1000, allow_empty=True)
-    if not (cells or ranges):
-        raise OfficeError("请提供要修改的单元格或区域。", "INVALID_ARGUMENT")
+    charts = object_list(args.get("charts", []), MAX_NEW_CHARTS, allow_empty=True)
+    if not (cells or ranges or charts):
+        raise OfficeError("请提供要修改的单元格、区域或要添加的图表。", "INVALID_ARGUMENT")
     requested_cells = len(cells)
     for change in ranges:
         col1, row1, col2, row2 = checked_range(change.get("range"))
@@ -253,6 +303,7 @@ def edit_xlsx(source: Path, output: Path, args: dict) -> dict:
         if any("not supported" in str(entry.message).lower() for entry in emitted):
             raise OfficeError("工作簿含有暂不能保留的 Excel 扩展。", "UNSUPPORTED_FORMAT")
         expected = {}
+        expected_charts = {sheet.title: len(sheet._charts) for sheet in workbook.worksheets if sheet._charts}
 
         def update(cell, change: dict) -> None:
             set_cell(cell, change)
@@ -292,10 +343,18 @@ def edit_xlsx(source: Path, output: Path, args: dict) -> dict:
                 for column in range(width):
                     cell = worksheet.cell(row1 + row, col1 + column)
                     update(cell, style if values is None else {**style, "value": values[row][column]})
+        chart_sheets = set()
+        for definition in charts:
+            worksheet = get_sheet(definition)
+            add_xlsx_chart(worksheet, definition)
+            chart_sheets.add(worksheet.title)
+            expected_charts[worksheet.title] = len(worksheet._charts)
         workbook.save(output)
     del workbook
-    verify_xlsx(output, expected)
-    result = {"verified": True, "cells_changed": len(expected), "sheets": sorted({sheet for sheet, _ in expected})}
+    verify_xlsx(output, expected, expected_charts)
+    result = {"verified": True, "cells_changed": len(expected), "sheets": sorted({sheet for sheet, _ in expected} | chart_sheets)}
     if ranges:
         result["ranges_changed"] = len(ranges)
+    if charts:
+        result["charts_added"] = len(charts)
     return result

@@ -28,6 +28,9 @@ func TestNativeConversationDeliveryAndAdminProjection(t *testing.T) {
 		Messages: []service.NativeConversationReplayMessage{{Role: "user", Timestamp: 1, Content: json.RawMessage(`"private replay content"`)}},
 	}
 	first := mustAppendNativeRound(t, svc, owner, sessionID, input)
+	forkInput := service.NativeConversationFork{OperationID: uuid.NewString(), TurnID: first.TurnID}
+	_, _, err := svc.Fork(ctx, owner, sessionID, forkInput)
+	require.ErrorIs(t, err, service.ErrNativeConversationForkFilesPending)
 
 	files := NewOfficeResourcesRepository(integrationDB)
 	resource := service.OfficeResource{ID: uuid.NewString(), VersionID: uuid.NewString(), UserID: owner, Source: "upload", Name: "report.txt", MIME: "text/plain", Bytes: 5,
@@ -76,13 +79,25 @@ func TestNativeConversationDeliveryAndAdminProjection(t *testing.T) {
 	require.Len(t, branchHistory.Changes, 2)
 	require.Equal(t, "synced", branchHistory.Changes[0].Turn.Files[0].State)
 	require.Equal(t, reserved.VersionID, branchHistory.Changes[0].Turn.Files[0].CloudVersionID)
-	_, conflict, err := svc.Delete(ctx, owner, sessionID, left.Revision)
+	manual, conflict, err := svc.Fork(ctx, owner, sessionID, forkInput)
+	require.NoError(t, err)
+	require.False(t, conflict)
+	selectedHistory, err := svc.Changes(ctx, owner, manual.Conversation.ID, service.NativeConversationChangeQuery{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, selectedHistory.Changes, 1)
+	require.Equal(t, reserved.VersionID, selectedHistory.Changes[0].Turn.Files[0].CloudVersionID)
+	_, conflict, err = svc.Delete(ctx, owner, sessionID, left.Revision)
 	require.NoError(t, err)
 	require.False(t, conflict)
 	_, err = files.GetResourceVersion(ctx, owner, reserved.VersionID, false)
 	require.NoError(t, err, "the branch still references the delivery")
 
 	_, conflict, err = svc.Delete(ctx, owner, branch.Conversation.ID, branch.Revision)
+	require.NoError(t, err)
+	require.False(t, conflict)
+	_, err = files.GetResourceVersion(ctx, owner, reserved.VersionID, false)
+	require.NoError(t, err, "the manual fork still references the delivery")
+	_, conflict, err = svc.Delete(ctx, owner, manual.Conversation.ID, manual.Revision)
 	require.NoError(t, err)
 	require.False(t, conflict)
 	_, err = files.GetResourceVersion(ctx, owner, reserved.VersionID, false)

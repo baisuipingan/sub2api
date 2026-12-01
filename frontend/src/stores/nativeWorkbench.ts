@@ -2,12 +2,16 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from './auth'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
-import type { NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeApproval, NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
-import { openNativeWorkspace } from '@/workbench-native/workspace'
-import { createNativeConversationSync } from '@/workbench-native/workspace/conversationSync'
-import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
+import { closeNativeAccountOutbox, getNativeAccountOutbox } from '@/workbench-native/workspace/accountOutbox'
+import { isNativeExtensionGrantActive, selectNativeExtensions } from '@/workbench-native/extensions/catalog'
+import { closeNativeMCPConnection, nativeMCPConnectionAllowed, readNativeExtensionResource } from '@/workbench-native/extensions/mcp'
+import { getNativeExtensionPolicy, nativeGrantAllowed } from '@/workbench-native/extensions/policy'
+import type { NativeExtensionEvent } from '@/workbench-native/extensions/definitions'
+import { currentNativeDirectory, disconnectNativeDirectory, runNativeDirectoryAction } from '@/workbench-native/workspace/directory'
+import type { NativeDirectoryApproval } from '@/workbench-native/workspace/directoryProtocol'
 
 export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const auth = useAuthStore()
@@ -16,7 +20,12 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const busy = ref(false)
   const startedAt = ref<number>()
   const phase = shallowRef<NativeRunPhase>()
+  const approvals = shallowRef<NativeApproval[]>([])
+  const directoryApproval = shallowRef<NativeDirectoryApproval>()
+  let resolveDirectoryApproval: ((allowed: boolean) => void) | undefined
+  const extensionEvents = shallowRef<NativeExtensionEvent[]>([])
   const queuedSteering = shallowRef<{ id: string; text: string }>()
+  let queuedSteeringDurable = false
   const steeringPending = computed(() => Boolean(queuedSteering.value))
   const recoverableSteering = shallowRef(new Map<string, string>())
   const checkpoint = shallowRef<NativePresentedCheckPoint>()
@@ -35,45 +44,27 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const error = ref('')
   let worker: Worker | undefined
   const idleWaiters = new Set<() => void>()
-
-  async function publishFinishedTurn(userId: number | undefined) {
-    if (!userId || userId !== auth.user?.id) return
-    const controller = new AbortController()
-    const unwatch = watch(() => auth.user?.id, id => { if (id !== userId) controller.abort() }, { flush: 'sync' })
-    try {
-      const workspace = await openNativeWorkspace(userId)
-      const sync = createNativeConversationSync(userId, workspace)
-      const abort = () => sync.close()
-      controller.signal.addEventListener('abort', abort, { once: true })
-      try {
-        controller.signal.throwIfAborted()
-        await sync.flush()
-        controller.signal.throwIfAborted()
-        await createNativeDeliveries(userId, workspace).flush({ signal: controller.signal })
-      } finally {
-        controller.signal.removeEventListener('abort', abort)
-        sync.close()
-        workspace.close()
-      }
-    } catch { /* The account-scoped outbox remains available for the next sync. */ }
-    finally { unwatch() }
-  }
+  let outbox: ReturnType<typeof getNativeAccountOutbox> | undefined
+  let extensionScope: AbortController | undefined
 
   function finishWorker(current: Worker, interrupted = false) {
     if (worker !== current) return
+    extensionScope?.abort()
     current.terminate()
     worker = undefined
+    approvals.value = []
     busy.value = false
     startedAt.value = undefined
     phase.value = undefined
     textParts.value = []
     const unsaved = queuedSteering.value
     queuedSteering.value = undefined
-    if (unsaved && accountId.value === auth.user?.id) {
+    if (unsaved && !queuedSteeringDurable && accountId.value === auth.user?.id) {
       const previous = recoverableSteering.value.get(sessionId.value)
       const text = previous ? previous + '\n\n' + unsaved.text : unsaved.text
       recoverableSteering.value = new Map(recoverableSteering.value).set(sessionId.value, text)
     }
+    queuedSteeringDurable = false
     if (interrupted) {
       error.value = '浏览器任务已停止，可以从最近的检查点继续。'
     }
@@ -82,12 +73,17 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   }
 
   watch(() => auth.user?.id, (userId, previousUserId) => {
+    if (previousUserId !== undefined && previousUserId !== userId) closeNativeAccountOutbox(previousUserId)
+    outbox = userId ? getNativeAccountOutbox(userId) : undefined
+    void outbox?.flush()
     if (previousUserId !== undefined && userId !== previousUserId) {
+      closeNativeMCPConnection(previousUserId)
+      disconnectNativeDirectory(previousUserId)
       queuedSteering.value = undefined
       recoverableSteering.value = new Map()
       void stopAndWait()
     }
-  }, { flush: 'sync' })
+  }, { flush: 'sync', immediate: true })
 
   function send(command: NativeWorkerCommand) {
     worker?.postMessage(command)
@@ -98,16 +94,35 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     if (auth.user?.id !== input.userId) throw new Error('登录账号已改变，请重新打开工作台。')
     assertWorkbenchAccountToken(input.userId)
     assertWorkbenchAccountToken(input.userId, input.sessionToken)
+    const extensions = selectNativeExtensions(input.userId, input.sessionId)
+    const directoryGrant = currentNativeDirectory(input.userId, input.sessionId)
     worker ??= new Worker(new URL('../workbench-native/agent.worker.ts', import.meta.url), { type: 'module' })
     const current = worker
+    const scope = new AbortController()
+    extensionScope = scope
+    let pendingExtensionPolicy: ReturnType<typeof getNativeExtensionPolicy> | undefined
+    const refreshExtensionPolicy = () => pendingExtensionPolicy ??= getNativeExtensionPolicy(scope.signal).finally(() => {
+      pendingExtensionPolicy = undefined
+    })
     current.onmessage = ({ data }: MessageEvent<NativeWorkerEvent>) => {
       if (worker !== current) return
       switch (data.type) {
         case 'state': checkpoint.value = data.checkpoint; textParts.value = []; break
         case 'phase': phase.value = data.phase; break
+        case 'steering-queued':
+          if (queuedSteering.value?.id === data.id) queuedSteeringDurable = true
+          break
         case 'steering-saved':
           if (queuedSteering.value?.id === data.id) queuedSteering.value = undefined
           break
+        case 'steering-rejected': {
+          const pending = queuedSteering.value
+          if (pending?.id === data.id) {
+            queuedSteering.value = undefined
+            recoverableSteering.value = new Map(recoverableSteering.value).set(sessionId.value, pending.text)
+          }
+          break
+        }
         case 'output': {
           const parts = textParts.value.slice()
           const text = data.replace ? data.text : (parts[data.index]?.text ?? '') + data.text
@@ -117,6 +132,61 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
         }
         case 'tool': liveTools.value = new Map(liveTools.value).set(data.activity.id, data.activity); break
         case 'error': error.value = data.message; break
+        case 'extension-event':
+          extensionEvents.value = [...extensionEvents.value.slice(-79), data.event]
+          break
+        case 'approval':
+          if (checkpoint.value?.runId === data.approval.turnId) approvals.value = [...approvals.value, data.approval]
+          break
+        case 'approval-settled':
+          approvals.value = approvals.value.filter(item => item.turnId !== data.turnId || item.itemId !== data.itemId)
+          break
+        case 'directory-request':
+          void (async () => {
+            const reply: Extract<NativeWorkerCommand, { type: 'directory-result' }> = { type: 'directory-result', id: data.id }
+            try {
+              if (directoryGrant?.id !== data.grantId || checkpoint.value?.runId !== data.turnId) throw new Error('本机目录授权已失效。')
+              const assertAccount = () => {
+                if (worker !== current || auth.user?.id !== input.userId) throw new Error('登录账号已改变，请重新打开工作台。')
+                assertWorkbenchAccountToken(input.userId)
+              }
+              reply.value = await runNativeDirectoryAction(input.userId, input.sessionId, data.grantId,
+                `${data.turnId}:${data.itemId}`, data.action, { signal: scope.signal, assertAccount, approve: askDirectoryApproval })
+            } catch (cause) {
+              reply.error = cause instanceof Error ? cause.message : '本机目录操作未完成。'
+            } finally {
+              if (worker === current) current.postMessage(reply)
+            }
+          })()
+          break
+        case 'extension-request':
+          void (async () => {
+            const reply: Extract<NativeWorkerCommand, { type: 'extension-result' }> = { type: 'extension-result', id: data.id }
+            try {
+              if (scope.signal.aborted || data.grant.userId !== auth.user?.id || data.grant.sessionId !== input.sessionId ||
+                  !isNativeExtensionGrantActive(data.grant)) return
+              assertWorkbenchAccountToken(input.userId)
+              if (data.grant.kind !== 'project') {
+                const policy = await refreshExtensionPolicy()
+                scope.signal.throwIfAborted()
+                assertWorkbenchAccountToken(input.userId)
+                if (!isNativeExtensionGrantActive(data.grant) || !nativeGrantAllowed(policy, data.grant)) return
+                if (data.grant.kind === 'connector' && !nativeMCPConnectionAllowed(input.userId, policy)) return
+              }
+              reply.allowed = true
+              if (data.uri !== undefined) {
+                const resource = await readNativeExtensionResource(data.grant, data.uri, scope.signal)
+                assertWorkbenchAccountToken(input.userId)
+                scope.signal.throwIfAborted()
+                reply.resource = resource
+              }
+            } catch {
+              reply.allowed = false
+            } finally {
+              if (worker === current) current.postMessage(reply)
+            }
+          })()
+          break
         case 'refresh-auth':
           void (async () => {
             let token: string | undefined
@@ -135,7 +205,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
           break
         case 'idle':
           finishWorker(current)
-          if (checkpoint.value && !['running', 'interrupted'].includes(checkpoint.value.status)) void publishFinishedTurn(accountId.value)
+          if (checkpoint.value && !['running', 'interrupted'].includes(checkpoint.value.status)) void outbox?.flush()
           break
       }
     }
@@ -152,15 +222,45 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     accountId.value = input.userId
     startedAt.value = Date.now()
     busy.value = true
-    phase.value = { kind: 'generating' }
+    phase.value = { kind: 'waiting-for-model' }
     checkpoint.value = undefined
     textParts.value = []
     liveTools.value = new Map()
+    extensionEvents.value = []
     error.value = ''
-    send({ type: 'run', input })
+    send({ type: 'run', input: { ...input, commandId: input.commandId ?? crypto.randomUUID(),
+      extensions, directoryGrant } })
   }
 
-  function stop() { send({ type: 'stop' }) }
+  function askDirectoryApproval(approval: NativeDirectoryApproval, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted()
+    if (directoryApproval.value) throw new Error('已有一项本机文件修改正在等待确认。')
+    return new Promise(resolve => {
+      const settle = (allowed: boolean) => {
+        signal.removeEventListener('abort', abort)
+        resolveDirectoryApproval = undefined
+        directoryApproval.value = undefined
+        resolve(allowed)
+      }
+      const abort = () => settle(false)
+      resolveDirectoryApproval = settle
+      signal.addEventListener('abort', abort, { once: true })
+      directoryApproval.value = approval
+    })
+  }
+
+  function decideDirectoryApproval(id: string, allowed: boolean) {
+    if (directoryApproval.value?.id === id) resolveDirectoryApproval?.(allowed)
+  }
+
+  function stop() {
+    extensionScope?.abort()
+    send({ type: 'stop', expectedTurnId: checkpoint.value?.runId })
+  }
+  function decideApproval(approval: NativeApproval, allowed: boolean) {
+    if (!approvals.value.some(item => item.turnId === approval.turnId && item.itemId === approval.itemId)) return
+    send({ type: 'approval-decision', turnId: approval.turnId, itemId: approval.itemId, allowed })
+  }
   function stopAndWait(timeoutMs = 9_000): Promise<void> {
     if (!busy.value) return Promise.resolve()
     const current = worker
@@ -188,9 +288,12 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     })
   }
   function steer(text: string): boolean {
-    if (!worker || !busy.value || queuedSteering.value || !text.trim() || text.length > 16_000 || accountId.value !== auth.user?.id) return false
+    const expectedTurnId = checkpoint.value?.runId
+    if (!worker || !busy.value || !expectedTurnId || phase.value?.kind === 'stopping' || queuedSteering.value ||
+      !text.trim() || text.length > 16_000 || accountId.value !== auth.user?.id) return false
     const id = crypto.randomUUID()
-    worker.postMessage({ type: 'steer', id, text } satisfies NativeWorkerCommand)
+    queuedSteeringDurable = false
+    worker.postMessage({ type: 'steer', id, text, expectedTurnId } satisfies NativeWorkerCommand)
     queuedSteering.value = { id, text }
     return true
   }
@@ -203,7 +306,8 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   }
 
   return {
-    sessionId, accountId, busy, startedAt, phase, steeringPending, recoverableSteering,
+    sessionId, accountId, busy, startedAt, phase, approvals, decideApproval, directoryApproval, decideDirectoryApproval,
+    extensionEvents, steeringPending, recoverableSteering,
     checkpoint, turns, output, commentary, error, start, stop, stopAndWait, steer, takeRecoverableSteering,
   }
 })

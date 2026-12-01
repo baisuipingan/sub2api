@@ -34,6 +34,13 @@ type NativeConversationTurn struct {
 	DurationMS           *int64                       `json:"duration_ms,omitempty"`
 	ModelOperationIDs    []string                     `json:"model_operation_ids,omitempty"`
 	RemoteOperationIDs   []string                     `json:"remote_operation_ids,omitempty"`
+	Plan                 []NativeConversationPlanItem `json:"plan,omitempty"`
+	ErrorSummary         string                       `json:"error_summary,omitempty"`
+}
+
+type NativeConversationPlanItem struct {
+	Description string `json:"description"`
+	Status      string `json:"status"`
 }
 
 type NativeConversationPolicy struct {
@@ -216,8 +223,25 @@ func validNativeTurn(turn NativeConversationTurn) bool {
 	if !validNativeConversationUUID(turn.ID) || !optionalNativeUUID(turn.ParentTurnID) || !optionalNativeUUID(turn.ReplaceTurnID) ||
 		turn.ID == turn.ParentTurnID || turn.ID == turn.ReplaceTurnID || !nativeEpoch.MatchString(turn.ContextVersion) ||
 		len(turn.Messages) == 0 || len(turn.Messages) > 64 || len(turn.Files) > 64 || len(turn.Tools) > 128 || len(turn.Citations) > 100 ||
+		len(turn.Plan) > 16 || !validNativeText(turn.ErrorSummary, 512) ||
 		!validNativeOperationIDs(turn.ModelOperationIDs) || !validNativeOperationIDs(turn.RemoteOperationIDs) ||
 		!validNativeOperationIDs(turn.AttachmentVersionIDs) || !validNativeOperationIDs(turn.OutputVersionIDs) || !validNativeDuration(turn.DurationMS) {
+		return false
+	}
+	activePlanItems := 0
+	for _, item := range turn.Plan {
+		if !validNativeText(item.Description, 350) {
+			return false
+		}
+		switch item.Status {
+		case "pending", "completed":
+		case "in_progress":
+			activePlanItems++
+		default:
+			return false
+		}
+	}
+	if activePlanItems > 1 {
 		return false
 	}
 	switch turn.Status {

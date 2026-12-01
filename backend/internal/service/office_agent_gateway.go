@@ -39,18 +39,27 @@ type OfficeGatewayReply struct {
 }
 
 type workbenchGatewayOutcome struct {
-	status            int
-	code              string
-	hasUsage          bool
-	browserModel      bool
-	upstreamAttempted bool
-	upstreamUncertain bool
-	settlementFailed  bool
+	status                int
+	code                  string
+	hasUsage              bool
+	browserModel          bool
+	privateModelReasoning bool
+	upstreamAttempted     bool
+	upstreamUncertain     bool
+	settlementFailed      bool
 }
 
 func IsBrowserModelGatewayRequest(ctx context.Context) bool {
 	outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
 	return outcome != nil && outcome.browserModel
+}
+
+// MarkBrowserModelPrivateReasoning applies the replay privacy of the trusted
+// upstream route to its browser operation. Live event delivery is unaffected.
+func MarkBrowserModelPrivateReasoning(ctx context.Context) {
+	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		outcome.privateModelReasoning = true
+	}
 }
 
 func MarkBrowserModelUpstreamAttempt(ctx context.Context) {

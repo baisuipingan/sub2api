@@ -50,7 +50,7 @@ describe('native conversation sync against earlier servers', () => {
     localStorage.setItem('auth_token', `header.${btoa(JSON.stringify({ user_id: 42 }))}.signature`)
     vi.stubGlobal('indexedDB', { databases: async () => [] })
     vi.stubGlobal('navigator', { locks: { request: async (_name: string, _options: LockOptions, run: () => Promise<void>) => run() } })
-    return { workspace, sync: createNativeConversationSync(42, workspace as unknown as NativeWorkspace) }
+    return { pending, workspace, sync: createNativeConversationSync(42, workspace as unknown as NativeWorkspace) }
   }
 
   afterEach(() => {
@@ -90,6 +90,27 @@ describe('native conversation sync against earlier servers', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(workspace.acknowledgeConversationMutation).not.toHaveBeenCalled()
     expect(workspace.updatePendingConversationMutation).toHaveBeenCalledWith({ ...entry, blockedReason: expect.any(String) })
+  })
+
+  it('continues other sessions when one request times out and preserves the original operation', async () => {
+    const { pending, sync, workspace } = fixture()
+    const second = { ...entry, sessionId: 'afa2cffe-a2b6-4c2f-8da5-bbe48c3df573',
+      operationId: '1a4eb473-e9a0-4c71-9b0a-27b7b772fd5c' }
+    const secondRecord = { ...record, id: second.sessionId }
+    pending.push(second)
+    const fetch = vi.fn(async (path: string, init: RequestInit) => {
+      expect(init.signal).toBeInstanceOf(AbortSignal)
+      if (path.includes(entry.sessionId)) throw new DOMException('deadline exceeded', 'TimeoutError')
+      return Response.json({ code: 0, data: { conversation: secondRecord, revision: 1, turn_id: turnId } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    await sync.flush()
+    sync.close()
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      expect.stringContaining(entry.sessionId), expect.stringContaining(second.sessionId),
+    ])
+    expect(workspace.acknowledgeConversationMutation).toHaveBeenCalledWith(second, secondRecord, 1)
+    expect(workspace.updatePendingConversationMutation).not.toHaveBeenCalled()
   })
 })
 

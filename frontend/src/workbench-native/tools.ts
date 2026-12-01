@@ -1,7 +1,7 @@
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core'
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema'
 import type { NativeFilePatch, NativeFileVersion, NativeSessionLease } from './workspace'
-import { safeFileName } from './workspace/files'
+import { safeFileName, validateNativeFileDelivery } from './workspace/files'
 import type { NativeRunInput } from './protocol'
 import { BrowserOfficeClient } from './office/client'
 import { describeOfficeAction, officeAttachmentIDs, OFFICE_FILE_BYTES } from './office/protocol'
@@ -12,6 +12,7 @@ import { remoteDeliveryVersion } from './workspace/deliveries'
 import { isWorkbenchHTML, workbenchHTMLMime } from '@/utils/workbenchHTML'
 import { applyTextPatch, parseTextPatch } from './textPatch'
 import { readTextLines, searchTextLines, type TextSearchMatch } from './textRead'
+import { combineNativeSignals } from './abort'
 
 type ToolResult = AgentToolResult<Record<string, unknown>>
 type WorkbenchFetch = (path: string, init: RequestInit) => Promise<Response>
@@ -46,6 +47,7 @@ export function localTools(
   office: BrowserOfficeClient, request: WorkbenchFetch,
   deliverFiles?: (versionIds: string[]) => Promise<void>,
   retainedDeliveryIds?: () => readonly string[],
+  onSearchReceiptUnavailable?: (message: string) => void,
 ): AgentTool[] {
   const allowedFile = async (id: string, signal?: AbortSignal) => {
     const remote = (await lease.listConversationFiles()).find(file => file.version_id === id)
@@ -268,7 +270,7 @@ export function localTools(
   }
   const writeText: AgentTool<typeof writeSchema> = {
     name: 'write_text', label: '生成文件',
-    description: 'Create a new TXT, Markdown, CSV, JSON, or HTML artifact from complete text. For edits to an existing file, use search_text, read_text and apply_patch. Use .html for a self-contained web page with inline CSS and JavaScript, then deliver that file.',
+    description: 'Create a new TXT, Markdown, CSV, JSON, or HTML artifact from complete text. For edits, use search_text, read_text and apply_patch. For a self-contained Snake HTML add an application/json script with id hahacode-playable and {"version":1,"engine":"snake"} to enable in-workbench play. Keep the standalone HTML functional when downloaded.',
     parameters: writeSchema, executionMode: 'sequential', replay: 'safe',
     async execute(id, args, signal) {
       const operation = assistantOperation(runId, id)
@@ -298,14 +300,16 @@ export function localTools(
         const byID = new Map((await lease.listFiles()).map(file => [file.id, file]))
         const revoked = new Set((await lease.listConversationFiles()).filter(file => file.state === 'revoked').map(file => file.version_id))
         const hidden = new Set(await lease.listHiddenFileIds())
-        const files = [...new Set(args.version_ids)].map(id => {
+        const files = []
+        for (const id of new Set(args.version_ids)) {
           const file = byID.get(id)
           if (!file || !activeFileIds.includes(id) || hidden.has(id) || revoked.has(id) || (file.cloud && revoked.has(file.cloud.versionId))) {
             throw new Error('请选择已添加到当前会话的可用文件版本。')
           }
-          if (!file.bytes) throw new Error('空文件可以留在本机工作区，请加入内容后再交付。')
-          return { version_id: file.id, name: file.name }
-        })
+          if (!file.cloud) await validateNativeFileDelivery(await lease.readFile(file.id))
+          signal?.throwIfAborted()
+          files.push({ version_id: file.id, name: file.name })
+        }
         const ids = files.map(file => file.version_id)
         await deliverFiles(ids)
         return toolValue({ delivered_version_ids: ids, files })
@@ -317,14 +321,21 @@ export function localTools(
     const schema = obj({ query: str() })
     const search: AgentTool<typeof schema> = {
       name: 'web_search', label: '联网搜索', description: 'Search public online sources and return titles, links and snippets.',
-      parameters: schema, replay: 'safe',
+      parameters: schema, replay: 'safe', executionMode: 'sequential',
       async execute(toolCallId, args, signal) {
         const operation = assistantOperation(runId, toolCallId)
         const cached = await lease.getReceipt<ToolResult>(operation)
         if (cached) return cached
-        const result = await searchPublicWeb(request, args.query, await externalID(lease, operation, 'search'), input.policy.searchPrice, signal)
-        await lease.saveReceipt(operation, result)
-        return result
+        const existing = await lease.getRemoteRequest(operation)
+        try {
+          const result = await searchPublicWeb(request, args.query, await externalID(lease, operation, 'search'),
+            input.policy.searchPrice, signal, existing !== undefined)
+          await lease.saveReceipt(operation, result)
+          return result
+        } catch (error) {
+          if (error instanceof SearchReceiptUnavailable) onSearchReceiptUnavailable?.(error.message)
+          throw error
+        }
       },
     }
     tools.push(search)
@@ -444,21 +455,67 @@ interface SearchResult {
   error_code?: string
 }
 
-async function searchPublicWeb(request: WorkbenchFetch, query: string, operationId: string, price?: number, signal?: AbortSignal): Promise<ToolResult> {
+export async function searchPublicWeb(request: WorkbenchFetch, query: string, operationId: string, price?: number, signal?: AbortSignal,
+  admitted = false): Promise<ToolResult> {
   const endpoint = buildApiUrl('/workbench/search')
-  const headers = { 'Content-Type': 'application/json' }
-  const reply = await request(endpoint, {
-    method: 'POST', headers, signal,
-    body: JSON.stringify({ query, operation_id: operationId, expected_price_usd: price, limit: 5 }),
-  })
-  let result = await readSearch(reply)
-  for (let attempt = 0; result.status === 'running' && attempt < 15; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, 1_000))
-    signal?.throwIfAborted()
-    result = await readSearch(await request(`${endpoint}/${operationId}`, { signal }))
+  const receiptPath = `${endpoint}/${operationId}`
+  const deadline = AbortSignal.timeout(25_000)
+  const operationSignal = signal ? combineNativeSignals([signal, deadline]) : deadline
+  const transient = (error: unknown) => error instanceof TypeError || error instanceof SyntaxError ||
+    (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'NetworkError'))
+  let result: SearchResult | undefined
+  let replaySubmitted = false
+  const submitSameOperation = async () => {
+    const timeout = combineNativeSignals([operationSignal, AbortSignal.timeout(3_000)])
+    const reply = await request(endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: timeout,
+      body: JSON.stringify({ query, operation_id: operationId, expected_price_usd: price, limit: 5 }),
+    })
+    if (!reply.ok && (reply.status === 408 || reply.status === 429 || reply.status >= 500)) {
+      await reply.body?.cancel()
+      return
+    }
+    result = await readSearch(reply)
+    replaySubmitted = true
   }
-  if (result.status !== 'succeeded') throw new Error(result.error_code ? `搜索未完成（${result.error_code}）。` : '搜索还在进行，请稍后继续。')
+  if (!admitted) {
+    try { await submitSameOperation() }
+    catch (error) {
+      signal?.throwIfAborted()
+      if (!transient(error)) throw error
+    }
+  }
+  while ((!result || result.status === 'running') && !operationSignal.aborted) {
+    if (result) await new Promise(resolve => setTimeout(resolve, 700))
+    if (operationSignal.aborted) break
+    try {
+      const reply = await request(receiptPath, { signal: combineNativeSignals([operationSignal, AbortSignal.timeout(3_000)]) })
+      if (reply.status === 404) {
+        await reply.body?.cancel()
+        if (!replaySubmitted) await submitSameOperation()
+        continue
+      }
+      if (reply.ok || (reply.status !== 408 && reply.status !== 429 && reply.status < 500)) {
+        result = await readSearch(reply)
+        continue
+      }
+      await reply.body?.cancel()
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!transient(error)) throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, 700))
+  }
+  signal?.throwIfAborted()
+  if (!result || result.status === 'running') throw new SearchReceiptUnavailable()
+  if (result.status !== 'succeeded') throw new Error(result.error_code ? `搜索未完成（${result.error_code}）。` : '搜索未完成。')
   return toolValue({ results: result.results ?? [] })
+}
+
+class SearchReceiptUnavailable extends Error {
+  constructor() {
+    super('搜索仍在进行或回执暂不可用。继续任务时会查询原搜索结果。')
+  }
 }
 
 async function readPublicPage(request: WorkbenchFetch, url: string, operationId: string, signal?: AbortSignal): Promise<ToolResult> {
