@@ -24,6 +24,12 @@ const cell = { anyOf: [string, { type: 'number' }, boolean, { type: 'null' }] }
 const rows = array(array(cell))
 const cellStyle = { format: string, bold: boolean }
 const slides = array(object({ title: string, text: string, layout: integer }, 'title'))
+const chartFields = {
+  type: { type: 'string', enum: ['bar', 'line'] }, title: string,
+  data_range: { type: 'string', description: 'In-sheet value series range such as B1:C12, including series headers when headers is true.' },
+  categories_range: { type: 'string', description: 'Optional one-column range such as A2:A12 with one category per data row.' },
+  anchor: { type: 'string', description: 'The top-left sheet cell for the chart, such as E2.' }, headers: boolean,
+}
 
 export const browserOfficeTools = [
   tool('create_docx', 'Create a Word document from a title and paragraphs and deliver a verified file.',
@@ -34,15 +40,17 @@ export const browserOfficeTools = [
     object({ version_id, name: string, edits }, 'version_id', 'edits')),
   tool('batch_edit_docx', 'Replace exact text in the Word documents inside a ZIP, retain other files, and return per-file results.',
     object({ version_id, name: string, edits }, 'version_id', 'edits')),
-  tool('create_xlsx', 'Create an Excel workbook from structured rows and optional cell styles. Formulas start with = and are written for the spreadsheet app to calculate.',
-    object({ name: string, sheets: array(object({ name: string, rows, styles: array(object({ cell: string, ...cellStyle }, 'cell')) }, 'name', 'rows')) }, 'name', 'sheets')),
+  tool('create_xlsx', 'Create an Excel workbook from structured rows, optional cell styles and up to eight native bar or line charts. Formulas start with = and are written for the spreadsheet app to calculate.',
+    object({ name: string, sheets: array(object({ name: string, rows, styles: array(object({ cell: string, ...cellStyle }, 'cell')),
+      charts: array(object(chartFields, 'type', 'title', 'data_range', 'anchor')) }, 'name', 'rows')) }, 'name', 'sheets')),
   tool('read_xlsx', 'Read worksheet names and a cell range such as A1:F25. data_only returns existing cached values, if any. A missing value may mean the formula is awaiting calculation.',
     object({ version_id, sheet: string, range: string, data_only: boolean }, 'version_id')),
-  tool('edit_xlsx', 'Set cell or rectangular range values, formulas, and optional formatting. Use A1 notation. Formulas are written for the spreadsheet app to calculate.',
+  tool('edit_xlsx', 'Set cells, ranges, styles or native bar and line charts in a workbook or template. Use A1 notation. Formulas are written for the spreadsheet app to calculate.',
     object({
       version_id, name: string,
       cells: array(object({ sheet: string, cell: string, value: cell, ...cellStyle }, 'sheet', 'cell')),
       ranges: array(object({ sheet: string, range: string, values: rows, ...cellStyle }, 'sheet', 'range')),
+      charts: array(object({ sheet: string, ...chartFields }, 'sheet', 'type', 'title', 'data_range', 'anchor')),
     }, 'version_id')),
   tool('create_pptx', 'Create a PowerPoint file from slide titles and body text.',
     object({ name: string, slides }, 'name', 'slides')),

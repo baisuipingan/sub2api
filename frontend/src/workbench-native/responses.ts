@@ -20,6 +20,13 @@ export function responseTextPlacement(event: unknown): { index: number; placemen
 const terminalTypes = new Set(['response.completed', 'response.incomplete', 'response.failed', 'response.done', 'response.cancelled', 'response.canceled'])
 const maxFrameLength = 6 * 1024 * 1024
 
+interface StreamedReasoningItem {
+  finished?: WireObject
+  id?: string
+  started?: boolean
+  parts: Map<number, { deltas: string[]; done?: string }>
+}
+
 // Normalize the native Responses wire format before passing it to Pi. Pi owns
 // the per-item parser and the next-model/tool decision.
 export function normalizeResponsesStream(response: Response, cursor: (id: number) => void = () => {}): Response {
@@ -28,8 +35,50 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const finishedItems = new Map<number, WireObject>()
+  const reasoningItems = new Map<number, StreamedReasoningItem>()
+  let reasoningSequenceIncomplete = false
+  let replayRedacted = false
+  let previousEventID = 0
   let pending = ''
   let ended = false
+
+  function rememberReasoning(event: WireObject, outputIndex: number) {
+    const item = isObject(event.item) && event.item.type === 'reasoning' ? event.item : undefined
+    const isDelta = event.type === 'response.reasoning_text.delta'
+    const isDone = event.type === 'response.reasoning_text.done'
+    if (!item && !isDelta && !isDone) return
+    const record: StreamedReasoningItem = reasoningItems.get(outputIndex) ?? { parts: new Map() }
+    const id = item?.id ?? event.item_id
+    if (typeof id === 'string') {
+      if (record.id && record.id !== id) throw new Error('模型返回了冲突的推理上下文。')
+      record.id = id
+    }
+    reasoningItems.set(outputIndex, record)
+    if (item && event.type === 'response.output_item.done') record.finished = item
+    const index = event.content_index ?? 0
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return
+    if (isDelta || isDone) {
+      const part = record.parts.get(index) ?? { deltas: [] }
+      if (isDelta && typeof event.delta === 'string') part.deltas.push(event.delta)
+      if (isDone && typeof event.text === 'string') part.done = event.text
+      record.parts.set(index, part)
+    }
+  }
+
+  function reasoningWithContent(item: WireObject, record?: StreamedReasoningItem) {
+    const hasContent = (value: unknown) => Array.isArray(value) && value.length > 0 &&
+      value.every(part => isObject(part) && part.type === 'reasoning_text' && typeof part.text === 'string') &&
+      value.some(part => part.text.length > 0)
+    if (hasContent(item.content) || (record?.id && record.id !== item.id)) return item
+    if (record?.finished?.id === item.id && hasContent(record?.finished?.content)) return { ...item, content: record?.finished?.content }
+    const parts = [...(record?.parts ?? [])].sort(([a], [b]) => a - b)
+    const redacted = replayRedacted || item.workbench_replay_redacted === true || record?.finished?.workbench_replay_redacted === true
+    if (!parts.length || parts.some(([index, part], ordinal) => index !== ordinal ||
+      (part.done === undefined && (redacted || reasoningSequenceIncomplete || !part.deltas.length)))) {
+      return redacted && !item.encrypted_content ? { ...item, workbench_replay_redacted: true } : item
+    }
+    return { ...item, content: parts.map(([, part]) => ({ type: 'reasoning_text', text: part.done ?? part.deltas.join('') })) }
+  }
 
   function frame(text: string): { content: string; terminal: boolean } {
     let id = 0
@@ -42,12 +91,35 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
     const event: unknown = JSON.parse(data.join('\n'))
     if (!isObject(event) || typeof event.type !== 'string') throw new Error('模型响应事件格式无效。')
     const encode = (item: WireObject) => `data: ${JSON.stringify(item)}\n\n`
+    if (event.type === 'response.workbench_replay_redacted') replayRedacted = true
+    if (Number.isSafeInteger(id) && id > 0) {
+      if (id !== previousEventID + 1) reasoningSequenceIncomplete = true
+      previousEventID = id
+    }
+    if (typeof event.output_index === 'number' && Number.isSafeInteger(event.output_index) && event.output_index >= 0) {
+      rememberReasoning(event, event.output_index)
+    }
+    const reasoning = typeof event.output_index === 'number' ? reasoningItems.get(event.output_index) : undefined
+    let reasoningStart = ''
+    if (reasoning?.id && !reasoning.started) {
+      reasoning.started = true
+      if (event.type !== 'response.output_item.added') {
+        reasoningStart = encode({ type: 'response.output_item.added', output_index: event.output_index,
+          item: { id: reasoning.id, type: 'reasoning', status: 'in_progress' } })
+      }
+    }
     if (event.type === 'response.output_item.done' && Number.isSafeInteger(event.output_index) && isObject(event.item)) {
       finishedItems.set(event.output_index as number, event.item)
+      // The final Responses item may be the first one with full plaintext.
+      // Pi closes its reasoning slot at item.done, so close it only once.
+      if (event.item.type === 'reasoning') {
+        if (Number.isSafeInteger(id) && id > 0) cursor(id)
+        return { content: reasoningStart, terminal: false }
+      }
     }
     if (!terminalTypes.has(event.type)) {
       if (Number.isSafeInteger(id) && id > 0) cursor(id)
-      return { content: encode(event), terminal: event.type === 'error' }
+      return { content: reasoningStart + encode(event), terminal: event.type === 'error' }
     }
 
     if (!isObject(event.response)) throw new Error('模型没有返回有效的结束信息。')
@@ -62,6 +134,13 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
     if (status !== 'completed' && status !== 'incomplete') throw new Error('模型响应尚未结束。')
 
     const additions: string[] = []
+    for (const [outputIndex, item] of finishedItems) {
+      if (item.type !== 'reasoning') continue
+      const canonical = Array.isArray(final.output) ? final.output[outputIndex] : undefined
+      const complete = isObject(canonical) && canonical.type === 'reasoning' && canonical.id === item.id ? { ...item, ...canonical } : item
+      additions.push(encode({ type: 'response.output_item.done', output_index: outputIndex,
+        item: reasoningWithContent(complete, reasoningItems.get(outputIndex)) }))
+    }
     if (Array.isArray(final.output)) {
       final.output.forEach((item: unknown, outputIndex) => {
         if (!isObject(item)) return
@@ -75,7 +154,8 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
           }
         }
         if (!known && (item.type === 'message' || item.type === 'reasoning' || (item.type === 'function_call' && status === 'completed'))) {
-          additions.push(encode({ type: 'response.output_item.done', output_index: outputIndex, item }))
+          const complete = item.type === 'reasoning' ? reasoningWithContent(item, reasoningItems.get(outputIndex)) : item
+          additions.push(encode({ type: 'response.output_item.done', output_index: outputIndex, item: complete }))
         }
       })
       if (final.output.length && status === 'completed') {
@@ -168,7 +248,6 @@ export function streamNativeResponses(
   options: SimpleStreamOptions | undefined,
   transport: typeof fetch,
   onProviderStreamEvent?: SimpleStreamOptions['onProviderStreamEvent'],
-  nativeResponsesProvider?: 'deepseek',
 ) {
   return stream(model, context, {
     ...options,
@@ -181,7 +260,7 @@ export function streamNativeResponses(
     reasoningEffort: reasoningEffort(options?.reasoning),
     onPayload: (payload: unknown) => {
       if (!isObject(payload)) return payload
-      if (nativeResponsesProvider === 'deepseek' && options?.reasoning === 'max' && isObject(payload.reasoning)) {
+      if (options?.reasoning === 'max' && isObject(payload.reasoning)) {
         payload.reasoning.effort = 'max'
       }
       if (Array.isArray(payload.tools) && payload.tools.length) {

@@ -29,10 +29,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string)
 	var filteredBody []byte
 	var filterErr error
-	if provider == PlatformDeepseek {
+	if provider == PlatformDeepseek && IsBrowserModelGatewayRequest(ctx) {
 		if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityWorkbenchDeepSeekResponses) {
 			return nil, errors.New("workbench native DeepSeek Responses account is unavailable")
 		}
+		MarkBrowserModelPrivateReasoning(ctx)
 		filteredBody, filterErr = normalizeWorkbenchDeepSeekResponsesRequest(body)
 	} else {
 		filteredBody, filterErr = filterOpenAIResponsesNoneReasoningEffortForAccount(account, body)

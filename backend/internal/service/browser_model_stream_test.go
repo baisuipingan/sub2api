@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func testBrowserModelWriter() (*browserModelStream, *browserModelWriter) {
@@ -17,9 +19,9 @@ func testBrowserModelWriter() (*browserModelStream, *browserModelWriter) {
 	return stream, writer
 }
 
-func TestBrowserModelDeepSeekReplayRedactsPlaintextButPreservesCursors(t *testing.T) {
+func TestBrowserModelReplayRedactsPlaintextButPreservesCursors(t *testing.T) {
 	replay := `id: 1
-data: {"type":"response.reasoning_text.delta","delta":"private delta"}
+data: {"type":"response.reasoning_text.delta","output_index":0,"delta":"private delta"}
 
 id: 2
 event: response.content_part.done
@@ -32,15 +34,65 @@ id: 4
 data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"reasoning-1","content":[{"type":"reasoning_text","text":"private terminal"}]},{"type":"message","content":[{"type":"output_text","text":"visible output"}]}]}}
 
 `
-	redacted := redactDeepSeekReplay(replay)
-	require.NotContains(t, redacted, "private")
-	require.Contains(t, redacted, "response.workbench_replay_redacted")
-	require.Contains(t, redacted, "visible output")
-	require.Contains(t, redacted, "response.completed")
-	require.Contains(t, redacted, "reasoning-1")
-	for _, cursor := range []string{"id: 1\n", "id: 2\n", "id: 3\n", "id: 4\n"} {
-		require.Contains(t, redacted, cursor)
+	for _, privateReasoning := range []bool{false, true} {
+		redacted := redactBrowserModelReplay(replay, privateReasoning)
+		require.NotContains(t, redacted, "private")
+		require.Contains(t, redacted, "response.workbench_replay_redacted")
+		require.Contains(t, redacted, `"source_type":"response.reasoning_text.delta","output_index":0`)
+		require.Contains(t, redacted, "visible output")
+		require.Contains(t, redacted, "response.completed")
+		require.Contains(t, redacted, "reasoning-1")
+		require.Equal(t, 2, strings.Count(redacted, `"workbench_replay_redacted":true`))
+		for _, cursor := range []string{"id: 1\n", "id: 2\n", "id: 3\n", "id: 4\n"} {
+			require.Contains(t, redacted, cursor)
+		}
 	}
+}
+
+func TestBrowserModelReplayPreservesOpaqueContinuationWhenAllowed(t *testing.T) {
+	payload := `{"type":"response.output_item.done","item":{"type":"reasoning","content":[],"summary":[{"text":"summary"}],"encrypted_content":"opaque"}}`
+	standard := redactBrowserModelReplayPayload(payload, "", false)
+	require.Contains(t, standard, "opaque")
+	require.Contains(t, standard, "summary")
+	require.NotContains(t, standard, "workbench_replay_redacted")
+	private := redactBrowserModelReplayPayload(payload, "", true)
+	require.NotContains(t, private, "opaque")
+	require.NotContains(t, private, "summary")
+	require.NotContains(t, private, "workbench_replay_redacted")
+}
+
+func TestBrowserModelStreamNormalizesSSEEventHeadersForCommonResponses(t *testing.T) {
+	_, writer := testBrowserModelWriter()
+	for _, frame := range []string{
+		"event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\n",
+		"event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n\n",
+	} {
+		_, err := writer.Write([]byte(frame))
+		require.NoError(t, err)
+	}
+	receipt := writer.result(context.Background(), workbenchGatewayOutcome{})
+	require.Equal(t, BrowserModelSucceeded, receipt.Status)
+	var eventTypes []string
+	for line := range strings.SplitSeq(receipt.Events, "\n") {
+		if data, ok := strings.CutPrefix(line, "data: "); ok {
+			eventTypes = append(eventTypes, gjson.Get(data, "type").String())
+		}
+	}
+	require.Equal(t, []string{"response.output_text.delta", "response.completed"}, eventTypes)
+}
+
+func TestBrowserModelOperationAcceptsBothFingerprintVersions(t *testing.T) {
+	body := []byte(`{"model":"flash","input":"hello","stream":true,"store":false}`)
+	digest := sha256.Sum256(body)
+	current := BrowserModelReceipt{APIKeyID: 1, Digest: digest[:]}
+	legacy := BrowserModelReceipt{APIKeyID: 1, Digest: legacyBrowserModelDigest(body)}
+	require.NoError(t, checkBrowserModelDigest(legacy, current, body))
+	require.NoError(t, checkBrowserModelDigest(current, legacy, body))
+
+	otherBody := []byte(`{"model":"flash","input":"changed","stream":true,"store":false}`)
+	otherDigest := sha256.Sum256(otherBody)
+	require.ErrorIs(t, checkBrowserModelDigest(legacy, BrowserModelReceipt{APIKeyID: 1, Digest: otherDigest[:]}, otherBody), ErrBrowserModelConflict)
+	require.ErrorIs(t, checkBrowserModelDigest(legacy, BrowserModelReceipt{APIKeyID: 2, Digest: digest[:]}, body), ErrBrowserModelConflict)
 }
 
 func TestBrowserModelStreamWithholdsTerminalUntilCommitted(t *testing.T) {

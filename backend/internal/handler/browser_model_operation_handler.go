@@ -112,20 +112,14 @@ func (h *BrowserModelOperationHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, errBrowserModelRoute)
 		return
 	}
-	provider := c.GetHeader("X-Workbench-Responses-Provider")
-	if provider == "" {
-		provider = service.PlatformOpenAI
-	} else if provider != service.PlatformDeepseek {
+	// Older browser builds sent a provider hint. The nested gateway resolves the
+	// authenticated route and uses this value only to detect a stale client.
+	legacyProvider := c.GetHeader("X-Workbench-Responses-Provider")
+	if legacyProvider != "" && legacyProvider != service.PlatformDeepseek {
 		response.ErrorFrom(c, errBrowserModelInvalid)
 		return
 	}
-	if provider != service.PlatformDeepseek && slices.ContainsFunc(gjson.GetBytes(body, "input").Array(), func(item gjson.Result) bool {
-		return item.Get("type").String() == "reasoning" && item.Get("content").Exists()
-	}) {
-		response.ErrorFrom(c, errBrowserModelInvalid)
-		return
-	}
-	ctx = context.WithValue(ctx, ctxkey.WorkbenchResponsesProvider, provider)
+	ctx = context.WithValue(ctx, ctxkey.WorkbenchLegacyResponsesProvider, legacyProvider)
 	key, err := h.keys.GetWorkbenchKey(ctx, userID, cfg.AgentGroupID)
 	if errors.Is(err, service.ErrOfficeRouteChanged) {
 		err = errBrowserModelRoute

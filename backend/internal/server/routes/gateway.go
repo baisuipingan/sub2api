@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -252,14 +253,7 @@ func RegisterGatewayRoutes(
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
 		// OpenAI Responses API: auto-route based on group platform
 		gateway.POST("/responses", func(c *gin.Context) {
-			ctx := c.Request.Context()
-			platform := getGroupPlatform(c)
-			provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string)
-			if native, _ := ctx.Value(ctxkey.WorkbenchNativeResponses).(bool); native &&
-				(service.WorkbenchNativeResponsesCapability(platform) == "" || provider != "" && provider != platform) {
-				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
-					"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native Responses route is unavailable",
-				}})
+			if !bindWorkbenchResponsesRoute(c) {
 				return
 			}
 			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
@@ -582,6 +576,23 @@ func dispatchCodexModelsGateway(c *gin.Context, openAIHandler, generatedHandler 
 		return
 	}
 	generatedHandler(c)
+}
+
+func bindWorkbenchResponsesRoute(c *gin.Context) bool {
+	ctx := c.Request.Context()
+	if native, _ := ctx.Value(ctxkey.WorkbenchNativeResponses).(bool); !native {
+		return true
+	}
+	platform := getGroupPlatform(c)
+	legacyProvider, _ := ctx.Value(ctxkey.WorkbenchLegacyResponsesProvider).(string)
+	if service.WorkbenchNativeResponsesCapability(platform) == "" || legacyProvider != "" && legacyProvider != platform {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
+			"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native Responses route is unavailable",
+		}})
+		return false
+	}
+	c.Request = c.Request.WithContext(context.WithValue(ctx, ctxkey.WorkbenchResponsesProvider, platform))
+	return true
 }
 
 // getGroupPlatform extracts the group platform from the API Key stored in context.

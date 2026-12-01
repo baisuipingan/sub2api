@@ -12,7 +12,8 @@ const maximumTextBytes = 128 * 1024
 const maximumSummaryBytes = 8 * 1024
 const maxHistoricalTurns = 12
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-export const deepSeekReasoningUnavailable = '本轮 DeepSeek 的临时推理上下文已丢失，无法继续工具调用。请发起新一轮对话。'
+export const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files'])
+export const nativeContinuationUnavailable = '本轮模型的临时接续信息已丢失，无法继续工具调用。请发起新一轮对话。'
 
 interface ContextPosition {
   turnId: string
@@ -72,7 +73,7 @@ export function nativeReasoningSignature(signature: string | undefined): string 
   if (!signature || !validText(signature, maximumTextBytes)) return
   const item = parse(signature)
   if (!object(item) || item.type !== 'reasoning' || !validText(item.id, 256) || !item.id) return
-  const { type, id, summary, status, encrypted_content: encryptedContent } = item
+  const { type, id, summary, status, encrypted_content: encryptedContent, workbench_replay_redacted: redacted } = item
   if (status !== undefined && !validText(status, 32)) return
   if (encryptedContent != null && !validText(encryptedContent, maximumTextBytes)) return
   if (summary !== undefined && (!Array.isArray(summary) || summary.length > 64 || summary.some(part =>
@@ -80,23 +81,22 @@ export function nativeReasoningSignature(signature: string | undefined): string 
   return JSON.stringify({ type, id,
     ...(Array.isArray(summary) ? { summary: summary.map(part => ({ type: part.type, text: part.text })) } : {}),
     ...(encryptedContent != null ? { encrypted_content: encryptedContent } : {}),
+    ...(redacted === true ? { workbench_replay_redacted: true } : {}),
     ...(status !== undefined ? { status } : {}),
   })
 }
 
-// DeepSeek's stateless tool continuation needs the plaintext reasoning item.
-// Only the active worker keeps that item for replay.
+// Only the active worker can replay plaintext reasoning.
 export function storeNativeAssistant(message: AssistantMessage, reasoning?: WeakMap<ThinkingContent, ThinkingContent>): AssistantMessage {
   const { diagnostics: _diagnostics, ...entry } = message
   return { ...entry, content: message.content.map(part => {
     if (part.type !== 'thinking') return part
-    const sanitized = { type: 'thinking' as const, thinking: '', thinkingSignature: nativeReasoningSignature(part.thinkingSignature) }
-    if (reasoning && part.thinkingSignature) {
-      const item = parse(part.thinkingSignature)
-      if (object(item) && item.type === 'reasoning' && Array.isArray(item.content) && item.content.length) {
-        reasoning.set(sanitized, part)
-      }
-    }
+    const item = part.thinkingSignature && parse(part.thinkingSignature)
+    const transient = object(item) && item.type === 'reasoning' && Array.isArray(item.content) && item.content.length > 0 &&
+      typeof item.encrypted_content !== 'string'
+    const sanitized = { type: 'thinking' as const, thinking: '', thinkingSignature: nativeReasoningSignature(transient
+      ? JSON.stringify({ ...item, workbench_replay_redacted: true }) : part.thinkingSignature) }
+    if (transient) reasoning?.set(sanitized, part)
     return sanitized
   }) }
 }
@@ -220,6 +220,7 @@ function replayMessage(message: Message): NativeReplayMessage | undefined {
     } else if (part.thinkingSignature) {
       const signature = nativeReasoningSignature(part.thinkingSignature)
       if (!signature) return
+      if (needsTransientReasoning(part)) return
       content.push({ type: 'thinking', thinking: '', thinkingSignature: signature })
     }
   }
@@ -233,6 +234,7 @@ function privateToolActivities(
   const canShare = (id: unknown): id is string => typeof id === 'string' && (shared.has(id) || delivered.has(id))
   const privateIDs: string[] = []
   function canShareActivity(call: ToolCall): boolean {
+    if (privateExtensionTools.has(call.name)) return false
     const office = Object.prototype.hasOwnProperty.call(officeActions, call.name) ? call.name as OfficeActionName : undefined
     if ((call.name === 'read_text' || (office && 'source' in officeActions[office])) && !canShare(call.arguments.version_id)) {
       return false
@@ -394,29 +396,34 @@ function promptMessages(system: SystemMessage, messages: Message[], start: numbe
   return [system, summaryMessage, ...recent]
 }
 
-function deepSeekPromptHistory(checkpoint: NativeCheckPoint, promptIndex: number, reasoning: WeakMap<ThinkingContent, ThinkingContent>): Message[] {
+function needsTransientReasoning(part: ThinkingContent): boolean {
+  const item = part.thinkingSignature && parse(part.thinkingSignature)
+  return object(item) && item.workbench_replay_redacted === true
+}
+
+function promptHistory(checkpoint: NativeCheckPoint, promptIndex: number, reasoning?: WeakMap<ThinkingContent, ThinkingContent>): Message[] {
+  const omittedCalls = new Set<string>()
   return checkpoint.messages.map((message, index) => {
-    if (index < promptIndex) {
-      // Closed turns retain their visible conversation. Their tool exchanges
-      // depend on private reasoning that is no longer available to replay.
-      if (message.role === 'toolResult') return { ...message, content: [] }
-      if (message.role === 'assistant') return { ...message, content: message.content.filter(part => part.type === 'text') }
-      return message
-    }
+    if (message.role === 'toolResult' && omittedCalls.has(message.toolCallId)) return { ...message, content: [] }
     if (message.role !== 'assistant') return message
+    if (index < promptIndex && message.content.some(part =>
+      (part.type === 'thinking' && needsTransientReasoning(part)) || (part.type === 'toolCall' && privateExtensionTools.has(part.name)))) {
+      for (const part of message.content) if (part.type === 'toolCall') omittedCalls.add(part.id)
+      return { ...message, content: message.content.filter(part => part.type === 'text') }
+    }
     return { ...message, content: message.content.flatMap<AssistantMessage['content'][number]>(part => {
-      if (part.type !== 'thinking') return [part]
-      const saved = reasoning.get(part)
+      if (part.type !== 'thinking' || !needsTransientReasoning(part)) return [part]
+      const saved = reasoning?.get(part)
       if (saved) return [saved]
       if (checkpoint.pending) return [] // Reattach by ID without submitting this body.
-      throw new Error(deepSeekReasoningUnavailable)
+      throw new Error(nativeContinuationUnavailable)
     }) }
   })
 }
 
-export function missingDeepSeekReasoning(messages: readonly Message[], start: number, reasoning: WeakMap<ThinkingContent, ThinkingContent>): boolean {
+export function missingNativeContinuation(messages: readonly Message[], start: number, reasoning: WeakMap<ThinkingContent, ThinkingContent>): boolean {
   return messages.slice(start).some(message => message.role === 'assistant' &&
-    message.content.some(part => part.type === 'thinking' && !reasoning.has(part)))
+    message.content.some(part => part.type === 'thinking' && needsTransientReasoning(part) && !reasoning.has(part)))
 }
 
 function promptUsage(messages: Message[]): { bytes: number; tokens: number } {
@@ -460,10 +467,9 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
   const rebasedPosition = { turnId: checkpoint.runId, offset: Math.max(0, current - promptIndex) }
   const state = requiresRebase ? { ...previous, unsignedBefore: rebasedPosition } : previous
   const leading = requiresRebase ? current : unsignedBefore
-  const history = reasoning ? deepSeekPromptHistory(checkpoint, promptIndex, reasoning) : checkpoint.messages
+  const history = promptHistory(checkpoint, promptIndex, reasoning)
   const buildPrompt = (start: number, leading: number, summary: string | undefined) => {
-    const messages = promptMessages(system, history, start, reasoning ? Math.min(leading, promptIndex) : leading, summary)
-    if (!reasoning) return messages
+    const messages = promptMessages(system, history, start, Math.min(leading, promptIndex), summary)
     return messages.filter(message => message.role !== 'toolResult' || message.content.length)
   }
   const initial = buildPrompt(start, leading, previous.summary)

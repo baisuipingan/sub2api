@@ -117,12 +117,12 @@ describe('browser-native model transport', () => {
     expect(result.stopReason, result.errorMessage).toBe('stop')
   })
 
-  it('pins a DeepSeek operation and keeps its request body out of the checkpoint', async () => {
-    const { transport, saved } = makeTransport({ nativeResponsesProvider: 'deepseek' })
-    const body = '{"model":"deepseek-v4.1-flash","input":[{"type":"reasoning","content":[{"type":"reasoning_text","text":"ephemeral"}]}]}'
+  it('keeps plaintext reasoning out of the checkpoint without a provider header', async () => {
+    const { transport, saved } = makeTransport()
+    const body = '{"model":"fixture","input":[{"type":"reasoning","content":[{"type":"reasoning_text","text":"ephemeral"}]}]}'
     installFetch(async request => {
       expect(request.method).toBe('POST')
-      expect(request.headers.get('X-Workbench-Responses-Provider')).toBe('deepseek')
+      expect(request.headers.has('X-Workbench-Responses-Provider')).toBe(false)
       expect(await request.text()).toBe(body)
       return sse(responseText())
     })
@@ -132,8 +132,8 @@ describe('browser-native model transport', () => {
     expect(saved).toEqual([{ id: retryIDs[0], attempts: 0 }])
   })
 
-  it('only attaches to an existing DeepSeek operation when its request body was never stored', async () => {
-    const { transport } = makeTransport({ nativeResponsesProvider: 'deepseek', pending: { id: originalID, attempts: 0 } })
+  it('only attaches to an existing operation when its request body was never stored', async () => {
+    const { transport } = makeTransport({ pending: { id: originalID, attempts: 0 } })
     const requests = installFetch(request => request.url.includes('/events?') ? sse(responseText()) : receipt('succeeded'))
 
     const response = await createModelFetch(transport)('', { body: '{"input":"not the original body"}' })
@@ -141,8 +141,8 @@ describe('browser-native model transport', () => {
     expect(requests.map(request => request.method)).toEqual(['GET', 'GET'])
   })
 
-  it.each(['missing', 'failed'])('does not submit a fresh body for a DeepSeek operation with a %s receipt', async status => {
-    const { transport } = makeTransport({ nativeResponsesProvider: 'deepseek', pending: { id: originalID, attempts: 0 } })
+  it.each(['missing', 'failed'])('does not replace a missing request body when its receipt is %s', async status => {
+    const { transport } = makeTransport({ pending: { id: originalID, attempts: 0 } })
     const requests = installFetch(() => status === 'missing' ? new Response(null, { status: 404 }) : receipt('failed', { retryable: true }))
 
     await expect(createModelFetch(transport)('', { body: '{"input":"not the original body"}' }))
@@ -178,6 +178,74 @@ describe('browser-native model transport', () => {
     expect(onProgress.mock.calls.flat()).toEqual([
       { kind: 'generating' }, { kind: 'reconnecting', attempt: 1, limit: 8 }, { kind: 'generating' },
     ])
+  })
+
+  it('reattaches the original request after transient receipt and replay read failures', async () => {
+    vi.useFakeTimers()
+    installUUIDs([originalID])
+    const onProgress = vi.fn()
+    const { transport, saved } = makeTransport({ onProgress })
+    let receipts = 0
+    let replayReads = 0
+    const requests = installFetch(request => {
+      if (request.method === 'POST') return sse(event(1, { type: 'response.output_text.delta', delta: 'first-' }))
+      if (request.url.endsWith('/events?after=1')) {
+        if (++replayReads === 1) return new Response(null, { status: 503 })
+        return sse(responseText())
+      }
+      if (++receipts === 1) throw new TypeError('Network request failed')
+      return receipt('succeeded')
+    })
+
+    const promise = createModelFetch(transport)('', { body: '{"model":"m"}' }).then(response => response.text())
+    await vi.runAllTimersAsync()
+    const body = await promise
+
+    expect(body.match(/first-/g)).toHaveLength(1)
+    expect(body).toContain('response.completed')
+    expect(requests.filter(request => request.method === 'POST')).toHaveLength(1)
+    expect(requests.every(request => new URL(request.url).pathname.includes(originalID))).toBe(true)
+    expect(requests.filter(request => request.url.endsWith('/events?after=1'))).toHaveLength(2)
+    expect(onProgress.mock.calls.flat().filter(progress => progress.kind === 'reconnecting').map(progress => progress.attempt)).toEqual([1, 2, 3])
+    expect(saved.map(operation => operation.id)).toEqual([originalID])
+  })
+
+  it('stops recovery immediately if the receipt becomes unknown after a temporary outage', async () => {
+    vi.useFakeTimers()
+    installUUIDs([originalID])
+    const { transport, failures } = makeTransport()
+    let receiptReads = 0
+    const requests = installFetch(request => {
+      if (request.method === 'POST') return sse(event(1, { type: 'response.output_text.delta', delta: 'partial' }))
+      if (++receiptReads === 1) return new Response(null, { status: 503 })
+      return receipt('unknown', { error_code: 'MODEL_OPERATION_INTERRUPTED' })
+    })
+
+    const promise = createModelFetch(transport)('', { body: '{"model":"m"}' }).then(response => response.text())
+    const check = expect(promise).rejects.toMatchObject({ failure: { kind: 'unknown', code: 'MODEL_OPERATION_INTERRUPTED' } })
+    await vi.runAllTimersAsync()
+    await check
+
+    expect(requests.map(request => request.method)).toEqual(['POST', 'GET', 'GET'])
+    expect(failures).toHaveLength(1)
+  })
+
+  it('bounds repeated unavailable receipt reads without reissuing the model call', async () => {
+    vi.useFakeTimers()
+    installUUIDs([originalID])
+    const { transport, failures } = makeTransport()
+    const requests = installFetch(request => request.method === 'POST'
+      ? sse(event(1, { type: 'response.output_text.delta', delta: 'partial' }))
+      : new Response(null, { status: 503 }))
+
+    const promise = createModelFetch(transport)('', { body: '{"model":"m"}' }).then(response => response.text())
+    const check = expect(promise).rejects.toMatchObject({ failure: { kind: 'recoverable', code: 'MODEL_OPERATION_RECONNECT_LIMIT' } })
+    await vi.runAllTimersAsync()
+    await check
+
+    expect(requests.filter(request => request.method === 'GET')).toHaveLength(8)
+    expect(requests.filter(request => request.method === 'POST')).toHaveLength(1)
+    expect(failures).toHaveLength(1)
   })
 
   it('does not replay an operation after semantic output has already been emitted', async () => {
@@ -328,8 +396,8 @@ describe('browser-native model transport', () => {
 
     expect(requests.filter(request => request.method === 'POST')).toHaveLength(6)
     expect(failures).toHaveLength(1)
-    expect(failures[0]?.kind).toBe('recoverable')
-    expect(failures[0]?.code).toBe('MODEL_UPSTREAM_RATE_LIMITED')
+    expect(failures[0]?.kind).toBe('permanent')
+    expect(failures[0]?.code).toBe('MODEL_RETRY_LIMIT_REACHED')
     expect(body).toContain('response.failed')
   })
 
@@ -365,7 +433,8 @@ describe('browser-native model transport', () => {
   })
 
   it('cancels or deletes model operation replay content through the same authenticated route', async () => {
-    const requests = installFetch(() => new Response(null, { status: 200 }))
+    const requests = installFetch(request => request.method === 'POST'
+      ? receipt('cancelled', { cancel_requested: true }) : new Response(null, { status: 200 }))
     vi.stubGlobal('AbortSignal', { timeout: () => undefined })
 
     await cancelModelOperation(originalID, 'jwt-old')

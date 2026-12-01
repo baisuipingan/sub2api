@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -188,6 +189,15 @@ func (w *browserModelWriter) readFrame() {
 	event := gjson.Get(data, "type").String()
 	if event == "" {
 		event = eventHeader
+		if event != "" {
+			// Keep the browser-facing JSON envelope consistent across
+			// providers that encode the type only in the SSE event header.
+			normalized, err := sjson.Set(data, "type", event)
+			if err != nil {
+				return
+			}
+			raw = "event: " + event + "\ndata: " + normalized + "\n"
+		}
 	}
 	terminal := browserModelTerminal{frame: raw}
 	switch event {
@@ -237,9 +247,9 @@ func (w *browserModelWriter) withCursor(raw string) string {
 	return frame
 }
 
-// DeepSeek returns plaintext reasoning on the live wire. Durable reconnect
-// retains the same cursor positions without retaining those reasoning bytes.
-func redactDeepSeekReplay(replay string) string {
+// Durable reconnect preserves the original cursor positions. Provider
+// continuation plaintext is only available on the live stream.
+func redactBrowserModelReplay(replay string, privateReasoning bool) string {
 	var result strings.Builder
 	for frame := range strings.SplitSeq(replay, "\n\n") {
 		if frame == "" {
@@ -261,7 +271,12 @@ func redactDeepSeekReplay(replay string) string {
 				_, _ = headers.WriteString(line + "\n")
 			}
 		}
-		payload := redactDeepSeekReplayPayload(data.String(), event)
+		original := data.String()
+		payload := redactBrowserModelReplayPayload(original, event, privateReasoning)
+		if payload == original {
+			_, _ = result.WriteString(frame + "\n\n")
+			continue
+		}
 		_, _ = result.WriteString(headers.String())
 		for line := range strings.SplitSeq(payload, "\n") {
 			_, _ = result.WriteString("data: " + line + "\n")
@@ -271,37 +286,69 @@ func redactDeepSeekReplay(replay string) string {
 	return result.String()
 }
 
-func redactDeepSeekReplayPayload(payload, event string) string {
+func redactBrowserModelReplayPayload(payload, event string, privateReasoning bool) string {
+	const redacted = `{"type":"response.workbench_replay_redacted"}`
 	if !gjson.Valid(payload) {
-		return `{"type":"response.workbench_replay_redacted"}`
+		return redacted
 	}
 	if value := gjson.Get(payload, "type").String(); value != "" {
 		event = value
 	}
-	if strings.HasPrefix(event, "response.reasoning_") {
-		return `{"type":"response.workbench_replay_redacted"}`
+	if strings.HasPrefix(event, "response.reasoning_text.") ||
+		privateReasoning && strings.HasPrefix(event, "response.reasoning_") {
+		return markBrowserModelReplayRedacted(payload, event)
 	}
-	var paths []string
-	if gjson.Get(payload, "part.type").String() == "reasoning_text" {
-		paths = append(paths, "part.text")
+	if gjson.Get(payload, "part.type").String() == "reasoning_text" && gjson.Get(payload, "part.text").String() != "" {
+		return markBrowserModelReplayRedacted(payload, event)
 	}
-	if gjson.Get(payload, "item.type").String() == "reasoning" {
-		paths = append(paths, "item.content", "item.summary", "item.encrypted_content")
+	var itemPaths []string
+	if item := gjson.Get(payload, "item"); item.Get("type").String() == "reasoning" {
+		itemPaths = append(itemPaths, "item")
 	}
 	for index, item := range gjson.Get(payload, "response.output").Array() {
 		if item.Get("type").String() == "reasoning" {
-			prefix := fmt.Sprintf("response.output.%d.", index)
-			paths = append(paths, prefix+"content", prefix+"summary", prefix+"encrypted_content")
+			itemPaths = append(itemPaths, fmt.Sprintf("response.output.%d", index))
 		}
 	}
-	for _, path := range paths {
+	for _, path := range itemPaths {
+		item := gjson.Get(payload, path)
+		content := item.Get("content")
+		if !privateReasoning && !content.Exists() {
+			continue
+		}
+		// Empty content arrays are common in output_item.added and do not
+		// indicate that continuation data is missing.
+		requiresContinuation := content.Type != gjson.Null && (!content.IsArray() || len(content.Array()) > 0)
 		var err error
-		payload, err = sjson.Delete(payload, path)
+		payload, err = sjson.Delete(payload, path+".content")
+		if err == nil && privateReasoning {
+			payload, err = sjson.Delete(payload, path+".summary")
+			if err == nil {
+				payload, err = sjson.Delete(payload, path+".encrypted_content")
+			}
+		}
+		if err == nil && requiresContinuation {
+			payload, err = sjson.Set(payload, path+".workbench_replay_redacted", true)
+		}
 		if err != nil {
-			return `{"type":"response.workbench_replay_redacted"}`
+			return redacted
 		}
 	}
 	return payload
+}
+
+func markBrowserModelReplayRedacted(payload, event string) string {
+	fields := struct {
+		Type       string `json:"type"`
+		SourceType string `json:"source_type"`
+		Index      *int64 `json:"output_index,omitempty"`
+	}{Type: "response.workbench_replay_redacted", SourceType: event}
+	if index := gjson.Get(payload, "output_index"); index.Type == gjson.Number && index.Int() >= 0 {
+		value := index.Int()
+		fields.Index = &value
+	}
+	data, _ := json.Marshal(fields)
+	return string(data)
 }
 
 func (w *browserModelWriter) result(ctx context.Context, outcome workbenchGatewayOutcome) BrowserModelReceipt {

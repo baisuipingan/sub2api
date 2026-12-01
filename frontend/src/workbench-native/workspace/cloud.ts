@@ -1,11 +1,42 @@
 import { refreshAuthTokens } from '@/api/tokenRefresh'
 import { buildApiUrl } from '@/api/url'
-import { safeFileName, sha256 } from './files'
+import { combineNativeSignals } from '../abort'
+import { safeFileName, sha256, validateNativeFileDelivery } from './files'
 import type { NativeCloudFile, NativeCloudUpload } from './types'
 
 const resources = '/workbench/chat/resources'
 // Matches the existing OfficeResourceMaxBytes server limit for this API.
 const maxCloudBytes = 24 * 1024 * 1024
+const requestTimeoutMs = 10_000
+const fileTransferTimeoutMs = 90_000
+
+export function isRetryableWorkbenchRequest(error: unknown): boolean {
+  const failure = error as { status?: number; retryable?: boolean } | undefined
+  if (typeof failure?.retryable === 'boolean') return failure.retryable
+  const status = failure?.status
+  return error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError') ||
+    status === 408 || status === 429 || (status !== undefined && status >= 500)
+}
+
+function deadline(signal: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? combineNativeSignals([signal, timeout]) : timeout
+}
+
+// Auth refresh is shared with other tabs. Bound the caller's wait without
+// cancelling the underlying refresh or invalidating another caller's session.
+async function waitForRefresh(token: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  await new Promise<void>((resolve, reject) => {
+    const aborted = () => {
+      signal.removeEventListener('abort', aborted)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', aborted, { once: true })
+    void refreshAuthTokens({ failedAccessToken: token }).then(() => resolve(), reject)
+      .finally(() => signal.removeEventListener('abort', aborted))
+  })
+}
 
 export interface NativeCloudResource extends NativeCloudFile {
   name: string
@@ -30,7 +61,8 @@ export async function downloadNativeCloudFile(resource: NativeCloudDownload, acc
   if (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > maxCloudBytes)) {
     throw new Error('云端文件大小有误')
   }
-  const response = await fetch(url, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error' })
+  const abort = deadline(signal, fileTransferTimeoutMs)
+  const response = await fetch(url, { signal: abort, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error' })
   if (!response.ok || !response.body) throw new Error(`云端文件下载失败（${response.status}）`)
   const chunks: Uint8Array[] = []
   const reader = response.body.getReader()
@@ -52,6 +84,7 @@ export async function downloadNativeCloudFile(resource: NativeCloudDownload, acc
   })
   if ((resource.bytes !== undefined && length !== resource.bytes) ||
       (resource.sha256 && await sha256(await file.arrayBuffer()) !== resource.sha256)) throw new Error('云端文件内容校验失败')
+  abort.throwIfAborted()
   return file
 }
 
@@ -97,32 +130,38 @@ export function assertWorkbenchAccountToken(userId: string | number, token = loc
 export function createWorkbenchAccountRequest(userId: string | number) {
   const accessToken = () => assertWorkbenchAccountToken(userId)
 
-  async function sendRequest(path: string, init: RequestInit): Promise<Response> {
+  async function sendRequest(path: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     const send = (token: string) => {
       const headers = new Headers(init.headers)
       headers.set('Authorization', `Bearer ${token}`)
       headers.set('Accept', 'application/json')
-      return fetch(buildApiUrl(path), { ...init, headers, cache: 'no-store', redirect: 'error' })
+      return fetch(buildApiUrl(path), { ...init, signal, headers, cache: 'no-store', redirect: 'error' })
     }
+    signal.throwIfAborted()
     const token = accessToken()
     let response = await send(token)
     if (response.status === 401) {
       await response.body?.cancel().catch(() => {})
-      init.signal?.throwIfAborted()
+      signal.throwIfAborted()
       accessToken()
-      await refreshAuthTokens({ failedAccessToken: token })
-      init.signal?.throwIfAborted()
+      await waitForRefresh(token, signal)
+      signal.throwIfAborted()
       response = await send(accessToken())
     }
+    signal.throwIfAborted()
     accessToken()
     return response
   }
 
-  async function decode<T>(response: Response): Promise<T> {
-    const payload = await response.json().catch(() => undefined) as { code: number; data: T; message?: string; reason?: string; error?: { message?: string; code?: string } } | undefined
+  async function decode<T>(response: Response, signal: AbortSignal): Promise<T> {
+    const payload = await response.json().catch(() => undefined) as {
+      code: number; data: T; message?: string; reason?: string; error?: { message?: string; code?: string; retryable?: boolean }
+    } | undefined
+    signal.throwIfAborted()
     if (!response.ok || payload?.code !== 0) {
       throw Object.assign(new Error(payload?.message || payload?.error?.message || `工作台请求失败（${response.status}）`), {
         status: response.status, data: payload?.data, reason: payload?.reason || payload?.error?.code,
+        retryable: typeof payload?.error?.retryable === 'boolean' ? payload.error.retryable : undefined,
       })
     }
     accessToken()
@@ -130,14 +169,16 @@ export function createWorkbenchAccountRequest(userId: string | number) {
   }
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    return decode<T>(await sendRequest(path, init))
+    const signal = deadline(init.signal, init.body instanceof FormData ? fileTransferTimeoutMs : requestTimeoutMs)
+    return decode<T>(await sendRequest(path, init, signal), signal)
   }
 
   async function requestIfChanged<T>(path: string, revision: number, signal?: AbortSignal): Promise<T | undefined> {
     const headers = revision > 0 ? { 'If-None-Match': `"${revision}"` } : undefined
-    const response = await sendRequest(path, { signal, headers })
+    const timeout = deadline(signal, requestTimeoutMs)
+    const response = await sendRequest(path, { headers }, timeout)
     if (response.status === 304) return
-    return decode<T>(response)
+    return decode<T>(response, timeout)
   }
 
   return { request, requestIfChanged, assertAccount: accessToken }
@@ -155,7 +196,8 @@ export function createNativeCloudFiles(userId: string | number): {
 
   return {
     async upload(file, idempotencyKey, signal) {
-      if (file.size <= 0 || file.size > maxCloudBytes) throw new Error('云端单文件大小须在 24 MiB 以内')
+      await validateNativeFileDelivery(file)
+      signal?.throwIfAborted()
       const body = new FormData()
       body.append('file', file)
       return resourceFromWire(await request<WireResource>(resources, {

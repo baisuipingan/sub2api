@@ -17,7 +17,6 @@ export interface ChatStatus {
 export interface ChatModel {
   id: string
   protocol?: string
-  native_responses_provider?: 'deepseek'
   display_name?: string
   supports_tools?: boolean
   supports_vision?: boolean

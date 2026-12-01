@@ -1,4 +1,5 @@
 import { normalizeResponsesStream } from './responses'
+import { combineNativeSignals } from './abort'
 import { buildApiUrl } from '@/api/url'
 import type { NativeModelProgress } from './protocol'
 
@@ -20,7 +21,7 @@ export interface NativeModelFailure {
 }
 
 export class NativeModelOperationError extends Error {
-  constructor(readonly failure: NativeModelFailure) {
+  constructor(readonly failure: NativeModelFailure, readonly transientRead = false) {
     super(failure.message)
     this.name = 'NativeModelOperationError'
   }
@@ -29,8 +30,8 @@ export class NativeModelOperationError extends Error {
 export interface NativeModelTransport {
   sessionId: string
   sessionToken: string
-  nativeResponsesProvider?: 'deepseek'
   pending?: NativeModelOperation
+  transientInput?: boolean
   save(operation: NativeModelOperation): Promise<void>
   onOperation(id: string): void
   refreshToken?(failedToken: string): Promise<string | undefined>
@@ -70,6 +71,7 @@ const maxAdmissionRetries = 5
 const maxStreamReconnects = 8
 const maxRetryDelayMs = 45_000
 const maxFrameLength = 6 * 1024 * 1024
+export type NativeCancelOutcome = 'cancelled' | 'failed' | 'succeeded' | 'unknown'
 const retryableCodesWithoutReceipt = new Set(['MODEL_OPERATION_CAPACITY'])
 const terminalTypes = new Set([
   'response.completed', 'response.done', 'response.incomplete', 'response.failed',
@@ -134,9 +136,19 @@ function failure(
   message: string,
   operation: NativeModelOperation,
   phase: NativeModelFailure['phase'],
+  transientRead = false,
 ): NativeModelOperationError {
   return new NativeModelOperationError({ kind, code, message, operationId: operation.id,
-    attempts: operation.attempts, phase })
+    attempts: operation.attempts, phase }, transientRead)
+}
+
+function transientReadStatus(status: number) {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599)
+}
+
+function retryableRecoveryRead(error: unknown) {
+  if (error instanceof NativeModelOperationError) return error.transientRead
+  return error instanceof TypeError || (error instanceof DOMException && (error.name === 'NetworkError' || error.name === 'TimeoutError'))
 }
 
 function reportFailure(transport: NativeModelTransport, error: unknown) {
@@ -200,15 +212,19 @@ async function readReceipt(
   sessionId: string,
   signal?: AbortSignal | null,
 ): Promise<Receipt | undefined> {
+  const deadline = AbortSignal.timeout(6_000)
+  const requestSignal = signal ? combineNativeSignals([signal, deadline]) : deadline
   const response = await authenticatedFetch(session, sessionId,
-    sessionRequest(session, sessionId, endpoint(operation.id), { headers: requestHeaders(session, sessionId), signal }), signal)
+    sessionRequest(session, sessionId, endpoint(operation.id), { headers: requestHeaders(session, sessionId), signal: requestSignal }), requestSignal)
   if (response.status === 404) return
   if (!response.ok) {
     const problem = await readResponseError(response)
     if (response.status === 401) {
       throw failure('permanent', 'SESSION_EXPIRED', '登录状态已过期，无法恢复这次模型调用。', operation, 'authentication')
     }
-    throw failure('recoverable', problem.code, `暂时无法读取模型调用状态（${problem.code}）。`, operation, 'receipt')
+    const transient = transientReadStatus(response.status)
+    throw failure(transient ? 'recoverable' : 'permanent', problem.code,
+      `无法读取模型调用状态（${problem.code}）。`, operation, 'receipt', transient)
   }
   const payload: unknown = await response.json()
   const receipt = asRecord(asRecord(payload)?.data)
@@ -236,6 +252,10 @@ async function openEvents(
     } catch (error) {
       if (error instanceof NativeModelOperationError && error.failure.phase === 'authentication') throw error
     }
+    if (transientReadStatus(problem.status) &&
+      (!receipt || ((receipt.status === 'running' || receipt.status === 'succeeded') && !receipt.replay_expired && !receipt.cancel_requested))) {
+      throw failure('recoverable', problem.code, '暂时无法接回这次模型响应。', operation, 'stream', true)
+    }
     throw operationFailureForReceipt(operation, receipt, problem.code, '无法接回这次模型响应。', problem.status)
   }
   return response
@@ -257,7 +277,7 @@ function operationFailureForReceipt(
   if (receipt?.status === 'failed') {
     const code = receipt.error_code || fallbackCode
     if (receipt.retryable && operation.attempts >= maxSafeModelRetries) {
-      return failure('recoverable', 'MODEL_RETRY_LIMIT_REACHED', `已达到 5 次安全重试上限（${code}）。`, operation, 'receipt')
+      return failure('permanent', 'MODEL_RETRY_LIMIT_REACHED', `已达到 5 次安全重试上限（${code}）。`, operation, 'receipt')
     }
     return failure(receipt.retryable ? 'recoverable' : 'permanent', code,
       receipt.retryable ? `模型请求暂时失败（${code}）。` : modelFailure(code), operation, 'receipt')
@@ -272,9 +292,12 @@ function operationFailureForReceipt(
 }
 
 async function persistOperation(transport: NativeModelTransport, operation: NativeModelOperation) {
-  await transport.save(transport.nativeResponsesProvider === 'deepseek'
-    ? { id: operation.id, attempts: operation.attempts }
-    : operation)
+  const input: unknown = operation.body === undefined ? undefined : asRecord(parseSSEData(operation.body))?.input
+  const hasPrivateReasoning = Array.isArray(input) && input.some(value => {
+    const item = asRecord(value)
+    return item?.type === 'reasoning' && Object.prototype.hasOwnProperty.call(item, 'content')
+  })
+  await transport.save(transport.transientInput || hasPrivateReasoning ? { id: operation.id, attempts: operation.attempts } : operation)
   transport.onOperation(operation.id)
 }
 
@@ -295,6 +318,10 @@ function reportReconnect(transport: NativeModelTransport, attempt: number) {
   transport.onProgress?.({ kind: 'reconnecting', attempt, limit: maxStreamReconnects })
 }
 
+function reconnectDelay(attempt: number) {
+  return Math.min(250 * 2 ** Math.min(attempt - 1, 4), 4_000)
+}
+
 function reportRetry(transport: NativeModelTransport, operation: NativeModelOperation) {
   transport.onProgress?.({ kind: 'retrying', attempt: operation.attempts + 1, limit: maxSafeModelRetries })
 }
@@ -309,7 +336,6 @@ async function postOperation(
   const request = () => {
     const headers = new Headers(requestHeaders(session, transport.sessionId))
     headers.set('Content-Type', 'application/json')
-    if (transport.nativeResponsesProvider) headers.set('X-Workbench-Responses-Provider', transport.nativeResponsesProvider)
     return new Request(endpoint(operation.id), { method: 'POST', headers, body, signal })
   }
   return authenticatedFetch(session, transport.sessionId, request, signal)
@@ -591,65 +617,74 @@ async function* recoverableResponseFrames(
     }
     if (sawTerminal) return
 
-    signal?.throwIfAborted()
-    if (reconnects < maxStreamReconnects) reportReconnect(transport, reconnects + 1)
-    const receipt = await readReceipt(operation, session, transport.sessionId, signal)
-    if (receipt?.status === 'failed' && receipt.retryable && !semanticOutputDelivered && operation.attempts < maxSafeModelRetries) {
-      reportRetry(transport, operation)
-      const nextOperation = await newOperation(transport, operationBody(operation), operation.attempts + 1)
-      await delay(retryDelay(operation, receipt.retry_after_ms), signal)
-      operation = nextOperation
-      await startOperation(operation)
-      cursor = 0
-      heldFrames = []
-      heldBytes = 0
-      semanticOutputDelivered = false
-      reconnects = 0
-      continue
-    }
-    if (receipt?.status === 'failed') {
-      const problem = operationFailureForReceipt(operation, receipt, 'MODEL_OPERATION_STREAM_ENDED', '模型响应未完整结束。')
-      if (receipt.retryable && operation.attempts >= maxSafeModelRetries) {
-        reportFailure(transport, failure('recoverable', receipt.error_code || 'MODEL_RETRY_LIMIT_REACHED',
-          `已达到 5 次安全重试上限（${receipt.error_code || '模型请求失败'}）。`, operation, 'stream'))
+    while (reconnects < maxStreamReconnects) {
+      signal?.throwIfAborted()
+      const attempt = ++reconnects
+      reportReconnect(transport, attempt)
+      let receipt: Receipt | undefined
+      try {
+        receipt = await readReceipt(operation, session, transport.sessionId, signal)
+      } catch (error) {
+        if (!retryableRecoveryRead(error)) throw error
+        if (attempt < maxStreamReconnects) await delay(reconnectDelay(attempt), signal)
+        continue
       }
-      if (problem.failure.kind === 'permanent') {
-        reportFailure(transport, problem)
-        for (const held of heldFrames) {
-          if (!isErrorFrame(held)) yield encoder.encode(held)
+      if (receipt?.status === 'cancelled' || receipt?.cancel_requested) {
+        throw failure('cancelled', receipt.error_code || 'MODEL_OPERATION_CANCELLED', '模型调用已取消。', operation, 'stream')
+      }
+      if (receipt?.status === 'unknown' || receipt?.replay_expired) {
+        throw failure('unknown', receipt.error_code || 'MODEL_OPERATION_RESULT_UNKNOWN', '原请求的完整结果无法恢复，系统没有重新发送它。', operation, 'stream')
+      }
+      if (receipt?.status === 'failed' && receipt.retryable && !semanticOutputDelivered && operation.attempts < maxSafeModelRetries) {
+        reportRetry(transport, operation)
+        const nextOperation = await newOperation(transport, operationBody(operation), operation.attempts + 1)
+        await delay(retryDelay(operation, receipt.retry_after_ms), signal)
+        await startOperation(nextOperation)
+        cursor = 0
+        heldFrames = []
+        heldBytes = 0
+        semanticOutputDelivered = false
+        reconnects = 0
+        continue outer
+      }
+      if (receipt?.status === 'failed') {
+        const problem = operationFailureForReceipt(operation, receipt, 'MODEL_OPERATION_STREAM_ENDED', '模型响应未完整结束。')
+        if (receipt.retryable && operation.attempts >= maxSafeModelRetries) {
+          reportFailure(transport, failure('permanent', 'MODEL_RETRY_LIMIT_REACHED',
+            `已达到 5 次安全重试上限（${receipt.error_code || '模型请求失败'}）。`, operation, 'stream'))
         }
-        yield encoder.encode(encodeFailureFrame(receipt, problem.failure.code))
-        return
+        if (problem.failure.kind === 'permanent') {
+          reportFailure(transport, problem)
+          for (const held of heldFrames) {
+            if (!isErrorFrame(held)) yield encoder.encode(held)
+          }
+          yield encoder.encode(encodeFailureFrame(receipt, problem.failure.code))
+          return
+        }
+        throw problem
       }
-      throw problem
+      if (!receipt && attempt === 1 && cursor === 0 && !semanticOutputDelivered) {
+        await startOperation(operation)
+        continue outer
+      }
+      await delay(reconnectDelay(attempt), signal)
+      try {
+        const reopened = await reopenOperation(operation, transport, session, signal, !semanticOutputDelivered, cursor)
+        if (reopened.operation.id !== operation.id) {
+          operation = reopened.operation
+          cursor = 0
+          heldFrames = []
+          heldBytes = 0
+          semanticOutputDelivered = false
+          reconnects = 0
+        }
+        response = reopened.response
+        continue outer
+      } catch (error) {
+        if (!retryableRecoveryRead(error)) throw error
+      }
     }
-    if (receipt?.status === 'cancelled' || receipt?.cancel_requested) {
-      throw failure('cancelled', receipt.error_code || 'MODEL_OPERATION_CANCELLED', '模型调用已取消。', operation, 'stream')
-    }
-    if (receipt?.status === 'unknown' || receipt?.replay_expired) {
-      throw failure('unknown', receipt.error_code || 'MODEL_OPERATION_RESULT_UNKNOWN', '原请求的完整结果无法恢复，系统没有重新发送它。', operation, 'stream')
-    }
-    if (!receipt && reconnects === 0) {
-      await startOperation(operation)
-      reconnects++
-      continue
-    }
-    if (reconnects >= maxStreamReconnects) {
-      throw failure(receipt?.status === 'running' || receipt?.status === 'succeeded' ? 'recoverable' : 'unknown',
-        'MODEL_OPERATION_RECONNECT_LIMIT', '暂时无法接回模型响应，请稍后继续恢复这次操作。', operation, 'stream')
-    }
-    reconnects++
-    await delay(Math.min(250 * 2 ** Math.min(reconnects - 1, 4), 4_000), signal)
-    const reopened = await reopenOperation(operation, transport, session, signal, !semanticOutputDelivered, cursor)
-    if (reopened.operation.id !== operation.id) {
-      operation = reopened.operation
-      cursor = 0
-      heldFrames = []
-      heldBytes = 0
-      semanticOutputDelivered = false
-      reconnects = 0
-    }
-    response = reopened.response
+    throw failure('recoverable', 'MODEL_OPERATION_RECONNECT_LIMIT', '暂时无法接回模型响应，请稍后继续恢复这次操作。', operation, 'stream')
   }
 }
 
@@ -713,7 +748,7 @@ async function handleNativeFrame(
         delay: retryDelay(operation, receipt.retry_after_ms) }
     }
     if (receipt?.status === 'failed' && receipt.retryable && operation.attempts >= maxSafeModelRetries) {
-      const exhausted = failure('recoverable', receipt.error_code || 'MODEL_RETRY_LIMIT_REACHED',
+      const exhausted = failure('permanent', 'MODEL_RETRY_LIMIT_REACHED',
         `已达到 5 次安全重试上限（${receipt.error_code || '模型请求失败'}）。`, operation, 'stream')
       reportFailure(transport, exhausted)
       return { output: heldFrames, cursor: nextCursor, heldFrames: [], heldBytes: 0,
@@ -813,29 +848,41 @@ async function operationResponse(transport: NativeModelTransport, body: string, 
   }
 }
 
-export async function cancelModelOperation(id: string, token: string, refreshToken?: (failedToken: string) => Promise<string | undefined>) {
-  await mutateModelOperation(id, token, 'POST', 'cancel', refreshToken)
+export async function cancelModelOperation(id: string, token: string,
+  refreshToken?: (failedToken: string) => Promise<string | undefined>): Promise<NativeCancelOutcome> {
+  const session: TokenSession = { value: token, refreshToken }
+  const response = await mutateModelOperation(id, session, 'POST', 'cancel')
+  const data = asRecord(asRecord(await response.json())?.data)
+  if (!data?.cancel_requested) throw new Error('模型取消未确认。')
+  if (data.status !== 'running') return data.status as NativeCancelOutcome
+  const signal = AbortSignal.timeout(4_500)
+  const operation = { id, attempts: 0 }
+  for (;;) {
+    await delay(250, signal)
+    const receipt = await readReceipt(operation, session, '', signal)
+    if (!receipt?.cancel_requested) throw new Error('模型取消未确认。')
+    if (receipt.status !== 'running') return receipt.status
+  }
 }
 
 export async function deleteModelOperation(id: string, token: string, refreshToken?: (failedToken: string) => Promise<string | undefined>) {
-  await mutateModelOperation(id, token, 'DELETE', '', refreshToken)
+  await mutateModelOperation(id, { value: token, refreshToken }, 'DELETE', '')
 }
 
 async function mutateModelOperation(
   id: string,
-  token: string,
+  session: TokenSession,
   method: 'POST' | 'DELETE',
   suffix: string,
-  refreshToken?: (failedToken: string) => Promise<string | undefined>,
 ) {
   const url = `${endpoint(id)}${suffix ? `/${suffix}` : ''}`
-  const session: TokenSession = { value: token, refreshToken }
   const response = await authenticatedFetch(session, '', sessionRequest(session, '', url, {
     method, signal: AbortSignal.timeout(8_000),
   }))
-  if (!response.ok && response.status !== 404) {
+  if (!response.ok && (method !== 'DELETE' || response.status !== 404)) {
     throw new Error(method === 'DELETE' ? '模型回放内容删除未确认。' : '模型取消未确认。')
   }
+  return response
 }
 
 export function createModelFetch(transport: NativeModelTransport): typeof fetch {

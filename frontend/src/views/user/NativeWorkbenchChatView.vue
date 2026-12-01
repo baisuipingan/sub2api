@@ -26,6 +26,7 @@
             <span v-if="currentSession" role="status">{{ conversationSyncLabel }}</span>
           </div>
           <div class="native-header-actions">
+            <button v-if="auth.user?.id" type="button" class="bs-chat-text-button" @click="extensionsOpen = true">技能与插件</button>
             <button v-if="currentSession && !active && canRetrySync" type="button" class="bs-chat-text-button native-sync-button" aria-label="重试同步" :disabled="pending || retryingSync" @click="retrySync">
               <Icon name="upload" size="sm" /><span>重试同步</span>
             </button>
@@ -37,6 +38,13 @@
             </button>
           </div>
         </header>
+        <div v-for="approval in active ? runtime.approvals : []" :key="approval.itemId" class="native-header" role="group" aria-label="读取资源授权">
+          <span class="break-all">允许读取已连接资源 {{ approval.uri }}？</span>
+          <button type="button" class="bs-chat-text-button" @click="runtime.decideApproval(approval, false)">拒绝</button>
+          <button type="button" class="bs-chat-text-button" @click="runtime.decideApproval(approval, true)">允许本次</button>
+        </div>
+        <NativeExtensionsPanel v-if="extensionsOpen && auth.user?.id" :show="extensionsOpen" :user-id="auth.user.id"
+          :session-id="sessionId" :events="runtime.sessionId === sessionId ? runtime.extensionEvents : []" @close="extensionsOpen = false" />
 
         <div class="native-body">
           <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="filesOpen && (compactFiles || previewExpanded)">
@@ -72,6 +80,11 @@
                         </template>
                       </template>
                       <template #live>
+                        <ol v-if="part.running && turn.plan?.length" aria-label="任务计划" class="bs-chat-step-commentary">
+                          <li v-for="(item, step) in turn.plan" :key="step">{{ item.description }}
+                            <span> · {{ item.status === 'completed' ? '完成' : item.status === 'in_progress' ? '进行中' : '待做' }}</span>
+                          </li>
+                        </ol>
                         <ChatMarkdown v-if="runtime.commentary" class="bs-chat-step-commentary" :content="runtime.commentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
                       </template>
                       <ResultSection
@@ -276,6 +289,7 @@ import { openNativeWorkspace, type NativeFileVersion, type NativeSession, type N
 import { assertWorkbenchAccountToken, createNativeCloudFiles, createWorkbenchAccountRequest, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
 import { createNativeConversationSync, selectedConversationTurns, syncTurnPresentation, type NativeConversationFile, type NativeConversationSyncStatus } from '@/workbench-native/workspace/conversationSync'
 import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
+import NativeExtensionsPanel from '@/workbench-native/extensions/NativeExtensionsPanel.vue'
 import type { NativeConversationChange } from '@/workbench-native/workspace/conversationRecord'
 import '@/components/workbench/chat/chat.css'
 
@@ -293,6 +307,7 @@ const models = ref<ChatModel[]>([])
 const modelId = ref('')
 const effort = ref('')
 const searchPreference = ref(true)
+const extensionsOpen = ref(false)
 const explicitSearchPreference = ref(false)
 const conversationSearchPreference = ref<boolean>()
 const loading = ref(true)
@@ -423,6 +438,8 @@ const turnViews = computed(() => turns.value.map((turn, index, all) => {
 const liveProgressLabel = computed(() => {
   const phase = runtime.phase
   switch (phase?.kind) {
+    case 'reasoning': return '模型正在推理…'
+    case 'streaming-answer': return runtime.output || runtime.commentary ? undefined : '正在接收回答…'
     case 'preparing-tools': return '模型正在准备工具参数…'
     case 'preparing-file': return '模型正在编写文件内容…'
     case 'preparing-patch': return '模型正在生成文件补丁…'
@@ -430,10 +447,12 @@ const liveProgressLabel = computed(() => {
       ? undefined : '正在执行工具…'
     case 'processing-results': return '正在整理工具结果…'
     case 'finalizing': return '正在整理回答…'
+    case 'stopping': return '正在停止任务…'
+    case 'waiting-for-approval': return '等待你确认…'
     case 'reconnecting': return `正在接回模型响应… ${phase.attempt}/${phase.limit}`
     case 'retrying': return `正在重试模型调用… ${phase.attempt}/${phase.limit}`
     case 'waiting-for-capacity': return `模型忙，等待重试… ${phase.attempt}/${phase.limit}`
-    default: return runtime.output || runtime.commentary ? undefined : '正在生成回答…'
+    default: return '正在等待模型响应…'
   }
 })
 const exportMessages = computed<ChatMessage[]>(() => turnViews.value.flatMap(turn => turn.parts.flatMap(part => {
@@ -680,6 +699,12 @@ async function refresh() {
     id ? current.listConversationDeliveryFailures(id) : {},
   ])
   if (current !== workspace.value || revision !== refreshNumber) return
+  if (id && state?.movedTo && !active.value && sessionId.value === id) {
+    void router.replace(sessionRoute(state.movedTo)).then(() => {
+      if (sessionId.value === state.movedTo) actionError.value = '另一设备已续写，当前回复已保存到独立分支。'
+    })
+    return
+  }
   sessions.value = all
   sessionFiles.value = files
   deliveryFailures.value = failures
@@ -822,7 +847,7 @@ async function cleanupModelOperations(lease: import('@/workbench-native/workspac
   }
   await Promise.all([...remoteIds].map(id => workbenchChatApi.deleteNativeOperationPayload(id)))
 }
-async function pumpSync() {
+async function pumpSync(retryFailed = false) {
   const signal = accountScope?.signal
   const sync = conversationSync.value
   const files = deliveries.value
@@ -832,7 +857,7 @@ async function pumpSync() {
   if (signal?.aborted) return
   uploadInProgress.value = Boolean(files)
   try {
-    await files?.flush({ signal, retry: true, onSynced: id => {
+    await files?.flush({ signal, retry: true, retryFailed, onSynced: id => {
       if (!signal?.aborted && id === sessionId.value) void sync.open(id).then(() => refresh()).catch(report)
     } })
     if (!signal?.aborted) deliveryError.value = ''
@@ -887,7 +912,7 @@ async function retrySync() {
   retryingSync.value = true
   try {
     if (sessionId.value) await workspace.value?.retryConversationMutations(sessionId.value)
-    await pumpSync()
+    await pumpSync(true)
     if (!signal?.aborted) await openConversation(false)
   } catch (error) {
     if (!signal?.aborted) report(error)
@@ -1031,7 +1056,14 @@ async function abandon() {
     await workspace.value.withSession(sessionId.value, async lease => {
       const saved = await lease.loadCheckpoint<NativeCheckPoint>()
       if (!saved || !['running', 'interrupted'].includes(saved.status)) return
-      if (saved.pending) await cancelModelOperation(saved.pending.id, token(), refreshToken)
+      const cancelOutcome = saved.pending ? await cancelModelOperation(saved.pending.id, token(), refreshToken) : undefined
+      if (saved.pending && cancelOutcome !== 'cancelled') {
+        const awaitingReceipt: NativeCheckPoint = { ...saved, status: 'interrupted',
+          error: '远端请求结果已保留，继续任务会查询同一请求，不会自动重发。' }
+        await lease.saveCheckpoint(awaitingReceipt)
+        actionError.value = '远端请求结果已保留，继续任务会查询同一请求，不会自动重发。'
+        return
+      }
       const replaced = restoreReplacedTurn(saved)
       if (replaced) { await lease.saveCheckpoint(replaced); return }
       const stopped: NativeCheckPoint = { ...saved, pending: undefined, status: 'stopped', error: undefined }

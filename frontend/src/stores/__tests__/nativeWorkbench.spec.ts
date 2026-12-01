@@ -108,7 +108,7 @@ it('updates parallel tools in place and leaves committed activity projected afte
 it('shows the current worker phase and clears it when the task settles', () => {
   const store = useNativeWorkbenchStore()
   store.start(input)
-  expect(store.phase).toEqual({ kind: 'generating' })
+  expect(store.phase).toEqual({ kind: 'waiting-for-model' })
 
   const worker = TestWorker.instance
   worker?.emit({ type: 'phase', phase: { kind: 'reconnecting', attempt: 2, limit: 8 } })
@@ -117,7 +117,7 @@ it('shows the current worker phase and clears it when the task settles', () => {
   expect(store.phase).toEqual({ kind: 'processing-results' })
 
   worker?.emit({ type: 'idle' })
-  worker?.emit({ type: 'phase', phase: { kind: 'generating' } })
+  worker?.emit({ type: 'phase', phase: { kind: 'streaming-answer' } })
   expect(store.phase).toBeUndefined()
 })
 
@@ -142,10 +142,12 @@ it('recovers a steering draft if the worker settles before saving it', () => {
   const store = useNativeWorkbenchStore()
   store.start(input)
   const worker = TestWorker.instance!
+  worker.emit({ type: 'state', checkpoint: { version: 1, status: 'running', runId: 'run',
+    policy: input.policy, modelCalls: 0, toolCalls: 0, messages: [], turns: [] } })
   expect(store.steer('补充核对要求')).toBe(true)
   expect(store.steer('重复提交')).toBe(false)
   expect(store.steeringPending).toBe(true)
-  expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'steer', id: expect.any(String), text: '补充核对要求' })
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'steer', id: expect.any(String), text: '补充核对要求', expectedTurnId: 'run' })
 
   worker.emit({ type: 'idle' })
   store.start({ ...input, sessionId: 'another-conversation' })
@@ -159,6 +161,8 @@ it('does not recover a steering draft the worker has already saved', () => {
   const store = useNativeWorkbenchStore()
   store.start(input)
   const worker = TestWorker.instance!
+  worker.emit({ type: 'state', checkpoint: { version: 1, status: 'running', runId: 'run',
+    policy: input.policy, modelCalls: 0, toolCalls: 0, messages: [], turns: [] } })
   expect(store.steer('已进入当前轮的要求')).toBe(true)
   const command = worker.postMessage.mock.lastCall?.[0]
   expect(command?.type).toBe('steer')

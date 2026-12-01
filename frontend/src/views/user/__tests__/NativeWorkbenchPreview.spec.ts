@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NativeRunPhase } from '@/workbench-native/protocol'
 import type { NativeFileVersion } from '@/workbench-native/workspace'
 import type { NativeConversationFile } from '@/workbench-native/workspace/conversationSync'
 import NativeWorkbenchChatView from '../NativeWorkbenchChatView.vue'
@@ -30,7 +31,7 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => ({ user: { id: 42 } }),
 }))
 vi.mock('@/stores/nativeWorkbench', () => ({
-  useNativeWorkbenchStore: () => ({ busy: false, recoverableSteering: new Map() }),
+  useNativeWorkbenchStore: () => runtime,
 }))
 vi.mock('@/api/workbenchChat', () => ({
   workbenchChatApi: {
@@ -66,6 +67,10 @@ const remote: NativeConversationFile = {
 
 let wrapper: VueWrapper | undefined
 const compact = ref(false)
+const runtime = reactive({
+  busy: false, accountId: 42, sessionId: 'thread-1', phase: undefined as NativeRunPhase | undefined,
+  commentary: '', output: '', recoverableSteering: new Map(),
+})
 
 async function setup() {
   const view = mount(NativeWorkbenchChatView, {
@@ -92,6 +97,7 @@ async function activate(view: VueWrapper, selector: string) {
 beforeEach(() => {
   vi.clearAllMocks()
   compact.value = false
+  Object.assign(runtime, { busy: false, phase: undefined, commentary: '', output: '' })
   mocks.media.mockReturnValue(compact)
   mocks.files.mockResolvedValue([local])
   mocks.manifest.mockResolvedValue([remote])
@@ -118,6 +124,34 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   document.body.replaceChildren()
+})
+
+it('distinguishes the first wait, model reasoning, streamed text and file preparation', async () => {
+  runtime.busy = true
+  runtime.phase = { kind: 'waiting-for-model' }
+  const view = await setup()
+  const progress = () => view.find('.bso-breathing')
+  expect(progress().text()).toBe('正在等待模型响应…')
+
+  runtime.phase = { kind: 'reasoning' }
+  await nextTick()
+  expect(progress().text()).toBe('模型正在推理…')
+
+  runtime.phase = { kind: 'streaming-answer' }
+  await nextTick()
+  expect(progress().text()).toBe('正在接收回答…')
+
+  runtime.output = '准备写文件'
+  await nextTick()
+  expect(progress().exists()).toBe(false)
+
+  runtime.phase = { kind: 'preparing-file' }
+  await nextTick()
+  expect(progress().text()).toBe('模型正在编写文件内容…')
+
+  runtime.phase = { kind: 'reconnecting', attempt: 2, limit: 8 }
+  await nextTick()
+  expect(progress().text()).toBe('正在接回模型响应… 2/8')
 })
 
 describe('native workbench document preview', () => {

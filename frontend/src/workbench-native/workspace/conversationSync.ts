@@ -1,10 +1,11 @@
 import type { Message } from '@earendil-works/pi-ai'
+import { combineNativeSignals } from '../abort'
 import { readRecords } from './database'
 import { safeFileName } from './files'
 import { restoreNativeReplayTurn } from '../context'
 import type { NativeCheckPoint, NativeRunPolicy, NativeTurnMetadata } from '../protocol'
 import { activityReferences, type NativePresentedTurn } from '../presentation'
-import { createWorkbenchAccountRequest } from './cloud'
+import { createWorkbenchAccountRequest, isRetryableWorkbenchRequest } from './cloud'
 import {
   conversationTitle, legacyTextTurn, nativeJSONBytes, publishableStates, syntheticAssistant, visibleText, type NativeConversationChange,
   type NativeConversationMutation, type NativeConversationMutationResult, type NativeConversationPage,
@@ -17,6 +18,9 @@ import { NativeWorkspaceBusyError, type NativeFileSync, type NativeFileVersion }
 export type { NativeConversationFile, NativeConversationMutationResult, NativeConversationRecord, NativeSyncedFile } from './conversationRecord'
 const endpoint = '/workbench/native-conversations'
 const pageSize = 20
+const maxInitialHistoryPages = 5
+const maxInitialHeadPages = 10
+const openTimeoutMs = 20_000
 const legacySnapshotLimit = 2 * 1024 * 1024
 
 export type NativeConversationSyncStatus = 'local_only' | 'pending' | 'synced' | 'offline' | 'deleted'
@@ -196,11 +200,6 @@ function restoreSyncedToolActivity(turn: NativePresentedTurn, remote: NativeConv
 interface APIError extends Error { status?: number; reason?: string; data?: NativeConversationRecord }
 const statusOf = (error: unknown) => (error as APIError)?.status
 
-function retryable(error: unknown) {
-  const status = statusOf(error)
-  return status === undefined || status === 408 || status === 429 || status >= 500
-}
-
 function routeFor(id: string) { return `${endpoint}/${encodeURIComponent(id)}` }
 
 function validateRecord(record: NativeConversationRecord) {
@@ -271,7 +270,8 @@ export function createNativeConversationSync(userId: string | number, workspace:
   }
 
   async function open(id: string, incomingSignal?: AbortSignal): Promise<NativeConversationSyncStatus> {
-    const abort = incomingSignal ? AbortSignal.any([signal, incomingSignal]) : signal
+    const scope = incomingSignal ? combineNativeSignals([signal, incomingSignal]) : signal
+    const abort = combineNativeSignals([scope, AbortSignal.timeout(openTimeoutMs)])
     try {
       const oldStates = await migrateOldQueue()
       const state = await workspace.conversationState(id)
@@ -322,12 +322,13 @@ export function createNativeConversationSync(userId: string | number, workspace:
       await workspace.updateConversationHeader(remote)
       return await loadChanges(id, remote, state?.revision ?? 0, state?.oldestBefore, abort) ? 'synced' : 'deleted'
     } catch (error) {
-      if (abort.aborted) return 'local_only'
+      if (scope.aborted) return 'local_only'
+      if (abort.aborted) return 'offline'
       if (statusOf(error) === 404 && await workspace.getSession(id)) {
         if ((await workspace.listConversationOutbox(id)).length) return 'pending'
         return await migratePreviousLocalConversation(id) ? 'pending' : 'local_only'
       }
-      if (error instanceof NativeWorkspaceBusyError || retryable(error)) return 'offline'
+      if (error instanceof NativeWorkspaceBusyError || isRetryableWorkbenchRequest(error)) return 'offline'
       throw error
     }
   }
@@ -397,7 +398,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
     let legacy: NativeSyncedConversation | undefined
     if (!baseRevision || earlier) {
       let before = earlier ? oldestBefore : undefined
-      for (;;) {
+      for (let pages = 0; ; pages++) {
         const query = new URLSearchParams({ through_revision: bound })
         if (before) query.set('before_revision', String(before))
         else query.set('tail', 'true')
@@ -411,7 +412,10 @@ export function createNativeConversationSync(userId: string | number, workspace:
         const last = selectedConversationTurns(entries).at(-1)
         const replay = last ? restoreNativeReplayTurn(last.context).context : undefined
         const floor = replay?.fromTurnId
-        if (earlier || (floor && entries.some(change => change.kind === 'turn' && change.turn.id === floor)) || !oldestBefore) break
+        const hasHead = remote.head_turn_id ? last?.id === remote.head_turn_id : true
+        if (earlier || !oldestBefore || pages + 1 >= maxInitialHeadPages || (hasHead &&
+          (pages + 1 >= maxInitialHistoryPages || (!floor && Boolean(last)) ||
+            entries.some(change => change.kind === 'turn' && change.turn.id === floor)))) break
         if (before !== undefined && oldestBefore >= before) throw new Error('云端对话分页异常')
         before = oldestBefore
       }
@@ -536,8 +540,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
       await migrateOldQueue()
       const blocked = new Set<string>()
       let retry = false
-      let stop = false
-      while (!signal.aborted && !stop) {
+      while (!signal.aborted) {
         const entries = await workspace.listConversationOutbox()
         if (!entries.length) break
         const entry = entries.find(item => !blocked.has(item.sessionId))
@@ -546,9 +549,8 @@ export function createNativeConversationSync(userId: string | number, workspace:
         try { await publish(entry) } catch (error) {
           blocked.add(entry.sessionId)
           if (signal.aborted) return
-          if (error instanceof NativeWorkspaceBusyError || retryable(error)) retry = true
+          if (error instanceof NativeWorkspaceBusyError || isRetryableWorkbenchRequest(error)) retry = true
           else await workspace.updatePendingConversationMutation({ ...entry, blockedReason: error instanceof Error ? error.message : '云端同步失败。' })
-          if (retryable(error) && statusOf(error) !== 429) stop = true
         }
       }
       if (retry) scheduleRetry()
@@ -560,7 +562,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
   async function remove(id: string, deletion: { keepFiles?: boolean } = {}) {
     if (options.beforeDelete && await workspace.getSession(id)) {
       await workspace.withSession(id, options.beforeDelete).catch(error => {
-        if (!retryable(error)) throw error
+        if (!isRetryableWorkbenchRequest(error)) throw error
       })
     }
     await workspace.deleteConversation(id, undefined, deletion.keepFiles)

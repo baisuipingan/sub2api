@@ -1,5 +1,5 @@
 import {
-  openDatabase, readKeys, readRecord, readRecords, runTransaction,
+  nativeWorkspaceMarkerPrefix, openDatabase, readKeys, readRecord, readRecords, runTransaction,
   type CheckpointRecord, type FileResourceRecord, type FileVersionRecord,
   type ReceiptRecord, type Store,
 } from './database'
@@ -8,6 +8,7 @@ import { completedConversationTurn, conversationTitle, type NativeConversationBa
   type NativeConversationFile, type NativeConversationMutation, type NativeConversationRecord,
   type NativeConversationTurn, type NativeStoredChange, type NativeStoredConversation, type NativeSyncedConversation } from './conversationRecord'
 import type { NativeCheckPoint } from '../protocol'
+import { combineNativeSignals } from '../abort'
 import type { NativeCloudResource } from './cloud'
 import {
   NativeWorkspaceBusyError, NativeWorkspaceConflictError,
@@ -81,6 +82,8 @@ export async function openNativeWorkspace(userId: string | number): Promise<Nati
     workspace.close()
     throw error
   }
+  try { globalThis.localStorage?.setItem(nativeWorkspaceMarkerPrefix + account, '1') }
+  catch { /* This is only an optimization for the window's startup probe. */ }
   void workspace.collectGarbage().catch(() => {})
   return workspace
 }
@@ -344,17 +347,28 @@ export class NativeWorkspace {
         const items = await readRecords<NativeConversationMutation>(outbox.index('session'), entry.sessionId)
         const descendants = new Set([turn.id])
         let branchHead = turn
+        const diverged = [turn]
         for (const item of items.sort((a, b) => a.sequence - b.sequence)) {
           if (item.kind !== 'turn' || item.operationId === entry.operationId || !item.baseHead || !descendants.has(item.baseHead)) continue
           descendants.add(item.turn.id)
           branchHead = item.turn
+          diverged.push(item.turn)
           outbox.put({ ...item, sessionId: record.id, baseRevision: record.revision })
         }
         const originalSession = await readRecord<SessionRecord>(tx.objectStore('sessions'), entry.sessionId)
         tx.objectStore('sessions').put({ id: record.id, title: record.title, createdAt: record.created_at, updatedAt: record.updated_at,
           hiddenFileIds: originalSession?.hiddenFileIds })
-        const files = await sessionReferences(tx, entry.sessionId)
-        for (const { versionId } of files) tx.objectStore('references').put({ sessionId: record.id, versionId })
+        const upstreamFiles = await this.readCommittedConversationFiles(tx, entry.sessionId)
+        const newFiles = new Set(diverged.flatMap(item => item.files?.map(file => file.version_id) ?? []))
+        const references = tx.objectStore('references')
+        const versions = tx.objectStore('versions')
+        for (const { versionId } of await sessionReferences(tx, entry.sessionId)) {
+          references.put({ sessionId: record.id, versionId })
+          const file = await readRecord<FileVersionRecord>(versions, versionId)
+          if (!file || upstreamFiles.has(versionId) || (!newFiles.has(versionId) && file.ownerSessionId !== entry.sessionId)) continue
+          references.delete([entry.sessionId, versionId])
+          if (file.ownerSessionId === entry.sessionId) versions.put({ ...file, ownerSessionId: record.id })
+        }
         const checkpoint = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), entry.sessionId)
         if (checkpoint) {
           tx.objectStore('checkpoints').put({ ...checkpoint, sessionId: record.id })
@@ -463,30 +477,44 @@ export class NativeWorkspace {
   }
 
   async listConversationFiles(sessionId: string): Promise<NativeConversationFile[]> {
-    return this.tx(['conversationState', 'conversationChanges', 'conversationOutbox', 'fileRevocations'], 'readonly', async tx => {
-      const state = await this.readConversationState(tx, sessionId)
-      if (state.deleted) return []
-      const entries = await readRecords<NativeStoredChange>(tx.objectStore('conversationChanges').index('session'), sessionId)
-      const mutations = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), sessionId)
-      const files = new Map((state.legacy?.files ?? []).map(file => [file.version_id, file]))
-      const add = (entries?: NativeConversationFile[]) => {
-        for (const file of entries ?? []) {
-          const current = files.get(file.version_id)
-          if (current?.state === 'revoked') continue
-          if (current?.state !== 'synced' || file.state === 'synced' || file.state === 'revoked') {
-            files.set(file.version_id, { ...file, parent_local_version_id: file.parent_local_version_id ?? current?.parent_local_version_id })
-          }
+    return this.tx(['conversationState', 'conversationChanges', 'conversationOutbox', 'fileRevocations'], 'readonly', tx =>
+      this.readConversationFiles(tx, sessionId))
+  }
+
+  private async readConversationFiles(tx: IDBTransaction, sessionId: string): Promise<NativeConversationFile[]> {
+    const state = await this.readConversationState(tx, sessionId)
+    if (state.deleted) return []
+    const entries = await readRecords<NativeStoredChange>(tx.objectStore('conversationChanges').index('session'), sessionId)
+    const mutations = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), sessionId)
+    const files = new Map((state.legacy?.files ?? []).map(file => [file.version_id, file]))
+    const add = (entries?: NativeConversationFile[]) => {
+      for (const file of entries ?? []) {
+        const current = files.get(file.version_id)
+        if (current?.state === 'revoked') continue
+        if (current?.state !== 'synced' || file.state === 'synced' || file.state === 'revoked') {
+          files.set(file.version_id, { ...file, parent_local_version_id: file.parent_local_version_id ?? current?.parent_local_version_id })
         }
       }
-      for (const item of entries) if (item.kind !== 'rename') add(item.kind === 'files' ? item.files : item.turn.files)
-      for (const item of mutations) if (item.kind === 'turn') add(item.turn.files)
-      const revoked = tx.objectStore('fileRevocations')
-      return Promise.all([...files.values()].map(async file => {
-        if (!await readRecord(revoked, ['version', file.version_id]) &&
-            !(file.resource_id && await readRecord(revoked, ['resource', file.resource_id]))) return file
-        return { version_id: file.version_id, name: file.name, mime: file.mime, state: 'revoked' as const }
-      }))
-    })
+    }
+    for (const item of entries) if (item.kind !== 'rename') add(item.kind === 'files' ? item.files : item.turn.files)
+    for (const item of mutations) if (item.kind === 'turn') add(item.turn.files)
+    const revoked = tx.objectStore('fileRevocations')
+    return Promise.all([...files.values()].map(async file => {
+      if (!await readRecord(revoked, ['version', file.version_id]) &&
+          !(file.resource_id && await readRecord(revoked, ['resource', file.resource_id]))) return file
+      return { version_id: file.version_id, name: file.name, mime: file.mime, state: 'revoked' as const }
+    }))
+  }
+
+  private async readCommittedConversationFiles(tx: IDBTransaction, sessionId: string): Promise<Set<string>> {
+    const state = await this.readConversationState(tx, sessionId)
+    const changes = await readRecords<NativeStoredChange>(tx.objectStore('conversationChanges').index('session'), sessionId)
+    const result = new Set(state.legacy?.files.map(file => file.version_id))
+    for (const change of changes) {
+      const files = change.kind === 'turn' ? change.turn.files : change.kind === 'files' ? change.files : undefined
+      for (const file of files ?? []) result.add(file.version_id)
+    }
+    return result
   }
 
   listPendingDeliveries(): Promise<NativeTurnDelivery[]> {
@@ -513,7 +541,7 @@ export class NativeWorkspace {
       const store = tx.objectStore('conversationDeliveries')
       const current = await readRecord<NativeTurnDelivery>(store, [entry.sessionId, entry.turnId, entry.versionId])
       if (current?.operationId !== entry.operationId || current.status !== 'pending') return
-      store.put({ ...current, cloud, status, error: undefined })
+      store.put({ ...current, cloud, status, error: undefined, retryable: undefined })
       if (status === 'synced') {
         const versions = tx.objectStore('versions')
         const file = await readRecord<FileVersionRecord>(versions, entry.versionId)
@@ -530,12 +558,13 @@ export class NativeWorkspace {
     })
   }
 
-  async recordDeliveryFailure(entry: NativeTurnDelivery, message: string): Promise<void> {
+  async recordDeliveryFailure(entry: NativeTurnDelivery, message: string, retryable: boolean): Promise<void> {
     const updated = await this.tx(['conversationDeliveries'], 'readwrite', async tx => {
       const store = tx.objectStore('conversationDeliveries')
       const current = await readRecord<NativeTurnDelivery>(store, [entry.sessionId, entry.turnId, entry.versionId])
-      if (current?.operationId !== entry.operationId || current.status !== 'pending' || current.error === message) return false
-      store.put({ ...current, error: message })
+      if (current?.operationId !== entry.operationId || current.status !== 'pending' ||
+          (current.error === message && current.retryable === retryable)) return false
+      store.put({ ...current, error: message, retryable })
       return true
     })
     if (updated) this.emit({ type: 'files', sessionId: entry.sessionId })
@@ -982,7 +1011,7 @@ export class NativeWorkspace {
       commitProgress: commit,
       commitFile: input => this.commitFile(input, signal, sessionId),
       commitFilePatch: (files, operationId, receipt, abort) => this.commitFilePatch(sessionId, files, operationId, receipt,
-        abort ? AbortSignal.any([signal, abort]) : signal),
+        abort ? combineNativeSignals([signal, abort]) : signal),
       attachFile: async versionId => { await this.setReference(sessionId, versionId, true, signal) },
       detachFile: async versionId => { await this.setReference(sessionId, versionId, false, signal) },
       listFiles: () => { signal.throwIfAborted(); return this.listFiles(sessionId) },
@@ -1051,7 +1080,7 @@ export class NativeWorkspace {
       baseRevision: localBase.revision, baseHead: localBase.head, baseContextVersion: localBase.contextVersion,
       title: conversationTitle(session.title), turn } satisfies NativeConversationMutation)
     for (const item of intents) tx.objectStore('conversationDeliveries').add(item)
-    tx.objectStore('conversationState').put({ ...state, localHead: {
+    tx.objectStore('conversationState').put({ ...state, movedTo: undefined, localHead: {
       revision: localBase.revision, head: turn.id, parent: turn.parent_turn_id, contextVersion: turn.context_version ?? localBase.contextVersion,
     } } satisfies NativeStoredConversation)
     return true
@@ -1082,6 +1111,30 @@ export class NativeWorkspace {
     }
   }
 
+  private async sessionFileHeads(tx: IDBTransaction, session: SessionRecord): Promise<Set<string>> {
+    const localVersions = tx.objectStore('versions')
+    const hidden = new Set(session.hiddenFileIds)
+    const cloud = await this.readConversationFiles(tx, session.id)
+    const fromCloudId = new Map(cloud.flatMap(file => file.cloud_version_id ? [[file.cloud_version_id, file.version_id] as const] : []))
+    const revoked = new Set(cloud.filter(file => file.state === 'revoked').map(file => file.version_id))
+    const parents = new Map(cloud.filter(file => file.state !== 'revoked').map(file => [
+      file.version_id, file.parent_local_version_id ?? fromCloudId.get(file.parent_version_id ?? ''),
+    ]))
+    for (const { versionId } of await sessionReferences(tx, session.id)) {
+      const version = await readRecord<FileVersionRecord>(localVersions, versionId)
+      if (version && !revoked.has(versionId)) parents.set(versionId, version.parentVersionId ?? parents.get(versionId))
+    }
+    const heads = new Set([...parents.keys()].filter(id => !hidden.has(id)))
+    for (const id of [...heads]) {
+      const visited = new Set([id])
+      for (let parent = parents.get(id); parent && !visited.has(parent); parent = parents.get(parent)) {
+        visited.add(parent)
+        heads.delete(parent)
+      }
+    }
+    return heads
+  }
+
   private async commitFilePatch<T>(sessionId: string, files: readonly NativeFilePatch[], operationId: string,
     receipt: (versions: readonly (NativeFileVersion | undefined)[]) => T, signal: AbortSignal): Promise<T> {
     return this.withFiles('exclusive', signal, async () => {
@@ -1109,7 +1162,7 @@ export class NativeWorkspace {
           }
         }
         signal.throwIfAborted()
-        removed = await this.tx(['sessions', 'conversationState', 'receipts', ...fileStores], 'readwrite', async tx => {
+        removed = await this.tx(['sessions', 'receipts', 'fileRevocations', ...conversationStores, ...fileStores], 'readwrite', async tx => {
           const session = await this.requireSession(tx, sessionId)
           if ((await this.readConversationState(tx, sessionId)).deleted) throw new Error('此会话已删除')
           const versions = tx.objectStore('versions')
@@ -1117,17 +1170,21 @@ export class NativeWorkspace {
           const references = tx.objectStore('references')
           const hidden = new Set(session.hiddenFileIds)
           const affected = new Set<string>()
+          const heads = files.some(file => file.parent) ? await this.sessionFileHeads(tx, session) : undefined
           for (const [index, file] of files.entries()) {
             if (file.parent) {
-              const resource = await readRecord<FileResourceRecord>(resources, file.parent.resourceId)
-              if (resource?.head !== file.parent.id || hidden.has(file.parent.id) ||
+              const parent = await readRecord<FileVersionRecord>(versions, file.parent.id)
+              if (!heads?.delete(file.parent.id) || parent?.resourceId !== file.parent.resourceId ||
                 !await readRecord(references, [sessionId, file.parent.id])) throw new NativeWorkspaceConflictError()
             }
             const output = prepared[index]
             if (output) {
               const { version, bytes } = output
               versions.add(version)
-              resources.put({ id: version.resourceId, head: version.id })
+              const resource = await readRecord<FileResourceRecord>(resources, version.resourceId)
+              if (!resource || resource.head === version.parentVersionId) {
+                resources.put({ id: version.resourceId, head: version.id })
+              }
               references.put({ sessionId, versionId: version.id })
               if (!this.directory) tx.objectStore('fileBytes').add(bytes, version.id)
             } else if (file.kind === 'delete') {
@@ -1168,7 +1225,7 @@ export class NativeWorkspace {
       const content = await input.blob.arrayBuffer()
       const checksum = await sha256(content)
       signal.throwIfAborted()
-      const existing = await this.tx(['receipts', 'resources', 'versions'], 'readonly', async tx => {
+      const existing = await this.tx(['receipts', 'versions'], 'readonly', async tx => {
         if (sessionId && input.operation) {
           const receipt = await readRecord<ReceiptRecord>(tx.objectStore('receipts'), [sessionId, 'tool', input.operation.id])
           if (receipt?.fileVersionId) {
@@ -1179,11 +1236,6 @@ export class NativeWorkspace {
             }
             return publicVersion(version)
           }
-        }
-        if (input.resourceId || input.parentVersionId) {
-          if (!input.resourceId || !input.parentVersionId) throw new NativeWorkspaceConflictError()
-          const resource = await readRecord<FileResourceRecord>(tx.objectStore('resources'), input.resourceId)
-          if (resource?.head !== input.parentVersionId) throw new NativeWorkspaceConflictError()
         }
       })
       if (existing) return existing
@@ -1198,17 +1250,31 @@ export class NativeWorkspace {
       try {
         if (this.directory) await stageFile(this.directory, version, input.blob, signal)
         signal.throwIfAborted()
-        await this.tx(['sessions', 'checkpoints', 'receipts', ...fileStores], 'readwrite', async tx => {
+        await this.tx(['sessions', 'checkpoints', 'receipts', 'fileRevocations', ...conversationStores, ...fileStores], 'readwrite', async tx => {
+          const session = sessionId ? await this.requireSession(tx, sessionId) : undefined
+          if (session && (await this.readConversationState(tx, session.id)).deleted) throw new Error('此会话已删除')
+          const resources = tx.objectStore('resources')
+          const resource = await readRecord<FileResourceRecord>(resources, version.resourceId)
+          if (input.resourceId || input.parentVersionId) {
+            if (!input.resourceId || !input.parentVersionId) throw new NativeWorkspaceConflictError()
+            const parent = await readRecord<FileVersionRecord>(tx.objectStore('versions'), input.parentVersionId)
+            const current = session
+              ? (await this.sessionFileHeads(tx, session)).has(input.parentVersionId) &&
+                await readRecord(tx.objectStore('references'), [session.id, input.parentVersionId])
+              : resource?.head === input.parentVersionId
+            if (parent?.resourceId !== input.resourceId || !current) throw new NativeWorkspaceConflictError()
+          }
           tx.objectStore('versions').add(version)
-          tx.objectStore('resources').put({ id: version.resourceId, head: version.id })
+          if (!resource || resource.head === version.parentVersionId) {
+            resources.put({ id: version.resourceId, head: version.id })
+          }
           if (!this.directory) tx.objectStore('fileBytes').add(content, version.id)
-          if (sessionId !== undefined) {
-            const session = await this.requireSession(tx, sessionId)
-            tx.objectStore('references').put({ sessionId, versionId: version.id })
+          if (session) {
+            tx.objectStore('references').put({ sessionId: session.id, versionId: version.id })
             if ('checkpoint' in input) this.putCheckpoint(tx, session, input.checkpoint)
             if (input.operation) {
               const value = 'receipt' in input.operation ? input.operation.receipt(published) : input.operation.value
-              await this.putReceipt(tx, sessionId, 'tool', input.operation.id, value, version.id)
+              await this.putReceipt(tx, session.id, 'tool', input.operation.id, value, version.id)
             }
           }
           signal.throwIfAborted()

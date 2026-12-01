@@ -36,6 +36,34 @@ export function safeFileName(name: string): string {
   return shortened + extension
 }
 
+// A small preflight mirrors readily detectable server failures before an
+// artifact is announced. The server still verifies formats and archive contents.
+export async function validateNativeFileDelivery(file: File): Promise<void> {
+  const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+  if (file.size <= 0) throw new Error('空文件可以留在本机工作区，请加入内容后再交付。')
+  if (file.size > 24 * 1024 * 1024) throw new Error('云端单文件大小须在 24 MiB 以内。')
+  if (['.txt', '.md', '.csv', '.json', '.py', '.drawio', '.html', '.htm'].includes(extension)) {
+    try {
+      const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
+      if (content.includes('\0')) throw new Error()
+      if (extension === '.json') JSON.parse(content)
+    } catch {
+      const details = extension === '.json' ? '须为合法的 UTF-8 JSON' : '须为有效的 UTF-8 文本'
+      throw new Error(`「${file.name}」${details}，请修改后交付。`)
+    }
+    return
+  }
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+  const matches = (bytes: number[], offset = 0) => bytes.every((value, index) => header[index + offset] === value)
+  const valid =
+    (extension === '.pdf' && matches([0x25, 0x50, 0x44, 0x46, 0x2d])) ||
+    (extension === '.png' && matches([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ||
+    (['.jpeg', '.jpg'].includes(extension) && matches([0xff, 0xd8])) ||
+    (extension === '.webp' && matches([0x52, 0x49, 0x46, 0x46]) && matches([0x57, 0x45, 0x42, 0x50], 8)) ||
+    (['.docx', '.xlsx', '.pptx', '.zip'].includes(extension) && matches([0x50, 0x4b, 0x03, 0x04]))
+  if (!valid) throw new Error(`「${file.name}」的文件内容与受支持格式不符，请检查后交付。`)
+}
+
 export async function readVerifiedBytes(directory: FileSystemDirectoryHandle, version: NativeFileVersion): Promise<ArrayBuffer> {
   const handle = await directory.getFileHandle(version.id)
   const snapshot = await handle.getFile()
@@ -106,8 +134,9 @@ export async function pruneVersions(tx: IDBTransaction, affected: Set<string>): 
     } else if (resource && !keep.has(resource.head)) {
       let head = byId.get(resource.head)
       while (head && !keep.has(head.id)) head = head.parentVersionId ? byId.get(head.parentVersionId) : undefined
-      if (!head) throw new Error('工作区文件的历史版本缺失')
-      resources.put({ ...resource, head: head.id })
+      const replacement = head ?? related.filter(version => keep.has(version.id))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0]
+      if (replacement) resources.put({ ...resource, head: replacement.id })
     }
 
     for (const version of related) {
