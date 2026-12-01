@@ -155,6 +155,37 @@ it('distinguishes the first wait, model reasoning, streamed text and file prepar
 })
 
 describe('native workbench document preview', () => {
+  it('shows the diff against the exact cloud parent and returns to the current file preview', async () => {
+    const parent = { ...remote, version_id: 'parent', name: '结果.txt' }
+    const parentVersion = { ...local, id: parent.version_id, name: parent.name }
+    const result = { ...local, id: 'updated', parentVersionId: parent.version_id, name: parent.name }
+    const bytes = new TextEncoder()
+    mocks.files.mockResolvedValue([result])
+    mocks.manifest.mockResolvedValue([parent])
+    mocks.version.mockImplementation(async id => id === result.id ? result : undefined)
+    mocks.hydrate.mockResolvedValue(parentVersion)
+    mocks.read.mockImplementation(async id => {
+      const text = id === result.id ? '保留\n<script>source</script>\n' : '保留\n旧版本\n'
+      return { name: result.name, size: bytes.encode(text).length, slice: () => ({ text: async () => text }),
+        arrayBuffer: async () => bytes.encode(text).buffer }
+    })
+    const view = await setup()
+    await activate(view, '[aria-label="对话文件"]')
+    await activate(view, '.native-local-drafts [title="结果.txt"]')
+    await flushPromises()
+    const toggle = view.get('button[aria-pressed="false"]')
+    expect(toggle.text()).toBe('查看差异')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(mocks.hydrate).toHaveBeenCalledWith('thread-1', parent, expect.any(AbortSignal))
+    expect(mocks.read).toHaveBeenCalledWith(parentVersion.id, expect.any(AbortSignal))
+    expect(view.get('.native-diff-removed code').text()).toBe('旧版本')
+    expect(view.get('.native-diff-added code').text()).toBe('<script>source</script>')
+    expect(view.find('.native-diff script').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(view.get('.native-preview-text').text()).toContain('<script>source</script>')
+  })
+
   it('opens a local Word file in the desktop reader, enlarges without rereading, and returns focus', async () => {
     const view = await setup()
     const panelToggle = await activate(view, '[aria-label="对话文件"]')

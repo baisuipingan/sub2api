@@ -193,12 +193,20 @@
             <div v-if="previewVersionId" class="native-file-preview">
               <div v-if="filePreview" class="native-actions native-preview-actions">
                 <button type="button" class="bs-chat-text-button" @click="downloadVersion(filePreview)">下载</button>
+                <button v-if="previewParentId" type="button" class="bs-chat-text-button" :aria-pressed="diffOpen" @click="toggleFileDiff">
+                  {{ diffOpen ? '返回预览' : '查看差异' }}
+                </button>
                 <button v-if="status?.uploads_enabled && localDraftIds.has(filePreview.id) && !filePreview.cloud" type="button" class="bs-chat-text-button" :disabled="!!savingDraft" @click="saveDraft(filePreview)">{{ savingDraft === filePreview.id ? '正在保存…' : '保存到我的文件' }}</button>
                 <span class="native-subtle">{{ fileSyncLabel(filePreview.id) }}</span>
                 <button v-if="deliveryFailures[filePreview.id]" type="button" class="bs-chat-text-button" :disabled="retryingSync" @click="retrySync">重试上传</button>
               </div>
               <div class="native-preview-content">
-                <iframe v-if="previewMarkup" class="native-preview-document" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
+                <template v-if="diffOpen">
+                  <NativeFileDiff v-if="fileDiff" :diff="fileDiff" />
+                  <p v-else-if="diffError" class="bs-chat-small-error native-file-error" role="alert">{{ diffError }}</p>
+                  <p v-else class="native-subtle native-preview-note" role="status">正在比较两个文件版本…</p>
+                </template>
+                <iframe v-else-if="previewMarkup" class="native-preview-document" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
                 <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="previewName" />
                 <div v-else-if="previewImage" class="native-preview-image"><img :src="previewImage" :alt="previewName" /></div>
                 <pre v-else-if="previewText" class="native-preview-text">{{ previewText }}</pre>
@@ -269,6 +277,8 @@ import Icon from '@/components/icons/Icon.vue'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
 import HtmlPreview from '@/components/workbench/chat/HtmlPreview.vue'
+import NativeFileDiff from '@/components/workbench/chat/NativeFileDiff.vue'
+import { assertFileDiffSize, compareFileVersions, isFileDiffText, type FileDiffResult } from '@/components/workbench/chat/fileDiff'
 import ChatExportDialog from '@/components/workbench/chat/ChatExportDialog.vue'
 import ResultSection from '@/components/workbench/chat/ResultSection.vue'
 import NativeTurnActivity from '@/components/workbench/chat/NativeTurnActivity.vue'
@@ -336,6 +346,9 @@ const previewText = ref('')
 const previewImage = ref('')
 const previewNote = ref('')
 const fileError = ref('')
+const diffOpen = ref(false)
+const fileDiff = shallowRef<FileDiffResult>()
+const diffError = ref('')
 const deleteOpen = ref(false)
 const keepFiles = ref(false)
 const exclusiveFiles = ref<number>()
@@ -363,6 +376,7 @@ const follow = ref(true)
 let refreshNumber = 0
 let accountScope: AbortController | undefined
 let previewScope: AbortController | undefined
+let diffScope: AbortController | undefined
 let filePanelTrigger: HTMLElement | undefined
 let previewTrigger: HTMLElement | undefined
 let unobserve: (() => void) | undefined
@@ -504,6 +518,21 @@ const previewableFileIds = computed(() => {
 })
 const previewName = computed(() => filePreview.value?.name ||
   fileLinks.value.find(file => file.version_id === previewVersionId.value)?.name || '')
+const previewParentId = computed(() => {
+  const file = filePreview.value
+  if (!file || !isFileDiffText(file.name)) return ''
+  const manifest = cloudFilesByVersion.value.get(file.id)
+  const id = file.parentVersionId ?? manifest?.parent_local_version_id ?? (manifest?.parent_version_id
+    ? cloudConversationFiles.value.find(parent => parent.cloud_version_id === manifest.parent_version_id)?.version_id
+    : undefined)
+  if (!id || id === file.id || revokedFileIds.value.has(id)) return ''
+  const parent = cloudFilesByVersion.value.get(id)
+  const local = sessionFiles.value.find(candidate => candidate.id === id)
+  if ((local || parent?.state === 'synced') && isFileDiffText(local?.name ?? parent?.name ?? '') &&
+    !revokedFileIds.value.has(local?.cloud?.versionId ?? '')) return id
+  return ''
+})
+watch(previewParentId, closeFileDiff)
 const conversationFileGroups = computed(() => {
   const input = new Set<string>()
   const output = new Set<string>()
@@ -1180,6 +1209,7 @@ function removeAttachment(id: string) {
   staged.value = next
 }
 function clearPreview() {
+  closeFileDiff()
   previewScope?.abort()
   previewScope = undefined
   if (previewImage.value) URL.revokeObjectURL(previewImage.value)
@@ -1193,6 +1223,39 @@ function clearPreview() {
   previewImage.value = ''
   previewNote.value = ''
   fileError.value = ''
+}
+function closeFileDiff() {
+  diffScope?.abort()
+  diffScope = undefined
+  diffOpen.value = false
+  diffError.value = ''
+  fileDiff.value = undefined
+}
+async function toggleFileDiff() {
+  if (diffOpen.value) {
+    closeFileDiff()
+    return
+  }
+  const current = workspace.value
+  const version = filePreview.value
+  const parentId = previewParentId.value
+  if (!current || !version || !parentId) return
+  diffScope = new AbortController()
+  const { signal } = diffScope
+  diffOpen.value = true
+  try {
+    assertFileDiffSize(version)
+    const metadata = sessionFiles.value.find(file => file.id === parentId) ?? cloudFilesByVersion.value.get(parentId)
+    if (metadata?.bytes !== undefined) assertFileDiffSize({ bytes: metadata.bytes })
+    const parent = await ensureVersion(parentId, signal)
+    assertFileDiffSize(parent)
+    signal.throwIfAborted()
+    const [before, after] = await Promise.all([current.readFile(parent.id, signal), current.readFile(version.id, signal)])
+    const result = await compareFileVersions(before, after)
+    if (!signal.aborted) fileDiff.value = result
+  } catch (error) {
+    if (!signal.aborted) diffError.value = chatError(error)
+  }
 }
 function openFiles() {
   if (!filesOpen.value) filePanelTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
