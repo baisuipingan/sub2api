@@ -1,6 +1,7 @@
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core'
-import { arr, int, obj, opt, str } from '@earendil-works/pi-schema'
-import type { NativeSessionLease } from './workspace'
+import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema'
+import type { NativeFilePatch, NativeFileVersion, NativeSessionLease } from './workspace'
+import { safeFileName } from './workspace/files'
 import type { NativeRunInput } from './protocol'
 import { BrowserOfficeClient } from './office/client'
 import { describeOfficeAction, officeAttachmentIDs, OFFICE_FILE_BYTES } from './office/protocol'
@@ -9,9 +10,14 @@ import { buildApiUrl } from '@/api/url'
 import { downloadNativeCloudFile } from './workspace/cloud'
 import { remoteDeliveryVersion } from './workspace/deliveries'
 import { isWorkbenchHTML, workbenchHTMLMime } from '@/utils/workbenchHTML'
+import { applyTextPatch, parseTextPatch } from './textPatch'
+import { readTextLines, searchTextLines, type TextSearchMatch } from './textRead'
 
 type ToolResult = AgentToolResult<Record<string, unknown>>
 type WorkbenchFetch = (path: string, init: RequestInit) => Promise<Response>
+const maxTextFileBytes = 8 * 1024 * 1024
+const maxSearchFiles = 32
+const maxTextOperationBytes = 24 * 1024 * 1024
 
 export function toolValue(value: Record<string, unknown>): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value).slice(0, 24_000) }], details: value }
@@ -39,6 +45,7 @@ export function localTools(
   lease: NativeSessionLease, input: NativeRunInput, runId: string, activeFileIds: string[],
   office: BrowserOfficeClient, request: WorkbenchFetch,
   deliverFiles?: (versionIds: string[]) => Promise<void>,
+  retainedDeliveryIds?: () => readonly string[],
 ): AgentTool[] {
   const allowedFile = async (id: string, signal?: AbortSignal) => {
     const remote = (await lease.listConversationFiles()).find(file => file.version_id === id)
@@ -57,58 +64,229 @@ export function localTools(
     if (!activeFileIds.includes(id)) activeFileIds.push(id)
     return downloaded
   }
+  // A flat document workspace can retain several historical versions. Path
+  // lookups resolve the current document, and version IDs can still read history.
+  async function textWorkspace() {
+    const local = await lease.listFiles()
+    const cloud = await lease.listConversationFiles()
+    const hidden = new Set(await lease.listHiddenFileIds())
+    const revoked = new Set(cloud.filter(file => file.state === 'revoked').map(file => file.version_id))
+    const cloudToLocalIds = new Map(cloud.flatMap(file => file.cloud_version_id ? [[file.cloud_version_id, file.version_id] as const] : []))
+    const files = new Map(cloud.filter(file => file.state !== 'revoked').map(file => [file.version_id, {
+      id: file.version_id, name: file.name, mime: file.mime, bytes: file.bytes,
+      parent: file.parent_local_version_id ?? (file.parent_version_id ? cloudToLocalIds.get(file.parent_version_id) : undefined),
+      canRead: file.state === 'synced',
+    }]))
+    for (const file of local) {
+      if (revoked.has(file.id) || (file.cloud && revoked.has(file.cloud.versionId))) continue
+      const remote = files.get(file.id)
+      files.set(file.id, { id: file.id, name: file.name, mime: file.mime, bytes: file.bytes,
+        parent: file.parentVersionId ?? remote?.parent, canRead: true })
+    }
+    const visible = [...files.values()].filter(file => !hidden.has(file.id))
+    const previousIds = new Set<string>()
+    for (const file of visible) {
+      for (let id = file.parent; id && !previousIds.has(id); id = files.get(id)?.parent) previousIds.add(id)
+    }
+    const current = visible.filter(file => !previousIds.has(file.id))
+    return { files, visible, current, cloud }
+  }
+  const openText = async (id: string, signal?: AbortSignal) => {
+    if ((await lease.listHiddenFileIds()).includes(id)) throw new Error('此文件已从当前工作区移除。')
+    const file = await allowedFile(id, signal)
+    if (!isTextFile(file.name) || file.size > maxTextFileBytes) {
+      throw new Error('请选择 8 MiB 以内的 TXT、Markdown、CSV、JSON 或 HTML 文件。')
+    }
+    return file
+  }
   const listSchema = obj({})
-  const readSchema = obj({ version_id: str(), offset: opt(int({ minimum: 0 })) })
+  const readSchema = obj({ version_id: str(), offset: opt(int({ minimum: 0 })), start_line: opt(int({ minimum: 1 })), end_line: opt(int({ minimum: 1 })) })
   const writeSchema = obj({ name: str(), text: str() })
+  const searchSchema = obj({ query: str({ minLength: 1, maxLength: 200 }), version_id: opt(str()),
+    case_sensitive: opt(bool()), context_lines: opt(int({ minimum: 0, maximum: 5 })), max_matches: opt(int({ minimum: 1, maximum: 50 })) })
+  const patchSchema = obj({ patch: str({ minLength: 1, maxLength: 200_000 }), version_ids: opt(arr(str(), { maxItems: 32 })) })
   const listFiles: AgentTool<typeof listSchema> = {
-    name: 'list_workspace_files', label: '查看对话文件', description: 'List files attached to or generated in the current conversation.',
+    name: 'list_workspace_files', label: '查看对话文件', description: 'List current workspace files and their exact names and version IDs. Older versions are marked historical.',
     parameters: listSchema, replay: 'safe',
     async execute() {
-      const files = new Map((await lease.listFiles()).map(({ id, name, mime, bytes }) => [id, { version_id: id, name, mime, bytes, availability: 'local' }]))
-      for (const file of await lease.listConversationFiles()) {
-        if (file.state === 'revoked') {
-          files.delete(file.version_id)
-          continue
-        }
-        if (!files.has(file.version_id)) files.set(file.version_id, { version_id: file.version_id, name: file.name, mime: file.mime,
-          bytes: file.bytes ?? 0, availability: file.state === 'synced' ? 'cloud' : 'unavailable' })
+      const { current, visible } = await textWorkspace()
+      const currentIds = new Set(current.map(file => file.id))
+      const files = [...current, ...visible.filter(file => !currentIds.has(file.id))].map(file => ({
+        version_id: file.id, name: file.name, mime: file.mime, bytes: file.bytes ?? 0,
+        availability: activeFileIds.includes(file.id) ? 'local' : file.canRead ? 'cloud' : 'unavailable',
+        ...(currentIds.has(file.id) ? {} : { historical: true }),
+      }))
+      let count = 0
+      let length = 0
+      for (const file of files) {
+        length += JSON.stringify(file).length + 1
+        if (length > 23_000) break
+        count++
       }
-      return toolValue({ files: [...files.values()] })
+      return toolValue({ files: files.slice(0, count), ...(count < visible.length ? { truncated: true } : {}) })
     },
   }
   const readText: AgentTool<typeof readSchema> = {
-    name: 'read_text', label: '读取文件', description: 'Read one section of a TXT, Markdown, CSV, JSON, or HTML file attached to this conversation.',
+    name: 'read_text', label: '读取文件', description: 'Read specific 1-based inclusive lines using start_line/end_line, or read by zero-based offset when a long line requires it. Use the exact version_id from search_text or list_workspace_files.',
     parameters: readSchema, replay: 'safe',
     async execute(_id, args, signal) {
-      const file = await allowedFile(args.version_id, signal)
-      if (!isTextFile(file.name) || file.size > 8 * 1024 * 1024) {
-        throw new Error('请选择 8 MiB 以内的 TXT、Markdown、CSV、JSON 或 HTML 文件。')
-      }
+      if ((args.start_line !== undefined || args.end_line !== undefined) && args.offset !== undefined) throw new Error('行号和字符偏移请二选一。')
+      const file = await openText(args.version_id, signal)
       const text = await file.text()
+      signal?.throwIfAborted()
+      if (args.start_line !== undefined || args.end_line !== undefined) return toolValue({ ...boundedTextRead(readTextLines(text, args.start_line ?? 1, args.end_line)) })
       const offset = args.offset ?? 0
-      const end = Math.min(offset + 8_000, text.length)
+      const end = boundedTextEnd(text, offset, Math.min(offset + 8_000, text.length))
       return toolValue({ text: text.slice(offset, end), ...(end < text.length ? { next_offset: end } : {}) })
+    },
+  }
+  const searchText: AgentTool<typeof searchSchema> = {
+    name: 'search_text', label: '搜索文件', description: 'Search current text workspace files for a fixed string, like rg -n -F. Returns file names, version IDs, line and column numbers, offsets and short excerpts. Specify version_id to search just that version.',
+    parameters: searchSchema, replay: 'safe',
+    async execute(_id, args, signal) {
+      const { current, visible } = await textWorkspace()
+      const candidates = (args.version_id ? visible.filter(file => file.id === args.version_id) : current).filter(file => isTextFile(file.name))
+      if (args.version_id && !candidates.length) throw new Error('请选择当前会话中的可用文本文件。')
+      const maxMatches = args.max_matches ?? 20
+      const matches: Array<TextSearchMatch & { version_id: string; name: string }> = []
+      const searchedVersionIds: string[] = []
+      let skippedFiles = 0
+      let scannedBytes = 0
+      let truncated = candidates.length > maxSearchFiles
+      // Validate the literal even when the workspace has no text files.
+      const options = { caseSensitive: args.case_sensitive, contextLines: args.context_lines }
+      searchTextLines('', args.query, options)
+      for (const candidate of candidates.slice(0, maxSearchFiles)) {
+        signal?.throwIfAborted()
+        if (matches.length >= maxMatches) { truncated = true; break }
+        searchedVersionIds.push(candidate.id)
+        if (!candidate.canRead || (candidate.bytes ?? 0) > maxTextFileBytes || scannedBytes + (candidate.bytes ?? 0) > maxTextOperationBytes) {
+          skippedFiles++
+          continue
+        }
+        try {
+          const file = await openText(candidate.id, signal)
+          scannedBytes += file.size
+          if (scannedBytes > maxTextOperationBytes) { skippedFiles++; truncated = true; break }
+          const found = searchTextLines(await file.text(), args.query, { ...options, maxMatches: maxMatches - matches.length })
+          signal?.throwIfAborted()
+          matches.push(...found.matches.map(match => ({ ...match, version_id: candidate.id, name: candidate.name })))
+          truncated ||= found.truncated
+        } catch (error) {
+          signal?.throwIfAborted()
+          if (args.version_id) throw error
+          skippedFiles++
+        }
+      }
+      const result = { matches, searched_version_ids: searchedVersionIds, skipped_files: skippedFiles, truncated }
+      while (JSON.stringify(result).length > 23_000) { matches.pop(); result.truncated = true }
+      return toolValue(result)
+    },
+  }
+  const applyPatch: AgentTool<typeof patchSchema> = {
+    name: 'apply_patch', label: '应用文件补丁',
+    description: `Apply a Codex-format patch to current conversation text files. Input is the raw patch, starting with *** Begin Patch and ending with *** End Patch. Use *** Add File: name with + lines for new files. For *** Update File: name use @@ followed by context lines prefixed with a space, - for old lines, and + for new lines. Optionally put *** Move to: new-name immediately below the update header to rename a file. *** Delete File: name removes it from the editable workspace; previously delivered files remain available. Use exact file names from the file list. Pass version_ids for exact base versions when available. One patch can edit multiple files, and any conflict rejects the full patch. Re-read the changed lines with the returned version IDs before delivering the final versions.`,
+    parameters: patchSchema, executionMode: 'sequential', replay: 'safe',
+    async execute(id, args, signal) {
+      const operation = assistantOperation(runId, id)
+      const cached = await lease.getReceipt<ToolResult>(operation)
+      if (cached) {
+        const files = cached.details.files as PatchReceiptFile[]
+        for (const file of files) if (file.version_id && !activeFileIds.includes(file.version_id)) activeFileIds.push(file.version_id)
+        return cached
+      }
+      const patch = parseTextPatch(args.patch)
+      const { current, files, cloud } = await textWorkspace()
+      const selected = new Set(args.version_ids)
+      const used = new Set<string>()
+      const claimedNames = new Set<string>()
+      const staged: NativeFilePatch[] = []
+      const receipts: PatchReceiptFile[] = []
+      let totalBytes = 0
+      for (const change of patch) {
+        signal?.throwIfAborted()
+        const source = patchFileName(change.path)
+        const target = change.kind === 'update' && change.movePath ? patchFileName(change.movePath) : source
+        const names = new Set([source, target])
+        if ([...names].some(name => claimedNames.has(name))) throw new Error(`请将「${source}」的修改放在同一个操作中。`)
+        for (const name of names) claimedNames.add(name)
+        if (change.kind === 'add' || target !== source) {
+          if (current.some(file => file.name === target)) throw new Error(`「${target}」已经存在，请使用修改操作或换一个文件名。`)
+        }
+        let content: string
+        let parent: NativeFileVersion | undefined
+        if (change.kind === 'add') {
+          content = change.text
+        } else {
+          const candidates = current.filter(file => file.name === source && (!selected.size || selected.has(file.id)))
+          if (candidates.length !== 1) throw new Error(`无法唯一定位「${source}」的当前版本，请先列出工作区文件并指定 version_ids。`)
+          const base = candidates[0]!
+          used.add(base.id)
+          if (totalBytes + (base.bytes ?? 0) > maxTextOperationBytes) throw new Error('补丁涉及的文件总量超过 24 MiB，请拆分操作。')
+          const file = await openText(base.id, signal)
+          totalBytes += file.size
+          if (totalBytes > maxTextOperationBytes) throw new Error('补丁涉及的文件总量超过 24 MiB，请拆分操作。')
+          parent = (await lease.listFiles()).find(file => file.id === base.id)
+          if (!parent) throw new Error('找不到当前工作区的文件版本。')
+          if (change.kind === 'delete') {
+            const ancestry = [base.id]
+            for (const version of ancestry) {
+              const previous = files.get(version)?.parent
+              if (previous && !ancestry.includes(previous)) ancestry.push(previous)
+            }
+            const retained = new Set([...cloud.map(file => file.version_id), ...(retainedDeliveryIds?.() ?? [])])
+            staged.push({ kind: 'delete', parent, hiddenVersionIds: ancestry, retainedVersionIds: ancestry.filter(id => retained.has(id)) })
+            receipts.push({ name: source, status: 'deleted', parent_version_id: parent.id })
+            continue
+          }
+          const bytes = await file.arrayBuffer()
+          let original: string
+          try { original = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+          catch { throw new Error(`「${source}」不是有效的 UTF-8 文本。`) }
+          content = applyTextPatch(original, change)
+          if (content === original && target === source) throw new Error(`「${source}」的补丁没有改变文件内容。`)
+        }
+        const blob = new Blob([content], { type: isWorkbenchHTML(target) ? workbenchHTMLMime : 'text/plain' })
+        if (blob.size > maxTextFileBytes) throw new Error(`「${target}」修改后的大小超过 8 MiB。`)
+        totalBytes += blob.size
+        if (totalBytes > maxTextOperationBytes) throw new Error('补丁涉及的文件总量超过 24 MiB，请拆分操作。')
+        staged.push({ kind: 'write', name: target, blob, parent })
+        receipts.push({ name: target, status: !parent ? 'added' : target === source ? 'updated' : 'moved',
+          parent_version_id: parent?.id, previous_name: target !== source ? source : undefined })
+      }
+      if ([...selected].some(version => !used.has(version))) throw new Error('补丁包含未匹配的基础版本，请重新读取文件后再试。')
+      const result = await lease.commitFilePatch(staged, operation, versions => {
+        const details = { files: receipts.map((file, index) => {
+          const version = versions[index]
+          return version ? { ...file, version_id: version.id, bytes: version.bytes } : file
+        }) }
+        return { details, content: [{ type: 'text' as const, text: JSON.stringify(details) }] }
+      }, signal)
+      for (const file of result.details.files as PatchReceiptFile[]) if (file.version_id) activeFileIds.push(file.version_id)
+      return result
     },
   }
   const writeText: AgentTool<typeof writeSchema> = {
     name: 'write_text', label: '生成文件',
-    description: 'Save a new TXT, Markdown, CSV, JSON, or HTML artifact in the current browser workspace. Use .html for a self-contained webpage or interactive demo with inline CSS and JavaScript, then deliver that file. The in-app preview shows markup and styles. The original HTML preserves JavaScript for use after download.',
+    description: 'Create a new TXT, Markdown, CSV, JSON, or HTML artifact from complete text. For edits to an existing file, use search_text, read_text and apply_patch. Use .html for a self-contained web page with inline CSS and JavaScript, then deliver that file.',
     parameters: writeSchema, executionMode: 'sequential', replay: 'safe',
     async execute(id, args, signal) {
       const operation = assistantOperation(runId, id)
       const cached = await lease.getReceipt<ToolResult>(operation)
       if (cached) return cached
-      if (!isTextFile(args.name) || args.text.length > 200_000) throw new Error('生成文件的类型或大小不受支持。')
+      const name = safeFileName(args.name)
+      if (!isTextFile(name) || args.text.length > 200_000) throw new Error('生成文件的类型或大小不受支持。')
+      if ((await textWorkspace()).current.some(file => file.name === name)) throw new Error(`「${name}」已存在，请用 apply_patch 修改或使用新的文件名。`)
       signal?.throwIfAborted()
       const version = await lease.commitFile({
-        name: args.name, blob: new Blob([args.text], { type: isWorkbenchHTML(args.name) ? workbenchHTMLMime : 'text/plain' }), source: 'generated',
+        name, blob: new Blob([args.text], { type: isWorkbenchHTML(name) ? workbenchHTMLMime : 'text/plain' }), source: 'generated',
         operation: { id: operation, receipt: v => toolValue({ version_id: v.id, name: v.name, bytes: v.bytes }) },
       })
       activeFileIds.push(version.id)
       return toolValue({ version_id: version.id, name: version.name, bytes: version.bytes })
     },
   }
-  const tools: AgentTool[] = [listFiles, readText, writeText]
+  const tools: AgentTool[] = [listFiles, searchText, readText, applyPatch, writeText]
   if (deliverFiles) {
     const parameters = obj({ version_ids: arr(str(), { minItems: 1, maxItems: 16 }) })
     const deliver: AgentTool<typeof parameters> = {
@@ -119,9 +297,13 @@ export function localTools(
         signal?.throwIfAborted()
         const byID = new Map((await lease.listFiles()).map(file => [file.id, file]))
         const revoked = new Set((await lease.listConversationFiles()).filter(file => file.state === 'revoked').map(file => file.version_id))
+        const hidden = new Set(await lease.listHiddenFileIds())
         const files = [...new Set(args.version_ids)].map(id => {
           const file = byID.get(id)
-          if (!file || !activeFileIds.includes(id) || revoked.has(id)) throw new Error('请选择已添加到当前会话的可用文件版本。')
+          if (!file || !activeFileIds.includes(id) || hidden.has(id) || revoked.has(id) || (file.cloud && revoked.has(file.cloud.versionId))) {
+            throw new Error('请选择已添加到当前会话的可用文件版本。')
+          }
+          if (!file.bytes) throw new Error('空文件可以留在本机工作区，请加入内容后再交付。')
           return { version_id: file.id, name: file.name }
         })
         const ids = files.map(file => file.version_id)
@@ -216,6 +398,36 @@ export function localTools(
 
 function isTextFile(name: string) {
   return /\.(txt|md|csv|json)$/i.test(name) || isWorkbenchHTML(name)
+}
+
+interface PatchReceiptFile {
+  name: string
+  status: 'added' | 'updated' | 'moved' | 'deleted'
+  version_id?: string
+  parent_version_id?: string
+  previous_name?: string
+  bytes?: number
+}
+
+function patchFileName(path: string) {
+  const name = path.startsWith('./') ? path.slice(2) : path
+  if (name.includes(':') || safeFileName(name) !== name || !isTextFile(name)) throw new Error('补丁需要使用当前工作区中的有效文本文件名。')
+  return name
+}
+
+function boundedTextEnd(text: string, start: number, end: number) {
+  // JSON escaping can make model-visible output larger than the source text.
+  while (JSON.stringify(text.slice(start, end)).length > 22_000) end -= Math.ceil((end - start) / 4)
+  if (end > start && /[\uD800-\uDBFF]/.test(text.charAt(end - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(end))) end--
+  return end
+}
+
+function boundedTextRead(result: ReturnType<typeof readTextLines>) {
+  const end = boundedTextEnd(result.text, 0, result.text.length)
+  if (end === result.text.length) return result
+  const partial = result.text.slice(0, end)
+  return { ...result, text: partial, end_line: result.start_line + (partial.match(/\r\n|[\r\n]/g)?.length ?? 0),
+    next_line: undefined, next_offset: result.offset + end, truncated: true }
 }
 
 function officeMime(name: string) {

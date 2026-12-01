@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -221,6 +222,25 @@ func TestAdaptiveProtocolRoutesDeepSeekResponsesToNativeResponses(t *testing.T) 
 	require.False(t, gjson.GetBytes(upstream.lastBody, "previous_response_id").Exists())
 	require.Equal(t, int64(32), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
 	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+}
+
+func TestWorkbenchDeepSeekNativeResponsesPreservesReasoningAndDropsUnsupportedOptions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"model":"deepseek-flash","input":[{"type":"reasoning","id":"reasoning-1","content":[{"type":"reasoning_text","text":"provider replay"}],"summary":[],"encrypted_content":"unsupported"},{"type":"function_call_output","call_id":"call-1","output":"result"}],"reasoning":{"effort":"none","summary":"auto"},"include":["reasoning.encrypted_content"],"prompt_cache_key":"session","stream":false}`)
+	account := adaptiveProtocolTestAccount(PlatformDeepseek, map[string]any{APIProtocolResponses: "http://responses.example"})
+	upstream := &httpUpstreamRecorder{err: errors.New("stop after capture")}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	ctx := context.WithValue(context.Background(), ctxkey.WorkbenchResponsesProvider, PlatformDeepseek)
+	c := adaptiveProtocolTestContext("/v1/responses", body)
+	c.Request = c.Request.WithContext(ctx)
+	_, err := svc.Forward(ctx, c, account, body)
+	require.Error(t, err)
+	require.Equal(t, "http://responses.example/responses", upstream.lastReq.URL.String())
+	require.Equal(t, "none", gjson.GetBytes(upstream.lastBody, "reasoning.effort").String())
+	require.Equal(t, "provider replay", gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String())
+	for _, path := range []string{"include", "prompt_cache_key", "reasoning.summary", "input.0.summary", "input.0.encrypted_content"} {
+		require.False(t, gjson.GetBytes(upstream.lastBody, path).Exists(), path)
+	}
 }
 
 func TestFixedCNChatProtocolOverridesStaleResponsesMode(t *testing.T) {

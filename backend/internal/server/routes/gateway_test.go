@@ -47,6 +47,24 @@ func TestGatewayRoutesWorkbenchRejectNativeProtocolRouteChange(t *testing.T) {
 	}
 }
 
+func TestGatewayRoutesWorkbenchAllowCompositeDeepSeekResponses(t *testing.T) {
+	router := newGatewayRoutesTestRouter(service.PlatformComposite)
+	for _, platform := range []string{service.PlatformDeepseek, service.PlatformOpenAI} {
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"deepseek-v4.1-flash","input":"hi","stream":true,"store":false}`))
+		request.Header.Set("Content-Type", "application/json")
+		ctx := context.WithValue(request.Context(), ctxkey.WorkbenchNativeResponses, true)
+		ctx = context.WithValue(ctx, ctxkey.WorkbenchResponsesProvider, platform)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request.WithContext(ctx))
+		if platform == service.PlatformDeepseek {
+			require.NotContains(t, recorder.Body.String(), "MODEL_ROUTE_CHANGED")
+		} else {
+			require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+			require.Contains(t, recorder.Body.String(), "MODEL_ROUTE_CHANGED")
+		}
+	}
+}
+
 func newGatewayRoutesTestRouter(platform ...string) *gin.Engine {
 	return newGatewayRoutesTestRouterWithConfig(&config.Config{
 		Gateway: config.GatewayConfig{

@@ -4,7 +4,7 @@ import type { NativeModelProgress } from './protocol'
 
 export interface NativeModelOperation {
   id: string
-  body: string
+  body?: string
   attempts: number
 }
 
@@ -29,6 +29,7 @@ export class NativeModelOperationError extends Error {
 export interface NativeModelTransport {
   sessionId: string
   sessionToken: string
+  nativeResponsesProvider?: 'deepseek'
   pending?: NativeModelOperation
   save(operation: NativeModelOperation): Promise<void>
   onOperation(id: string): void
@@ -271,7 +272,9 @@ function operationFailureForReceipt(
 }
 
 async function persistOperation(transport: NativeModelTransport, operation: NativeModelOperation) {
-  await transport.save(operation)
+  await transport.save(transport.nativeResponsesProvider === 'deepseek'
+    ? { id: operation.id, attempts: operation.attempts }
+    : operation)
   transport.onOperation(operation.id)
 }
 
@@ -279,6 +282,13 @@ async function newOperation(transport: NativeModelTransport, body: string, attem
   const operation = { id: crypto.randomUUID(), body, attempts }
   await persistOperation(transport, operation)
   return operation
+}
+
+function operationBody(operation: NativeModelOperation) {
+  if (operation.body === undefined) {
+    throw failure('permanent', 'MODEL_OPERATION_BODY_UNAVAILABLE', '原请求的临时上下文已丢失，无法重新发送。请发起新一轮对话。', operation, 'admission')
+  }
+  return operation.body
 }
 
 function reportReconnect(transport: NativeModelTransport, attempt: number) {
@@ -295,10 +305,12 @@ async function postOperation(
   session: TokenSession,
   signal?: AbortSignal | null,
 ): Promise<Response> {
+  const body = operationBody(operation)
   const request = () => {
     const headers = new Headers(requestHeaders(session, transport.sessionId))
     headers.set('Content-Type', 'application/json')
-    return new Request(endpoint(operation.id), { method: 'POST', headers, body: operation.body, signal })
+    if (transport.nativeResponsesProvider) headers.set('X-Workbench-Responses-Provider', transport.nativeResponsesProvider)
+    return new Request(endpoint(operation.id), { method: 'POST', headers, body, signal })
   }
   return authenticatedFetch(session, transport.sessionId, request, signal)
 }
@@ -320,9 +332,10 @@ async function responseForOperation(
     }
     if (receipt) {
       if (receipt.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
+        const body = operationBody(operation)
         reportRetry(transport, operation)
         await delay(retryDelay(operation, receipt.retry_after_ms), signal)
-        const retry = await newOperation(transport, operation.body, operation.attempts + 1)
+        const retry = await newOperation(transport, body, operation.attempts + 1)
         return responseForOperation(retry, transport, session, signal)
       }
       throw operationFailureForReceipt(operation, receipt, receipt.error_code || 'MODEL_OPERATION_NOT_RETRYABLE', modelFailure(receipt.error_code))
@@ -352,7 +365,7 @@ async function responseForOperation(
         reportRetry(transport, operation)
         await response.body?.cancel().catch(() => undefined)
         await delay(retryDelay(operation, Math.max(receipt.retry_after_ms ?? 0, problem.retryAfterMillis)), signal)
-        const retry = await newOperation(transport, operation.body, operation.attempts + 1)
+        const retry = await newOperation(transport, operationBody(operation), operation.attempts + 1)
         return responseForOperation(retry, transport, session, signal)
       }
       if (!receipt && retryableCodesWithoutReceipt.has(problem.code) && admissionRetries < maxAdmissionRetries) {
@@ -383,7 +396,7 @@ async function responseForOperation(
       if (receipt?.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
         reportRetry(transport, operation)
         await delay(retryDelay(operation, receipt.retry_after_ms), signal)
-        const retry = await newOperation(transport, operation.body, operation.attempts + 1)
+        const retry = await newOperation(transport, operationBody(operation), operation.attempts + 1)
         return responseForOperation(retry, transport, session, signal)
       }
       if (receipt) throw operationFailureForReceipt(operation, receipt, 'MODEL_OPERATION_RESULT_UNKNOWN', '模型调用回执无法确认。')
@@ -418,7 +431,7 @@ async function reopenOperation(
     if (safeToRetry && receipt?.status === 'failed' && receipt.retryable && operation.attempts < maxSafeModelRetries) {
       reportRetry(transport, operation)
       await delay(retryDelay(operation, receipt.retry_after_ms), signal)
-      const retry = await newOperation(transport, operation.body, operation.attempts + 1)
+      const retry = await newOperation(transport, operationBody(operation), operation.attempts + 1)
       return responseForOperation(retry, transport, session, signal)
     }
     throw error
@@ -583,7 +596,7 @@ async function* recoverableResponseFrames(
     const receipt = await readReceipt(operation, session, transport.sessionId, signal)
     if (receipt?.status === 'failed' && receipt.retryable && !semanticOutputDelivered && operation.attempts < maxSafeModelRetries) {
       reportRetry(transport, operation)
-      const nextOperation = await newOperation(transport, operation.body, operation.attempts + 1)
+      const nextOperation = await newOperation(transport, operationBody(operation), operation.attempts + 1)
       await delay(retryDelay(operation, receipt.retry_after_ms), signal)
       operation = nextOperation
       await startOperation(operation)
@@ -694,7 +707,7 @@ async function handleNativeFrame(
     const retryIsSafe = !previousSemanticOutputDelivered && !terminalHasOutputOrUsage(event)
     if (receipt?.status === 'failed' && receipt.retryable && retryIsSafe && operation.attempts < maxSafeModelRetries) {
       reportRetry(transport, operation)
-      const retry = await newOperation(transport, operation.body, operation.attempts + 1)
+      const retry = await newOperation(transport, operationBody(operation), operation.attempts + 1)
       return { output: [], cursor: nextCursor, heldFrames: [], heldBytes: 0,
         semanticOutputDelivered: false, terminal: false, retryOperation: retry,
         delay: retryDelay(operation, receipt.retry_after_ms) }
@@ -788,7 +801,6 @@ async function operationResponse(transport: NativeModelTransport, body: string, 
     onRefresh: token => { transport.sessionToken = token },
   }
   let operation = transport.pending
-  if (operation && operation.body !== body) operation = { ...operation }
   if (!operation) operation = await newOperation(transport, body, 0)
   else await persistOperation(transport, operation)
   try {

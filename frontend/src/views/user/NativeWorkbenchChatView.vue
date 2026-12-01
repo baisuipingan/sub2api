@@ -425,6 +425,7 @@ const liveProgressLabel = computed(() => {
   switch (phase?.kind) {
     case 'preparing-tools': return '模型正在准备工具参数…'
     case 'preparing-file': return '模型正在编写文件内容…'
+    case 'preparing-patch': return '模型正在生成文件补丁…'
     case 'executing-tools': return turns.value.at(-1)?.items.some(item => item.kind === 'tool' && item.state === 'running')
       ? undefined : '正在执行工具…'
     case 'processing-results': return '正在整理工具结果…'
@@ -655,7 +656,7 @@ async function initialize() {
       void refresh().catch(error => { if (!signal.aborted) report(error) })
       if (event.type === 'conversation-outbox' || event.type === 'conversation-sync') void pumpSync()
     })
-    if (catalog && !models.value.length) actionError.value = '工作台暂无可用的 GPT Responses 模型。'
+    if (catalog && !models.value.length) actionError.value = '工作台暂无可用的 Responses 模型，请检查工作台分组和模型路由。'
     void loadConversationList()
     void openConversation()
     void pumpSync()

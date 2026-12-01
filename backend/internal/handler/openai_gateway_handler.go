@@ -670,8 +670,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	workbenchNativeResponses, _ := c.Request.Context().Value(ctxkey.WorkbenchNativeResponses).(bool)
-	needsResponses := nativeV2 || legacyCompact || workbenchNativeResponses
-	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
+	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, nativeV2 || legacyCompact, requestPlatform)
+	if workbenchNativeResponses {
+		requiredCapability = service.WorkbenchNativeResponsesCapability(requestPlatform)
+		if requiredCapability == "" {
+			h.handleStreamingAwareErrorWithCode(c, http.StatusServiceUnavailable, "api_error", "MODEL_ROUTE_CHANGED", "Native Responses route is unavailable", streamStarted, false)
+			return
+		}
+	}
 	imageSizeRouted := imageIntent && requestPlatform == service.PlatformOpenAI
 	imageSize := ""
 	if imageSizeRouted {

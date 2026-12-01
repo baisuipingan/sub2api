@@ -2,10 +2,10 @@
   <ol v-if="rows.length" class="native-activity" aria-label="执行过程" role="list">
     <li v-for="row in rows" :key="row.id" class="native-activity-row" :class="{ 'native-activity-running': row.kind === 'tools' && row.state === 'running' }">
       <details v-if="row.kind === 'reasoning'" class="native-activity-disclosure">
-        <summary class="native-activity-line" :title="row.summary">
+        <summary class="native-activity-line" :title="row.excerpt">
           <Icon name="chevronRight" size="xs" class="native-activity-chevron" aria-hidden="true" />
           <span class="native-activity-label">推理摘要</span>
-          <span class="native-activity-excerpt">{{ row.summary }}</span>
+          <span class="native-activity-excerpt">{{ row.excerpt }}</span>
         </summary>
         <p class="native-activity-detail">{{ row.summary }}</p>
       </details>
@@ -44,8 +44,18 @@
                   <span class="native-activity-excerpt" :title="tool.input || tool.preview || undefined">{{ tool.input || tool.preview || tool.label }}</span>
                   <span class="native-activity-status" :class="{ 'native-activity-failed': tool.state === 'failed' }">{{ states[tool.state] }}</span>
                 </component>
+                <dl v-if="tool.hasInvocation" class="native-activity-invocation">
+                  <div v-if="tool.toolName">
+                    <dt>工具</dt>
+                    <dd><code>{{ tool.toolName }}</code></dd>
+                  </div>
+                  <div v-if="tool.parameters">
+                    <dt>参数</dt>
+                    <dd><pre><code>{{ tool.parameters }}</code></pre></dd>
+                  </div>
+                </dl>
                 <p v-if="!row.isBatch && tool.input && tool.input !== row.excerpt">{{ tool.input }}</p>
-                <p v-if="tool.result && tool.result !== tool.input && tool.result !== row.excerpt && !tool.resultIsLinkList">{{ tool.result }}</p>
+                <p v-if="tool.result && tool.result !== tool.input && (tool.hasInvocation || tool.result !== row.excerpt) && !tool.resultIsLinkList">{{ tool.result }}</p>
                 <ul v-if="tool.links.length" class="native-activity-sources">
                   <li v-for="source in tool.links" :key="source.href">
                     <a :href="source.href" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
@@ -76,6 +86,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Lexer, type Token } from 'marked'
 import Icon from '@/components/icons/Icon.vue'
 import type { NativeToolActivity as Tool, NativeTurnItem } from '@/workbench-native/presentation'
 
@@ -93,7 +104,8 @@ const rows = computed(() => {
   const result: Array<ToolRow | Reasoning> = []
   for (const item of props.items) {
     if (item.kind === 'reasoning') {
-      if (item.summary.trim()) result.push(item)
+      const summary = reasoningText(Lexer.lexInline(item.summary)).trim()
+      if (summary) result.push({ ...item, summary })
       continue
     }
     const last = result.at(-1)
@@ -105,7 +117,7 @@ const rows = computed(() => {
   }
 
   return result.map(row => {
-    if (row.kind === 'reasoning') return row
+    if (row.kind === 'reasoning') return { ...row, excerpt: row.summary.replace(/\s+/g, ' ') }
     const running = row.tools.find(tool => tool.state === 'running')
     const state = statePriority.find(status => row.tools.some(tool => tool.state === status)) ?? 'done'
     const tools = row.tools.map(tool => {
@@ -115,9 +127,11 @@ const rows = computed(() => {
       })
       const elapsed = formatElapsed(tool.durationMs)
       const resultIsLinkList = links.length > 0 && tool.result === links.map(source => source.title).join(' · ')
-      const ids = tool.state === 'done' ? [tool.generatedVersionId, ...(tool.deliveredVersionIds ?? [])] : []
+      const ids = tool.state === 'done' ? [tool.generatedVersionId, ...(tool.generatedVersionIds ?? []), ...(tool.deliveredVersionIds ?? [])] : []
       const files = [...new Set(ids.filter((id): id is string => !!id && props.previewableFileIds?.has(id) === true))]
-      return { ...tool, links, elapsed, files, resultIsLinkList, hasDetails: Boolean(tool.input || tool.result || links.length || elapsed) }
+      const hasInvocation = Boolean(tool.toolName || tool.parameters)
+      return { ...tool, links, elapsed, files, resultIsLinkList, hasInvocation,
+        hasDetails: hasInvocation || Boolean(tool.input || tool.result || links.length || elapsed) }
     })
     const first = tools[0]!
     const isBatch = tools.length > 1
@@ -134,6 +148,15 @@ const rows = computed(() => {
     }
   })
 })
+
+function reasoningText(tokens: Token[]): string {
+  return tokens.map(token => {
+    // Render only plain text and remove matched Markdown formatting.
+    if (token.type === 'br') return '\n'
+    if ('tokens' in token && Array.isArray(token.tokens)) return reasoningText(token.tokens)
+    return 'text' in token && typeof token.text === 'string' ? token.text : token.raw
+  }).join('')
+}
 
 function formatElapsed(value?: number) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return
@@ -176,6 +199,12 @@ summary.native-activity-line:hover .native-activity-label { color: var(--bc-blue
 .native-activity-step { display: grid; gap: 4px; min-width: 0; }
 .native-activity-batch > .native-activity-step + .native-activity-step { padding-top: 5px; border-top: 1px solid var(--bc-border); }
 .native-activity-detail p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.native-activity-invocation { display: grid; gap: 4px; min-width: 0; margin: 0; }
+.native-activity-invocation > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px; }
+.native-activity-invocation dt { color: var(--bc-muted); }
+.native-activity-invocation dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.native-activity-invocation pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.native-activity-invocation code { color: var(--bc-ink); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
 .native-activity-sources { display: grid; gap: 5px; min-width: 0; }
 .native-activity-sources a { overflow-wrap: anywhere; color: var(--bc-blue); }
 .native-activity-sources svg { display: inline; margin-inline-start: 4px; vertical-align: middle; }

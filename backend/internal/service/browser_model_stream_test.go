@@ -17,6 +17,32 @@ func testBrowserModelWriter() (*browserModelStream, *browserModelWriter) {
 	return stream, writer
 }
 
+func TestBrowserModelDeepSeekReplayRedactsPlaintextButPreservesCursors(t *testing.T) {
+	replay := `id: 1
+data: {"type":"response.reasoning_text.delta","delta":"private delta"}
+
+id: 2
+event: response.content_part.done
+data: {"part":{"type":"reasoning_text","text":"private part"}}
+
+id: 3
+data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"reasoning-1","content":[{"type":"reasoning_text","text":"private item"}]}}
+
+id: 4
+data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"reasoning-1","content":[{"type":"reasoning_text","text":"private terminal"}]},{"type":"message","content":[{"type":"output_text","text":"visible output"}]}]}}
+
+`
+	redacted := redactDeepSeekReplay(replay)
+	require.NotContains(t, redacted, "private")
+	require.Contains(t, redacted, "response.workbench_replay_redacted")
+	require.Contains(t, redacted, "visible output")
+	require.Contains(t, redacted, "response.completed")
+	require.Contains(t, redacted, "reasoning-1")
+	for _, cursor := range []string{"id: 1\n", "id: 2\n", "id: 3\n", "id: 4\n"} {
+		require.Contains(t, redacted, cursor)
+	}
+}
+
 func TestBrowserModelStreamWithholdsTerminalUntilCommitted(t *testing.T) {
 	stream, writer := testBrowserModelWriter()
 	first := `data: {"type":"response.output_text.delta","delta":"hello"}`

@@ -143,8 +143,13 @@ func checkBrowserModelDigest(prior, requested BrowserModelReceipt) error {
 // supplied function must only capture request values independent of Gin.
 func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, groupID int64, id string, body []byte,
 	dispatch func(context.Context, http.ResponseWriter)) (BrowserModelReceipt, error) {
-	digest := sha256.Sum256(body)
-	requested := BrowserModelReceipt{OperationID: id, APIKeyID: keyID, RequestID: browserModelRequestID(userID, id), Digest: digest[:]}
+	provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string)
+	digest := sha256.New()
+	if provider == PlatformDeepseek {
+		_, _ = digest.Write([]byte("deepseek\x00"))
+	}
+	_, _ = digest.Write(body)
+	requested := BrowserModelReceipt{OperationID: id, APIKeyID: keyID, RequestID: browserModelRequestID(userID, id), Digest: digest.Sum(nil)}
 	prior, err := s.repo.Get(ctx, userID, id, false)
 	if err == nil {
 		return prior, checkBrowserModelDigest(prior, requested)
@@ -175,6 +180,7 @@ func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, group
 		return prior, ErrBrowserModelCapacity
 	}
 	callCtx, cancel := context.WithTimeout(s.ctx, browserModelCallTimeout)
+	callCtx = context.WithValue(callCtx, ctxkey.WorkbenchResponsesProvider, provider)
 	stream := newBrowserModelStream(prior, cancel)
 	s.live[key] = stream
 	s.wg.Go(func() {
@@ -221,6 +227,9 @@ func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, g
 		}()
 	}
 	result := writer.result(ctx, outcome)
+	if provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string); provider == PlatformDeepseek {
+		result.Events = redactDeepSeekReplay(result.Events)
+	}
 	storeCtx, stopStore := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stopStore()
 	stored, err := s.repo.Finish(storeCtx, key.userID, result)

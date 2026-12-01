@@ -67,6 +67,8 @@ const (
 
 	// WorkbenchNativeResponses requires a Responses-capable account for a new internal workbench turn.
 	WorkbenchNativeResponses Key = "ctx_workbench_native_responses"
+	// WorkbenchResponsesProvider pins browser replay to the provider that emitted it.
+	WorkbenchResponsesProvider Key = "ctx_workbench_responses_provider"
 
 	// WorkbenchGatewayOutcome carries the internal chat request's gateway result.
 	WorkbenchGatewayOutcome Key = "ctx_workbench_gateway_outcome"

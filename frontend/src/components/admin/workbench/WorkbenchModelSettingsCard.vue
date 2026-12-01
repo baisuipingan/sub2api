@@ -32,6 +32,8 @@
       <p v-if="outputClamped" class="text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'outputClamped') }}</p>
     </div>
     <p v-if="unavailable" class="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'modelUnavailable') }}</p>
+    <p v-else-if="modelOption?.protocol === 'responses'" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelBrowserResponses') }}</p>
+    <p v-else-if="modelOption?.protocol" class="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'modelBrowserUnsupported', { protocol: routeProtocol }) }}</p>
 
     <div v-if="profiles && modelValue.id.trim()" class="mt-4 space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800/60">
       <div class="max-w-lg">
@@ -169,6 +171,15 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: WorkbenchModelConfig]; remove: [] }>()
 const { t, n, te } = useI18n()
 const prefix = 'admin.workbenchSettings.'
+const protocolLabels: Record<string, string> = {
+  chat_completions: 'Chat Completions',
+  anthropic: 'Anthropic Messages',
+  gemini: 'Gemini',
+}
+const routeProtocol = computed(() => {
+  const protocol = props.modelOption?.protocol
+  return protocol ? protocolLabels[protocol] ?? protocol : ''
+})
 const profilesById = computed(() => new Map(props.profiles?.map(profile => [profile.id, profile])))
 const publicProfile = computed(() => {
   const id = props.modelValue.id.trim()

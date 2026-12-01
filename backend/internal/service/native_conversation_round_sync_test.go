@@ -100,6 +100,8 @@ func TestNativeConversationRoundSyncToolPlacement(t *testing.T) {
 			if test.after == "" {
 				require.NotContains(t, string(encoded), "after_message_id")
 				require.NotContains(t, string(encoded), "delivered_version_ids")
+				require.NotContains(t, string(encoded), "tool_name")
+				require.NotContains(t, string(encoded), "parameters_summary")
 			}
 			var decoded NativeConversationTurn
 			decoder := json.NewDecoder(strings.NewReader(string(encoded)))
@@ -122,7 +124,7 @@ func TestNativeConversationRoundSyncToolSummaries(t *testing.T) {
 		OutputVersionIDs: []string{file},
 		Tools: []NativeConversationTool{{
 			ID: "tool-1-0", BatchID: "tool-batch-1:1", Name: "读取网页", State: "done",
-			InputSummary: "图表设计", ResultSummary: "图表设计说明",
+			ToolName: "web_read", InputSummary: "图表设计", ParametersSummary: `{"url":"https://example.com"}`, ResultSummary: "图表设计说明",
 			Sources: []NativeConversationCitation{{Title: "图表设计", URL: "https://example.com", Snippet: "图表设计说明"}},
 		}, {
 			ID: "tool-3-0", BatchID: "tool-batch-3", Name: "生成文件", State: "done", GeneratedVersionID: file,
@@ -143,7 +145,11 @@ func TestNativeConversationRoundSyncToolSummaries(t *testing.T) {
 		mutate func(*NativeConversationTurn)
 	}{
 		{"invalid batch id", func(turn *NativeConversationTurn) { turn.Tools[0].BatchID = "tool batch" }},
+		{"invalid tool name", func(turn *NativeConversationTurn) { turn.Tools[0].ToolName = "web.read" }},
+		{"oversize tool name", func(turn *NativeConversationTurn) { turn.Tools[0].ToolName = strings.Repeat("a", 65) }},
 		{"oversize summary", func(turn *NativeConversationTurn) { turn.Tools[0].InputSummary = strings.Repeat("x", 1537) }},
+		{"oversize parameter summary", func(turn *NativeConversationTurn) { turn.Tools[0].ParametersSummary = strings.Repeat("长", 513) }},
+		{"invalid parameter summary", func(turn *NativeConversationTurn) { turn.Tools[0].ParametersSummary = "x\x00y" }},
 		{"invalid result", func(turn *NativeConversationTurn) { turn.Tools[0].ResultSummary = "x\x00y" }},
 		{"oversize snippet", func(turn *NativeConversationTurn) { turn.Tools[0].Sources[0].Snippet = strings.Repeat("x", 1441) }},
 		{"unpublished generated file", func(turn *NativeConversationTurn) { turn.OutputVersionIDs = nil }},

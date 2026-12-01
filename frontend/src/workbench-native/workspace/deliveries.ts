@@ -60,27 +60,54 @@ export function createNativeDeliveries(userId: string | number, workspace: Nativ
     return inFlight ??= navigator.locks.request(`hahacode-file-deliveries:${userId}`, { signal }, async () => {
       const errors: unknown[] = []
       let retryable = false
-      for (const entry of await workspace.listPendingDeliveries()) {
+      const pending = await workspace.listPendingDeliveries()
+      const byVersion = new Map(pending.map(entry => [`${entry.sessionId}:${entry.versionId}`, entry]))
+      const ordered: NativeTurnDelivery[] = []
+      const visited = new Set<string>()
+      const parentOf = (entry: NativeTurnDelivery) => entry.parentVersionId
+        ? byVersion.get(`${entry.sessionId}:${entry.parentVersionId}`) : undefined
+      const visit = (entry: NativeTurnDelivery) => {
+        if (visited.has(entry.operationId)) return
+        visited.add(entry.operationId)
+        const parent = parentOf(entry)
+        if (parent) visit(parent)
+        ordered.push(entry)
+      }
+      for (const entry of pending) visit(entry)
+      const waiting = new Set(pending.map(entry => entry.operationId))
+      const blocked = new Set<string>()
+      for (const entry of ordered) {
         signal?.throwIfAborted()
         if (!entry.cloudSessionId) continue
+        const parent = parentOf(entry)
+        if (parent && waiting.has(parent.operationId)) {
+          blocked.add(entry.operationId)
+          continue
+        }
+        blocked.delete(entry.operationId)
         try {
           const timeout = AbortSignal.timeout(90_000)
           await publish(entry, entry.cloudSessionId, signal ? AbortSignal.any([signal, timeout]) : timeout)
+          waiting.delete(entry.operationId)
           onSynced?.(entry.cloudSessionId)
         } catch (error) {
           if (signal?.aborted) throw error
           const status = (error as { status?: number })?.status
           if (status === 410) {
             await workspace.applyFileRevocation(entry.versionId, entry.cloud?.resourceId)
+            waiting.delete(entry.operationId)
             onSynced?.(entry.cloudSessionId)
             continue
           }
-          if (status === 408 || (status !== undefined && status >= 500) || error instanceof TypeError ||
-              (error instanceof DOMException && error.name === 'TimeoutError')) retryable = true
+          const canRetry = status === 408 || status === 429 || (status !== undefined && status >= 500) || error instanceof TypeError ||
+            (error instanceof DOMException && error.name === 'TimeoutError')
+          if (canRetry) retryable = true
+          else waiting.delete(entry.operationId)
           await workspace.recordDeliveryFailure(entry, error instanceof Error ? error.message : '文件未能保存到账号。')
           errors.push(error)
         }
       }
+      if (blocked.size) retryable = true
       if (retry && retryable && !signal?.aborted) {
         retryTimer = setTimeout(() => {
           retryTimer = undefined

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -25,7 +26,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
 		SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
 	}
-	filteredBody, filterErr := filterOpenAIResponsesNoneReasoningEffortForAccount(account, body)
+	provider, _ := ctx.Value(ctxkey.WorkbenchResponsesProvider).(string)
+	var filteredBody []byte
+	var filterErr error
+	if provider == PlatformDeepseek {
+		if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityWorkbenchDeepSeekResponses) {
+			return nil, errors.New("workbench native DeepSeek Responses account is unavailable")
+		}
+		filteredBody, filterErr = normalizeWorkbenchDeepSeekResponsesRequest(body)
+	} else {
+		filteredBody, filterErr = filterOpenAIResponsesNoneReasoningEffortForAccount(account, body)
+	}
 	if filterErr != nil {
 		return nil, filterErr
 	}

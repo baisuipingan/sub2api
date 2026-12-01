@@ -12,6 +12,8 @@ export interface NativeToolActivity {
   id: string
   batchId?: string
   label: string
+  toolName?: string
+  parameters?: string
   state: 'pending' | 'running' | 'done' | 'failed' | 'stopped'
   preview: string
   input?: string
@@ -19,6 +21,7 @@ export interface NativeToolActivity {
   sources: NativeActivitySource[]
   durationMs?: number
   generatedVersionId?: string
+  generatedVersionIds?: string[]
   deliveredVersionIds?: string[]
 }
 
@@ -64,8 +67,10 @@ export function nativeSegmentAnswer(items: readonly NativeTurnItem[]) {
 
 const toolLabels = new Map(Object.entries({
   list_workspace_files: '查看对话文件',
+  search_text: '搜索文件内容',
   read_text: '读取文本',
   write_text: '生成文本文件',
+  apply_patch: '应用文件补丁',
   deliver_files: '交付最终文件',
   web_search: '联网搜索',
   web_read: '读取网页',
@@ -129,15 +134,72 @@ function resultDetails(result?: Pick<ToolResultMessage, 'details' | 'content'>):
   try { return object(JSON.parse(text)) } catch { return {} }
 }
 
-function toolInput(call: ToolCall, fileNames: ReadonlyMap<string, string>): string {
+function toolInput(call: ToolCall, fileNames: ReadonlyMap<string, string>, details: Record<string, unknown>): string {
   const args = call.arguments
   if (call.name === 'web_search') return line(args.query)
   if (call.name === 'web_read') return source({ url: args.url })?.url ?? ''
   if (!toolLabels.has(call.name)) return ''
-  const file = typeof args.version_id === 'string' ? line(fileNames.get(args.version_id), 100) : ''
+  const file = typeof args.version_id === 'string' ? line(fileNames.get(args.version_id) ?? details.name, 100) : ''
   const name = line(args.name, 100)
+  if (call.name === 'search_text') return [file, line(args.query, 180)].filter(Boolean).join(' · ')
+  if (call.name === 'apply_patch') return typeof args.patch === 'string' ? `补丁 ${args.patch.length} 个字符` : ''
+  if (call.name === 'read_text') {
+    const start = lineNumber(details.start_line) ?? lineNumber(args.start_line)
+    const end = lineNumber(details.end_line) ?? lineNumber(args.end_line)
+    if (start) return [file, end && end > start ? `第 ${start}–${end} 行` : `第 ${start} 行`].filter(Boolean).join(' · ')
+    const offset = readOffset(args.offset)
+    const length = typeof details.text === 'string' ? details.text.length : 0
+    const range = offset === undefined ? '' : length > 0 ? `字符 ${offset + 1}–${offset + length}` : `偏移 ${offset}`
+    return [file, range].filter(Boolean).join(' · ')
+  }
   const target = [line(args.sheet, 80), line(args.range, 50)].filter(Boolean).join(' ')
   return [file, name === file ? '' : name, target || line(args.title, 100)].filter(Boolean).join(' · ')
+}
+
+function lineNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+function readOffset(value: unknown): number | undefined {
+  if (value === undefined) return 0
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function toolParameters(call: ToolCall): string | undefined {
+  const args = call.arguments
+  const summary: Record<string, string | number | boolean> = {}
+  for (const key of ['name', 'title', 'sheet', 'range', 'scope']) {
+    const value = line(args[key], 80)
+    if (value) summary[key] = value
+  }
+  if ((call.name === 'web_search' || call.name === 'search_text') && typeof args.query === 'string') summary.query = line(args.query, 180)
+  if (call.name === 'web_read') {
+    const url = source({ url: args.url })?.url
+    if (url) {
+      const parsed = new URL(url)
+      summary.url = line(parsed.origin + parsed.pathname, 200) + (parsed.search || parsed.hash ? ' [省略查询参数与片段]' : '')
+    }
+  }
+  if (typeof args.version_id === 'string') summary.version_id = '[会话文件版本]'
+  for (const key of ['start_line', 'end_line', 'context_lines', 'max_matches']) {
+    const value = args[key]
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) summary[key] = value
+  }
+  const offset = readOffset(args.offset)
+  if (offset !== undefined && (args.offset !== undefined || call.name === 'read_text' && args.start_line === undefined)) summary.offset = offset
+  if (typeof args.data_only === 'boolean') summary.data_only = args.data_only
+  if (typeof args.case_sensitive === 'boolean') summary.case_sensitive = args.case_sensitive
+  if (typeof args.keep_template_slides === 'boolean') summary.keep_template_slides = args.keep_template_slides
+  if (call.name === 'write_text' && typeof args.text === 'string') summary.text = `[省略正文 · ${args.text.length} 个字符]`
+  if (call.name === 'apply_patch' && typeof args.patch === 'string') summary.patch = `[省略补丁内容 · ${args.patch.length} 个字符]`
+  for (const key of ['version_ids', 'paragraphs', 'edits', 'sheets', 'cells', 'ranges', 'slides', 'replacements', 'replace_images', 'remove_slides', 'add_slides']) {
+    const items = args[key]
+    if (Array.isArray(items)) summary[key] = `[${items.length} 项]`
+  }
+  if (!Object.keys(summary).length) return
+  const serialized = JSON.stringify(summary, null, 2)
+  if (new TextEncoder().encode(serialized).length <= 1536) return serialized
+  return JSON.stringify({ summary: '参数较长，请查看本次操作摘要' }, null, 2)
 }
 
 function toolResult(name: string, details: Record<string, unknown>, input: string): { text: string; sources: NativeActivitySource[] } {
@@ -154,6 +216,36 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
     const page = line(details.text) ? source({ url: details.url || input, title: details.title, snippet: details.text }) : undefined
     return { text: line(details.text, 480), sources: page ? [page] : [] }
   }
+  if (name === 'search_text') {
+    if (!Array.isArray(details.matches)) return { text: '', sources: [] }
+    const places = details.matches.slice(0, 5).map(value => {
+      const match = object(value)
+      const name = line(match.name, 100)
+      const row = lineNumber(match.line)
+      return name && row ? `${name}:${row}` : ''
+    }).filter(Boolean)
+    const prefix = details.truncated ? '已显示' : '命中'
+    return { text: [details.matches.length ? `${prefix} ${details.matches.length} 处` : '未找到匹配', ...places].join(' · '), sources: [] }
+  }
+  if (name === 'apply_patch') {
+    if (!Array.isArray(details.files)) return { text: '', sources: [] }
+    const names = details.files.slice(0, 5).map(value => {
+      const file = object(value)
+      const name = line(file.name, 100)
+      if (!name) return ''
+      switch (file.status) {
+        case 'added': return `新增 ${name}`
+        case 'updated': return `修改 ${name}`
+        case 'moved': {
+          const previous = line(file.previous_name, 100)
+          return previous ? `重命名 ${previous} → ${name}` : `重命名 ${name}`
+        }
+        case 'deleted': return `删除 ${name}`
+        default: return name
+      }
+    }).filter(Boolean)
+    return { text: [`${details.files.length} 个文件`, ...names].join(' · '), sources: [] }
+  }
   if (name === 'list_workspace_files' || name === 'deliver_files') {
     if (!Array.isArray(details.files)) return { text: '', sources: [] }
     const files = details.files
@@ -165,8 +257,9 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
   const sheet = line(details.sheet, 80)
   const range = line(details.range, 50)
   const readLength = name === 'read_text' && typeof details.text === 'string' ? `读取 ${details.text.length} 个字符` : ''
+  const bytes = typeof details.bytes === 'number' && Number.isSafeInteger(details.bytes) && details.bytes >= 0 ? `${details.bytes} 字节` : ''
   const partial = details.status === 'partial' ? '部分完成' : ''
-  return { text: [resultName, [sheet, range].filter(Boolean).join(' '), readLength, partial].filter(Boolean).join(' · '), sources: [] }
+  return { text: [resultName, [sheet, range].filter(Boolean).join(' '), readLength, bytes, partial].filter(Boolean).join(' · '), sources: [] }
 }
 
 export function projectToolActivity(
@@ -174,21 +267,26 @@ export function projectToolActivity(
   state: NativeToolActivity['state'], result?: Pick<ToolResultMessage, 'details' | 'content' | 'durationMs'>,
   batchId?: string,
 ): NativeToolActivity {
-  const input = toolInput(call, fileNames)
   const details = state === 'done' ? resultDetails(result) : {}
+  const input = toolInput(call, fileNames, details)
   const { text, sources } = toolResult(call.name, details, input)
   const preview = call.name === 'web_search' ? [input, sources.slice(0, 2).map(entry => entry.title).join('、')].filter(Boolean).join(' · ')
     : call.name === 'web_read' ? input || text : text || input
-  const generatedVersionId = state === 'done' && toolLabels.has(call.name) &&
-    /^(?:write|create|edit|template|batch)_/.test(call.name) && typeof details.version_id === 'string' &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(details.version_id)
-    ? details.version_id : undefined
+  const isVersionId = (id: unknown): id is string => typeof id === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+  const generatedVersionIds = state === 'done' && call.name === 'apply_patch' && Array.isArray(details.files)
+    ? details.files.map(file => object(file).version_id).filter(isVersionId) : undefined
+  const generatedVersionId = generatedVersionIds?.[0] ?? (state === 'done' && toolLabels.has(call.name) &&
+    /^(?:write|create|edit|template|batch)_/.test(call.name) && isVersionId(details.version_id) ? details.version_id : undefined)
   const durationMs = result?.durationMs
+  const toolName = toolLabels.has(call.name) ? call.name : undefined
   const deliveredVersionIds = call.name === 'deliver_files' && Array.isArray(details.delivered_version_ids)
     ? details.delivered_version_ids.filter((id): id is string => typeof id === 'string').slice(0, 16) : undefined
   return {
     kind: 'tool', id, batchId, label: toolLabels.get(call.name) ?? '处理工作区任务',
-    state, preview: line(preview, 135), input: input || undefined, result: text || undefined, sources, generatedVersionId,
+    toolName, parameters: toolName ? toolParameters(call) : undefined,
+    state, preview: line(call.name === 'read_text' ? input : preview, 135), input: input || undefined, result: text || undefined, sources, generatedVersionId,
+    ...(generatedVersionIds?.length ? { generatedVersionIds } : {}),
     ...(deliveredVersionIds?.length ? { deliveredVersionIds } : {}),
     ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}),
   }

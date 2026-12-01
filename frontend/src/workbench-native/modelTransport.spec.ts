@@ -117,6 +117,39 @@ describe('browser-native model transport', () => {
     expect(result.stopReason, result.errorMessage).toBe('stop')
   })
 
+  it('pins a DeepSeek operation and keeps its request body out of the checkpoint', async () => {
+    const { transport, saved } = makeTransport({ nativeResponsesProvider: 'deepseek' })
+    const body = '{"model":"deepseek-v4.1-flash","input":[{"type":"reasoning","content":[{"type":"reasoning_text","text":"ephemeral"}]}]}'
+    installFetch(async request => {
+      expect(request.method).toBe('POST')
+      expect(request.headers.get('X-Workbench-Responses-Provider')).toBe('deepseek')
+      expect(await request.text()).toBe(body)
+      return sse(responseText())
+    })
+
+    const result = await createModelFetch(transport)('', { body })
+    expect(await result.text()).toContain('response.completed')
+    expect(saved).toEqual([{ id: retryIDs[0], attempts: 0 }])
+  })
+
+  it('only attaches to an existing DeepSeek operation when its request body was never stored', async () => {
+    const { transport } = makeTransport({ nativeResponsesProvider: 'deepseek', pending: { id: originalID, attempts: 0 } })
+    const requests = installFetch(request => request.url.includes('/events?') ? sse(responseText()) : receipt('succeeded'))
+
+    const response = await createModelFetch(transport)('', { body: '{"input":"not the original body"}' })
+    expect(await response.text()).toContain('response.completed')
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET'])
+  })
+
+  it.each(['missing', 'failed'])('does not submit a fresh body for a DeepSeek operation with a %s receipt', async status => {
+    const { transport } = makeTransport({ nativeResponsesProvider: 'deepseek', pending: { id: originalID, attempts: 0 } })
+    const requests = installFetch(() => status === 'missing' ? new Response(null, { status: 404 }) : receipt('failed', { retryable: true }))
+
+    await expect(createModelFetch(transport)('', { body: '{"input":"not the original body"}' }))
+      .rejects.toMatchObject({ failure: { code: 'MODEL_OPERATION_BODY_UNAVAILABLE', operationId: originalID } })
+    expect(requests.map(request => request.method)).toEqual(['GET'])
+  })
+
   it('reattaches after a truncated stream using the last complete server event ID', async () => {
     installUUIDs([originalID])
     const onProgress = vi.fn()

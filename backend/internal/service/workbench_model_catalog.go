@@ -30,9 +30,10 @@ type workbenchChatModelCatalog struct {
 }
 
 type workbenchModelRoute struct {
-	protocol        workbenchProtocol
-	nativeResponses bool
-	upstreamModel   string
+	protocol                workbenchProtocol
+	nativeResponses         bool
+	nativeResponsesProvider string
+	upstreamModel           string
 }
 
 func NewWorkbenchChatModelCatalog(accounts AccountRepository, routes CompositeModelRouteRepository, channels *ChannelService) WorkbenchModelCatalog {
@@ -70,10 +71,9 @@ func (s *workbenchChatModelCatalog) modelRoutes(ctx context.Context, group *Grou
 		if err != nil {
 			return nil, err
 		}
-		for id, upstream := range models {
-			out[id] = workbenchModelRoute{
-				protocol: route.protocol, nativeResponses: route.nativeResponses, upstreamModel: upstream,
-			}
+		for id, target := range models {
+			target.protocol = route.protocol
+			out[id] = target
 		}
 	}
 	return out, nil
@@ -94,6 +94,19 @@ func workbenchProtocolEndpoint(protocol workbenchProtocol) string {
 	}
 }
 
+// WorkbenchNativeResponsesCapability is shared by the model directory and
+// gateway so new turns only admit the native Responses upstreams they advertise.
+func WorkbenchNativeResponsesCapability(platform string) OpenAIEndpointCapability {
+	switch platform {
+	case PlatformOpenAI:
+		return OpenAIEndpointCapabilityResponses
+	case PlatformDeepseek:
+		return OpenAIEndpointCapabilityWorkbenchDeepSeekResponses
+	default:
+		return ""
+	}
+}
+
 func (s *workbenchConfiguredModelCatalog) workbenchEndpointModels(ctx context.Context, group *Group, endpoint string, requireNativeResponses bool) ([]string, error) {
 	routes, err := s.workbenchEndpointRoutes(ctx, group, endpoint, requireNativeResponses)
 	if err != nil {
@@ -107,7 +120,7 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointModels(ctx context.Co
 	return models, nil
 }
 
-func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Context, group *Group, endpoint string, requireNativeResponses bool) (map[string]string, error) {
+func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Context, group *Group, endpoint string, requireNativeResponses bool) (map[string]workbenchModelRoute, error) {
 	if s == nil || s.accounts == nil || group == nil || group.ID <= 0 {
 		return nil, errors.New("workbench model catalog unavailable")
 	}
@@ -217,7 +230,7 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Co
 		}
 	}
 	models := make([]string, 0, len(candidates))
-	upstreams := make(map[string]string, len(candidates))
+	modelRoutes := make(map[string]workbenchModelRoute, len(candidates))
 	// These scheduler predicates inspect only persistent account/model policy;
 	// using them does not select an account or issue an upstream request.
 	modelSupport := &GatewayService{}
@@ -232,9 +245,16 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Co
 			platform, target = decision.TargetPlatform, decision.UpstreamModel
 			requestCtx = WithCompositeRouteDecision(ctx, decision)
 		}
+		var capability OpenAIEndpointCapability
+		if endpoint == CompositeRouteEndpointResponses && requireNativeResponses {
+			capability = WorkbenchNativeResponsesCapability(platform)
+			if capability == "" {
+				continue
+			}
+		}
 		if endpoint == CompositeRouteEndpointGemini && (platform != PlatformGemini || !IsSafeGeminiModelPathSegment(model)) ||
 			endpoint == CompositeRouteEndpointMessages && (platform != PlatformAnthropic || group.ClaudeCodeOnly) ||
-			endpoint == CompositeRouteEndpointResponses && platform != PlatformOpenAI {
+			endpoint == CompositeRouteEndpointResponses && !requireNativeResponses && platform != PlatformOpenAI {
 			continue
 		}
 		if isCodexDedicatedMediaModel(target) {
@@ -271,7 +291,7 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Co
 			if endpoint == CompositeRouteEndpointMessages && !supportsWorkbenchAnthropicMessages(account) {
 				continue
 			}
-			if requireNativeResponses && endpoint == CompositeRouteEndpointResponses && !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityResponses) {
+			if capability != "" && !account.SupportsOpenAIEndpointCapability(capability) {
 				continue
 			}
 			if !modelSupport.isAccountAllowedForPlatform(account, platform, useMixed) ||
@@ -291,13 +311,17 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Co
 			if channelPolicy != nil && channel.BillingModelSource == BillingModelSourceUpstream && checkRestricted(channelPolicy, group.ID, pricingTarget) {
 				continue
 			}
-			previous, seen := upstreams[model]
+			previous, seen := modelRoutes[model]
 			if !seen {
 				models = append(models, model)
-				upstreams[model] = mapped
-			} else if previous != mapped {
-				upstreams[model] = ""
+				previous = workbenchModelRoute{nativeResponses: requireNativeResponses, upstreamModel: mapped}
+				if capability == OpenAIEndpointCapabilityWorkbenchDeepSeekResponses {
+					previous.nativeResponsesProvider = PlatformDeepseek
+				}
+			} else if previous.upstreamModel != mapped {
+				previous.upstreamModel = ""
 			}
+			modelRoutes[model] = previous
 		}
 	}
 	sort.Strings(models)
@@ -306,17 +330,17 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Co
 		validIDs[model] = struct{}{}
 	}
 	filtered := FilterCodexModelIDsForGroup(models, group)
-	result := make(map[string]string, len(filtered))
+	result := make(map[string]workbenchModelRoute, len(filtered))
 	for _, listed := range filtered {
 		// 通用白名单输出沿用条目的大小写，但映射和聚合路由区分大小写。
 		// 目录只返回已经验证可路由的原始 ID，避免将可调用别名改成另一个请求。
 		if _, ok := validIDs[listed]; ok {
-			result[listed] = upstreams[listed]
+			result[listed] = modelRoutes[listed]
 			continue
 		}
 		for _, model := range models {
 			if strings.EqualFold(listed, model) {
-				result[model] = upstreams[model]
+				result[model] = modelRoutes[model]
 				break
 			}
 		}

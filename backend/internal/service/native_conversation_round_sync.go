@@ -46,10 +46,12 @@ type NativeConversationTool struct {
 	ID                  string                       `json:"id,omitempty"`
 	BatchID             string                       `json:"batch_id,omitempty"`
 	Name                string                       `json:"name"`
+	ToolName            string                       `json:"tool_name,omitempty"`
 	State               string                       `json:"state"`
 	Title               string                       `json:"title,omitempty"`
 	Preview             string                       `json:"preview,omitempty"`
 	InputSummary        string                       `json:"input_summary,omitempty"`
+	ParametersSummary   string                       `json:"parameters_summary,omitempty"`
 	ResultSummary       string                       `json:"result_summary,omitempty"`
 	Sources             []NativeConversationCitation `json:"sources,omitempty"`
 	DurationMS          *int64                       `json:"duration_ms,omitempty"`
@@ -193,7 +195,10 @@ func (s *NativeConversationSyncService) Rename(ctx context.Context, userID int64
 	return repo.RenameNativeConversation(ctx, userID, id, input)
 }
 
-var nativeEpoch = regexp.MustCompile(`^[A-Za-z0-9._:-]{0,96}$`)
+var (
+	nativeEpoch    = regexp.MustCompile(`^[A-Za-z0-9._:-]{0,96}$`)
+	nativeToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{0,64}$`)
+)
 
 func validNativeTitle(title string) bool {
 	return validNativeText(title, 800) && strings.TrimSpace(title) != "" && utf8.RuneCountInString(title) <= 200
@@ -244,7 +249,8 @@ func validNativeTurn(turn NativeConversationTurn) bool {
 	}
 	for _, tool := range turn.Tools {
 		if tool.Name == "" || !validNativeText(tool.Name, 128) || !validNativeText(tool.ID, 256) || !validNativeText(tool.Title, 500) ||
-			!nativeEpoch.MatchString(tool.BatchID) || !validNativeText(tool.InputSummary, 1536) || !validNativeText(tool.ResultSummary, 1536) ||
+			!nativeEpoch.MatchString(tool.BatchID) || !nativeToolName.MatchString(tool.ToolName) ||
+			!validNativeText(tool.InputSummary, 1536) || !validNativeText(tool.ParametersSummary, 1536) || !validNativeText(tool.ResultSummary, 1536) ||
 			!validNativeText(tool.Preview, 2048) || len(tool.Sources) > 20 || !validNativeCitations(tool.Sources) || !validNativeDuration(tool.DurationMS) ||
 			(tool.AfterMessageID != "" && messageRoles[tool.AfterMessageID] != "user") ||
 			(tool.GeneratedVersionID != "" && (tool.State != "done" || !fileIDs[tool.GeneratedVersionID] || !slices.Contains(turn.OutputVersionIDs, tool.GeneratedVersionID))) ||

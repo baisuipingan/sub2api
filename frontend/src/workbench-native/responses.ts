@@ -168,6 +168,7 @@ export function streamNativeResponses(
   options: SimpleStreamOptions | undefined,
   transport: typeof fetch,
   onProviderStreamEvent?: SimpleStreamOptions['onProviderStreamEvent'],
+  nativeResponsesProvider?: 'deepseek',
 ) {
   return stream(model, context, {
     ...options,
@@ -180,6 +181,9 @@ export function streamNativeResponses(
     reasoningEffort: reasoningEffort(options?.reasoning),
     onPayload: (payload: unknown) => {
       if (!isObject(payload)) return payload
+      if (nativeResponsesProvider === 'deepseek' && options?.reasoning === 'max' && isObject(payload.reasoning)) {
+        payload.reasoning.effort = 'max'
+      }
       if (Array.isArray(payload.tools) && payload.tools.length) {
         payload.tool_choice = 'auto'
         payload.parallel_tool_calls = true

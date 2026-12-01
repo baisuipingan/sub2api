@@ -177,7 +177,8 @@ function restoreSyncedToolActivity(turn: NativePresentedTurn, remote: NativeConv
     const group = tools.get(anchor) ?? []
     group.push({
       kind: 'tool', id: tool.id, batchId: tool.batch_id, label: tool.title ?? tool.name, state: tool.state,
-      preview: tool.preview ?? '', input: tool.input_summary, result: tool.result_summary, durationMs: tool.duration_ms,
+      toolName: tool.tool_name, preview: tool.preview ?? '', input: tool.input_summary, parameters: tool.parameters_summary,
+      result: tool.result_summary, durationMs: tool.duration_ms,
       generatedVersionId: tool.generated_version_id, deliveredVersionIds: tool.delivered_version_ids,
       sources: (tool.sources ?? []).flatMap(item => item.url ? [{ title: item.title, url: item.url, snippet: item.snippet }] : []),
     })
@@ -192,7 +193,7 @@ function restoreSyncedToolActivity(turn: NativePresentedTurn, remote: NativeConv
   return items
 }
 
-interface APIError extends Error { status?: number; data?: NativeConversationRecord }
+interface APIError extends Error { status?: number; reason?: string; data?: NativeConversationRecord }
 const statusOf = (error: unknown) => (error as APIError)?.status
 
 function retryable(error: unknown) {
@@ -442,6 +443,24 @@ export function createNativeConversationSync(userId: string | number, workspace:
     return Boolean((await workspace.conversationState(id))?.oldestBefore)
   }
 
+  async function appendTurn(path: string, entry: Extract<NativeConversationMutation, { kind: 'turn' }>) {
+    const send = (turn: NativeConversationTurn) => request<NativeConversationMutationResult>(`${path}/turns`, wire({
+      operation_id: entry.operationId, base_revision: entry.baseRevision, base_head: entry.baseHead,
+      base_context_version: entry.baseContextVersion, title: entry.title, turn,
+    }, 'POST'))
+    try {
+      return { result: await send(entry.turn), entry }
+    } catch (error) {
+      const tools = entry.turn.tools
+      if (statusOf(error) !== 400 || (error as APIError).reason !== 'NATIVE_CONVERSATION_INVALID' ||
+          !tools?.some(tool => tool.tool_name !== undefined || tool.parameters_summary !== undefined)) throw error
+      // Older servers reject the two optional fields at JSON decoding. Only
+      // retry that case and keep the identity and all committed turn data.
+      const turn = { ...entry.turn, tools: tools.map(({ tool_name: _name, parameters_summary: _parameters, ...tool }) => tool) }
+      return { result: await send(turn), entry: { ...entry, turn } }
+    }
+  }
+
   async function publish(entry: NativeConversationMutation) {
     const path = routeFor(entry.sessionId)
     const state = await workspace.conversationState(entry.sessionId)
@@ -463,14 +482,14 @@ export function createNativeConversationSync(userId: string | number, workspace:
         entry = { ...entry, baseRevision: state.remote.revision }
         await workspace.updatePendingConversationMutation(entry)
       }
-      const result = entry.kind === 'turn'
-        ? await request<NativeConversationMutationResult>(`${path}/turns`, wire({
-          operation_id: entry.operationId, base_revision: entry.baseRevision, base_head: entry.baseHead,
-          base_context_version: entry.baseContextVersion, title: entry.title, turn: entry.turn,
-        }, 'POST'))
-        : await request<NativeConversationMutationResult>(path, wire({
+      let result: NativeConversationMutationResult
+      if (entry.kind === 'turn') {
+        ({ result, entry } = await appendTurn(path, entry))
+      } else {
+        result = await request<NativeConversationMutationResult>(path, wire({
           operation_id: entry.operationId, base_revision: entry.baseRevision, title: entry.title,
         }, 'PATCH'))
+      }
       validateRecord(result.conversation)
       if (result.conversation.deleted) { await acceptDeletion(result.conversation); return }
       if (entry.kind === 'turn' && result.files) {
