@@ -32,6 +32,37 @@ func TestSchedulerMetadataKeepsOpenAICapabilities(t *testing.T) {
 	require.True(t, projected.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilitySeedance))
 }
 
+func TestSchedulerMetadataKeepsDeepSeekResponsesProtocol(t *testing.T) {
+	for _, tt := range []struct {
+		protocol string
+		eligible bool
+	}{
+		{service.APIProtocolAdaptive, true},
+		{service.APIProtocolResponses, true},
+		{service.APIProtocolAnthropic, false},
+		{service.APIProtocolChatCompletions, false},
+	} {
+		t.Run(tt.protocol, func(t *testing.T) {
+			account := service.Account{
+				ID:          924,
+				Platform:    service.PlatformDeepseek,
+				Type:        service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_protocol": tt.protocol},
+				Extra:       map[string]any{"openai_responses_mode": "force_responses"},
+			}
+			capability := service.OpenAIEndpointCapabilityWorkbenchDeepSeekResponses
+			require.Equal(t, tt.eligible, account.SupportsOpenAIEndpointCapability(capability))
+
+			_, payload, err := marshalSchedulerCacheAccount(account)
+			require.NoError(t, err)
+			projected, err := decodeCachedAccount(payload)
+			require.NoError(t, err)
+			require.Equal(t, tt.protocol, projected.GetAPIProtocol())
+			require.Equal(t, tt.eligible, projected.SupportsOpenAIEndpointCapability(capability))
+		})
+	}
+}
+
 func TestSchedulerMetadataDropsUnlistedCredentials(t *testing.T) {
 	account := service.Account{
 		ID:       2,
