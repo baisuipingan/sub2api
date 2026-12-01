@@ -1012,9 +1012,20 @@ async function loadEarlier() {
     await refresh()
     await nextTick()
     // Chrome's own scroll anchoring can already compensate for the inserted
-    // rows. Adjust only the remaining offset of the same DOM node.
+    // rows. Two frames also allow engines without that anchoring to measure
+    // deferred turns just above the new viewport.
     if (el && el === scroll.value && anchor?.isConnected && before !== undefined && id === sessionId.value) {
-      el.scrollTop += anchor.getBoundingClientRect().top - before
+      const offset = before
+      const align = () => {
+        if (el === scroll.value && anchor.isConnected && id === sessionId.value) {
+          el.scrollTop += anchor.getBoundingClientRect().top - offset
+        }
+      }
+      align()
+      const beforeMeasurement = el.scrollTop
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (Math.abs(el.scrollTop - beforeMeasurement) < 1) align()
+      }))
     }
   } catch (error) { if (id === sessionId.value && sync === conversationSync.value) report(error) }
   finally {
