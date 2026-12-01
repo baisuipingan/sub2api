@@ -54,8 +54,25 @@ export function createNativeAccountOutbox(userId: string | number) {
           if (event.type === 'conversation-outbox' || event.type === 'conversation-sync') schedule()
         })
       }
-      await sync?.flush()
-      await deliveries?.flush({ signal, retry: true, retryFailed: false })
+      const started = performance.now()
+      let synchronized: number | undefined
+      let completed = false
+      try {
+        await sync?.flush()
+        synchronized = performance.now()
+        await deliveries?.flush({ signal, retry: true, retryFailed: false })
+        completed = true
+      } finally {
+        if (typeof performance.measure === 'function') {
+          const name = 'hahacode-workbench-sync'
+          if (performance.getEntriesByName(name, 'measure').length >= 32) performance.clearMeasures(name)
+          const end = performance.now()
+          performance.measure(name, { start: started, end, detail: {
+            conversation_ms: Math.round((synchronized ?? end) - started),
+            files_ms: synchronized === undefined ? null : Math.round(end - synchronized), completed,
+          } })
+        }
+      }
       retryDelay = 1000
     } catch (error) {
       if (!signal.aborted && isRetryableWorkbenchRequest(error) && !retryTimer) {

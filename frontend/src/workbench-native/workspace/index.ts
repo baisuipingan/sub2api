@@ -7,7 +7,8 @@ import { deleteBytes, pruneVersions, publicVersion, readVerifiedBytes, safeFileN
 import { completedConversationTurn, conversationTitle, type NativeConversationBase, type NativeConversationChange,
   type NativeConversationFile, type NativeConversationMutation, type NativeConversationRecord,
   type NativeConversationTurn, type NativeStoredChange, type NativeStoredConversation, type NativeSyncedConversation } from './conversationRecord'
-import type { NativeCheckPoint } from '../protocol'
+import type { NativeCheckPoint, NativeRunJournal } from '../protocol'
+import { appendRunBoundaries } from '../runJournal'
 import { combineNativeSignals } from '../abort'
 import type { NativeCloudResource } from './cloud'
 import {
@@ -37,13 +38,14 @@ export interface NativeSessionLease {
   readonly id: string
   readonly signal: AbortSignal
   loadCheckpoint<T>(): Promise<T | undefined>
+  loadRunJournal?(): Promise<NativeRunJournal | undefined>
   saveCheckpoint<T>(value: T): Promise<void>
   getReceipt<T>(operationId: string): Promise<T | undefined>
   saveReceipt<T>(operationId: string, value: T): Promise<void>
   getRemoteRequest<T>(operationId: string): Promise<T | undefined>
   saveRemoteRequest<T>(operationId: string, value: T): Promise<void>
   listRemoteRequests(): Promise<Array<{ id: string; value: unknown }>>
-  commitProgress(progress: NativeProgressCommit): Promise<void>
+  commitProgress(progress: NativeProgressCommit): Promise<NativeRunJournal | undefined>
   commitFile(input: NativeFileCommit): Promise<NativeFileVersion>
   commitFilePatch<T>(files: readonly NativeFilePatch[], operationId: string, receipt: (versions: readonly (NativeFileVersion | undefined)[]) => T, signal?: AbortSignal): Promise<T>
   attachFile(versionId: string): Promise<void>
@@ -208,7 +210,7 @@ export class NativeWorkspace {
           parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
         }
         tx.objectStore('conversationState').put({ sessionId: record.id, remote: newerArchive ? state.remote : record, revision: record.revision,
-          oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId })
+          oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId, runJournal: state.runJournal })
         locked.throwIfAborted()
         return true
       })
@@ -1003,11 +1005,12 @@ export class NativeWorkspace {
     return {
       id: sessionId, signal,
       loadCheckpoint: <T>() => { signal.throwIfAborted(); return this.loadCheckpoint<T>(sessionId) },
-      saveCheckpoint: value => commit({ checkpoint: value }),
+      loadRunJournal: async () => (await this.conversationState(sessionId))?.runJournal,
+      saveCheckpoint: async value => { await commit({ checkpoint: value }) },
       getReceipt: id => read('tool', id),
-      saveReceipt: (id, value) => commit({ receipts: [{ id, value }] }),
+      saveReceipt: async (id, value) => { await commit({ receipts: [{ id, value }] }) },
       getRemoteRequest: id => read('remote', id),
-      saveRemoteRequest: (id, value) => commit({ remoteRequests: [{ id, value }] }),
+      saveRemoteRequest: async (id, value) => { await commit({ remoteRequests: [{ id, value }] }) },
       listRemoteRequests: async () => {
         signal.throwIfAborted()
         const records = await this.tx(['receipts'], 'readonly', tx =>
@@ -1037,23 +1040,28 @@ export class NativeWorkspace {
     return receipt?.value as T | undefined
   }
 
-  private async commitProgress(sessionId: string, progress: NativeProgressCommit, signal: AbortSignal): Promise<void> {
+  private async commitProgress(sessionId: string, progress: NativeProgressCommit, signal: AbortSignal): Promise<NativeRunJournal | undefined> {
     signal.throwIfAborted()
     const additional: Store[] = progress.completedTurn ? ['conversationOutbox', 'conversationDeliveries', 'versions', 'sync', 'references'] : []
-    const queued = await this.tx(['sessions', 'checkpoints', 'receipts', 'conversationState', ...additional], 'readwrite', async tx => {
+    const { queued, journal } = await this.tx(['sessions', 'checkpoints', 'receipts', 'conversationState', ...additional], 'readwrite', async tx => {
       const session = await this.requireSession(tx, sessionId)
       const state = await this.readConversationState(tx, sessionId)
       if (state.deleted) throw new Error('此会话已删除')
+      if (progress.runEvents?.events.length) {
+        state.runJournal = appendRunBoundaries(state.runJournal, progress.runEvents.turnId, progress.runEvents.events)
+        tx.objectStore('conversationState').put(state)
+      }
       if ('checkpoint' in progress) this.putCheckpoint(tx, session, progress.checkpoint)
       for (const receipt of progress.receipts ?? []) await this.putReceipt(tx, sessionId, 'tool', receipt.id, receipt.value)
       for (const request of progress.remoteRequests ?? []) await this.putReceipt(tx, sessionId, 'remote', request.id, request.value)
       const added = progress.completedTurn && progress.checkpoint && await this.enqueueCompletedTurn(tx, session,
         progress.checkpoint as NativeCheckPoint, progress.completedTurn, state)
       signal.throwIfAborted()
-      return Boolean(added)
+      return { queued: Boolean(added), journal: state.runJournal }
     })
     this.emit({ type: 'checkpoint', sessionId })
     if (queued) this.emit({ type: 'conversation-outbox', sessionId })
+    return journal
   }
 
   private async enqueueCompletedTurn(tx: IDBTransaction, session: NativeSession, checkpoint: NativeCheckPoint,

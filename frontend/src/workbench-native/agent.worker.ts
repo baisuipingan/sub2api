@@ -16,7 +16,9 @@ import { buildGatewayUrl } from '@/api/url'
 import { makeUserMessage } from './images'
 import { createNativeExtensionsRuntime } from './extensions/runtime'
 import { loadConversationImageInputs } from './workspace/historyImages'
-import type { NativeApproval, NativeExecutionItem } from './protocol'
+import type { NativeApproval, NativeExecutionItem, NativeRunBoundary, NativeRunJournal } from './protocol'
+import type { NativeCompletedTurn } from './workspace'
+import { readRunUpdates } from './runJournal'
 import { nativeDirectoryTools } from './workspace/directoryTools'
 import type { NativeDirectoryAction } from './workspace/directoryProtocol'
 
@@ -44,12 +46,16 @@ interface WorkerTask {
   token: string
   userId: number
   turnId?: string
+  conversationId: string
+  subscribe?: (after: number) => void
+  phaseItemId?: string
   cancellation?: Promise<NativeCancelOutcome | undefined>
   persistStop?: () => void
   persistSteering?: (entry: { id: string; text: string }) => Promise<void>
 }
 
 let live: WorkerTask | undefined
+let lastRunState: { conversationId: string; subscribe: (after: number) => void } | undefined
 const pendingRefresh = new Map<string, (token?: string) => void>()
 type ExtensionReply = Extract<NativeWorkerCommand, { type: 'extension-result' }>
 const extensionReplies = new Map<string, (reply: ExtensionReply) => void>()
@@ -67,10 +73,13 @@ self.addEventListener('message', ({ data }: MessageEvent<NativeWorkerCommand>) =
     directoryReplies.get(data.id)?.(data)
   } else if (data.type === 'approval-decision') {
     if (live?.turnId === data.turnId) pendingApprovals.get(data.itemId)?.(data.allowed)
+  } else if (data.type === 'subscribe') {
+    const source = live ?? lastRunState
+    if (source?.conversationId === data.conversationId) source.subscribe?.(data.after)
   } else if (data.type === 'stop') {
     const task = live
     if (!task || task.stop.signal.aborted || (data.expectedTurnId && task.turnId !== data.expectedTurnId)) return
-    post({ type: 'phase', phase: { kind: 'stopping' } })
+    post({ type: 'phase', phase: { kind: 'stopping' }, turnId: task.turnId, itemId: task.phaseItemId ?? task.turnId })
     task.stop.abort()
     task.persistStop?.()
   } else if (data.type === 'steer') {
@@ -82,11 +91,14 @@ self.addEventListener('message', ({ data }: MessageEvent<NativeWorkerCommand>) =
       post({ type: 'steering-rejected', id: data.id })
     }
   } else if (!live) {
-    const task: WorkerTask = { stop: new AbortController(), steering: [], token: data.input.sessionToken, userId: data.input.userId }
+    const task: WorkerTask = { stop: new AbortController(), steering: [], token: data.input.sessionToken,
+      userId: data.input.userId, conversationId: data.input.sessionId }
     live = task
+    lastRunState = undefined
     void execute(data.input, task).catch(error => {
       post({ type: 'error', message: errorText(error) })
     }).finally(() => {
+      if (task.subscribe) lastRunState = { conversationId: task.conversationId, subscribe: task.subscribe }
       live = undefined
       post({ type: 'idle' })
     })
@@ -181,12 +193,14 @@ async function execute(input: NativeRunInput, task: NonNullable<typeof live>) {
 }
 
 async function runSession(lease: NativeSessionLease, input: NativeRunInput, task: NonNullable<typeof live>) {
-  const previous = await lease.loadCheckpoint<NativeCheckPoint>()
+  const [previous, previousJournal] = await Promise.all([lease.loadCheckpoint<NativeCheckPoint>(), lease.loadRunJournal?.()])
   const resuming = input.prompt === undefined
   const stopping = previous?.stopRequested || (previous?.status === 'stopped' && previous.pending ? true : undefined)
   if (input.stopTurnId && (!resuming || input.stopTurnId !== previous?.runId)) throw new Error('这轮任务已更新，请重新打开对话。')
   if (!resuming && input.commandId && Object.values(previous?.turnsByMessage ?? {}).some(turn => turn.runId === input.commandId)) {
-    if (previous) post({ type: 'state', checkpoint: projectCheckpoint(previous) })
+    if (previous) post({ type: 'state', checkpoint: projectCheckpoint(previous), ...(previousJournal && {
+      update: readRunUpdates(previousJournal, input.sessionId, 0),
+    }) })
     return
   }
   if (resuming && (!previous || (!stopping && !['running', 'interrupted'].includes(previous.status)))) {
@@ -238,12 +252,37 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     for (const item of await lease.listFiles()) attachedVersions.set(item.id, item)
   }
   const fileNames = new Map([...attachedVersions].map(([id, file]) => [id, file.name]))
-  const publishState = () => {
-    post({ type: 'state', checkpoint: projectCheckpoint(checkpoint, [...fileNames].map(([id, name]) => ({ id, name }))) })
+  let journal: NativeRunJournal = previousJournal ?? { sequence: 0, events: [] }
+  let publishedSequence = 0
+  let boundaries: NativeRunBoundary[] = []
+  let committedValue: NativeCheckPoint | undefined
+  const snapshot = (value: NativeCheckPoint) => projectCheckpoint(value, [...fileNames].map(([id, name]) => ({ id, name })))
+  task.subscribe = after => {
+    if (!committedValue) return
+    const update = { ...readRunUpdates(journal, input.sessionId, after), replay: true as const }
+    publishedSequence = update.sequence
+    post({ type: 'state', checkpoint: snapshot(committedValue), update })
   }
-  const save = async () => {
-    await lease.saveCheckpoint(checkpoint)
-    publishState()
+  let checkpointWrites = Promise.resolve()
+  const save = (options: { quiet?: boolean; completedTurn?: NativeCompletedTurn; boundaryTurnId?: string } = {}) => {
+    const writes = boundaries
+    boundaries = []
+    const value = structuredClone(checkpoint)
+    const projected = options.quiet ? undefined : snapshot(value)
+    const pending = checkpointWrites.then(async () => {
+      const runEvents = { turnId: options.boundaryTurnId ?? value.runId, events: writes }
+      if (options.completedTurn || (writes.length && lease.loadRunJournal)) {
+        const saved = await lease.commitProgress({ checkpoint: value, runEvents, completedTurn: options.completedTurn })
+        journal = saved ?? journal
+      } else await lease.saveCheckpoint(value)
+      committedValue = value
+      if (!projected) return
+      const update = readRunUpdates(journal, input.sessionId, publishedSequence)
+      publishedSequence = update.sequence
+      post({ type: 'state', checkpoint: projected, update })
+    })
+    checkpointWrites = pending.catch(() => {})
+    return pending
   }
   const signal = task.stop.signal
   const model: Model<'openai-responses'> = {
@@ -255,7 +294,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     maxTokens: policy.model.max_output_tokens ?? 16_384,
   }
   if (resuming && (stopping || input.stopTurnId)) {
-    post({ type: 'phase', phase: { kind: 'stopping' } })
+    post({ type: 'phase', phase: { kind: 'stopping' }, turnId: checkpoint.runId, itemId: checkpoint.pending?.id ?? checkpoint.runId })
     await settleStop()
     return
   }
@@ -264,11 +303,12 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   let modelPhase: NativeModelOutputPhase = 'waiting-for-model'
   const textPlacements = new Map<number, NativeTextPlacement | undefined>()
   let transportProgress: NativeModelProgress = { kind: 'generating' }
-  function postPhase(phase: NativeRunPhase) {
-    if (signal.aborted || (lastPhase?.kind === phase.kind &&
+  function postPhase(phase: NativeRunPhase, itemId = checkpoint.pending?.id ?? checkpoint.runId) {
+    if (signal.aborted || (task.phaseItemId === itemId && lastPhase?.kind === phase.kind &&
       (!('attempt' in phase) || ('attempt' in lastPhase && lastPhase.attempt === phase.attempt)))) return
     lastPhase = phase
-    post({ type: 'phase', phase })
+    task.phaseItemId = itemId
+    post({ type: 'phase', phase, turnId: checkpoint.runId, itemId })
   }
   function showModelPhase(phase: typeof modelPhase) {
     modelPhase = phase
@@ -298,7 +338,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     const versions = new Map<string, string>()
     for (const id of [...(metadata.deliveryVersionIds ?? []), ...versionIds]) versions.set(resourceIds.get(id) ?? id, id)
     metadata.deliveryVersionIds = [...versions.values()].slice(-16)
-    await lease.saveCheckpoint(checkpoint)
+    for (const id of versionIds) boundaries.push({ kind: 'delivery', itemId: id, state: 'ready' })
+    await save({ quiet: true })
   }, () => [...(promptMetadata().deliveryVersionIds ?? []), ...(promptMetadata().attachments ?? []).map(file => file.versionId)],
   message => { searchReceiptPending = message }) : []
   const directory = !resuming || input.directoryGrant?.id === checkpoint.directoryGrantId ? input.directoryGrant : undefined
@@ -318,6 +359,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         toolSignal?.throwIfAborted()
         if (args.plan.filter(item => item.status === 'in_progress').length > 1) throw new Error('同一时间只有一个步骤可标为进行中。')
         promptMetadata().plannedItems = args.plan
+        boundaries.push({ kind: 'plan', itemId: `${checkpoint.runId}:plan`, state: 'ready' })
         await save()
         return { content: [{ type: 'text', text: 'Plan updated.' }], details: undefined }
       },
@@ -364,6 +406,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       if (retired >= 0) execution.items.splice(retired, 1)
     }
     execution.sequence++
+    const { id, ...metadata } = item
+    boundaries.push({ ...metadata, itemId: id.slice(0, 256) })
   }
   const config: AgentLoopConfig = {
     model, sessionId: input.sessionId,
@@ -392,7 +436,14 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         }
       }
       const currentMessages = messages.map(message => message.role === 'toolResult' ? privateOutputs.get(message) ?? message : message)
+      const preparationStarted = performance.now()
       const prepared = prepareNativeContext({ ...checkpoint, messages: currentMessages }, system, promptIndex, rebase, ephemeralReasoning)
+      const measure = 'hahacode-workbench-context'
+      if (performance.getEntriesByName(measure, 'measure').length >= 32) performance.clearMeasures(measure)
+      performance.measure(measure, { start: preparationStarted, end: performance.now(), detail: {
+        changed_prefix: rebase || !!checkpoint.contextNeedsRebase || checkpoint.context?.fromTurnId !== prepared.state.fromTurnId,
+        context_messages: prepared.messages.length,
+      } })
       checkpoint.context = prepared.state
       checkpoint.contextNeedsRebase = undefined
       rebase = false
@@ -408,6 +459,10 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       const alreadyPrepared = checkpoint.execution?.items.some(item => item.kind === 'tool' && item.id === toolCall.id)
       if (!alreadyPrepared) checkpoint.toolCalls++
       if (checkpoint.toolCalls > policy.maxToolCalls) return { block: true, reason: '这轮已达到工具调用上限。', terminate: true }
+      if (!alreadyPrepared) {
+        recordExecution({ kind: 'tool', id: toolCall.id, state: 'ready' })
+        await save({ quiet: true })
+      }
       if (toolCall.name === 'read_connected_resource') {
         const uri = toolCall.arguments.uri
         const connector = checkpoint.extensions?.connector
@@ -418,18 +473,15 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         const prior = metadata.approvals?.[toolCall.id]
         let allowed = prior?.uri === uri && prior.revision === connector.grant.revision ? prior.allowed : undefined
         if (allowed === undefined) {
-          postPhase({ kind: 'waiting-for-approval' })
+          postPhase({ kind: 'waiting-for-approval' }, toolCall.id)
           allowed = await requestApproval({ turnId: checkpoint.runId, itemId: toolCall.id, uri }, signal)
+          signal.throwIfAborted()
+          metadata.approvals = { ...metadata.approvals, [toolCall.id]: { uri, revision: connector.grant.revision, allowed } }
+          boundaries.push({ kind: 'approval', itemId: toolCall.id.slice(0, 256), state: allowed ? 'granted' : 'denied' })
+          await save({ quiet: true })
         }
-        signal.throwIfAborted()
-        metadata.approvals = { ...metadata.approvals, [toolCall.id]: { uri, revision: connector.grant.revision, allowed } }
-        await lease.saveCheckpoint(checkpoint)
         if (!allowed) return { block: true, reason: '用户拒绝了这次资源读取。' }
-        postPhase({ kind: 'executing-tools' })
-      }
-      if (!alreadyPrepared) {
-        recordExecution({ kind: 'tool', id: toolCall.id, name: toolCall.name, state: 'ready' })
-        await lease.saveCheckpoint(checkpoint)
+        postPhase({ kind: 'executing-tools' }, toolCall.id)
       }
     },
     finishTurn({ message }) {
@@ -459,16 +511,16 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       async save(operation) {
         signal.throwIfAborted()
         if (checkpoint.pending && checkpoint.pending.id !== operation.id) {
-          recordExecution({ kind: 'model', id: checkpoint.pending.id, step: checkpoint.modelCalls, state: 'failed' })
+          recordExecution({ kind: 'model', id: checkpoint.pending.id, state: 'failed' })
         }
         if (checkpoint.pending?.id !== operation.id && operation.attempts === 0) checkpoint.modelCalls++
         checkpoint.pending = operation
-        recordExecution({ kind: 'model', id: operation.id, step: checkpoint.modelCalls, state: 'submitted' })
+        recordExecution({ kind: 'model', id: operation.id, state: 'submitted' })
         checkpoint.modelOperationIds ??= []
         if (!checkpoint.modelOperationIds.includes(operation.id)) checkpoint.modelOperationIds.push(operation.id)
         const operationIds = promptMetadata().modelOperationIds ??= []
         if (!operationIds.includes(operation.id)) operationIds.push(operation.id)
-        await lease.saveCheckpoint(checkpoint)
+        await save({ quiet: true })
       },
       onFailure(failure) { modelFailure = failure },
       onProgress(progress) {
@@ -488,7 +540,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     const rejected = failure?.kind === 'permanent' && (failure.phase === 'admission' || failure.phase === 'receipt')
     if (rejected || failure?.kind === 'cancelled' || failure?.code === 'MODEL_RETRY_LIMIT_REACHED') {
       if (checkpoint.pending) recordExecution({ kind: 'model', id: checkpoint.pending.id,
-        step: checkpoint.modelCalls, state: failure?.kind === 'cancelled' ? 'stopped' : 'failed' })
+        state: failure?.kind === 'cancelled' ? 'stopped' : 'failed' })
       checkpoint.pending = undefined
     }
     checkpoint.status = failure?.kind === 'cancelled' ? 'stopped' : checkpoint.pending ? 'interrupted' : 'failed'
@@ -496,7 +548,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
 
   function storeToolResult(result: ToolResultMessage) {
-    recordExecution({ kind: 'tool', id: result.toolCallId, name: result.toolName,
+    recordExecution({ kind: 'tool', id: result.toolCallId,
       state: signal.aborted ? 'stopped' : result.isError ? 'failed' : 'completed' })
     if (!privateExtensionTools.has(result.toolName)) return result
     const safe: ToolResultMessage = { ...result, content: [{ type: 'text', text: '[此扩展工具的内容只保留在本轮运行中]' }], details: undefined }
@@ -512,9 +564,9 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     const partIndex = message.content.findIndex(part => part.type === 'toolCall' && part.id === callId)
     const call = message.content[partIndex]
     if (call?.type !== 'toolCall') return
-    if (state === 'running') postPhase({ kind: 'executing-tools' })
+    if (state === 'running') postPhase({ kind: 'executing-tools' }, callId)
     const activity = projectToolActivity(toolActivityID(messageIndex, partIndex), call, fileNames, state, result, toolBatchID(messageIndex))
-    post({ type: 'tool', activity })
+    post({ type: 'tool', activity, turnId: checkpoint.runId, itemId: callId })
   }
 
   async function event(event: AgentEvent) {
@@ -525,9 +577,10 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         // Pi assigns content indexes in output arrival order and adds the text phase to its signature only at item close.
         const ordinal = update.partial.content.slice(0, update.contentIndex).filter(part => part.type === 'text').length
         const placement = [...textPlacements.values()][ordinal] ?? 'answer'
+        const identity = { turnId: checkpoint.runId, itemId: `${checkpoint.pending?.id ?? checkpoint.runId}:${update.contentIndex}` }
         post(update.type === 'text_delta'
-          ? { type: 'output', index: update.contentIndex, placement, text: update.delta }
-          : { type: 'output', index: update.contentIndex, placement, text: update.content, replace: true })
+          ? { type: 'output', index: update.contentIndex, placement, text: update.delta, ...identity }
+          : { type: 'output', index: update.contentIndex, placement, text: update.content, replace: true, ...identity })
       }
       if (update.type === 'thinking_start' || update.type === 'thinking_delta') showModelPhase('reasoning')
       if (update.type === 'toolcall_start' || update.type === 'toolcall_delta' || update.type === 'toolcall_end') {
@@ -546,7 +599,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
           await save()
           return
         }
-        if (checkpoint.pending) recordExecution({ kind: 'model', id: checkpoint.pending.id, step: checkpoint.modelCalls, state: 'completed' })
+        if (checkpoint.pending) recordExecution({ kind: 'model', id: checkpoint.pending.id, state: 'completed' })
         checkpoint.pending = undefined
         if (message.stopReason !== 'length' && message.content.some(part => part.type === 'toolCall')) {
           const phase = modelPhase === 'preparing-file' || modelPhase === 'preparing-patch' ? modelPhase : 'preparing-tools'
@@ -608,6 +661,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
   let saved = false
   try {
+    if (!resuming) boundaries.push({ kind: 'turn', itemId: checkpoint.runId, state: 'running' })
     if (!checkpoint.replacedTurn || resuming) {
       await save()
       saved = true
@@ -621,7 +675,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         if (metadata.steeringIds?.includes(entry.id) || metadata.queuedSteering?.some(item => item.id === entry.id)) return
         metadata.queuedSteering = [...(metadata.queuedSteering ?? []), entry]
         recordExecution({ kind: 'steering', id: entry.id, state: 'queued' })
-        await lease.saveCheckpoint(checkpoint)
+        await save({ quiet: true })
         post({ type: 'steering-queued', id: entry.id })
       })
       steeringWrites = queued.catch(() => {})
@@ -728,7 +782,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     const operation = checkpoint.pending
     // The pending operation and stop intent must be committed before cancel.
     // If this Worker exits, the checkpoint can only enter this same stop path.
-    task.cancellation = lease.saveCheckpoint(checkpoint).then(() => operation ? cancelModelOperation(operation.id, task.token,
+    boundaries.push({ kind: 'stop', itemId: operation?.id ?? checkpoint.runId, state: 'requested' })
+    task.cancellation = save({ quiet: true }).then(() => operation ? cancelModelOperation(operation.id, task.token,
       failedToken => refreshSessionToken(task, input.userId, failedToken)).catch(() => undefined) : undefined)
     // The live stop handler starts persistence while the Pi loop winds down.
     // The loop awaits the same promise before settling the turn.
@@ -753,7 +808,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     }
     if (operation) {
       const state = outcome === 'succeeded' ? 'completed' : outcome === 'failed' ? 'failed' : 'stopped'
-      recordExecution({ kind: 'model', id: operation.id, step: checkpoint.modelCalls, state })
+      recordExecution({ kind: 'model', id: operation.id, state })
     }
     checkpoint.pending = undefined
     checkpoint.stopRequested = undefined
@@ -791,9 +846,11 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       }
       if (checkpoint.replacedTurn && checkpoint.status !== 'completed') {
         const message = checkpoint.error ?? '重新生成未完成，已恢复原回复。'
+        const boundaryTurnId = checkpoint.runId
+        boundaries.push({ kind: 'turn', itemId: boundaryTurnId, state: checkpoint.status })
         const restored = restoreReplacedTurn(checkpoint)
         if (restored) checkpoint = restored
-        await save()
+        await save({ boundaryTurnId })
         post({ type: 'error', message })
         return
       }
@@ -801,11 +858,12 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       checkpoint.replacedTurn = undefined
       if (promptIndex >= 0 && !checkpoint.pending) {
         const completedTurn = await buildNativeCompletedTurn(lease, checkpoint, promptIndex, replaceRunId)
-        await lease.commitProgress({ checkpoint, completedTurn })
-        publishState()
+        boundaries.push({ kind: 'turn', itemId: checkpoint.runId, state: checkpoint.status })
+        await save({ completedTurn })
         return
       }
     }
+    if (checkpoint.status === 'interrupted' && !checkpoint.stopRequested) boundaries.push({ kind: 'turn', itemId: checkpoint.runId, state: 'interrupted' })
     await save()
   }
 }

@@ -73,7 +73,8 @@
             <div v-if="!landing" ref="scroll" class="bs-chat-message-scroll" @scroll.passive="onScroll">
               <div class="bs-chat-content">
                 <button v-if="earlierAvailable" type="button" class="bs-chat-text-button" :disabled="earlierLoading || active" @click="loadEarlier">加载更早的消息</button>
-                <section v-for="turn in turnViews" :key="turn.runId ?? turn.id" class="native-turn">
+                <section v-for="(turn, turnIndex) in turnViews" :key="turn.viewKey" class="native-turn"
+                  :class="{ 'native-turn-deferred': turnViews.length >= 24 && turnIndex < turnViews.length - 4 }">
                   <div v-for="(part, index) in turn.parts" :key="part.id" class="native-turn-part">
                     <div class="bs-chat-user-message">
                       <div v-if="index === 0 && turn.attachments.length" class="bs-chat-user-files">
@@ -132,8 +133,8 @@
                       />
                     </TurnProcess>
                   </div>
-                  <button v-if="!active && turn.runId && committedTurnIds.has(turn.runId)" type="button"
-                    class="bs-chat-text-button native-turn-fork" :disabled="pending || checkingSession"
+                  <button v-if="turn.runId && committedTurnIds.has(turn.runId)" type="button"
+                    class="bs-chat-text-button native-turn-fork" :disabled="active || pending || checkingSession"
                     @click="forkConversation(turn.runId)">从此轮创建分支</button>
                 </section>
                 <TurnProcess v-if="active && !hasLiveTurn" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
@@ -451,36 +452,44 @@ const retryTarget = computed(() => {
   })) return
   return last
 })
-const turnViews = computed(() => turns.value.map((turn, index, all) => {
-  const segments = splitNativeTurn(turn)
-  const last = segments.length - 1
-  const deliverySegment = new Map<string, number>()
-  for (const [segmentIndex, segment] of segments.entries()) {
-    for (const item of segment.items) {
-      if (item.kind !== 'tool') continue
-      for (const id of item.deliveredVersionIds ?? []) deliverySegment.set(id, segmentIndex)
-    }
-  }
-  const files = turnArtifacts(turn)
-  return {
-    ...turn,
-    parts: segments.map((segment, segmentIndex) => {
-      const isLast = segmentIndex === last
-      const partFiles = files.filter(file => (deliverySegment.get(file.version_id) ?? last) === segmentIndex)
-      const sources = isLast ? turn.references : activityReferences(segment.items)
-      const citations: ChatCitation[] = sources.map((source, sourceIndex) => ({
-        id: `${segment.id}-${sourceIndex}`, url: source.url, title: source.title, excerpt: source.snippet,
-      }))
-      return {
-        ...segment, ...nativeSegmentAnswer(segment.items),
-        process: groupProcessItems(segment.items), files: partFiles, citations,
-        running: isLast && hasLiveTurn.value && index === all.length - 1,
-        elapsedMs: isLast ? turn.durationMs : undefined,
-        retryable: isLast && retryTarget.value?.id === turn.id,
+const turnViews = computed(() => {
+  const legacyTurnsAt = new Map<number, number>()
+  return turns.value.map((turn, index, all) => {
+    const segments = splitNativeTurn(turn)
+    const last = segments.length - 1
+    const deliverySegment = new Map<string, number>()
+    for (const [segmentIndex, segment] of segments.entries()) {
+      for (const item of segment.items) {
+        if (item.kind !== 'tool') continue
+        for (const id of item.deliveredVersionIds ?? []) deliverySegment.set(id, segmentIndex)
       }
-    }),
-  }
-}))
+    }
+    const files = turnArtifacts(turn)
+    const legacyIndex = legacyTurnsAt.get(turn.user.timestamp) ?? 0
+    if (!turn.runId) legacyTurnsAt.set(turn.user.timestamp, legacyIndex + 1)
+    return {
+      ...turn,
+      // Legacy snapshots omit run IDs. Keep mounted turns stable when an
+      // earlier page changes message indexes.
+      viewKey: turn.runId ?? `legacy-${turn.user.timestamp}-${legacyIndex}`,
+      parts: segments.map((segment, segmentIndex) => {
+        const isLast = segmentIndex === last
+        const partFiles = files.filter(file => (deliverySegment.get(file.version_id) ?? last) === segmentIndex)
+        const sources = isLast ? turn.references : activityReferences(segment.items)
+        const citations: ChatCitation[] = sources.map((source, sourceIndex) => ({
+          id: `${segment.id}-${sourceIndex}`, url: source.url, title: source.title, excerpt: source.snippet,
+        }))
+        return {
+          ...segment, ...nativeSegmentAnswer(segment.items),
+          process: groupProcessItems(segment.items), files: partFiles, citations,
+          running: isLast && hasLiveTurn.value && index === all.length - 1,
+          elapsedMs: isLast ? turn.durationMs : undefined,
+          retryable: isLast && retryTarget.value?.id === turn.id,
+        }
+      }),
+    }
+  })
+})
 const liveProgressLabel = computed(() => {
   const phase = runtime.phase
   switch (phase?.kind) {
@@ -685,6 +694,7 @@ async function initialize() {
   moreSessions.value = false
   listLoading.value = false
   earlierAvailable.value = false
+  earlierLoading.value = false
   checkingSession.value = false
   deliveryError.value = ''
   models.value = []
@@ -733,7 +743,9 @@ async function initialize() {
     conversationSync.value = sync
     deliveries.value = createNativeDeliveries(account, opened)
     unobserve = opened.observe(event => {
-      void refresh().catch(error => { if (!signal.aborted) report(error) })
+      // Loading earlier turns commits to IndexedDB before its promise resolves.
+      // The explicit refresh can then anchor the visible turn before inserting rows.
+      if (!earlierLoading.value) void refresh().catch(error => { if (!signal.aborted) report(error) })
       if (event.type === 'conversation-outbox' || event.type === 'conversation-sync') void pumpSync()
     })
     if (catalog && !models.value.length) actionError.value = '工作台暂无可用的 Responses 模型，请检查工作台分组和模型路由。'
@@ -815,6 +827,7 @@ watch(sessionId, () => {
   conversationChanges.value = []
   conversationSearchPreference.value = undefined
   earlierAvailable.value = false
+  earlierLoading.value = false
   deliveryError.value = ''
   follow.value = true
   clearPreview()
@@ -985,18 +998,29 @@ async function loadEarlier() {
   const sync = conversationSync.value
   const id = sessionId.value
   if (!sync || !id || earlierLoading.value) return
-  earlierLoading.value = true
   const el = scroll.value
-  const before = el?.scrollHeight ?? 0
+  const anchor = el && firstVisibleTurn(el)
+  let before = anchor?.getBoundingClientRect().top
+  const preserveOffset = () => { if (anchor?.isConnected) before = anchor.getBoundingClientRect().top }
+  el?.addEventListener('scroll', preserveOffset, { passive: true })
+  earlierLoading.value = true
   follow.value = false
   try {
     await sync.loadEarlier(id)
-    if (id !== sessionId.value) return
+    if (id !== sessionId.value || sync !== conversationSync.value) return
+    el?.removeEventListener('scroll', preserveOffset)
     await refresh()
     await nextTick()
-    if (el) el.scrollTop += el.scrollHeight - before
-  } catch (error) { report(error) }
-  finally { earlierLoading.value = false }
+    // Chrome's own scroll anchoring can already compensate for the inserted
+    // rows. Adjust only the remaining offset of the same DOM node.
+    if (el && el === scroll.value && anchor?.isConnected && before !== undefined && id === sessionId.value) {
+      el.scrollTop += anchor.getBoundingClientRect().top - before
+    }
+  } catch (error) { if (id === sessionId.value && sync === conversationSync.value) report(error) }
+  finally {
+    el?.removeEventListener('scroll', preserveOffset)
+    if (id === sessionId.value && sync === conversationSync.value) earlierLoading.value = false
+  }
 }
 async function submit() {
   const current = workspace.value
@@ -1443,6 +1467,18 @@ function onScroll() {
   const el = scroll.value
   follow.value = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 72
 }
+function firstVisibleTurn(el: HTMLElement) {
+  const top = el.getBoundingClientRect().top
+  const turns = el.querySelectorAll<HTMLElement>('.native-turn')
+  let low = 0
+  let high = turns.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (turns[middle]!.getBoundingClientRect().bottom <= top) low = middle + 1
+    else high = middle
+  }
+  return turns[low]
+}
 function returnToBottom() {
   follow.value = true
   if (scroll.value) scroll.value.scrollTop = scroll.value.scrollHeight
@@ -1495,6 +1531,15 @@ async function downloadById(id: string) {
 .native-welcome h2 { margin: 0; font-size: clamp(22px, 4cqw, 30px); font-weight: 600; line-height: 1.25; }
 .native-turn { margin: 16px 0 30px; }
 .native-turn + .native-turn { margin-top: 32px; }
+/* Keep loaded text, focusable controls and tool disclosures in the DOM. The
+   browser skips layout/paint of offscreen turns and remembers measured sizes. */
+@media screen {
+  .native-turn-deferred:not(:focus-within) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 240px;
+    overflow-clip-margin: 8px;
+  }
+}
 .native-turn-fork { margin-top: 8px; }
 .native-turn-response { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .native-turn .bs-chat-user-files button { min-width: 0; padding: 6px 10px; font-size: 13px; }

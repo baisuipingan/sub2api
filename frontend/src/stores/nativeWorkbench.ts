@@ -29,7 +29,44 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const steeringPending = computed(() => Boolean(queuedSteering.value))
   const recoverableSteering = shallowRef(new Map<string, string>())
   const checkpoint = shallowRef<NativePresentedCheckPoint>()
+  type TextDelta = Extract<NativeWorkerEvent, { type: 'output' }>
   const textParts = shallowRef<Array<{ placement: NativeTextPlacement; text: string }>>([])
+  let textFrame: number | undefined
+  let pendingText: TextDelta[] = []
+  let phaseStarted = 0
+  let timingStarted = 0
+  let phaseElapsed = new Map<NativeRunPhase['kind'], number>()
+  let reconnects = 0
+
+  function setPhase(next?: NativeRunPhase) {
+    const now = performance.now()
+    const prior = phase.value?.kind
+    if (prior) phaseElapsed.set(prior, (phaseElapsed.get(prior) ?? 0) + now - phaseStarted)
+    if (next?.kind === 'reconnecting' && (prior !== 'reconnecting' ||
+        (phase.value?.kind === 'reconnecting' && phase.value.attempt !== next.attempt))) reconnects++
+    phaseStarted = now
+    phase.value = next
+  }
+
+  function resetTextOutput() {
+    if (textFrame !== undefined) cancelAnimationFrame(textFrame)
+    textFrame = undefined
+    pendingText = []
+    textParts.value = []
+  }
+
+  function flushTextOutput() {
+    if (textFrame !== undefined) cancelAnimationFrame(textFrame)
+    textFrame = undefined
+    if (!pendingText.length) return
+    const parts = textParts.value.slice()
+    for (const delta of pendingText) {
+      const text = delta.replace ? delta.text : (parts[delta.index]?.text ?? '') + delta.text
+      parts[delta.index] = { text, placement: delta.placement }
+    }
+    pendingText = []
+    textParts.value = parts
+  }
   const output = computed(() => textParts.value.filter(part => part.placement === 'answer').map(part => part.text).join('\n\n'))
   const commentary = computed(() => textParts.value.filter(part => part.placement === 'commentary').map(part => part.text).join('\n\n'))
   const liveTools = shallowRef(new Map<string, NativeToolActivity>())
@@ -46,17 +83,31 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const idleWaiters = new Set<() => void>()
   let outbox: ReturnType<typeof getNativeAccountOutbox> | undefined
   let extensionScope: AbortController | undefined
+  let subscribeToRun: (() => void) | undefined
 
   function finishWorker(current: Worker, interrupted = false) {
     if (worker !== current) return
     extensionScope?.abort()
+    if (subscribeToRun) document.removeEventListener('visibilitychange', subscribeToRun)
+    subscribeToRun = undefined
     current.terminate()
     worker = undefined
     approvals.value = []
     busy.value = false
     startedAt.value = undefined
-    phase.value = undefined
-    textParts.value = []
+    setPhase()
+    if (phaseElapsed.size && typeof performance.measure === 'function') {
+      if (performance.getEntriesByName('hahacode-workbench-turn', 'measure').length >= 32) {
+        performance.clearMeasures('hahacode-workbench-turn')
+      }
+      performance.measure('hahacode-workbench-turn', {
+        start: timingStarted,
+        end: phaseStarted,
+        detail: { status: interrupted ? 'interrupted' : checkpoint.value?.status,
+          phase_ms: Object.fromEntries([...phaseElapsed].map(([kind, elapsed]) => [kind, Math.round(elapsed)])), reconnects },
+      })
+    }
+    resetTextOutput()
     const unsaved = queuedSteering.value
     queuedSteering.value = undefined
     if (unsaved && !queuedSteeringDurable && accountId.value === auth.user?.id) {
@@ -100,6 +151,22 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     const current = worker
     const scope = new AbortController()
     extensionScope = scope
+    let sequence = 0
+    let pendingReplay = false
+    let waitingToFinish = false
+    let replayTimeout: number | undefined
+    const requestReplay = () => {
+      if (pendingReplay || worker !== current) return
+      pendingReplay = true
+      send({ type: 'subscribe', conversationId: input.sessionId, after: sequence })
+      replayTimeout = window.setTimeout(() => {
+        pendingReplay = false
+        if (waitingToFinish) finishWorker(current, true)
+      }, 1_000)
+    }
+    scope.signal.addEventListener('abort', () => window.clearTimeout(replayTimeout), { once: true })
+    subscribeToRun = () => { if (!document.hidden && checkpoint.value) requestReplay() }
+    document.addEventListener('visibilitychange', subscribeToRun)
     let pendingExtensionPolicy: ReturnType<typeof getNativeExtensionPolicy> | undefined
     const refreshExtensionPolicy = () => pendingExtensionPolicy ??= getNativeExtensionPolicy(scope.signal).finally(() => {
       pendingExtensionPolicy = undefined
@@ -107,8 +174,42 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     current.onmessage = ({ data }: MessageEvent<NativeWorkerEvent>) => {
       if (worker !== current) return
       switch (data.type) {
-        case 'state': checkpoint.value = data.checkpoint; textParts.value = []; break
-        case 'phase': phase.value = data.phase; break
+        case 'state': {
+          const update = data.update
+          if (update && update.conversationId !== input.sessionId) break
+          if (update?.replay) {
+            pendingReplay = false
+            window.clearTimeout(replayTimeout)
+          }
+          if (update && update.sequence < sequence && !update.reset) break
+          const events = update?.events.filter(event => event.sequence > sequence) ?? []
+          if (update && !update.reset && (events.some((event, index) => event.sequence !== sequence + index + 1) ||
+              sequence + events.length !== update.sequence)) {
+            requestReplay()
+            break
+          }
+          for (const item of events) {
+            if (item.kind === 'steering' && item.itemId === queuedSteering.value?.id) {
+              if (item.state === 'applied') queuedSteering.value = undefined
+              else if (item.state === 'queued') queuedSteeringDurable = true
+            }
+            if (item.kind === 'approval' && (item.state === 'granted' || item.state === 'denied')) {
+              approvals.value = approvals.value.filter(approval => approval.turnId !== item.turnId || approval.itemId !== item.itemId)
+            }
+          }
+          const sameRun = checkpoint.value?.runId === data.checkpoint.runId
+          if (!update?.replay || update.reset || events.length || !sameRun) resetTextOutput()
+          checkpoint.value = data.checkpoint
+          if (update) sequence = update.sequence
+          if (waitingToFinish && !pendingReplay) {
+            finishWorker(current)
+            if (!['running', 'interrupted'].includes(data.checkpoint.status)) void outbox?.flush()
+          }
+          break
+        }
+        case 'phase':
+          if (!data.turnId || !checkpoint.value || data.turnId === checkpoint.value.runId) setPhase(data.phase)
+          break
         case 'steering-queued':
           if (queuedSteering.value?.id === data.id) queuedSteeringDurable = true
           break
@@ -124,10 +225,10 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
           break
         }
         case 'output': {
-          const parts = textParts.value.slice()
-          const text = data.replace ? data.text : (parts[data.index]?.text ?? '') + data.text
-          parts[data.index] = { text, placement: data.placement }
-          textParts.value = parts
+          if (data.turnId && checkpoint.value && data.turnId !== checkpoint.value.runId) break
+          pendingText.push(data)
+          if (document.hidden || pendingText.length >= 128) flushTextOutput()
+          else textFrame ??= requestAnimationFrame(flushTextOutput)
           break
         }
         case 'tool': liveTools.value = new Map(liveTools.value).set(data.activity.id, data.activity); break
@@ -204,6 +305,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
           })()
           break
         case 'idle':
+          if (pendingReplay) { waitingToFinish = true; break }
           finishWorker(current)
           if (checkpoint.value && !['running', 'interrupted'].includes(checkpoint.value.status)) void outbox?.flush()
           break
@@ -222,9 +324,12 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     accountId.value = input.userId
     startedAt.value = Date.now()
     busy.value = true
-    phase.value = { kind: 'waiting-for-model' }
+    timingStarted = performance.now()
+    phaseElapsed = new Map()
+    reconnects = 0
+    setPhase({ kind: 'waiting-for-model' })
     checkpoint.value = undefined
-    textParts.value = []
+    resetTextOutput()
     liveTools.value = new Map()
     extensionEvents.value = []
     error.value = ''
@@ -267,7 +372,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     if (!current) {
       busy.value = false
       startedAt.value = undefined
-      phase.value = undefined
+      setPhase()
       return Promise.resolve()
     }
     stop()
