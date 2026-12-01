@@ -42,9 +42,11 @@ type workbenchGatewayOutcome struct {
 	status                int
 	code                  string
 	hasUsage              bool
+	cacheReadTokens       int
 	browserModel          bool
 	privateModelReasoning bool
 	upstreamAttempted     bool
+	upstreamStarted       time.Time
 	upstreamUncertain     bool
 	settlementFailed      bool
 }
@@ -64,6 +66,9 @@ func MarkBrowserModelPrivateReasoning(ctx context.Context) {
 
 func MarkBrowserModelUpstreamAttempt(ctx context.Context) {
 	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		if !outcome.upstreamAttempted {
+			outcome.upstreamStarted = time.Now()
+		}
 		outcome.upstreamAttempted = true
 	}
 }
@@ -122,7 +127,9 @@ func MarkWorkbenchGatewayUsage(ctx context.Context, result *OpenAIForwardResult)
 	if !ok || result == nil {
 		return
 	}
-	outcome.hasUsage = outcome.hasUsage || result.Usage.billingUsageTokens() != (UsageTokens{}) ||
+	tokens := result.Usage.billingUsageTokens()
+	outcome.cacheReadTokens = max(outcome.cacheReadTokens, tokens.CacheReadTokens)
+	outcome.hasUsage = outcome.hasUsage || tokens != (UsageTokens{}) ||
 		result.ImageCount > 0 || result.VideoCount > 0 || result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil
 }
 
@@ -133,7 +140,9 @@ func MarkWorkbenchGatewayNativeUsage(ctx context.Context, result *ForwardResult)
 	if !ok || result == nil {
 		return
 	}
-	outcome.hasUsage = outcome.hasUsage || result.Usage.billingUsageTokens() != (UsageTokens{}) ||
+	tokens := result.Usage.billingUsageTokens()
+	outcome.cacheReadTokens = max(outcome.cacheReadTokens, tokens.CacheReadTokens)
+	outcome.hasUsage = outcome.hasUsage || tokens != (UsageTokens{}) ||
 		result.ImageCount > 0 || result.SearchCount > 0 || result.AudioUsage != nil || result.CacheStorageTokenHours > 0
 }
 

@@ -1,6 +1,6 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn, type NativeToolActivity } from '../presentation'
-import type { NativeCheckPoint } from '../protocol'
+import type { NativeCheckPoint, NativeRunJournal } from '../protocol'
 import type { NativeCompletedTurn, NativeFileVersion } from './types'
 
 export interface NativeSyncedMessage {
@@ -133,6 +133,7 @@ export interface NativeStoredConversation {
   deleted?: boolean
   movedTo?: string
   legacyCopyId?: string
+  runJournal?: NativeRunJournal
 }
 
 type CommonMutation = {

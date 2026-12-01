@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NativeRunPhase } from '@/workbench-native/protocol'
+import type { NativeCheckPoint, NativeRunPhase } from '@/workbench-native/protocol'
 import type { NativeFileVersion } from '@/workbench-native/workspace'
 import type { NativeConversationFile } from '@/workbench-native/workspace/conversationSync'
 import NativeWorkbenchChatView from '../NativeWorkbenchChatView.vue'
@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   manifest: vi.fn(),
   version: vi.fn(),
   checkpoint: vi.fn(),
+  earlier: vi.fn(),
+  conversationState: vi.fn(),
   read: vi.fn(),
   observe: vi.fn(),
   hydrate: vi.fn(),
@@ -49,11 +51,12 @@ vi.mock('@/workbench-native/workspace/conversationSync', () => ({
   createNativeConversationSync: () => ({
     open: async () => 'synced',
     list: async () => ({ more: false }),
+    loadEarlier: mocks.earlier,
     flush: async () => {},
     close: () => {},
   }),
   selectedConversationTurns: () => [],
-  syncTurnPresentation: () => [],
+  syncTurnPresentation: (turns: unknown[]) => turns,
 }))
 vi.mock('@/workbench-native/workspace/deliveries', () => ({
   createNativeDeliveries: () => ({ hydrate: mocks.hydrate, flush: async () => {} }),
@@ -106,6 +109,7 @@ beforeEach(() => {
   mocks.media.mockReturnValue(compact)
   mocks.files.mockResolvedValue([local])
   mocks.checkpoint.mockResolvedValue(undefined)
+  mocks.conversationState.mockResolvedValue({})
   mocks.manifest.mockResolvedValue([remote])
   mocks.version.mockImplementation(async id => id === local.id ? local : undefined)
   mocks.read.mockResolvedValue({ name: local.name, arrayBuffer: async () => new ArrayBuffer(12) })
@@ -115,7 +119,7 @@ beforeEach(() => {
     listSessions: async () => [{ id: 'thread-1', title: '测试对话', createdAt, updatedAt: createdAt }],
     listFiles: mocks.files,
     loadCheckpoint: mocks.checkpoint,
-    conversationState: async () => ({}),
+    conversationState: mocks.conversationState,
     listConversationChanges: async () => [],
     listConversationFiles: mocks.manifest,
     listConversationOutbox: async () => [],
@@ -171,6 +175,45 @@ it('offers only stop reconciliation for an interrupted turn with a saved stop in
   await controls.get('button').trigger('click')
   expect(runtime.start).toHaveBeenCalledWith({ userId: 42, sessionId: 'thread-1', sessionToken: 'fixture-session', policy,
     stopTurnId: 'original-turn' })
+})
+
+it('keeps loaded history available and anchors the same turn when older messages are inserted', async () => {
+  const policy = { model: { id: 'gpt' }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 }
+  const history = Array.from({ length: 28 }, (_, index) => ({ role: 'user' as const, content: `消息 ${index}`, timestamp: index + 2 }))
+  const earlier = { role: 'user' as const, content: '更早的消息', timestamp: 1 }
+  const checkpoint = (messages: NativeCheckPoint['messages']): NativeCheckPoint => ({
+    version: 1, status: 'completed', runId: 'last-turn', modelCalls: 1, toolCalls: 0, policy, messages,
+    turnsByMessage: Object.fromEntries(messages.map((message, index) => [index, { runId: `turn-${message.timestamp}` }])),
+  })
+  mocks.checkpoint.mockResolvedValue(checkpoint(history))
+  mocks.conversationState.mockResolvedValue({ oldestBefore: 1 })
+  let prepended = false
+  mocks.earlier.mockImplementation(async () => {
+    prepended = true
+    mocks.checkpoint.mockResolvedValue(checkpoint([earlier, ...history]))
+  })
+
+  const view = await setup()
+  const turns = view.findAll<HTMLElement>('.native-turn')
+  expect(turns).toHaveLength(28)
+  expect(view.findAll('.native-turn-deferred')).toHaveLength(24)
+  expect(turns[0]?.text()).toBe('消息 0')
+  expect(turns.at(-1)?.classes()).not.toContain('native-turn-deferred')
+  const scroll = view.get<HTMLElement>('.bs-chat-message-scroll').element
+  vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue({ top: 0 } as DOMRect)
+  scroll.scrollTop = 80
+  turns.forEach((turn, index) => {
+    vi.spyOn(turn.element, 'getBoundingClientRect').mockImplementation(() => {
+      const top = index * 40 - scroll.scrollTop + (prepended && view.findAll('.native-turn').length > 28 ? 60 : 0)
+      return { top, bottom: top + 40 } as DOMRect
+    })
+  })
+  const anchor = turns[2]?.element
+  await view.get('.bs-chat-message-scroll > .bs-chat-content > button').trigger('click')
+  await flushPromises()
+  expect(view.findAll('.native-turn')).toHaveLength(29)
+  expect(view.findAll('.native-turn')[3]?.element).toBe(anchor)
+  expect(scroll.scrollTop).toBe(140)
 })
 
 describe('native workbench document preview', () => {

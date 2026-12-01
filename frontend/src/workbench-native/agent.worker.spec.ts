@@ -1,6 +1,8 @@
 import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { NativeCheckPoint, NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
+import type { NativeCheckPoint, NativeRunInput, NativeRunJournal, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
+import type { NativeProgressCommit } from './workspace'
+import { appendRunBoundaries } from './runJournal'
 
 const { openNativeWorkspace, streamNativeResponses } = vi.hoisted(() => ({
   openNativeWorkspace: vi.fn(),
@@ -227,10 +229,16 @@ it.each(['cancelled', 'unconfirmed'] as const)('persists the stop intent before 
   const worker = new EventTarget()
   const events: NativeWorkerEvent[] = []
   let saved: NativeCheckPoint | undefined
-  const commitProgress = vi.fn(async ({ checkpoint }: { checkpoint: NativeCheckPoint }) => { saved = structuredClone(checkpoint) })
+  let journal: NativeRunJournal | undefined
+  const commitProgress = vi.fn(async ({ checkpoint, runEvents }: NativeProgressCommit) => {
+    saved = structuredClone(checkpoint) as NativeCheckPoint
+    if (runEvents) journal = appendRunBoundaries(journal, runEvents.turnId, runEvents.events)
+    return journal
+  })
   vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
   openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
     listFiles: async () => [], loadCheckpoint: async () => saved && structuredClone(saved),
+    loadRunJournal: async () => structuredClone(journal),
     saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
     listRemoteRequests: async () => [], listConversationFiles: async () => [], commitProgress,
   }) })
@@ -253,23 +261,28 @@ it.each(['cancelled', 'unconfirmed'] as const)('persists the stop intent before 
   let rejectCancel!: (error: Error) => void
   cancelModelOperation.mockImplementationOnce(() => new Promise((resolve, reject) => {
     expect(saved).toMatchObject({ status: 'interrupted', stopRequested: true, pending: { id: operationID } })
+    expect(journal?.events.at(-1)).toMatchObject({ kind: 'stop', state: 'requested', itemId: operationID, turnId: saved?.runId })
     confirmCancel = resolve
     rejectCancel = reject
   }))
   worker.dispatchEvent(new MessageEvent('message', { data: { type: 'stop', expectedTurnId: saved!.runId } satisfies NativeWorkerCommand }))
   await vi.waitFor(() => expect(cancelModelOperation).toHaveBeenCalledWith(operationID, 'fixture', expect.any(Function)))
-  expect(events).toContainEqual({ type: 'phase', phase: { kind: 'stopping' } })
+  expect(events).toContainEqual(expect.objectContaining({ type: 'phase', phase: { kind: 'stopping' } }))
   expect(events.at(-1)?.type).not.toBe('idle')
   if (outcome === 'cancelled') confirmCancel('cancelled')
   else rejectCancel(new Error('remote cancellation timed out'))
   await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
   if (outcome === 'cancelled') {
     expect(saved).toMatchObject({ status: 'stopped', pending: undefined, stopRequested: undefined, modelOperationIds: [operationID] })
-    expect(commitProgress).toHaveBeenCalledOnce()
+    expect(journal?.events.at(-1)).toMatchObject({ kind: 'turn', state: 'stopped', turnId: saved?.runId })
+    expect(commitProgress.mock.calls.filter(([progress]) => progress.completedTurn)).toHaveLength(1)
   } else {
     expect(saved).toMatchObject({ status: 'interrupted', stopRequested: true, pending: { id: operationID }, modelOperationIds: [operationID] })
-    expect(commitProgress).not.toHaveBeenCalled()
+    expect(commitProgress.mock.calls.filter(([progress]) => progress.completedTurn)).toHaveLength(0)
   }
+  const after = journal!.sequence - 1
+  worker.dispatchEvent(new MessageEvent('message', { data: { type: 'subscribe', conversationId: input.sessionId, after } satisfies NativeWorkerCommand }))
+  expect(events.at(-1)).toMatchObject({ type: 'state', update: { replay: true, sequence: after + 1, events: [{ sequence: after + 1 }] } })
 })
 
 it.each([{ status: 'interrupted', stopRequested: true }, { status: 'stopped' }] as const)(

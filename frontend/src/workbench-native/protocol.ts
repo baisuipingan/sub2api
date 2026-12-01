@@ -53,10 +53,31 @@ export interface NativePlanItem {
   status: 'pending' | 'in_progress' | 'completed'
 }
 
-export type NativeExecutionItem =
-  | { kind: 'model'; id: string; step: number; state: 'submitted' | 'completed' | 'failed' | 'stopped' }
-  | { kind: 'tool'; id: string; name: string; state: 'ready' | 'completed' | 'failed' | 'stopped' }
-  | { kind: 'steering'; id: string; state: 'queued' | 'applied' }
+type NativeExecutionState =
+  | { kind: 'model'; state: 'submitted' | 'completed' | 'failed' | 'stopped' }
+  | { kind: 'tool'; state: 'ready' | 'completed' | 'failed' | 'stopped' }
+  | { kind: 'steering'; state: 'queued' | 'applied' }
+
+export type NativeExecutionItem = NativeExecutionState & { id: string }
+
+export type NativeRunBoundary = { itemId: string } & (NativeExecutionState
+  | { kind: 'turn'; state: NativeCheckPoint['status'] }
+  | { kind: 'stop'; state: 'requested' }
+  | { kind: 'approval'; state: 'granted' | 'denied' }
+  | { kind: 'delivery' | 'plan'; state: 'ready' })
+
+export type NativeRunEvent = NativeRunBoundary & { sequence: number; turnId: string }
+
+export interface NativeRunJournal {
+  sequence: number
+  events: NativeRunEvent[]
+}
+
+export interface NativeRunUpdate extends NativeRunJournal {
+  conversationId: string
+  reset: boolean
+  replay?: true
+}
 
 export interface NativeApproval {
   turnId: string
@@ -103,6 +124,7 @@ export interface NativeCheckPoint {
 
 export type NativeWorkerCommand =
   | { type: 'run'; input: NativeRunInput }
+  | { type: 'subscribe'; conversationId: string; after: number }
   | { type: 'stop'; expectedTurnId?: string }
   | { type: 'steer'; id: string; text: string; expectedTurnId: string }
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
@@ -124,13 +146,13 @@ export type NativeRunPhase =
 export type NativeTextPlacement = 'commentary' | 'answer'
 
 export type NativeWorkerEvent =
-  | { type: 'state'; checkpoint: NativePresentedCheckPoint }
-  | { type: 'phase'; phase: NativeRunPhase }
+  | { type: 'state'; checkpoint: NativePresentedCheckPoint; update?: NativeRunUpdate }
+  | { type: 'phase'; phase: NativeRunPhase; turnId?: string; itemId?: string }
   | { type: 'steering-saved'; id: string }
   | { type: 'steering-queued'; id: string }
   | { type: 'steering-rejected'; id: string }
-  | { type: 'output'; index: number; placement: NativeTextPlacement; text: string; replace?: boolean }
-  | { type: 'tool'; activity: NativeToolActivity }
+  | { type: 'output'; index: number; placement: NativeTextPlacement; text: string; replace?: boolean; turnId?: string; itemId?: string }
+  | { type: 'tool'; activity: NativeToolActivity; turnId?: string; itemId?: string }
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }
   | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string }

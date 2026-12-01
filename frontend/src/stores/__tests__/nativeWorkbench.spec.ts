@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NativeRunInput, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeRunInput, NativeRunUpdate, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { useNativeWorkbenchStore } from '../nativeWorkbench'
 
 const { refreshAuthTokens } = vi.hoisted(() => ({ refreshAuthTokens: vi.fn() }))
@@ -27,6 +27,28 @@ class TestWorker {
 function token(userId: number, version = 1) {
   return `header.${btoa(JSON.stringify({ user_id: userId, version })).replace(/=+$/, '')}.signature`
 }
+
+it('asks for missing conversation boundaries and applies only scoped snapshots', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance!
+  const state = (update: NativeRunUpdate, modelCalls: number) => worker.emit({ type: 'state', update, checkpoint: {
+    version: 1, runId: 'turn', status: 'running', policy: input.policy, modelCalls, toolCalls: 0, messages: [], turns: [],
+  } })
+  const events = [1, 2, 3].map(sequence => ({ kind: 'turn' as const, state: 'running' as const,
+    itemId: 'turn', turnId: 'turn', sequence }))
+  state({ conversationId: 'other', sequence: 1, events: events.slice(0, 1), reset: false }, 9)
+  expect(store.checkpoint).toBeUndefined()
+  state({ conversationId: input.sessionId, sequence: 1, events: events.slice(0, 1), reset: false }, 1)
+  state({ conversationId: input.sessionId, sequence: 3, events: events.slice(2), reset: false }, 3)
+  expect(store.checkpoint?.modelCalls).toBe(1)
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'subscribe', conversationId: input.sessionId, after: 1 })
+  state({ conversationId: input.sessionId, sequence: 3, events: events.slice(1), reset: false, replay: true }, 3)
+  expect(store.checkpoint?.modelCalls).toBe(3)
+  state({ conversationId: input.sessionId, sequence: 1, events: events.slice(0, 1), reset: false }, 1)
+  expect(store.checkpoint?.modelCalls).toBe(3)
+  worker.emit({ type: 'idle' })
+})
 
 const input: NativeRunInput = {
   userId: 1, sessionId: 'conversation', sessionToken: token(1),
@@ -121,17 +143,17 @@ it('shows the current worker phase and clears it when the task settles', () => {
   expect(store.phase).toBeUndefined()
 })
 
-it('keeps streaming progress and the answer in their respective lanes and reconciles completed item text', () => {
+it('keeps streaming progress and the answer in their respective lanes and reconciles completed item text', async () => {
   const store = useNativeWorkbenchStore()
   store.start(input)
   const worker = TestWorker.instance!
   worker.emit({ type: 'output', index: 1, placement: 'commentary', text: '正在查找' })
   worker.emit({ type: 'output', index: 3, placement: 'answer', text: '上海' })
   worker.emit({ type: 'output', index: 3, placement: 'answer', text: '今天晴。' })
-  expect(store.commentary).toBe('正在查找')
+  await vi.waitFor(() => expect(store.commentary).toBe('正在查找'))
   expect(store.output).toBe('上海今天晴。')
   worker.emit({ type: 'output', index: 3, placement: 'answer', text: '上海今天是晴天。', replace: true })
-  expect(store.output).toBe('上海今天是晴天。')
+  await vi.waitFor(() => expect(store.output).toBe('上海今天是晴天。'))
   worker.emit({ type: 'idle' })
   expect(store.output).toBe('')
   expect(store.commentary).toBe('')

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -166,6 +167,7 @@ func checkBrowserModelDigest(prior, requested BrowserModelReceipt, body []byte) 
 // supplied function must only capture request values independent of Gin.
 func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, groupID int64, id string, body []byte,
 	dispatch func(context.Context, http.ResponseWriter)) (BrowserModelReceipt, error) {
+	receivedAt := time.Now()
 	legacyProvider, _ := ctx.Value(ctxkey.WorkbenchLegacyResponsesProvider).(string)
 	digest := sha256.Sum256(body)
 	requested := BrowserModelReceipt{OperationID: id, APIKeyID: keyID, RequestID: browserModelRequestID(userID, id), Digest: digest[:]}
@@ -213,15 +215,28 @@ func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, group
 			delete(s.live, key)
 			s.mu.Unlock()
 		}()
-		s.run(callCtx, key, groupID, stream, dispatch)
+		s.run(callCtx, key, groupID, stream, gjson.GetBytes(body, "model").String(), receivedAt, dispatch)
 	})
 	return prior, nil
 }
 
-func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, groupID int64, stream *browserModelStream,
+func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, groupID int64, stream *browserModelStream, modelID string, receivedAt time.Time,
 	dispatch func(context.Context, http.ResponseWriter)) {
 	writer := newBrowserModelWriter(stream)
 	outcome := workbenchGatewayOutcome{browserModel: true}
+	var admitted, forwarded time.Time
+	var result BrowserModelReceipt
+	defer func() {
+		settled := time.Now()
+		slog.Info("workbench model operation settled",
+			"operation_id", key.id, "request_id", writer.requestID, "model", modelID, "status", result.Status,
+			"error_code", result.ErrorCode, "gateway_admission_ms", browserModelElapsed(receivedAt, admitted),
+			"upstream_wait_ms", browserModelElapsed(outcome.upstreamStarted, writer.firstSemanticOutput),
+			"first_output_ms", browserModelElapsed(admitted, writer.firstSemanticOutput),
+			"gateway_call_ms", browserModelElapsed(admitted, forwarded),
+			"receipt_commit_ms", browserModelElapsed(forwarded, settled),
+			"duration_ms", browserModelElapsed(receivedAt, settled), "cache_read_tokens", outcome.cacheReadTokens)
+	}()
 	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, stream.receipt.RequestID)
 	ctx = context.WithValue(ctx, ctxkey.WorkbenchGroupID, groupID)
 	ctx = context.WithValue(ctx, ctxkey.WorkbenchNativeResponses, true)
@@ -235,6 +250,7 @@ func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, g
 	case !mayDispatch:
 		writer.receipt = BrowserModelReceipt{Status: BrowserModelUnknown, ErrorCode: "MODEL_OPERATION_INTERRUPTED"}
 	default:
+		admitted = time.Now()
 		stopWatch := make(chan struct{})
 		go s.watchCancellation(ctx, key, stream, stopWatch)
 		func() {
@@ -248,7 +264,8 @@ func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, g
 			dispatch(ctx, writer)
 		}()
 	}
-	result := writer.result(ctx, outcome)
+	forwarded = time.Now()
+	result = writer.result(ctx, outcome)
 	result.Events = redactBrowserModelReplay(result.Events, outcome.privateModelReasoning)
 	storeCtx, stopStore := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stopStore()
@@ -268,10 +285,18 @@ func (s *BrowserModelOperations) run(ctx context.Context, key browserModelKey, g
 		return
 	}
 	if stored.ReplayExpired || stored.Status != result.Status || stored.LastEventID != result.LastEventID {
+		result.Status, result.ErrorCode = stored.Status, stored.ErrorCode
 		stream.finish(stored, "")
 		return
 	}
 	stream.finish(stored, writer.committedTerminal)
+}
+
+func browserModelElapsed(start, finish time.Time) int64 {
+	if start.IsZero() || finish.IsZero() {
+		return -1
+	}
+	return finish.Sub(start).Milliseconds()
 }
 
 func (s *BrowserModelOperations) watchCancellation(ctx context.Context, key browserModelKey, stream *browserModelStream, done <-chan struct{}) {

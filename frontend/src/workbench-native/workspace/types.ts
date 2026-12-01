@@ -55,6 +55,7 @@ export interface NativeProgressCommit {
   receipts?: ReadonlyArray<{ id: string; value: unknown }>
   remoteRequests?: ReadonlyArray<{ id: string; value: unknown }>
   completedTurn?: NativeCompletedTurn
+  runEvents?: { turnId: string; events: readonly import('../protocol').NativeRunBoundary[] }
 }
 
 export interface NativeCompletedTurn {

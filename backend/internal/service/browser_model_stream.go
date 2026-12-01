@@ -84,26 +84,27 @@ func (s *browserModelStream) replay() string {
 // tools or reconstruct upstream response items. Upstream errors without a
 // completed event remain distinguishable from successful EOF.
 type browserModelWriter struct {
-	stream            *browserModelStream
-	requestID         string
-	operationID       string
-	header            http.Header
-	status            int
-	streaming         bool
-	totalBytes        int
-	frameBytes        int
-	framesWritten     int
-	overflow          bool
-	semanticOutput    bool
-	httpError         bytes.Buffer
-	line              []byte
-	frame             strings.Builder
-	data              strings.Builder
-	eventType         string
-	terminal          browserModelTerminal
-	bareError         browserModelTerminal
-	receipt           BrowserModelReceipt
-	committedTerminal string
+	stream              *browserModelStream
+	requestID           string
+	operationID         string
+	header              http.Header
+	status              int
+	streaming           bool
+	totalBytes          int
+	frameBytes          int
+	framesWritten       int
+	overflow            bool
+	semanticOutput      bool
+	firstSemanticOutput time.Time
+	httpError           bytes.Buffer
+	line                []byte
+	frame               strings.Builder
+	data                strings.Builder
+	eventType           string
+	terminal            browserModelTerminal
+	bareError           browserModelTerminal
+	receipt             BrowserModelReceipt
+	committedTerminal   string
 }
 
 type browserModelTerminal struct {
@@ -229,7 +230,10 @@ func (w *browserModelWriter) readFrame() {
 		w.bareError = browserModelTerminal{status: BrowserModelFailed, code: "MODEL_RESPONSE_FAILED", frame: raw}
 		return
 	default:
-		w.semanticOutput = w.semanticOutput || strings.Contains(event, ".delta") || strings.HasPrefix(event, "response.output_item.")
+		if !w.semanticOutput && (strings.Contains(event, ".delta") || strings.HasPrefix(event, "response.output_item.")) {
+			w.semanticOutput = true
+			w.firstSemanticOutput = time.Now()
+		}
 		w.stream.publish(w.withCursor(raw))
 		return
 	}
