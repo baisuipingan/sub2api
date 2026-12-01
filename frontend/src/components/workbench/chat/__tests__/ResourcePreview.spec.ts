@@ -89,11 +89,15 @@ describe('private resource previews', () => {
     await sourceToggle.trigger('click')
     expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    const downloadResponse = new Response(raw, { headers: { 'Content-Type': 'application/octet-stream' } })
+    const original = new Blob([raw], { type: 'application/octet-stream' })
+    vi.spyOn(downloadResponse, 'blob').mockResolvedValue(original)
+    mocks.fetch.mockResolvedValueOnce(downloadResponse)
     await wrapper.get('button[aria-label="下载文件"]').trigger('click')
     await flushPromises()
-    const [download, filename] = mocks.save.mock.calls[0] as [Blob, string]
-    expect(filename).toBe('demo.htm')
-    expect(await download.text()).toBe(raw)
+    expect(mocks.save).toHaveBeenCalledOnce()
+    expect(mocks.save.mock.calls[0]?.[0]).toBe(original)
+    expect(mocks.save.mock.calls[0]?.[1]).toBe('demo.htm')
   })
   it('evicts bounded previews and revokes private blob URLs on logout and unmount', async () => {
     mocks.create.mockImplementation(() => `blob:https://site.test/${mocks.create.mock.calls.length}`)

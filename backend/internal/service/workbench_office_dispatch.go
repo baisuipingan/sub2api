@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -28,7 +27,6 @@ type officeDispatchRepository interface {
 	AssignOfficeDispatch(context.Context, string, string, int) (*OfficeDispatch, error)
 	SaveOfficeDispatchReceipt(context.Context, OfficeDispatch, json.RawMessage) error
 	FinishOfficeDispatch(context.Context, OfficeDispatch, string) error
-	ClaimOfficeDispatchChecks(context.Context, int, time.Duration) ([]OfficeDispatch, error)
 	CleanOfficeDispatch(context.Context) error
 }
 
@@ -238,90 +236,6 @@ func (s *OfficeAgentService) cleanOfficeDispatches() {
 	defer cancel()
 	if err := repo.CleanOfficeDispatch(ctx); err != nil {
 		slog.Warn("clean office dispatch history", "error", err)
-	}
-}
-
-func (s *OfficeAgentService) sweepOfficeDeliveries() {
-	dispatch, ok := s.repo.(officeDispatchRepository)
-	repo, workbench := s.repo.(workbenchBrowserRepository)
-	if !ok || !workbench || !s.LegacyExecutionEnabled(context.Background()) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	items, err := dispatch.ClaimOfficeDispatchChecks(ctx, 8, 45*time.Second)
-	if err != nil {
-		slog.Warn("load pending office deliveries", "error", err)
-		return
-	}
-	var group sync.WaitGroup
-	for _, item := range items {
-		group.Add(1)
-		go func() {
-			defer group.Done()
-			s.reconcileOfficeDelivery(ctx, repo, dispatch, item)
-		}()
-	}
-	group.Wait()
-}
-
-func (s *OfficeAgentService) reconcileOfficeDelivery(ctx context.Context, repo workbenchBrowserRepository, dispatch officeDispatchRepository, item OfficeDispatch) {
-	if item.PurgePending {
-		if s.cancelAssignedOfficeJob(ctx, item) {
-			_ = dispatch.FinishOfficeDispatch(ctx, item, "cancelled")
-		}
-		return
-	}
-	if item.RunID == "" {
-		if s.resources == nil {
-			if s.cancelAssignedOfficeJob(ctx, item) {
-				_ = dispatch.FinishOfficeDispatch(ctx, item, "cancelled")
-			}
-			return
-		}
-		v, err := s.resources.repo.GetResourceVersion(ctx, item.UserID, item.VersionID, true)
-		if err != nil {
-			target := &officeDispatchTarget{item: &item}
-			if (permanentOfficeDeliveryError(err) || target.expired()) && s.cancelAssignedOfficeJob(ctx, item) {
-				_ = dispatch.FinishOfficeDispatch(ctx, item, "cancelled")
-			}
-			return
-		}
-		_, _ = s.preparePrintPreviewVersion(ctx, v, false)
-		return
-	}
-	lease, run, err := repo.ClaimBrowserStep(ctx, item.UserID, item.RunID, browserStepLease)
-	if errors.Is(err, ErrOfficeNotFound) && s.cancelAssignedOfficeJob(ctx, item) {
-		_ = dispatch.FinishOfficeDispatch(ctx, item, "cancelled")
-	}
-	if err != nil || run == nil {
-		return
-	}
-	if lease == nil {
-		if s.cancelAssignedOfficeJob(ctx, item) {
-			_ = dispatch.FinishOfficeDispatch(ctx, item, "cancelled")
-		}
-		return
-	}
-	defer func() { _ = repo.ReleaseBrowserStep(ctx, *lease) }()
-	var params workbenchBrowserParameters
-	if json.Unmarshal(run.Parameters, &params) != nil {
-		return
-	}
-	operations, err := repo.BrowserOperations(ctx, item.UserID, item.RunID)
-	if err != nil {
-		return
-	}
-	state, err := workbenchState(params.Protocol, operations)
-	if err != nil || state.RemoteOperation == nil || officeWorkerID(item.RunID, state.RemoteOperation.ID) != item.Key {
-		_ = dispatch.FinishOfficeDispatch(ctx, item, "done")
-		return
-	}
-	var input struct {
-		VersionID string `json:"version_id"`
-	}
-	if json.Unmarshal(state.Pending.Arguments, &input) == nil {
-		_ = s.runRemoteOfficeTool(ctx, repo, *lease, state.RemoteOperation, *state.Pending, input.VersionID)
 	}
 }
 
