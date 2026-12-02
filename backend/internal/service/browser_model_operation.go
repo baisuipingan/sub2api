@@ -24,6 +24,8 @@ const (
 	browserModelMaxReplayBytes  = 4 << 20
 	browserModelCallTimeout     = 5 * time.Minute
 	browserModelMaxActive       = 12
+	browserModelHotReplayLimit  = 6
+	browserModelHotReplayTTL    = 90 * time.Second
 )
 
 var (
@@ -73,6 +75,11 @@ type browserModelKey struct {
 	id     string
 }
 
+type browserModelHotReplay struct {
+	stream    *browserModelStream
+	expiresAt time.Time
+}
+
 type BrowserModelOperations struct {
 	repo  BrowserModelOperationRepository
 	ctx   context.Context
@@ -80,12 +87,13 @@ type BrowserModelOperations struct {
 	slots chan struct{}
 	mu    sync.Mutex
 	live  map[browserModelKey]*browserModelStream
+	hot   map[browserModelKey]browserModelHotReplay
 	wg    sync.WaitGroup
 }
 
 func ProvideBrowserModelOperations(repo BrowserModelOperationRepository) *BrowserModelOperations {
 	ctx, stop := context.WithCancel(context.Background())
-	s := &BrowserModelOperations{repo: repo, ctx: ctx, stop: stop, slots: make(chan struct{}, browserModelMaxActive), live: make(map[browserModelKey]*browserModelStream)}
+	s := &BrowserModelOperations{repo: repo, ctx: ctx, stop: stop, slots: make(chan struct{}, browserModelMaxActive), live: make(map[browserModelKey]*browserModelStream), hot: make(map[browserModelKey]browserModelHotReplay)}
 	s.wg.Go(s.cleanup)
 	return s
 }
@@ -93,6 +101,7 @@ func ProvideBrowserModelOperations(repo BrowserModelOperationRepository) *Browse
 func (s *BrowserModelOperations) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	s.stop()
+	clear(s.hot)
 	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() { s.wg.Wait(); close(done) }()
@@ -210,11 +219,7 @@ func (s *BrowserModelOperations) Start(ctx context.Context, userID, keyID, group
 	s.wg.Go(func() {
 		defer cancel()
 		defer func() { <-s.slots }()
-		defer func() {
-			s.mu.Lock()
-			delete(s.live, key)
-			s.mu.Unlock()
-		}()
+		defer s.releaseLiveStream(key, stream)
 		s.run(callCtx, key, groupID, stream, gjson.GetBytes(body, "model").String(), receivedAt, dispatch)
 	})
 	return prior, nil
@@ -332,10 +337,14 @@ func (s *BrowserModelOperations) Get(ctx context.Context, userID int64, id strin
 func (s *BrowserModelOperations) Cancel(ctx context.Context, userID int64, id string, purge bool) (BrowserModelReceipt, error) {
 	receipt, err := s.repo.Cancel(ctx, userID, BrowserModelReceipt{OperationID: id, RequestID: browserModelRequestID(userID, id)}, purge)
 	if err == nil {
-		if stream := s.stream(userID, id); stream != nil {
+		key := browserModelKey{userID: userID, id: id}
+		s.mu.Lock()
+		delete(s.hot, key)
+		if stream := s.live[key]; stream != nil {
 			stream.markCancelled(purge)
 			stream.cancel()
 		}
+		s.mu.Unlock()
 	}
 	return receipt, err
 }
@@ -346,12 +355,74 @@ func (s *BrowserModelOperations) stream(userID int64, id string) *browserModelSt
 	return s.live[browserModelKey{userID: userID, id: id}]
 }
 
+// Keep a small, time-limited in-memory replay after the gateway commits.
+// A subscriber reconnecting at the end of a stream can then read the same raw
+// cursor range it would have seen while the operation was running.
+func (s *BrowserModelOperations) releaseLiveStream(key browserModelKey, stream *browserModelStream) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.live, key)
+	receipt, _, _ := stream.eventsAfter(math.MaxInt)
+	if s.ctx.Err() != nil || receipt.Status != BrowserModelSucceeded || receipt.ReplayExpired || receipt.CancelRequested {
+		return
+	}
+	now := time.Now()
+	var oldest browserModelKey
+	var oldestExpiry time.Time
+	for id, entry := range s.hot {
+		if !entry.expiresAt.After(now) {
+			delete(s.hot, id)
+		} else if oldestExpiry.IsZero() || entry.expiresAt.Before(oldestExpiry) {
+			oldest, oldestExpiry = id, entry.expiresAt
+		}
+	}
+	if len(s.hot) >= browserModelHotReplayLimit {
+		delete(s.hot, oldest)
+	}
+	s.hot[key] = browserModelHotReplay{stream: stream, expiresAt: now.Add(browserModelHotReplayTTL)}
+	// Capture the key and deadline only. Eviction releases the stream even
+	// when this timer has yet to run.
+	expiry := s.hot[key].expiresAt
+	time.AfterFunc(browserModelHotReplayTTL, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if entry, ok := s.hot[key]; ok && entry.expiresAt.Equal(expiry) {
+			delete(s.hot, key)
+		}
+	})
+}
+
+func (s *BrowserModelOperations) replayStreams(key browserModelKey) (*browserModelStream, *browserModelStream) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hot := s.hot[key]
+	if !hot.expiresAt.After(time.Now()) {
+		delete(s.hot, key)
+		hot = browserModelHotReplay{}
+	}
+	return s.live[key], hot.stream
+}
+
 // Events returns a snapshot and an optional local wakeup notification. A nil
 // notification with a running receipt comes from a different instance.
 func (s *BrowserModelOperations) Events(ctx context.Context, userID int64, id string, after int) (BrowserModelReceipt, string, <-chan struct{}, error) {
-	if stream := s.stream(userID, id); stream != nil {
+	key := browserModelKey{userID: userID, id: id}
+	stream, hot := s.replayStreams(key)
+	if stream != nil {
 		receipt, events, changed := stream.eventsAfter(after)
 		return receipt, events, changed, nil
+	}
+	if hot != nil {
+		// The database remains the authority for cancellation and deletion,
+		// including a request routed to a different application instance.
+		receipt, err := s.repo.Get(ctx, userID, id, false)
+		if err != nil || receipt.ReplayExpired {
+			return receipt, "", nil, err
+		}
+		if receipt.Status == BrowserModelSucceeded && !receipt.CancelRequested {
+			_, events, _ := hot.eventsAfter(after)
+			return receipt, events, nil, nil
+		}
 	}
 	receipt, err := s.repo.Get(ctx, userID, id, true)
 	events := receipt.Events

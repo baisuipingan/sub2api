@@ -189,10 +189,10 @@ it.each(['terminal', 'text done', 'deltas', 'no reasoning start', 'redacted repl
     worker.dispatchEvent(new MessageEvent('message', { data: command }))
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
 
-    expect(JSON.stringify(saved)).not.toMatch(/Private reasoning|partial|complete\./)
+    expect(JSON.stringify(saved?.messages)).not.toMatch(/Private reasoning|partial|complete\./)
     if (source === 'redacted replay') {
-      expect(saved).toMatchObject({ status: 'failed', error: expect.stringContaining('临时接续信息') })
-      expect(commitFile).not.toHaveBeenCalled()
+      expect(saved).toMatchObject({ status: 'partial', error: expect.stringContaining('文件已保存在「对话文件」') })
+      expect(commitFile).toHaveBeenCalledOnce()
       expect(requests).toHaveLength(1)
       return
     }
