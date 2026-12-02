@@ -4,6 +4,7 @@ import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
 import DistributionBars from '@/components/charts/DistributionBars.vue'
+import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
 
 const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
@@ -890,7 +891,7 @@ describe('admin UsageView ranking tab', () => {
   })
 })
 
-describe('admin UsageView model audit export', () => {
+describe('admin UsageView Excel export', () => {
 	beforeEach(() => {
 		vi.useFakeTimers()
 		list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
@@ -927,6 +928,7 @@ describe('admin UsageView model audit export', () => {
 
 	afterEach(() => {
 		vi.useRealTimers()
+		setCurrentBillingCurrencySettings()
 	})
 
 	it('exports requested, sent, response, and mismatch as separate admin columns', async () => {
@@ -955,5 +957,32 @@ describe('admin UsageView model audit export', () => {
 		expect(row.slice(1, 3)).toEqual(['alice@test.com', 'Alice'])
 		expect(row.slice(5, 9)).toEqual(['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'Yes'])
 		expect(saveAs).toHaveBeenCalledTimes(1)
+	})
+
+	it.each([
+		{ currency: 'USD', symbol: '$', rate: 1 },
+		{ currency: 'CNY', symbol: '¥', rate: 8 },
+	])('exports numeric cost components in $currency for image and text-only requests', async ({ currency, symbol, rate }) => {
+		setCurrentBillingCurrencySettings({ billing_display_currency: currency, billing_usd_to_cny: rate })
+		exportList.mockResolvedValueOnce({
+			items: [
+				{ input_cost: 0.001, image_input_cost: 0.020, image_output_cost: 0.120, total_cost: 0.141 },
+				{ output_cost: 0.003, cache_read_cost: 0.002, cache_creation_cost: 0.004, total_cost: 0.009 },
+			],
+			total: 2,
+		})
+		const wrapper = mountRouteFilteredUsageView()
+		await (wrapper.vm as any).exportToExcel()
+
+		const headers = aoaToSheet.mock.calls[0][0][0]
+		const rows = sheetAddAoa.mock.calls[0][1]
+		const costColumns = [
+			'admin.usage.inputCost', 'admin.usage.outputCost', 'usage.imageInputCost',
+			'usage.imageOutputCost', 'admin.usage.cacheReadCost', 'admin.usage.cacheCreationCost',
+		].map(header => headers.indexOf(`${header} (${symbol})`))
+		expect(rows.map(row => costColumns.map(column => row[column]))).toEqual([
+			[0.001, 0, 0.020, 0.120, 0, 0],
+			[0, 0.003, 0, 0, 0.002, 0.004],
+		].map(row => row.map(cost => cost * rate)))
 	})
 })

@@ -214,7 +214,7 @@ func (s *SettingService) searchWorkbenchWithConfig(ctx context.Context, cfg work
 	case websearch.ProviderTypeBrave:
 		provider = websearch.NewBraveProvider(key, client)
 	case websearch.ProviderTypeTavily:
-		provider = websearch.NewTavilyBearerProvider(key, client)
+		provider = websearch.NewTavilyProvider(key, client)
 	case websearch.ProviderTypeDeepSeek:
 		if utf8.RuneCountInString(query) > 128 {
 			return nil, ErrWorkbenchSearchQuery
