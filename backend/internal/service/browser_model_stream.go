@@ -346,10 +346,19 @@ func markBrowserModelReplayRedacted(payload, event string) string {
 		Type       string `json:"type"`
 		SourceType string `json:"source_type"`
 		Index      *int64 `json:"output_index,omitempty"`
+		ItemID     string `json:"item_id,omitempty"`
+		PartIndex  *int64 `json:"content_index,omitempty"`
 	}{Type: "response.workbench_replay_redacted", SourceType: event}
 	if index := gjson.Get(payload, "output_index"); index.Type == gjson.Number && index.Int() >= 0 {
 		value := index.Int()
 		fields.Index = &value
+	}
+	if id := gjson.Get(payload, "item_id").String(); len(id) <= 256 {
+		fields.ItemID = id
+	}
+	if index := gjson.Get(payload, "content_index"); index.Type == gjson.Number && index.Int() >= 0 {
+		value := index.Int()
+		fields.PartIndex = &value
 	}
 	data, _ := json.Marshal(fields)
 	return string(data)

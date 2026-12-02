@@ -451,10 +451,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     },
     async beforeToolCall({ toolCall }) {
       if (searchReceiptPending) return { block: true, reason: searchReceiptPending, terminate: true }
-      if (missingNativeContinuation(checkpoint.messages, promptIndex, ephemeralReasoning)) {
-        checkpoint.status = 'failed'
-        checkpoint.error = nativeContinuationUnavailable
-        return { block: true, reason: nativeContinuationUnavailable, terminate: true }
+      if (toolCall.name !== 'write_text' && missingNativeContinuation(checkpoint.messages, promptIndex, ephemeralReasoning)) {
+        return { block: true, reason: nativeContinuationUnavailable }
       }
       const alreadyPrepared = checkpoint.execution?.items.some(item => item.kind === 'tool' && item.id === toolCall.id)
       if (!alreadyPrepared) checkpoint.toolCalls++
@@ -484,10 +482,14 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         postPhase({ kind: 'executing-tools' }, toolCall.id)
       }
     },
-    finishTurn({ message }) {
+    finishTurn({ message, toolResults }) {
       if (searchReceiptPending) {
         checkpoint.status = 'interrupted'
         checkpoint.error = searchReceiptPending
+        return { action: 'end' }
+      }
+      if (toolResults.length && missingNativeContinuation(checkpoint.messages, promptIndex, ephemeralReasoning)) {
+        finishWithoutContinuation(toolResults)
         return { action: 'end' }
       }
       if (message.role === 'assistant' && (message.stopReason === 'length' || checkpoint.toolCalls > policy.maxToolCalls)) {
@@ -704,9 +706,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     if (resuming && tail?.role === 'assistant') {
       const calls = tail.content.filter(part => part.type === 'toolCall')
       if (calls.length && tail.stopReason === 'toolUse') {
-        if (missingNativeContinuation(checkpoint.messages, promptIndex, ephemeralReasoning)) {
-          throw new Error(nativeContinuationUnavailable)
-        }
         const context: AgentContext = { messages: [system, ...checkpoint.messages], tools }
         const recovered: ToolResultMessage[] = []
         for (const call of calls) {
@@ -733,6 +732,12 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         postPhase({ kind: 'processing-results' })
         for (const item of await lease.listFiles()) fileNames.set(item.id, item.name)
         await save()
+        if (missingNativeContinuation(checkpoint.messages, promptIndex, ephemeralReasoning)) {
+          finishWithoutContinuation(recovered)
+          await settleTurn()
+          await extensionRuntime.lifecycle({ type: 'turn-settled', turnId: executionTurnId }, undefined, signal)
+          return
+        }
       } else if (promptMetadata().queuedSteering?.length) {
         for (const queuedMessage of await config.getSteeringMessages?.() ?? []) {
           if (queuedMessage.role === 'user') await event({ type: 'message_end', message: queuedMessage })
@@ -756,6 +761,15 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   const settledTurnId = checkpoint.runId
   await settleTurn()
   await extensionRuntime.lifecycle({ type: 'turn-settled', turnId: settledTurnId }, undefined, signal)
+
+  function finishWithoutContinuation(results: readonly ToolResultMessage[]) {
+    if (signal.aborted) return
+    const savedFile = results.some(result => result.toolName === 'write_text' && !result.isError)
+    checkpoint.status = savedFile ? 'partial' : 'failed'
+    checkpoint.error = savedFile
+      ? '文件已保存在「对话文件」中。模型的临时接续信息已失效，本轮停在文件生成后。你可以下载文件，或发送新消息继续。'
+      : nativeContinuationUnavailable
+  }
 
   function promptMetadata(): NativeTurnMetadata {
     checkpoint.turnsByMessage ??= {}

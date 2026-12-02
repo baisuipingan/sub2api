@@ -23,8 +23,23 @@ const maxFrameLength = 6 * 1024 * 1024
 interface StreamedReasoningItem {
   finished?: WireObject
   id?: string
+  outputIndex?: number
   started?: boolean
-  parts: Map<number, { deltas: string[]; done?: string }>
+  addedContent?: unknown
+  addedAt: number
+  doneAt?: number
+  lostRawDone?: boolean
+  lastLostDeltaAt?: number
+  parts: Map<number, { deltas: string[]; done?: string; doneAt?: number }>
+}
+
+function validIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function hasReasoningContent(value: unknown): value is WireObject[] {
+  return Array.isArray(value) && value.length > 0 &&
+    value.every(part => isObject(part) && part.type === 'reasoning_text' && typeof part.text === 'string' && part.text.length > 0)
 }
 
 // Normalize the native Responses wire format before passing it to Pi. Pi owns
@@ -35,49 +50,115 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const finishedItems = new Map<number, WireObject>()
-  const reasoningItems = new Map<number, StreamedReasoningItem>()
-  let reasoningSequenceIncomplete = false
-  let replayRedacted = false
+  const reasoningByIndex = new Map<number, StreamedReasoningItem>()
+  const reasoningById = new Map<string, StreamedReasoningItem>()
+  let latestUnattributedLoss = 0
+  let firstFrameHasGap = false
+  let frameNumber = 0
   let previousEventID = 0
   let pending = ''
   let ended = false
 
-  function rememberReasoning(event: WireObject, outputIndex: number) {
-    const item = isObject(event.item) && event.item.type === 'reasoning' ? event.item : undefined
-    const isDelta = event.type === 'response.reasoning_text.delta'
-    const isDone = event.type === 'response.reasoning_text.done'
-    if (!item && !isDelta && !isDone) return
-    const record: StreamedReasoningItem = reasoningItems.get(outputIndex) ?? { parts: new Map() }
-    const id = item?.id ?? event.item_id
-    if (typeof id === 'string') {
-      if (record.id && record.id !== id) throw new Error('模型返回了冲突的推理上下文。')
+  function reasoningRecord(outputIndex: unknown, itemId: unknown) {
+    const index = validIndex(outputIndex) ? outputIndex : undefined
+    const id = typeof itemId === 'string' && itemId ? itemId : undefined
+    if (index === undefined && !id) return
+    const indexed = index === undefined ? undefined : reasoningByIndex.get(index)
+    const identified = id ? reasoningById.get(id) : undefined
+    if ((indexed?.id && id && indexed.id !== id) || (identified?.outputIndex !== undefined && index !== undefined && identified.outputIndex !== index) ||
+        (indexed && identified && indexed !== identified)) throw new Error('模型返回了冲突的推理上下文。')
+    const record: StreamedReasoningItem = indexed ?? identified ?? { parts: new Map(), addedAt: frameNumber }
+    if (firstFrameHasGap && !indexed && !identified) record.lastLostDeltaAt = frameNumber
+    if (id) {
       record.id = id
+      reasoningById.set(id, record)
     }
-    reasoningItems.set(outputIndex, record)
-    if (item && event.type === 'response.output_item.done') record.finished = item
-    const index = event.content_index ?? 0
-    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return
-    if (isDelta || isDone) {
-      const part = record.parts.get(index) ?? { deltas: [] }
-      if (isDelta && typeof event.delta === 'string') part.deltas.push(event.delta)
-      if (isDone && typeof event.text === 'string') part.done = event.text
-      record.parts.set(index, part)
+    if (index !== undefined) {
+      record.outputIndex = index
+      reasoningByIndex.set(index, record)
+    }
+    return record
+  }
+
+  function markUnattributedLoss() {
+    latestUnattributedLoss = frameNumber
+    for (const record of new Set([...reasoningByIndex.values(), ...reasoningById.values()])) {
+      if (record.doneAt === undefined) record.lastLostDeltaAt = frameNumber
     }
   }
 
-  function reasoningWithContent(item: WireObject, record?: StreamedReasoningItem) {
-    const hasContent = (value: unknown) => Array.isArray(value) && value.length > 0 &&
-      value.every(part => isObject(part) && part.type === 'reasoning_text' && typeof part.text === 'string') &&
-      value.some(part => part.text.length > 0)
-    if (hasContent(item.content) || (record?.id && record.id !== item.id)) return item
-    if (record?.finished?.id === item.id && hasContent(record?.finished?.content)) return { ...item, content: record?.finished?.content }
-    const parts = [...(record?.parts ?? [])].sort(([a], [b]) => a - b)
-    const redacted = replayRedacted || item.workbench_replay_redacted === true || record?.finished?.workbench_replay_redacted === true
-    if (!parts.length || parts.some(([index, part], ordinal) => index !== ordinal ||
-      (part.done === undefined && (redacted || reasoningSequenceIncomplete || !part.deltas.length)))) {
-      return redacted && !item.encrypted_content ? { ...item, workbench_replay_redacted: true } : item
+  function rememberReasoning(event: WireObject, type: string) {
+    const item = isObject(event.item) && event.item.type === 'reasoning' ? event.item : undefined
+    const completedPart = type === 'response.content_part.done' && isObject(event.part) && event.part.type === 'reasoning_text'
+      ? event.part : undefined
+    const marker = type === 'response.workbench_replay_redacted'
+    const rawDelta = type === 'response.reasoning_text.delta'
+    const rawDone = type === 'response.reasoning_text.done'
+    if (marker) {
+      const source = event.source_type
+      // Completion events restate their own part, while a missing part
+      // start can lose original text. Summaries are separate.
+      if (source !== undefined && source !== 'response.reasoning_text.delta' && source !== 'response.reasoning_text.done' &&
+          source !== 'response.content_part.added' && source !== 'response.content_part.done') return
+      const record = reasoningRecord(event.output_index, event.item_id)
+      const isCompletion = source === 'response.reasoning_text.done' || source === 'response.content_part.done'
+      if (!record && !isCompletion) markUnattributedLoss()
+      else if (record && isCompletion) {
+        record.lostRawDone = true
+        const index = validIndex(event.content_index) ? event.content_index : 0
+        if (!record.parts.has(index)) record.parts.set(index, { deltas: [] })
+      }
+      else if (record) record.lastLostDeltaAt = frameNumber
+      return
     }
-    return { ...item, content: parts.map(([, part]) => ({ type: 'reasoning_text', text: part.done ?? part.deltas.join('') })) }
+    if (!item && !completedPart && !rawDelta && !rawDone) return
+    const record = reasoningRecord(event.output_index, item?.id ?? event.item_id)
+    if (!record) return
+    if (item && type === 'response.output_item.added') record.addedContent = item.content
+    if (item && type === 'response.output_item.done') {
+      record.finished = item
+      record.doneAt = frameNumber
+    }
+    const index = event.content_index ?? 0
+    if (validIndex(index) && (rawDelta || rawDone || completedPart)) {
+      const part = record.parts.get(index) ?? { deltas: [] }
+      if (rawDelta && typeof event.delta === 'string') part.deltas.push(event.delta)
+      const text = completedPart?.text ?? (rawDone ? event.text : undefined)
+      if (typeof text === 'string') {
+        part.done = text
+        part.doneAt = frameNumber
+      }
+      record.parts.set(index, part)
+    }
+    return record
+  }
+
+  function reasoningWithContent(item: WireObject, record?: StreamedReasoningItem) {
+    const { workbench_replay_redacted: marker, ...unmarked } = item
+    const content = [item.content, record?.finished?.content, record?.addedContent].find(hasReasoningContent)
+    if (content) return { ...unmarked, content }
+    if (item.encrypted_content) return unmarked
+
+    const redacted = marker === true || record?.finished?.workbench_replay_redacted === true
+    const parts = [...(record?.parts ?? [])].sort(([a], [b]) => a - b)
+    const start = record?.addedAt ?? 0
+    const end = record?.doneAt ?? frameNumber
+    const relevantLoss = latestUnattributedLoss >= start && latestUnattributedLoss <= end ? latestUnattributedLoss : 0
+    const lastLoss = Math.max(record?.lastLostDeltaAt ?? 0, relevantLoss)
+    // The backend annotates even an empty replay's item with a marker when
+    // its full terminal content was removed. If any part survived only as
+    // deltas or done, it must be based on an intact stream. A done marker
+    // without any captured plaintext still shows that content was removed.
+    const hadRawEvent = record?.lostRawDone || (record?.lastLostDeltaAt ?? 0) > 0
+    // A final marker describes the durable copy, which may arrive after every
+    // live delta. Only a missing raw event in this item prevents reconstruction.
+    const completeParts = parts.every(([index, part], ordinal) => index === ordinal && (part.done !== undefined
+      ? part.done.length > 0 && (part.doneAt ?? 0) > lastLoss : !lastLoss && part.deltas.some(Boolean)))
+    if (parts.length && completeParts) {
+      return { ...unmarked, content: parts.map(([, part]) => ({ type: 'reasoning_text', text: part.done ?? part.deltas.join('') })) }
+    }
+    const lostPlaintext = hadRawEvent || (lastLoss > 0 && parts.length > 0)
+    return redacted || lostPlaintext ? { ...unmarked, workbench_replay_redacted: true } : unmarked
   }
 
   function frame(text: string): { content: string; terminal: boolean } {
@@ -91,25 +172,31 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
     const event: unknown = JSON.parse(data.join('\n'))
     if (!isObject(event) || typeof event.type !== 'string') throw new Error('模型响应事件格式无效。')
     const encode = (item: WireObject) => `data: ${JSON.stringify(item)}\n\n`
-    if (event.type === 'response.workbench_replay_redacted') replayRedacted = true
+    frameNumber++
+    firstFrameHasGap = false
     if (Number.isSafeInteger(id) && id > 0) {
-      if (id !== previousEventID + 1) reasoningSequenceIncomplete = true
+      if (id !== previousEventID + 1) {
+        firstFrameHasGap = previousEventID === 0
+        markUnattributedLoss()
+      }
       previousEventID = id
     }
-    if (typeof event.output_index === 'number' && Number.isSafeInteger(event.output_index) && event.output_index >= 0) {
-      rememberReasoning(event, event.output_index)
-    }
-    const reasoning = typeof event.output_index === 'number' ? reasoningItems.get(event.output_index) : undefined
+    const reasoning = rememberReasoning(event, event.type)
     let reasoningStart = ''
-    if (reasoning?.id && !reasoning.started) {
+    if (reasoning?.id && reasoning.outputIndex !== undefined && !reasoning.started) {
       reasoning.started = true
-      if (event.type !== 'response.output_item.added') {
-        reasoningStart = encode({ type: 'response.output_item.added', output_index: event.output_index,
+      if (event.type !== 'response.output_item.added' || !validIndex(event.output_index)) {
+        reasoningStart = encode({ type: 'response.output_item.added', output_index: reasoning.outputIndex,
           item: { id: reasoning.id, type: 'reasoning', status: 'in_progress' } })
       }
     }
-    if (event.type === 'response.output_item.done' && Number.isSafeInteger(event.output_index) && isObject(event.item)) {
-      finishedItems.set(event.output_index as number, event.item)
+    if (event.type === 'response.output_item.added' && isObject(event.item) && event.item.type === 'reasoning' && !validIndex(event.output_index)) {
+      if (Number.isSafeInteger(id) && id > 0) cursor(id)
+      return { content: reasoningStart, terminal: false }
+    }
+    const completedIndex = reasoning?.outputIndex ?? event.output_index
+    if (event.type === 'response.output_item.done' && validIndex(completedIndex) && isObject(event.item)) {
+      finishedItems.set(completedIndex, event.item)
       // The final Responses item may be the first one with full plaintext.
       // Pi closes its reasoning slot at item.done, so close it only once.
       if (event.item.type === 'reasoning') {
@@ -139,8 +226,9 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
       const canonical = Array.isArray(final.output) ? final.output[outputIndex] : undefined
       const complete = isObject(canonical) && canonical.type === 'reasoning' && canonical.id === item.id ? { ...item, ...canonical } : item
       additions.push(encode({ type: 'response.output_item.done', output_index: outputIndex,
-        item: reasoningWithContent(complete, reasoningItems.get(outputIndex)) }))
+        item: reasoningWithContent(complete, reasoningRecord(outputIndex, complete.id)) }))
     }
+    const terminalReasoning = new Set<number>()
     if (Array.isArray(final.output)) {
       final.output.forEach((item: unknown, outputIndex) => {
         if (!isObject(item)) return
@@ -154,7 +242,8 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
           }
         }
         if (!known && (item.type === 'message' || item.type === 'reasoning' || (item.type === 'function_call' && status === 'completed'))) {
-          const complete = item.type === 'reasoning' ? reasoningWithContent(item, reasoningItems.get(outputIndex)) : item
+          if (item.type === 'reasoning') terminalReasoning.add(outputIndex)
+          const complete = item.type === 'reasoning' ? reasoningWithContent(item, reasoningRecord(outputIndex, item.id)) : item
           additions.push(encode({ type: 'response.output_item.done', output_index: outputIndex, item: complete }))
         }
       })
@@ -166,6 +255,11 @@ export function normalizeResponsesStream(response: Response, cursor: (id: number
           }
         }
       }
+    }
+    for (const [outputIndex, record] of reasoningByIndex) {
+      if (finishedItems.has(outputIndex) || terminalReasoning.has(outputIndex) || !record.id) continue
+      additions.push(encode({ type: 'response.output_item.done', output_index: outputIndex,
+        item: reasoningWithContent({ type: 'reasoning', id: record.id, status: 'completed' }, record) }))
     }
     if (Number.isSafeInteger(id) && id > 0) cursor(id)
     return {
