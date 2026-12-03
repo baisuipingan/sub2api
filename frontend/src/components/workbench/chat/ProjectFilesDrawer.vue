@@ -10,7 +10,16 @@
           <Icon name="x" size="sm" aria-hidden="true" />
         </button>
       </header>
-      <p class="project-files-notice">项目文件保存在此浏览器。</p>
+      <div class="project-files-sync">
+        <p class="project-files-notice" role="status">{{ syncLabel }}</p>
+        <div v-if="sync" class="project-files-sync-actions">
+          <button v-if="project.filesEnabled" type="button" class="bs-chat-text-button" :disabled="busy" @click="syncNow">立即同步</button>
+          <button type="button" class="bs-chat-text-button" :disabled="busy || (!project.filesEnabled && !canEnableSync)"
+            @click="confirmSync = project.filesEnabled ? 'pause' : 'enable'">{{ project.filesEnabled ? '暂停同步' : '开启文件同步' }}</button>
+          <button v-if="syncStatus.state === 'conflict' && project.filesEnabled" type="button" class="bs-chat-text-button"
+            :disabled="busy" @click="confirmSync = 'restore'">使用云端版本</button>
+        </div>
+      </div>
       <div class="project-files-actions">
         <button type="button" class="bs-chat-text-button" :disabled="busy" @click="filePicker?.click()">
           <Icon name="upload" size="sm" aria-hidden="true" />导入文件
@@ -47,6 +56,15 @@
         </div>
       </template>
     </BaseDialog>
+    <BaseDialog :show="confirmSync !== undefined" :title="syncDialogTitle" width="narrow" :z-index="160" @close="confirmSync = undefined">
+      <p v-if="confirmSync === 'enable'" class="text-sm">开启后，此项目的文件会同步到账号的私有云存储。以后在其他浏览器登录同一账号即可读取。</p>
+      <p v-else-if="confirmSync === 'pause'" class="text-sm">暂停后，已有的云端和浏览器文件会保留。再次开启时会检查两边的改动。</p>
+      <p v-else class="text-sm">这会用云端版本替换此浏览器的项目文件。需要保留本机改动时，请先下载项目 ZIP。</p>
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="confirmSync = undefined">取消</button>
+        <button type="button" class="btn btn-primary" @click="applySyncChoice">{{ syncDialogTitle }}</button>
+      </template>
+    </BaseDialog>
   </aside>
 </template>
 
@@ -64,6 +82,7 @@ import { isWorkbenchProjectTextFile } from '@/utils/workbenchTextFiles'
 import type { NativeProjectFileVersion, NativeWorkspace, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { skipProjectFolderFile } from '@/workbench-native/workspace/projectFileImport'
+import type { NativeProjectCloudSync, NativeProjectFileSyncStatus } from '@/workbench-native/workspace/projectCloudSync'
 import '@/components/workbench/chat/chat.css'
 
 interface ProjectScope {
@@ -73,7 +92,7 @@ interface ProjectScope {
   signal: AbortSignal
   request: number
 }
-const props = defineProps<{ project: NativeWorkspaceProject; workspace: NativeWorkspace }>()
+const props = defineProps<{ project: NativeWorkspaceProject; workspace: NativeWorkspace; sync?: NativeProjectCloudSync; canEnableSync?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const files = shallowRef<NativeProjectFileVersion[]>([])
 const scope = shallowRef<ProjectScope>()
@@ -84,6 +103,19 @@ const preview = ref<InstanceType<typeof ResourcePreview>>()
 const filePicker = ref<HTMLInputElement>()
 const folderPicker = ref<HTMLInputElement>()
 const loading = ref(false), busy = ref(false), error = ref(''), notice = ref('')
+const confirmSync = ref<'enable' | 'pause' | 'restore'>()
+const syncStatus = shallowRef<NativeProjectFileSyncStatus>({ state: 'local' })
+const syncDialogTitle = computed(() => confirmSync.value === 'restore' ? '使用云端版本' : confirmSync.value === 'pause' ? '暂停文件同步' : '开启文件同步')
+const syncLabel = computed(() => {
+  if (props.sync && !props.canEnableSync) return '站点私有文件存储暂不可用。'
+  if (!props.project.filesEnabled || !props.sync) return '项目文件保存在此浏览器。'
+  switch (syncStatus.value.state) {
+    case 'ready': return '项目文件已同步'
+    case 'conflict': return '两边修改了同一文件。本机改动已保留。'
+    case 'offline': return '暂时无法连接云端，本机文件已保留。'
+    default: return '项目文件待同步'
+  }
+})
 const folderImportSupported = 'webkitdirectory' in document.createElement('input')
 const totalBytes = computed(() => files.value.reduce((total, file) => total + file.bytes, 0))
 const previewFiles = computed<ChatArtifact[]>(() => files.value.map(file => ({
@@ -94,6 +126,16 @@ const selectedFile = computed(() => previewFiles.value.find(file => file.version
 let previewTrigger: HTMLElement | undefined
 
 onMounted(() => closeButton.value?.focus({ preventScroll: true }))
+
+watch([() => props.sync, () => props.project.id, () => props.project.filesEnabled], ([sync, id, enabled], previous, onCleanup) => {
+  syncStatus.value = sync?.getStatus(id) ?? { state: 'local' }
+  if (!sync) return
+  const unsubscribe = sync.subscribe((projectId, status) => { if (id === projectId) syncStatus.value = status })
+  onCleanup(unsubscribe)
+  if (enabled && (sync !== previous?.[0] || id !== previous?.[1] || !previous?.[2])) {
+    void sync.syncFiles(id).catch(() => { /* The project sync status reports the failure. */ })
+  }
+}, { immediate: true })
 
 async function previewFile(versionId?: string) {
   const trigger = document.activeElement
@@ -182,6 +224,22 @@ async function fileAction(action: (current: ProjectScope) => Promise<void>) {
   } finally {
     if (stillCurrent(current)) busy.value = false
   }
+}
+
+function syncNow() {
+  const sync = props.sync
+  if (sync) void fileAction(async ({ id }) => { await sync.syncFiles(id) })
+}
+
+function applySyncChoice() {
+  const sync = props.sync
+  const choice = confirmSync.value
+  confirmSync.value = undefined
+  if (!sync || !choice) return
+  void fileAction(async ({ id }) => {
+    if (choice === 'restore') await sync.acceptCloudFiles(id)
+    else await sync.setFilesEnabled(id, choice === 'enable')
+  })
 }
 
 function importFiles(event: Event) {
@@ -285,6 +343,8 @@ function deleteProjectFile() {
 .project-files-header { display: flex; align-items: center; justify-content: space-between; flex: none; min-height: 48px; padding: 8px 12px; border-bottom: 1px solid var(--bc-border); }
 .project-files-header h2 { font-weight: 600; }
 .project-files-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; }
+.project-files-sync { padding-top: 8px; }
+.project-files-sync-actions { display: flex; flex-wrap: wrap; gap: 2px 4px; padding-inline: 12px; }
 .project-files-actions > button { gap: 5px; }
 .project-files-notice, .project-files-empty { margin: 0; color: var(--bc-muted); font-size: 13px; }
 .project-files-notice { padding: 2px 16px 6px; }

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   listSessions: vi.fn(),
   getSession: vi.fn(),
   getProject: vi.fn(),
+  prepareProjectRun: vi.fn(),
   changeGoal: vi.fn(),
   conversationChanges: vi.fn(),
   copyToClipboard: vi.fn(),
@@ -54,6 +55,9 @@ vi.mock('@/api/workbenchChat', () => ({
   },
 }))
 vi.mock('@/workbench-native/workspace', () => ({ openNativeWorkspace: mocks.openWorkspace }))
+vi.mock('@/workbench-native/workspace/projectCloudSync', () => ({
+  createNativeProjectCloudSync: () => ({ refresh: async () => [], prepareRun: mocks.prepareProjectRun, close: () => {} }),
+}))
 vi.mock('@/workbench-native/extensions/policy', async importOriginal => ({
   ...await importOriginal<typeof import('@/workbench-native/extensions/policy')>(),
   getNativeExtensionPolicy: async () => ({ allow_imports: true, allow_direct_mcp: true, disabled_builtins: [] }),
@@ -190,6 +194,7 @@ it('opens a browser project in hosted chat and supplies the project to the accou
   composer.vm.$emit('send')
   await flushPromises()
 
+  expect(mocks.prepareProjectRun).toHaveBeenCalledWith(project.id, session.id)
   expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({
     userId: 42, sessionId: session.id, sessionToken: 'fixture-session', prompt: '读取项目文件',
   }), { id: project.id })

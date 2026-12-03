@@ -5,7 +5,7 @@
         <span class="mb-1.5 block text-sm font-medium">项目名称</span>
         <input v-model="name" type="text" class="input" placeholder="输入项目名称" maxlength="160" required :disabled="busy" />
       </label>
-      <p v-if="!project" class="text-sm text-gray-500">项目建立在此浏览器中。创建后可从「项目文件」导入资料，供项目内的对话使用。</p>
+      <p v-if="!project" class="text-sm text-gray-500">{{ standaloneAgent ? '项目保存在此浏览器。' : '项目和对话归属随账号同步。可在「项目文件」中开启源文件同步。' }}</p>
       <p v-if="error" class="text-sm text-red-600" role="alert">{{ error }}</p>
     </form>
     <template #footer>
@@ -22,10 +22,13 @@ import { ref, useId } from 'vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { openNativeWorkspace, type NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
+import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
+import { standaloneAgent } from '@/standalone-agent/mode'
 
 const props = defineProps<{ userId: number; project?: NativeWorkspaceProject }>()
 const emit = defineEmits<{ close: []; saved: [project: NativeWorkspaceProject] }>()
 const formId = useId()
+const projectId = crypto.randomUUID()
 const name = ref(props.project?.name ?? '')
 const busy = ref(false)
 const error = ref('')
@@ -41,15 +44,20 @@ async function submit() {
   busy.value = true
   error.value = ''
   let workspace: Awaited<ReturnType<typeof openNativeWorkspace>> | undefined
+  let sync: NativeProjectCloudSync | undefined
   try {
     assertWorkbenchAccountToken(userId)
     workspace = await openNativeWorkspace(userId)
     assertWorkbenchAccountToken(userId)
-    const project = existing ? await workspace.updateProject(existing.id, { name: name.value }) : await workspace.createProject(name.value)
+    if (!standaloneAgent) sync = createNativeProjectCloudSync(userId, workspace)
+    const project = sync
+      ? (existing ? await sync.rename(existing.id, name.value, existing.cloudRevision) : await sync.create(name.value, projectId))
+      : (existing ? await workspace.updateProject(existing.id, { name: name.value }) : await workspace.createProject(name.value))
     if (props.userId === userId) emit('saved', project)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法保存项目。'
   } finally {
+    sync?.close()
     workspace?.close()
     busy.value = false
   }

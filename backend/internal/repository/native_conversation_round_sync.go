@@ -424,6 +424,12 @@ func writeNativeConversationTurn(ctx context.Context, tx *sql.Tx, userID int64, 
 		if err := copyNativeConversationBranch(ctx, tx, userID, source.ID, target.ID, input.BaseRevision, false); err != nil {
 			return record, err
 		}
+		// A completed concurrent turn must still sync when this account
+		// has no room for another project membership.
+		if err := inheritNativeProjectMembership(ctx, tx, userID, source.ID, target.ID); err != nil &&
+			!errors.Is(err, service.ErrNativeProjectCapacity) {
+			return record, err
+		}
 	}
 	if err := insertNativeConversationChange(ctx, tx, userID, record, "turn", input.Turn.ID, payload); err != nil {
 		return record, err

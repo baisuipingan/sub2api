@@ -61,6 +61,8 @@ type Handlers struct {
 	HaHaSearch             *HaHaSearchHandler
 	BrowserModel           *BrowserModelOperationHandler
 	NativeConversationSync *NativeConversationSyncHandler
+	NativeProjects         *NativeProjectsHandler
+	NativeProjectFiles     *NativeProjectFilesHandler
 	NativeWebRead          *NativeWebReadHandler
 	NativeOperationPayload *NativeOperationPayloadHandler
 	OfficeAgent            *OfficeAgentHandler

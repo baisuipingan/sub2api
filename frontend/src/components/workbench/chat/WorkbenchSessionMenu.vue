@@ -7,7 +7,6 @@
   <BaseDialog v-if="moveOpen" :show="true" title="移动对话" @close="closeMove">
     <div class="space-y-3">
       <p class="break-words text-sm text-gray-500">{{ session.title }}</p>
-      <p v-if="!standaloneAgent" class="text-sm text-gray-500">项目归属保存在此浏览器。</p>
       <Select v-if="moveOptions.length" v-model="selectedProject" :options="moveOptions" :disabled="moveBusy"
         aria-label="选择项目" />
       <p v-else-if="moveBusy" role="status" class="text-sm text-gray-500">正在读取项目…</p>
@@ -32,6 +31,7 @@ import { workbenchConversationRoute } from '@/router/workbenchConversation'
 import { requestedSessionAction, type WorkbenchSessionAction } from '@/workbench-native/sessionActions'
 import { openNativeWorkspace, type NativeSession } from '@/workbench-native/workspace'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
+import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
 import { standaloneAgent } from '@/standalone-agent/mode'
 import WorkbenchActionMenu, { type WorkbenchAction } from './WorkbenchActionMenu.vue'
 
@@ -77,10 +77,12 @@ async function openMove(userId: number) {
   moveOptions.value = []
   selectedProject.value = props.session.projectId ?? ''
   let workspace: Awaited<ReturnType<typeof openNativeWorkspace>> | undefined
+  let sync: NativeProjectCloudSync | undefined
   try {
     assertWorkbenchAccountToken(userId)
     workspace = await openNativeWorkspace(userId)
-    const projects = await workspace.listProjects()
+    if (!standaloneAgent) sync = createNativeProjectCloudSync(userId, workspace)
+    const projects = await (sync?.refresh() ?? workspace.listProjects())
     assertWorkbenchAccountToken(userId)
     if (!projects.length && !props.session.projectId) {
       moveError.value = '暂无项目。请先在侧栏创建项目。'
@@ -90,6 +92,7 @@ async function openMove(userId: number) {
   } catch (cause) {
     moveError.value = cause instanceof Error ? cause.message : '无法读取项目。'
   } finally {
+    sync?.close()
     workspace?.close()
     moveBusy.value = false
   }
@@ -101,15 +104,20 @@ async function moveSession() {
   moveBusy.value = true
   moveError.value = ''
   let workspace: Awaited<ReturnType<typeof openNativeWorkspace>> | undefined
+  let sync: NativeProjectCloudSync | undefined
   try {
     assertWorkbenchAccountToken(userId)
     workspace = await openNativeWorkspace(userId)
     assertWorkbenchAccountToken(userId)
-    await workspace.moveSessionToProject(props.session.id, selectedProject.value || undefined)
+    if (!standaloneAgent) sync = createNativeProjectCloudSync(userId, workspace)
+    const projectId = selectedProject.value || undefined
+    if (sync) await sync.moveConversation(props.session.id, projectId)
+    else await workspace.moveSessionToProject(props.session.id, projectId)
     moveOpen.value = false
   } catch (cause) {
     moveError.value = cause instanceof Error ? cause.message : '无法移动对话。'
   } finally {
+    sync?.close()
     workspace?.close()
     moveBusy.value = false
   }

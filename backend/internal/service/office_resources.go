@@ -20,13 +20,14 @@ import (
 )
 
 type OfficeResourcesService struct {
-	repo      OfficeResourcesRepository
-	settings  *PrivateFileStorageService
-	factory   PrivateObjectStoreFactory
-	ioSlots   chan struct{}
-	lifecycle sync.Mutex
-	cancel    context.CancelFunc
-	done      chan struct{}
+	repo               OfficeResourcesRepository
+	settings           *PrivateFileStorageService
+	factory            PrivateObjectStoreFactory
+	ioSlots            chan struct{}
+	lifecycle          sync.Mutex
+	cancel             context.CancelFunc
+	done               chan struct{}
+	projectFileCleanup func(context.Context)
 }
 
 func NewOfficeResourcesService(repo OfficeResourcesRepository, settings *PrivateFileStorageService, factory PrivateObjectStoreFactory) *OfficeResourcesService {
@@ -483,7 +484,19 @@ func (s *OfficeResourcesService) PublishArtifact(ctx context.Context, lease Offi
 	return s.persistVersion(ctx, resource, &lease, data, preview)
 }
 
+func (s *OfficeResourcesService) bindProjectFileCleanup(cleanup func(context.Context)) {
+	s.lifecycle.Lock()
+	s.projectFileCleanup = cleanup
+	s.lifecycle.Unlock()
+}
+
 func (s *OfficeResourcesService) Cleanup(ctx context.Context) {
+	s.lifecycle.Lock()
+	cleanProjectFiles := s.projectFileCleanup
+	s.lifecycle.Unlock()
+	if cleanProjectFiles != nil {
+		cleanProjectFiles(ctx)
+	}
 	items, err := s.repo.ListCleanup(ctx, 50)
 	if err != nil {
 		slog.Warn("office resources cleanup metadata failed", "error", err)

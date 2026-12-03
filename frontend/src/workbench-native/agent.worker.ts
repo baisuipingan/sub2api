@@ -253,7 +253,7 @@ async function execute(input: NativeRunInput, task: NonNullable<typeof live>) {
         throw new Error('对话所属项目已改变，请重新打开对话后再发送。')
       }
       return runSession(lease, input, task)
-    })
+    }, undefined, { lockProject: !input.localOnly })
   } finally {
     workspace.close()
   }

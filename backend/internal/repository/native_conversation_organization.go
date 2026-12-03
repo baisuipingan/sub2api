@@ -127,6 +127,9 @@ func (r *nativeConversationSyncRepository) ForkNativeConversation(ctx context.Co
 	if err := copyNativeConversationBranch(ctx, tx, userID, id, target.ID, revision, true); err != nil {
 		return result, false, err
 	}
+	if err := inheritNativeProjectMembership(ctx, tx, userID, id, target.ID); err != nil {
+		return result, false, err
+	}
 	result = service.NativeConversationMutation{Conversation: target, Revision: revision, TurnID: input.TurnID, Branched: true}
 	if err := recordNativeConversationMutation(ctx, tx, userID, id, input.OperationID, digest, result); err != nil {
 		return result, false, err

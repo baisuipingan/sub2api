@@ -105,6 +105,17 @@ func RegisterUserRoutes(
 			nativeConversations.PUT("/:id", panelRateLimiter.Heavy(), h.NativeConversationSync.Put)
 			nativeConversations.DELETE("/:id", h.NativeConversationSync.Delete)
 		}
+		if h.NativeProjects != nil {
+			projects := authenticated.Group("/workbench/native-projects")
+			projects.GET("", h.NativeProjects.List)
+			projects.PUT("/:id", h.NativeProjects.Put)
+			projects.PUT("/memberships/:id", h.NativeProjects.PutMembership)
+			if h.NativeProjectFiles != nil {
+				projects.GET("/:id/files", panelRateLimiter.Heavy(), h.NativeProjectFiles.ListFiles)
+				projects.PUT("/:id/files", panelRateLimiter.Heavy(), h.NativeProjectFiles.PutFiles)
+				projects.GET("/:id/files/:version", h.NativeProjectFiles.GetFile)
+			}
+		}
 		if h.NativeOperationPayload != nil {
 			payloads := authenticated.Group("/workbench/native-operation-payloads", panelRateLimiter.Heavy())
 			payloads.DELETE("/:operation_id", h.NativeOperationPayload.Delete)

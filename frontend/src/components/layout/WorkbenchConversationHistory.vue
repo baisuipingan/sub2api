@@ -4,7 +4,7 @@
     <div class="bs-chat-history-scroll">
       <section v-if="showProjects" class="workbench-projects" aria-label="项目">
         <div class="bs-chat-history-heading workbench-project-heading">
-          <span>项目 <small class="workbench-project-scope">仅此浏览器</small></span>
+          <span>项目 <small v-if="standaloneAgent" class="workbench-project-scope">仅此浏览器</small></span>
           <button type="button" class="bs-chat-icon" aria-label="创建项目" title="创建项目" @click="openProjectSettings()">
             <Icon name="plus" size="sm" aria-hidden="true" />
           </button>
@@ -75,6 +75,8 @@ import WorkbenchProjectDialog from './WorkbenchProjectDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { openNativeWorkspace, type NativeSession, type NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { workbenchConversationRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
+import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
+import { standaloneAgent } from '@/standalone-agent/mode'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import '@/components/workbench/chat/chat.css'
 
@@ -84,6 +86,7 @@ const props = withDefaults(defineProps<{
   runningId?: string
   more?: boolean
   loading?: boolean
+  parentSyncsProjects?: boolean
 }>(), { sessions: () => [] })
 const emit = defineEmits<{ loadMore: []; navigate: [] }>()
 defineSlots<{ actions?(props: { session: NativeSession }): unknown }>()
@@ -122,8 +125,9 @@ watch(ownerId, (id, _previous, onCleanup) => {
   let stopped = false
   let revision = 0
   let workspace: Awaited<ReturnType<typeof openNativeWorkspace>> | undefined
+  let projectSync: NativeProjectCloudSync | undefined
   let unobserve: (() => void) | undefined
-  onCleanup(() => { stopped = true; unobserve?.(); workspace?.close() })
+  onCleanup(() => { stopped = true; unobserve?.(); projectSync?.close(); workspace?.close() })
   async function refresh(opened: Awaited<ReturnType<typeof openNativeWorkspace>>) {
     const generation = ++revision
     try {
@@ -142,6 +146,12 @@ watch(ownerId, (id, _previous, onCleanup) => {
     unobserve = opened.observe(event => {
       if (event.type === 'project' || (event.type === 'files' && event.projectId)) void refresh(opened)
     })
+    if (!standaloneAgent && !props.parentSyncsProjects) {
+      projectSync = createNativeProjectCloudSync(id, opened)
+      void projectSync.refresh().catch(() => {
+        if (!stopped) projectError.value = '暂时无法同步项目。'
+      })
+    }
     return refresh(opened)
   }).catch(cause => { if (!stopped) projectError.value = cause instanceof Error ? cause.message : '无法打开项目。' })
 }, { immediate: true })

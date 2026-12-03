@@ -85,7 +85,7 @@ export interface NativeCompletedTurn {
 export type NativeWorkspaceChange =
   | { type: 'session' | 'checkpoint' | 'deleted' | 'conversation-outbox' | 'conversation-sync' | 'goal'; sessionId: string }
   | { type: 'project'; projectId: string }
-  | { type: 'files'; sessionId?: string; projectId?: string }
+  | { type: 'files'; sessionId?: string; projectId?: string; fromCloud?: true }
 
 export interface NativeCloudFile {
   resourceId: string
@@ -132,5 +132,12 @@ export class NativeWorkspaceConflictError extends Error {
   constructor() {
     super('文件版本已经改变，请打开最新版本再编辑')
     this.name = 'NativeWorkspaceConflictError'
+  }
+}
+
+export class NativeProjectFilesBusyError extends Error {
+  constructor() {
+    super('此项目正在运行，云端文件将于本轮结束后更新。')
+    this.name = 'NativeProjectFilesBusyError'
   }
 }

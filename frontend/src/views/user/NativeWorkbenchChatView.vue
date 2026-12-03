@@ -1,7 +1,7 @@
 <template>
   <WorkbenchChatLayout :files-enabled="status?.files_enabled" @new-conversation="newConversation">
     <template #history="{ close }">
-      <WorkbenchConversationHistory :sessions="sessions" :current-id="sessionId" :more="moreSessions" :loading="listLoading"
+      <WorkbenchConversationHistory :sessions="sessions" :current-id="sessionId" :more="moreSessions" :loading="listLoading" parent-syncs-projects
         :running-id="runtime.busy ? runtime.sessionId : undefined" @navigate="close" @load-more="loadConversationList(true)">
         <template #actions="{ session }">
           <WorkbenchSessionMenu :session="session" v-bind="sessionMenuOptions(session.id)" row @navigate="close" />
@@ -230,7 +230,8 @@
           </div>
 
           <ProjectFilesDrawer v-if="projectFilesOpen && projectDetails && workspace" :id="projectFilesPanelId"
-            class="native-files native-project-files" :project="projectDetails" :workspace="workspace" @close="closeProjectFiles" />
+            class="native-files native-project-files" :project="projectDetails" :workspace="workspace"
+            :sync="projectSync" :can-enable-sync="status?.files_enabled === true" @close="closeProjectFiles" />
           <aside
             v-if="filesOpen"
             :id="filePanelId"
@@ -367,6 +368,7 @@ import { openNativeWorkspace, type NativeFileVersion, type NativeSession, type N
 import { assertWorkbenchAccountToken, createNativeCloudFiles, createWorkbenchAccountRequest, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
 import { createNativeConversationSync, selectedConversationTurns, syncTurnPresentation, type NativeConversationFile, type NativeConversationSyncStatus } from '@/workbench-native/workspace/conversationSync'
 import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
+import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
 import WorkbenchSessionMenu from '@/components/workbench/chat/WorkbenchSessionMenu.vue'
 import NativeGoalControls from '@/components/workbench/chat/NativeGoalControls.vue'
 import { goalTextLimit, type NativeGoalChange, type NativeGoalRef, type NativeWorkspaceGoal } from '@/workbench-native/workspace/goal'
@@ -386,6 +388,7 @@ const runtime = useNativeWorkbenchStore()
 const route = useRoute()
 const router = useRouter()
 const workspace = shallowRef<NativeWorkspace>()
+const projectSync = shallowRef<NativeProjectCloudSync>()
 const conversationSync = shallowRef<ReturnType<typeof createNativeConversationSync>>()
 const deliveries = shallowRef<ReturnType<typeof createNativeDeliveries>>()
 const status = shallowRef<ChatStatus>()
@@ -770,6 +773,8 @@ async function initialize() {
   if (runtime.busy && runtime.accountId !== account) await runtime.stopAndWait()
   if (revision !== initializeRevision) return
   unobserve?.()
+  projectSync.value?.close()
+  projectSync.value = undefined
   workspace.value?.close()
   conversationSync.value?.close()
   conversationSync.value = undefined
@@ -816,6 +821,7 @@ async function initialize() {
     const opened = await openNativeWorkspace(account)
     if (signal.aborted) { opened.close(); return }
     workspace.value = opened
+    if (!standaloneAgent) projectSync.value = createNativeProjectCloudSync(account, opened)
     await refresh()
     const [config, catalog] = await Promise.all([workbenchChatApi.status(), workbenchChatApi.models()]).catch(error => {
       if (sessions.value.length && (navigator.onLine === false || (error as { status?: number })?.status === undefined)) {
@@ -1096,6 +1102,7 @@ onBeforeUnmount(() => {
   accountScope?.abort()
   unobserve?.()
   conversationSync.value?.close()
+  projectSync.value?.close()
   workspace.value?.close()
   clearPreview()
 })
@@ -1136,6 +1143,8 @@ async function startRun(id: string, args: Omit<NativeRunInput, 'userId' | 'sessi
   if (!session) throw new Error('当前对话已删除或不存在。')
   const project = session.projectId ? await current.getProject(session.projectId) : undefined
   if (session.projectId && !project) throw new Error('当前对话的项目已失效。')
+  // An existing interrupted turn resumes its local operation and original file state.
+  if (!args.stopTurnId && !resumable.value) await projectSync.value?.prepareRun(project?.id, id)
   if (workspace.value !== current || auth.user?.id !== userId || sessionId.value !== id) throw new Error('当前对话已改变。')
   const input = { userId, sessionId: id, sessionToken: token(), ...args }
   if (project) runtime.start(input, { id: project.id })
@@ -1239,16 +1248,22 @@ async function openConversation(restorePolicy = true) {
   selectionScope = controller
   const { signal } = controller
   const sync = conversationSync.value
+  const projects = projectSync.value
   const id = sessionId.value
   checkingSession.value = Boolean(id && workspace.value)
   try {
     await refresh()
-    if (!id || signal.aborted) return
-    if (sync) {
+    if (signal.aborted) return
+    if (sync && id) {
       const result = await sync.open(id, signal)
       if (signal.aborted) return
       conversationSyncStates.value = { ...conversationSyncStates.value, [id]: result }
       await refresh()
+    }
+    if (projects) {
+      await projects.refresh().catch(() => { /* Cached projects and conversation history stay available offline. */ })
+      if (signal.aborted) return
+      await refreshProject()
     }
     if (signal.aborted || !restorePolicy) return
     const remembered = diskCheckpoint.value?.policy

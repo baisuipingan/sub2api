@@ -911,6 +911,8 @@ var ProviderSet = wire.NewSet(
 	ProvideHaHaSearchService,
 	ProvideBrowserModelOperations,
 	NewNativeConversationSyncService,
+	NewNativeProjectsService,
+	NewNativeProjectFilesService,
 	ProvideNativeWebReadService,
 	NewNativeOperationPayloadService,
 	ProvideOfficeAgentService,

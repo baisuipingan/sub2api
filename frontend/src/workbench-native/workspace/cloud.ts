@@ -58,11 +58,16 @@ export async function downloadNativeCloudFile(resource: NativeCloudDownload, acc
   const url = new URL(accessURL)
   const sameOriginHTTP = url.protocol === 'http:' && url.origin === location.origin
   if ((url.protocol !== 'https:' && !sameOriginHTTP) || url.username || url.password) throw new Error('云端文件下载地址有误')
-  if (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > maxCloudBytes)) {
-    throw new Error('云端文件大小有误')
-  }
   const abort = deadline(signal, fileTransferTimeoutMs)
   const response = await fetch(url, { signal: abort, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error' })
+  return readNativeCloudDownload(resource, response, abort)
+}
+
+async function readNativeCloudDownload(resource: NativeCloudDownload, response: Response, abort: AbortSignal, allowEmpty = false): Promise<File> {
+  if (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes < (allowEmpty ? 0 : 1) || resource.bytes > maxCloudBytes)) {
+    await response.body?.cancel().catch(() => {})
+    throw new Error('云端文件大小有误')
+  }
   if (!response.ok || !response.body) throw new Error(`云端文件下载失败（${response.status}）`)
   const chunks: Uint8Array[] = []
   const reader = response.body.getReader()
@@ -134,7 +139,7 @@ export function createWorkbenchAccountRequest(userId: string | number) {
     const send = (token: string) => {
       const headers = new Headers(init.headers)
       headers.set('Authorization', `Bearer ${token}`)
-      headers.set('Accept', 'application/json')
+      if (!headers.has('Accept')) headers.set('Accept', 'application/json')
       return fetch(buildApiUrl(path), { ...init, signal, headers, cache: 'no-store', redirect: 'error' })
     }
     signal.throwIfAborted()
@@ -162,6 +167,7 @@ export function createWorkbenchAccountRequest(userId: string | number) {
       throw Object.assign(new Error(payload?.message || payload?.error?.message || `工作台请求失败（${response.status}）`), {
         status: response.status, data: payload?.data, reason: payload?.reason || payload?.error?.code,
         retryable: typeof payload?.error?.retryable === 'boolean' ? payload.error.retryable : undefined,
+        retryAfterSeconds: Number(response.headers.get('Retry-After')) || undefined,
       })
     }
     accessToken()
@@ -182,7 +188,16 @@ export function createWorkbenchAccountRequest(userId: string | number) {
     return decode<T>(response, timeout)
   }
 
-  return { request, requestIfChanged, assertAccount: accessToken }
+  async function download(path: string, resource: NativeCloudDownload, signal?: AbortSignal): Promise<File> {
+    const abort = deadline(signal, fileTransferTimeoutMs)
+    const response = await sendRequest(path, { headers: { Accept: 'application/octet-stream' } }, abort)
+    if (!response.ok) await decode<never>(response, abort)
+    const file = await readNativeCloudDownload(resource, response, abort, true)
+    accessToken()
+    return file
+  }
+
+  return { request, requestIfChanged, download, assertAccount: accessToken }
 }
 
 /** Instantiate in the authenticated window. File sync uses the logged-in account's JWT. */

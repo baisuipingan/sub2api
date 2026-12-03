@@ -72,13 +72,14 @@ type OfficeStorageSettingsView struct {
 }
 
 type PrivateFileStorageService struct {
-	settings    SettingRepository
-	encryptor   SecretEncryptor
-	backup      *BackupService
-	factory     PrivateObjectStoreFactory
-	lockTarget  PrivateStorageTargetLocker
-	ticketUsage func(context.Context) (bool, error)
-	officeUsage func(context.Context) (bool, error)
+	settings     SettingRepository
+	encryptor    SecretEncryptor
+	backup       *BackupService
+	factory      PrivateObjectStoreFactory
+	lockTarget   PrivateStorageTargetLocker
+	ticketUsage  func(context.Context) (bool, error)
+	officeUsage  func(context.Context) (bool, error)
+	projectUsage func(context.Context) (bool, error)
 }
 
 func NewPrivateFileStorageService(settings SettingRepository, encryptor SecretEncryptor, backup *BackupService, factory PrivateObjectStoreFactory, lockTarget PrivateStorageTargetLocker) *PrivateFileStorageService {
@@ -198,7 +199,7 @@ func (s *PrivateFileStorageService) AcquireTicketStorage(ctx context.Context, re
 }
 
 func (s *PrivateFileStorageService) inUse(ctx context.Context) (bool, error) {
-	for _, check := range []func(context.Context) (bool, error){s.ticketUsage, s.officeUsage} {
+	for _, check := range []func(context.Context) (bool, error){s.ticketUsage, s.officeUsage, s.projectUsage} {
 		if check != nil {
 			inUse, err := check(ctx)
 			if inUse || err != nil {

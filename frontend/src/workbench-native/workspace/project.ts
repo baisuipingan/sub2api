@@ -8,10 +8,42 @@ export interface NativeWorkspaceProject {
   name: string
   createdAt: string
   updatedAt: string
+  cloudRevision?: number
+  filesEnabled?: boolean
   directory?: FileSystemDirectoryHandle
   directoryMode?: NativeDirectoryGrant['mode']
   directoryRevision?: string
 }
+
+export interface NativeProjectCloudFile {
+  path: string
+  version_id: string
+  sha256: string
+  bytes: number
+  mime: string
+}
+
+export interface NativeProjectCloudManifest {
+  revision: number
+  files: NativeProjectCloudFile[]
+}
+
+export interface NativeProjectCloudMembership {
+  conversation_id: string
+  project_id: string | null
+  revision: number
+}
+
+export interface ProjectMembershipRecord {
+  sessionId: typeof projectCatalogScope
+  kind: 'project-membership'
+  id: string
+  membership?: NativeProjectCloudMembership
+  desired?: { projectId: string | null; expectedRevision: number }
+}
+
+export const projectMembershipKey = (id: string) => [projectCatalogScope, 'project-membership', id]
+export const projectCloudManifestKey = (id: string) => [projectCatalogScope, 'project-cloud-manifest', id]
 
 export type NativeProjectDirectory = NonNullable<NativeWorkspaceProject['directory']>
 
@@ -90,6 +122,7 @@ export interface ProjectFileHead {
 // Use a project-only key range in the existing store and reserved reference
 // scope so current versions participate in existing garbage collection.
 export const projectFileScope = (projectId: string) => `:workspace-project-files:${projectId}`
+export const projectFileStageScope = (projectId: string) => `:workspace-project-cloud-stage:${projectId}`
 export const projectFileHeadKey = (scope: string, path: string) => [scope, 'project-file-head', path]
 export const readProjectFileHeads = (store: IDBObjectStore, scope: string) =>
   readRecords<ProjectFileHead>(store, IDBKeyRange.bound([scope, 'project-file-head'], [scope, 'project-file-head', []]))

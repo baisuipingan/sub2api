@@ -85,6 +85,8 @@ var ProviderSet = wire.NewSet(
 	NewOfficeAgentRepository,
 	NewBrowserModelOperationRepository,
 	NewNativeConversationSyncRepository,
+	NewNativeProjectsRepository,
+	NewNativeProjectFilesRepository,
 	NewNativeWebReadRepository,
 	NewOfficeResourcesRepository,
 	NewAnnouncementReadRepository,

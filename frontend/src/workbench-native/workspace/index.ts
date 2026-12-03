@@ -13,11 +13,13 @@ import { combineNativeSignals } from '../abort'
 import { settleNativeGoalTurn, startNativeGoalTurn, updateNativeGoal, type NativeGoalChange, type NativeWorkspaceGoal } from './goal'
 import type { NativeCloudResource } from './cloud'
 import { assertProjectFileTree, nativeProjectName, normalizeNativeProjectPath, normalizeProjectFileChanges, projectCatalogScope,
+  projectCloudManifestKey, projectFileStageScope, projectMembershipKey,
   projectFileHeadKey, projectFileScope, publicProjectVersion, putNativeProject, readNativeProject, readProjectFileHeads,
-  type NativeProjectRecord, type NativeProjectUpdate, type NativeWorkspaceProject, type ProjectFileHead } from './project'
+  type NativeProjectCloudFile, type NativeProjectCloudManifest, type NativeProjectCloudMembership,
+  type NativeProjectRecord, type NativeProjectUpdate, type NativeWorkspaceProject, type ProjectFileHead, type ProjectMembershipRecord } from './project'
 import type { NativeDirectoryGrant } from './directoryProtocol'
 import {
-  NativeWorkspaceBusyError, NativeWorkspaceConflictError,
+  NativeProjectFilesBusyError, NativeWorkspaceBusyError, NativeWorkspaceConflictError,
   type NativeCloudFile, type NativeCloudUpload, type NativeCompletedTurn, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
   type NativeFilePatch, type NativeFileVersion, type NativeProgressCommit, type NativeProjectFileChange, type NativeProjectFileVersion,
   type NativeSession, type NativeTurnDelivery, type NativeWorkspaceChange,
@@ -129,6 +131,10 @@ export class NativeWorkspace {
     return () => this.listeners.delete(listener)
   }
 
+  get closeSignal(): AbortSignal {
+    return this.lifetime.signal
+  }
+
   close(): void {
     this.lifetime.abort()
     this.listeners.clear()
@@ -153,7 +159,7 @@ export class NativeWorkspace {
   }
 
   async updateConversationHeader(record: NativeConversationRecord, options: { inheritProjectFrom?: string } = {}): Promise<void> {
-    await this.tx(['conversationState', 'sessions', 'retiredSessions', 'conversationOutbox'], 'readwrite', async tx => {
+    await this.tx(['conversationState', 'sessions', 'retiredSessions', 'conversationOutbox', 'receipts'], 'readwrite', async tx => {
       const state = await this.readConversationState(tx, record.id)
       if (state.deleted || await readRecord(tx.objectStore('retiredSessions'), record.id)) return
       const sessions = tx.objectStore('sessions')
@@ -163,6 +169,9 @@ export class NativeWorkspace {
       const source = options.inheritProjectFrom && !record.deleted && (!previous || !('projectId' in previous))
         ? await readRecord<SessionRecord>(sessions, options.inheritProjectFrom) : undefined
       const inheritedProject = source?.projectId ? { projectId: source.projectId } : {}
+      const membership = await readRecord<ProjectMembershipRecord>(tx.objectStore('receipts'), projectMembershipKey(record.id))
+      const remoteProject = previous || !membership?.membership
+        ? {} : { projectId: membership.membership.project_id ?? undefined }
       if ((state.remote?.revision ?? 0) > record.revision || (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)) {
         if (previous && !previous.legacy && inheritedProject.projectId) sessions.put({ ...previous, ...inheritedProject })
         return
@@ -171,7 +180,7 @@ export class NativeWorkspace {
       const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
       if (record.deleted || previous?.legacy) return
       sessions.put({
-        ...previous, ...inheritedProject,
+        ...previous, ...inheritedProject, ...remoteProject,
         id: record.id, title: pending.length && previous ? previous.title : record.title,
         archived: record.archived,
         createdAt: record.created_at, updatedAt: pending.length && previous ? previous.updatedAt : record.updated_at,
@@ -771,6 +780,80 @@ export class NativeWorkspace {
     return this.tx(['receipts'], 'readonly', tx => readNativeProject(tx.objectStore('receipts'), id))
   }
 
+  async applyCloudProjects(projects: readonly NativeWorkspaceProject[]): Promise<void> {
+    const changed = await this.tx(['receipts'], 'readwrite', async tx => {
+      const receipts = tx.objectStore('receipts')
+      const ids: string[] = []
+      for (const project of projects) {
+        const previous = await readNativeProject(receipts, project.id)
+        if ((previous?.cloudRevision ?? 0) >= (project.cloudRevision ?? 0)) continue
+        putNativeProject(receipts, { ...previous, ...project })
+        ids.push(project.id)
+      }
+      return ids
+    })
+    for (const projectId of changed) this.emit({ type: 'project', projectId })
+  }
+
+  async applyCloudProjectMemberships(memberships: readonly NativeProjectCloudMembership[]): Promise<void> {
+    const candidates = await this.tx(['receipts', 'sessions'], 'readwrite', async tx => {
+      const receipts = tx.objectStore('receipts')
+      const sessions = tx.objectStore('sessions')
+      const candidates: string[] = []
+      for (const membership of memberships) {
+        const id = membership.conversation_id
+        const prior = await readRecord<ProjectMembershipRecord>(receipts, projectMembershipKey(id))
+        if ((prior?.membership?.revision ?? 0) > membership.revision) continue
+        const desired = prior?.desired?.projectId === membership.project_id ? undefined : prior?.desired
+        const session = await readRecord<SessionRecord>(sessions, id)
+        receipts.put({ sessionId: projectCatalogScope, kind: 'project-membership', id, membership, desired } satisfies ProjectMembershipRecord)
+        if (session && !session.legacy &&
+            !(desired && desired.expectedRevision === membership.revision) &&
+            session.projectId !== (membership.project_id ?? undefined)) candidates.push(id)
+      }
+      return candidates
+    })
+    for (const sessionId of candidates) {
+      const changed = await this.withSessionLock(sessionId, () => this.tx(['receipts', 'sessions', 'conversationState', 'checkpoints'], 'readwrite', async tx => {
+        const sessions = tx.objectStore('sessions')
+        const session = await readRecord<SessionRecord>(sessions, sessionId)
+        if (!session || session.legacy || (await this.readConversationState(tx, sessionId)).deleted) return false
+        const record = await readRecord<ProjectMembershipRecord>(tx.objectStore('receipts'), projectMembershipKey(sessionId))
+        const membership = record?.membership
+        if (!membership || record.desired?.expectedRevision === membership.revision) return false
+        const projectId = membership.project_id ?? undefined
+        if (session.projectId === projectId) return false
+        const checkpoint = (await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId))?.value as NativeCheckPoint | undefined
+        if (checkpoint?.status === 'running' || checkpoint?.status === 'interrupted' || checkpoint?.pending || checkpoint?.stopRequested) return false
+        sessions.put({ ...session, projectId })
+        return true
+      })).catch(error => {
+        if (error instanceof NativeWorkspaceBusyError) return false
+        throw error
+      })
+      if (changed) this.emit({ type: 'session', sessionId })
+    }
+  }
+
+  async pendingCloudProjectMemberships(): Promise<Array<{
+    id: string; projectId: string | null; expectedRevision: number; conflict: boolean
+  }>> {
+    return this.tx(['receipts', 'sessions', 'conversationState'], 'readonly', async tx => {
+      const receipts = tx.objectStore('receipts')
+      const sessions = await readRecords<SessionRecord>(tx.objectStore('sessions'))
+      const changes = []
+      for (const session of sessions) {
+        const state = await this.readConversationState(tx, session.id)
+        if (session.legacy || state.deleted || !state.remote?.revision || state.remote.deleted) continue
+        const prior = await readRecord<ProjectMembershipRecord>(receipts, projectMembershipKey(session.id))
+        const desired = prior?.desired ?? (!prior?.membership && session.projectId
+          ? { projectId: session.projectId, expectedRevision: 0 } : undefined)
+        if (desired) changes.push({ id: session.id, ...desired, conflict: (prior?.membership?.revision ?? 0) !== desired.expectedRevision })
+      }
+      return changes
+    })
+  }
+
   async createProject(name: string, directory?: FileSystemDirectoryHandle, directoryMode: NativeDirectoryGrant['mode'] = 'read'):
     Promise<NativeWorkspaceProject> {
     const now = new Date().toISOString()
@@ -818,6 +901,152 @@ export class NativeWorkspace {
     })
   }
 
+  cloudProjectFileBase(projectId: string): Promise<NativeProjectCloudManifest | undefined> {
+    return this.tx(['receipts'], 'readonly', async tx =>
+      (await readRecord<{ value: NativeProjectCloudManifest }>(tx.objectStore('receipts'), projectCloudManifestKey(projectId)))?.value)
+  }
+
+  projectFilesNeedSync(projectId: string): Promise<boolean> {
+    return this.tx(['receipts', 'references'], 'readonly', async tx => {
+      const receipts = tx.objectStore('receipts')
+      const [heads, known, staged] = await Promise.all([
+        readProjectFileHeads(receipts, projectFileScope(projectId)),
+        readRecord<{ value: NativeProjectCloudManifest }>(receipts, projectCloudManifestKey(projectId)),
+        readKeys(tx.objectStore('references').index('session'), projectFileStageScope(projectId)),
+      ])
+      const synced = new Map(known?.value.files.map(file => [file.path, file.version_id]))
+      return staged.length > 0 || heads.length !== synced.size || heads.some(head => synced.get(head.id) !== head.versionId)
+    })
+  }
+
+  acknowledgeCloudProjectFiles(projectId: string, remote: NativeProjectCloudManifest, paths: ReadonlySet<string>): Promise<void> {
+    return this.tx(['receipts'], 'readwrite', async tx => {
+      const receipts = tx.objectStore('receipts')
+      const key = projectCloudManifestKey(projectId)
+      const previous = await readRecord<{ value: NativeProjectCloudManifest }>(receipts, key)
+      const files = [
+        ...(previous?.value.files.filter(file => !paths.has(file.path)) ?? []),
+        ...remote.files.filter(file => paths.has(file.path)),
+      ]
+      receipts.put({ sessionId: projectCatalogScope, kind: 'project-cloud-manifest', id: projectId,
+        value: { revision: remote.revision, files } satisfies NativeProjectCloudManifest })
+    })
+  }
+
+  private cloudProjectFileMatches(version: FileVersionRecord, projectId: string, file: NativeProjectCloudFile): boolean {
+    return version.projectFile?.projectId === projectId && version.projectFile.path === file.path &&
+      version.bytes === file.bytes && version.sha256 === file.sha256 && version.mime === file.mime
+  }
+
+  async prepareCloudProjectFiles(projectId: string, wanted: readonly NativeProjectCloudFile[], signal: AbortSignal): Promise<Set<string>> {
+    const stage = projectFileStageScope(projectId)
+    const needed = new Set(wanted.map(file => file.version_id))
+    return this.withFiles('exclusive', signal, async () => {
+      const { existing, removed } = await this.tx(fileStores, 'readwrite', async tx => {
+        const versions = tx.objectStore('versions')
+        const references = tx.objectStore('references')
+        const stale = new Set<string>()
+        for (const { versionId } of await sessionReferences(tx, stage)) {
+          if (needed.has(versionId)) continue
+          references.delete([stage, versionId])
+          const version = await readRecord<FileVersionRecord>(versions, versionId)
+          if (version) stale.add(version.resourceId)
+        }
+        const existing = new Set<string>()
+        for (const file of wanted) {
+          const record = await readRecord<FileVersionRecord>(versions, file.version_id)
+          if (!record) continue
+          if (!this.cloudProjectFileMatches(record, projectId, file)) throw new NativeWorkspaceConflictError()
+          existing.add(file.version_id)
+        }
+        return { existing, removed: await pruneVersions(tx, stale) }
+      })
+      await deleteBytes(this.directory, removed)
+      return existing
+    })
+  }
+
+  async stageCloudProjectFile(projectId: string, file: NativeProjectCloudFile, blob: File, signal: AbortSignal): Promise<void> {
+    return this.withFiles('exclusive', signal, async () => {
+      const version: FileVersionRecord = {
+        id: file.version_id, resourceId: crypto.randomUUID(), name: file.path.split('/').at(-1)!,
+        mime: file.mime, bytes: file.bytes, sha256: file.sha256, createdAt: new Date().toISOString(),
+        inLibrary: false, source: 'upload', projectFile: { projectId, path: file.path },
+      }
+      const saved = await this.tx(['versions'], 'readonly', tx => readRecord<FileVersionRecord>(tx.objectStore('versions'), version.id))
+      if (saved) {
+        if (!this.cloudProjectFileMatches(saved, projectId, file)) throw new NativeWorkspaceConflictError()
+        return
+      }
+      const bytes = await blob.arrayBuffer()
+      await verifyBytes(bytes, version)
+      try {
+        if (this.directory) await stageFile(this.directory, version, blob, signal)
+        await this.tx(['receipts', ...fileStores], 'readwrite', async tx => {
+          const project = await readNativeProject(tx.objectStore('receipts'), projectId)
+          if (!project?.filesEnabled) throw new NativeWorkspaceConflictError()
+          tx.objectStore('versions').add(version)
+          tx.objectStore('references').put({ sessionId: projectFileStageScope(projectId), versionId: version.id })
+          if (!this.directory) tx.objectStore('fileBytes').add(bytes, version.id)
+          signal.throwIfAborted()
+        })
+      } catch (error) {
+        await deleteBytes(this.directory, [version.id])
+        throw error
+      }
+    })
+  }
+
+  async applyCloudProjectFiles(projectId: string, expected: readonly NativeProjectFileVersion[],
+    manifest: NativeProjectCloudManifest, signal: AbortSignal): Promise<void> {
+    const scope = projectFileScope(projectId)
+    const stage = projectFileStageScope(projectId)
+    const synced = new Map(manifest.files.map(file => [file.path, file.version_id]))
+    const replacesLocalHeads = expected.length !== manifest.files.length || expected.some(file => synced.get(file.path) !== file.id)
+    assertProjectFileTree(synced.keys())
+    const apply = () => this.withFiles('exclusive', signal, async () => {
+      const removed = await this.tx(['receipts', ...fileStores], 'readwrite', async tx => {
+        const receipts = tx.objectStore('receipts')
+        const project = await readNativeProject(receipts, projectId)
+        if (!project?.filesEnabled) throw new NativeWorkspaceConflictError()
+        const expectedByPath = new Map(expected.map(file => [file.path, file]))
+        const heads = await readProjectFileHeads(receipts, scope)
+        if (heads.length !== expected.length || heads.some(head => expectedByPath.get(head.id)?.id !== head.versionId)) {
+          throw new NativeWorkspaceConflictError()
+        }
+        const references = tx.objectStore('references')
+        const resources = tx.objectStore('resources')
+        const affected = new Set<string>()
+        for (const file of expected) {
+          if (synced.get(file.path) === file.id) continue
+          receipts.delete(projectFileHeadKey(scope, file.path))
+          references.delete([scope, file.id])
+          affected.add(file.resourceId)
+        }
+        for (const file of manifest.files) {
+          const previous = expectedByPath.get(file.path)
+          const record = await this.requireVersion(tx, file.version_id)
+          if (!this.cloudProjectFileMatches(record, projectId, file)) throw new NativeWorkspaceConflictError()
+          if (previous?.id === file.version_id) continue
+          const staged = await readRecord(references, [stage, file.version_id])
+          if (staged) {
+            references.delete([stage, file.version_id])
+          }
+          resources.put({ id: record.resourceId, head: record.id } satisfies FileResourceRecord)
+          references.put({ sessionId: scope, versionId: record.id })
+          receipts.put({ sessionId: scope, kind: 'project-file-head', id: file.path, versionId: record.id } satisfies ProjectFileHead)
+        }
+        receipts.put({ sessionId: projectCatalogScope, kind: 'project-cloud-manifest', id: projectId, value: manifest })
+        signal.throwIfAborted()
+        return pruneVersions(tx, affected)
+      })
+      await deleteBytes(this.directory, removed)
+    })
+    if (replacesLocalHeads) await this.withProjectActivity(projectId, 'exclusive', signal, apply)
+    else await apply()
+    if (replacesLocalHeads) this.emit({ type: 'files', projectId, fromCloud: true })
+  }
+
   readProjectFile(projectId: string, path: string, versionId?: string, signal = this.lifetime.signal): Promise<File> {
     const normalized = normalizeNativeProjectPath(path)
     return this.withFiles('shared', signal, async () => {
@@ -841,7 +1070,7 @@ export class NativeWorkspace {
   }
 
   commitProjectFiles(projectId: string, changes: readonly NativeProjectFileChange[], signal = this.lifetime.signal): Promise<ProjectFileResults> {
-    return this.writeProjectFiles(projectId, changes, signal)
+    return this.withProjectActivity(projectId, 'exclusive', signal, () => this.writeProjectFiles(projectId, changes, signal))
   }
 
   private writeProjectFiles(projectId: string, requested: readonly NativeProjectFileChange[], signal: AbortSignal): Promise<ProjectFileResults>
@@ -978,18 +1207,27 @@ export class NativeWorkspace {
     })
   }
 
-  async moveSessionToProject(sessionId: string, projectId?: string): Promise<NativeSession> {
+  async moveSessionToProject(sessionId: string, projectId?: string, queueAccountSync = false): Promise<NativeSession> {
     const session = await this.withSessionLock(sessionId, () => this.tx(['sessions', 'conversationState', 'receipts', 'checkpoints'], 'readwrite', async tx => {
       const current = await this.requireSession(tx, sessionId)
       const state = await this.readConversationState(tx, sessionId)
       if (current.legacy || state.deleted) throw new Error('此会话已删除。')
-      if (current.projectId === projectId) return publicSession(current)
+      if (current.projectId === projectId && !queueAccountSync) return publicSession(current)
       const saved = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId)
       const run = saved?.value as NativeCheckPoint | undefined
       if (run?.status === 'running' || run?.status === 'interrupted' || run?.pending || run?.stopRequested) {
         throw new Error('请先继续或结束当前任务，再移动对话。')
       }
-      if (projectId && !await readNativeProject(tx.objectStore('receipts'), projectId)) throw new Error('项目不存在。')
+      const receipts = tx.objectStore('receipts')
+      if (projectId && !await readNativeProject(receipts, projectId)) throw new Error('项目不存在。')
+      if (queueAccountSync) {
+        const prior = await readRecord<ProjectMembershipRecord>(receipts, projectMembershipKey(sessionId))
+        const membership = prior?.membership
+        const next = projectId ?? null
+        const desired = (membership?.project_id ?? null) === next ? undefined
+          : { projectId: next, expectedRevision: membership?.revision ?? 0 }
+        receipts.put({ sessionId: projectCatalogScope, kind: 'project-membership', id: sessionId, membership, desired } satisfies ProjectMembershipRecord)
+      }
       const changed = { ...current, projectId, updatedAt: new Date().toISOString() }
       tx.objectStore('sessions').put(changed)
       return publicSession(changed)
@@ -1114,12 +1352,14 @@ export class NativeWorkspace {
     return fork
   }
 
-  async withSession<T>(sessionId: string, work: (lease: NativeSessionLease) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async withSession<T>(sessionId: string, work: (lease: NativeSessionLease) => Promise<T>, signal?: AbortSignal,
+    options?: { lockProject?: boolean }): Promise<T> {
     return this.withSessionLock(sessionId, async locked => {
       const session = await this.getSession(sessionId)
       if (!session) throw new Error('会话已删除或不存在')
       locked.throwIfAborted()
-      return work(this.lease(sessionId, locked, session.projectId))
+      const run = () => work(this.lease(sessionId, locked, session.projectId))
+      return options?.lockProject && session.projectId ? this.withProjectActivity(session.projectId, 'shared', locked, run) : run()
     }, signal)
   }
 
@@ -1861,6 +2101,15 @@ export class NativeWorkspace {
     return navigator.locks.request(`${this.namespace}:files`, { mode, signal }, () => {
       this.lifetime.signal.throwIfAborted()
       signal.throwIfAborted()
+      return work()
+    })
+  }
+
+  private withProjectActivity<T>(projectId: string, mode: LockMode, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    return navigator.locks.request(`${this.namespace}:project-activity:${projectId}`, { mode, ifAvailable: true }, lock => {
+      signal.throwIfAborted()
+      if (!lock) throw new NativeProjectFilesBusyError()
       return work()
     })
   }
