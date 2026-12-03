@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import HtmlPreview from '../HtmlPreview.vue'
+import { previewMarkup, previewScripts } from '../htmlPreviewDocument'
 import { advanceSnake, readPlayableHtml, startSnake } from '../playableHtml'
 
 const manifest = { version: 1, engine: 'snake', title: '测试贪吃蛇', columns: 12, rows: 12, stepMs: 190 }
@@ -21,6 +22,23 @@ it('only parses a bounded declarative game descriptor', () => {
     { colors: { background: '#222222', snake: 'blue', food: '#aa0000' } },
   ]) expect(readPlayableHtml(fragment(encode({ ...manifest, ...invalid })))).toBeUndefined()
   expect(readPlayableHtml(fragment(encode(manifest).repeat(2)))).toBeUndefined()
+})
+
+it('loads offline module and bundled scripts into the isolated executor and strips frame URL actions', () => {
+  const source = fragment('<script type="module">const interval = 3;</script>' +
+    '<script src="data:text/javascript;charset=utf-8;base64,Y29uc3QgbiA9IDE7"></script>' +
+    '<form action="/write"><button formaction="/write">Send</button></form>' +
+    '<meta http-equiv="refresh" content="0;url=/change"><link rel="pingback" href="/ping">' +
+    '<a href="https://example.test">link</a><img src="https://example.test/x"><style>p{color:red}</style>')
+  expect(previewScripts(source).scripts).toEqual([{ code: 'const n = 1;' }, { code: 'const interval = 3;', module: true }])
+  expect(previewScripts(fragment('<script src="https://example.test/remote"></script>')).limitation).toContain('离线')
+  const safe = previewMarkup(source, true)
+  expect(safe).not.toContain('<script')
+  expect(safe).not.toContain('href=')
+  expect(safe).not.toContain('https://example.test')
+  expect(safe).not.toContain('http-equiv="refresh"')
+  expect(safe).toContain('default-src')
+  expect(safe).toContain('<style>p{color:red}</style>')
 })
 
 it('runs game movement, collision, and scoring as local state transitions', () => {

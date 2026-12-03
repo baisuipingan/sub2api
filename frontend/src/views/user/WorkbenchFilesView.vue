@@ -1,5 +1,6 @@
 <template>
-  <AppLayout immersive>
+  <WorkbenchChatLayout files-enabled mobile-title="我的文件" :chat-enabled="chatEnabled"
+    @new-conversation="router.push(workbenchConversationRoute())">
     <div class="bs-chat bs-chat-files-page">
       <header class="bs-chat-files-header">
         <div>
@@ -10,7 +11,7 @@
           <Icon name="refresh" size="sm" :class="{ 'bs-chat-spin': loading }" />刷新
         </button>
         <button v-if="uploadsEnabled" type="button" class="btn btn-primary" :disabled="uploading" @click="picker?.click()">
-          <Icon name="upload" size="sm" />{{ uploading ? '正在上传…' : '上传文件' }}
+          <Icon name="upload" size="sm" />{{ standaloneAgent ? (uploading ? '正在导入…' : '导入文件') : (uploading ? '正在上传…' : '上传文件') }}
         </button>
         <input ref="picker" type="file" hidden multiple @change="upload" />
       </header>
@@ -54,7 +55,7 @@
           <button v-if="cursor" type="button" class="bs-chat-text-button" :disabled="loading" @click="loadMore">加载更多</button>
         </section>
         <div v-if="selected" class="bs-chat-files-preview">
-          <ResourcePreview :file="selected" :files="files" read-only hide-fullscreen
+          <ResourcePreview :file="selected" :files="files" :load-file="standaloneAgent ? readStandaloneFile : undefined" read-only hide-fullscreen
             @preview="selected = $event" @close="selected = null" />
         </div>
       </div>
@@ -94,7 +95,7 @@
             <p v-if="deleteEverywhere">将永久删除此文件的全部版本。相关对话将无法再打开这些文件。</p>
             <p v-else>此文件将从「我的文件」移除，原对话仍可访问。</p>
           </template>
-          <p v-else>将从账号中永久删除此文件的全部版本。</p>
+          <p v-else>{{ standaloneAgent ? '将此版本从本机文件库移除。已引用它的对话仍可访问。' : '将从账号中永久删除此文件的全部版本。' }}</p>
           <p v-if="actionError" class="bs-chat-small-error" role="alert">{{ actionError }}</p>
         </div>
         <template #footer>
@@ -105,13 +106,16 @@
         </template>
       </BaseDialog>
     </div>
-  </AppLayout>
+  </WorkbenchChatLayout>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
-import AppLayout from '@/components/layout/AppLayout.vue'
+import { RouterLink, useRouter } from 'vue-router'
+import WorkbenchChatLayout from '@/components/layout/WorkbenchChatLayout.vue'
+import { workbenchConversationRoute } from '@/router/workbenchConversation'
+import { standaloneAgent } from '@/standalone-agent/mode'
+import { importStandaloneFile, readStandaloneFile, removeStandaloneFile, standaloneFileVersions } from '@/standalone-agent/library'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import AccountFileFilters from '@/components/workbench/chat/AccountFileFilters.vue'
@@ -127,7 +131,9 @@ import { saveAs } from 'file-saver'
 import '@/components/workbench/chat/chat.css'
 
 const auth = useAuthStore()
+const router = useRouter()
 const ready = ref(false)
+const chatEnabled = ref(standaloneAgent)
 const enabled = computed(() => ready.value && Boolean(auth.user?.id))
 const { files, quota, cursor, loading, error, query, source, kind, reload, loadMore, retry } = useWorkbenchAccountFiles(enabled)
 const actionError = ref('')
@@ -155,6 +161,7 @@ watch(() => auth.user?.id, async id => {
   deleting.value = false
   saving.value = false
   uploadsEnabled.value = false
+  chatEnabled.value = standaloneAgent
   actionError.value = ''
   await nextTick()
   if (!id || owner !== epoch) return
@@ -162,7 +169,8 @@ watch(() => auth.user?.id, async id => {
   try {
     const status = await workbenchChatApi.status()
     if (owner !== epoch) return
-    uploadsEnabled.value = status.uploads_enabled === true
+    uploadsEnabled.value = standaloneAgent || status.uploads_enabled === true
+    chatEnabled.value = standaloneAgent || status.browser_native_enabled === true
     limits.value = { max_files: status.max_files || 8, max_file_bytes: status.max_file_bytes || 24 * 1024 * 1024 }
   } catch (failure) {
     if (owner === epoch) actionError.value = chatError(failure)
@@ -189,7 +197,8 @@ async function upload(event: Event) {
   try {
     for (const file of list) {
       if (owner !== epoch) return
-      await workbenchChatApi.upload(file)
+      if (standaloneAgent) await importStandaloneFile(file)
+      else await workbenchChatApi.upload(file)
     }
   } catch (failure) {
     if (owner === epoch) actionError.value = chatError(failure)
@@ -208,7 +217,7 @@ async function download(file: AccountFile) {
   const { signal } = downloadRequest
   actionError.value = ''
   try {
-    const result = await createNativeCloudFiles(account).download({
+    const result = standaloneAgent ? await readStandaloneFile(file.version_id, signal) : await createNativeCloudFiles(account).download({
       versionId: file.version_id, name: file.name, mime: file.mime, bytes: file.bytes,
       sha256: file.sha256, createdAt: file.created_at,
     }, signal)
@@ -238,7 +247,9 @@ async function loadVersions(append = false) {
   versionsLoading.value = true
   versionsError.value = ''
   try {
-    const page = await workbenchChatApi.resourceVersions(resourceId, append ? versionCursor.value : undefined, signal)
+    const start = append ? versionCursor.value : undefined
+    const page = standaloneAgent ? await standaloneFileVersions(resourceId, start, signal)
+      : await workbenchChatApi.resourceVersions(resourceId, start, signal)
     if (signal.aborted) return
     const prior = append ? versions.value : []
     versions.value = [...new Map([...prior, ...page.items].map(item => [item.version_id, item])).values()]
@@ -277,7 +288,8 @@ async function remove() {
   actionError.value = ''
   const removeOnlyFromLibrary = file.conversation_count && !deleteEverywhere.value
   try {
-    if (removeOnlyFromLibrary) {
+    if (standaloneAgent) await removeStandaloneFile(file.version_id)
+    else if (removeOnlyFromLibrary) {
       await workbenchChatApi.setResourceInLibrary(file.version_id, false)
     } else {
       await workbenchChatApi.deleteResource(file.id, deleteEverywhere.value ? file.version_id : undefined)
@@ -285,7 +297,7 @@ async function remove() {
     if (owner !== epoch) return
     if (selected.value?.id === file.id) selected.value = null
     toDelete.value = null
-    if (!removeOnlyFromLibrary && account) {
+    if (!standaloneAgent && !removeOnlyFromLibrary && account) {
       void revokeCachedFile(account, file)
     }
     await reload()

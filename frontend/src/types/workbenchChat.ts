@@ -7,6 +7,7 @@ export interface ChatStatus {
   office_enabled?: boolean
   search_allowed?: boolean
   search_enabled?: boolean
+  web_read_enabled?: boolean
   search_price_per_1000_usd?: number
   browser_max_model_calls?: number
   browser_max_tool_calls?: number

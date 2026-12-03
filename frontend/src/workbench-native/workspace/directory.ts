@@ -27,12 +27,44 @@ const maxFileBytes = 1024 * 1024
 const maxPatchReceipts = 256
 const encoder = new TextEncoder()
 const directoryKey = (userId: number, sessionId: string) => `${userId}:${sessionId}`
+const projectDirectoryKey = (userId: number, projectId: string) => `${userId}:project:${projectId}`
 const directoryPicker = () => (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker
 
 export const nativeDirectoryAvailable = () => typeof directoryPicker() === 'function'
 
 export function currentNativeDirectory(userId: number, sessionId: string) {
   return directories.get(directoryKey(userId, sessionId))?.info
+}
+
+interface MountSource {
+  id: string
+  directory?: FileSystemDirectoryHandle
+  directoryMode?: NativeDirectoryGrant['mode']
+  directoryRevision?: string
+}
+
+export async function nativeProjectDirectoryPermission(project: MountSource): Promise<PermissionState | undefined> {
+  const handle = project.directory as Directory | undefined
+  if (!handle || !project.directoryRevision || typeof handle.queryPermission !== 'function') return
+  try { return await handle.queryPermission({ mode: project.directoryMode ?? 'read' }) } catch { return 'denied' }
+}
+
+export async function prepareNativeProjectDirectory(userId: number, project: MountSource): Promise<NativeDirectoryGrant | undefined> {
+  const key = projectDirectoryKey(userId, project.id)
+  const current = directories.get(key)
+  const handle = project.directory as Directory | undefined
+  const mode = project.directoryMode ?? 'read'
+  const revision = project.directoryRevision
+  if (current && current.info.id !== revision) {
+    current.scope.abort()
+    directories.delete(key)
+  }
+  if (!handle || !revision || await nativeProjectDirectoryPermission(project) !== 'granted') return
+  const known = directories.get(key)
+  if (known?.info.id === revision) return known.info
+  const info = { id: revision, name: handle.name, mode }
+  directories.set(key, { info, handle, scope: new AbortController(), receipts: new Map() })
+  return info
 }
 
 export function disconnectNativeDirectory(userId: number, sessionId?: string) {
@@ -219,8 +251,9 @@ async function patchFile(directory: SessionDirectory, action: Extract<NativeDire
 
 export async function runNativeDirectoryAction(userId: number, sessionId: string, grantId: string, operationId: string,
   action: NativeDirectoryAction, dependencies: { signal: AbortSignal; assertAccount: () => void;
+    projectId?: string; assertMounted?: () => Promise<void>;
     approve: (approval: NativeDirectoryApproval, signal: AbortSignal) => Promise<boolean> }) {
-  const key = directoryKey(userId, sessionId)
+  const key = dependencies.projectId ? projectDirectoryKey(userId, dependencies.projectId) : directoryKey(userId, sessionId)
   const directory = directories.get(key)
   if (!directory || directory.info.id !== grantId) throw new Error('本机目录授权已失效，请重新选择目录。')
   const signal = combineNativeSignals([dependencies.signal, directory.scope.signal])
@@ -236,17 +269,25 @@ export async function runNativeDirectoryAction(userId: number, sessionId: string
     }
     checkScope()
   }
-  await check()
+  const checkMount = async () => {
+    await check()
+    await dependencies.assertMounted?.()
+    checkScope()
+  }
+  await checkMount()
+  let result: object
   switch (action.kind) {
-    case 'list': return listFiles(directory.handle, action.path ?? '', check)
-    case 'search': return searchFiles(directory.handle, action, check)
-    case 'guidance': return readGuidance(directory.handle, action.path ?? '', check)
+    case 'list': result = await listFiles(directory.handle, action.path ?? '', check); break
+    case 'search': result = await searchFiles(directory.handle, action, check); break
+    case 'guidance': result = await readGuidance(directory.handle, action.path ?? '', check); break
     case 'read': {
       const file = await readFile(await openFile(directory.handle, action.path, check))
       const digest = await sha256(file.bytes)
-      await check()
-      return { path: action.path, sha256: digest, ...readTextLines(file.text, action.start_line ?? 1, action.end_line) }
+      result = { path: action.path, sha256: digest, ...readTextLines(file.text, action.start_line ?? 1, action.end_line) }
+      break
     }
-    case 'patch': return patchFile(directory, action, operationId, check, request => dependencies.approve(request, signal))
+    case 'patch': return patchFile(directory, action, operationId, checkMount, request => dependencies.approve(request, signal))
   }
+  await checkMount()
+  return result
 }

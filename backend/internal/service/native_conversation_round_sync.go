@@ -68,16 +68,18 @@ type NativeConversationTool struct {
 }
 
 type NativeConversationReplay struct {
-	Version  int                               `json:"v"`
-	Messages []NativeConversationReplayMessage `json:"messages,omitempty"`
-	Context  NativeConversationReplayContext   `json:"context"`
+	Version   int                               `json:"v"`
+	Messages  []NativeConversationReplayMessage `json:"messages,omitempty"`
+	Context   NativeConversationReplayContext   `json:"context"`
+	Projected bool                              `json:"projected,omitempty"`
 }
 
 type NativeConversationReplayContext struct {
-	Version        int                               `json:"version"`
-	FromTurnID     string                            `json:"fromTurnId,omitempty"`
-	Summary        string                            `json:"summary,omitempty"`
-	UnsignedBefore *NativeConversationReplayBoundary `json:"unsignedBefore,omitempty"`
+	Version            int                               `json:"version"`
+	FromTurnID         string                            `json:"fromTurnId,omitempty"`
+	Summary            string                            `json:"summary,omitempty"`
+	UnsignedBefore     *NativeConversationReplayBoundary `json:"unsignedBefore,omitempty"`
+	PrunedBeforeTurnID string                            `json:"prunedBeforeTurnId,omitempty"`
 }
 
 type NativeConversationReplayBoundary struct {
@@ -366,7 +368,7 @@ func decodeReplayField(data []byte, to any) bool {
 
 func validNativeReplay(replay NativeConversationReplay) bool {
 	if replay.Version != 1 || replay.Context.Version != 1 || !optionalNativeUUID(replay.Context.FromTurnID) ||
-		!validNativeText(replay.Context.Summary, 8192) || len(replay.Messages) > 192 {
+		!optionalNativeUUID(replay.Context.PrunedBeforeTurnID) || !validNativeText(replay.Context.Summary, 8192) || len(replay.Messages) > 192 {
 		return false
 	}
 	if boundary := replay.Context.UnsignedBefore; boundary != nil &&

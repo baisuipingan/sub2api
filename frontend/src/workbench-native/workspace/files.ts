@@ -1,3 +1,4 @@
+import { isWorkbenchTextFile } from '@/utils/workbenchTextFiles'
 import {
   readKeys,
   readRecord,
@@ -13,7 +14,7 @@ export async function sha256(bytes: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export function publicVersion({ ownerSessionId: _, ...version }: FileVersionRecord): NativeFileVersion {
+export function publicVersion({ ownerSessionId: _, projectFile: _projectFile, ...version }: FileVersionRecord): NativeFileVersion {
   return version
 }
 
@@ -36,13 +37,44 @@ export function safeFileName(name: string): string {
   return shortened + extension
 }
 
-// A small preflight mirrors readily detectable server failures before an
-// artifact is announced. The server still verifies formats and archive contents.
+const requiredOfficePart: Readonly<Record<string, string>> = {
+  '.docx': 'word/document.xml',
+  '.xlsx': 'xl/workbook.xml',
+  '.pptx': 'ppt/presentation.xml',
+}
+
+async function validateOfficePackage(file: File, required: string): Promise<void> {
+  const { unzipSync } = await import('fflate')
+  const contentTypes = '[Content_Types].xml'
+  const entries = new Set<string>()
+  let expandedBytes = 0
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const metadata = unzipSync(bytes, { filter: ({ name, size, originalSize }) => {
+      if (entries.size >= 10_000 || entries.has(name) || !Number.isSafeInteger(originalSize) || originalSize < 0 ||
+          size > bytes.length || originalSize > 128 * 1024 * 1024 - expandedBytes || /vbaproject/i.test(name)) {
+        throw new Error('Invalid office package')
+      }
+      entries.add(name)
+      expandedBytes += originalSize
+      if (name !== contentTypes) return false
+      if (size > 1024 * 1024 || originalSize > 1024 * 1024) throw new Error('Office metadata is too large')
+      return true
+    } })[contentTypes]
+    if (!entries.has(required) || !metadata?.length || /macroenabled|vbaproject|macrosheet/i.test(new TextDecoder().decode(metadata))) {
+      throw new Error('Missing office parts or unsupported macros')
+    }
+  } catch {
+    throw new Error(`「${file.name}」缺少对应的 Office 文件结构或包含不受支持的宏，请检查后交付。`)
+  }
+}
+
+// Detect common server format failures before an artifact is announced.
 export async function validateNativeFileDelivery(file: File): Promise<void> {
   const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
   if (file.size <= 0) throw new Error('空文件可以留在本机工作区，请加入内容后再交付。')
   if (file.size > 24 * 1024 * 1024) throw new Error('云端单文件大小须在 24 MiB 以内。')
-  if (['.txt', '.md', '.csv', '.json', '.py', '.drawio', '.html', '.htm'].includes(extension)) {
+  if (isWorkbenchTextFile(file.name) || extension === '.py' || extension === '.drawio') {
     try {
       const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
       if (content.includes('\0')) throw new Error()
@@ -62,6 +94,8 @@ export async function validateNativeFileDelivery(file: File): Promise<void> {
     (extension === '.webp' && matches([0x52, 0x49, 0x46, 0x46]) && matches([0x57, 0x45, 0x42, 0x50], 8)) ||
     (['.docx', '.xlsx', '.pptx', '.zip'].includes(extension) && matches([0x50, 0x4b, 0x03, 0x04]))
   if (!valid) throw new Error(`「${file.name}」的文件内容与受支持格式不符，请检查后交付。`)
+  const required = requiredOfficePart[extension]
+  if (required) await validateOfficePackage(file, required)
 }
 
 export async function readVerifiedBytes(directory: FileSystemDirectoryHandle, version: NativeFileVersion): Promise<ArrayBuffer> {

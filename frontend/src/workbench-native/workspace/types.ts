@@ -1,9 +1,12 @@
+import type { NativeGoalRef, NativeGoalReport } from './goal'
+
 export interface NativeSession {
   id: string
   title: string
   createdAt: string
   updatedAt: string
   archived?: boolean
+  projectId?: string
 }
 
 export interface NativeFileVersion {
@@ -20,6 +23,14 @@ export interface NativeFileVersion {
   cloud?: NativeCloudFile
   legacy?: NativeLegacyFileIdentity
 }
+
+export interface NativeProjectFileVersion extends NativeFileVersion {
+  path: string
+}
+
+export type NativeProjectFileChange =
+  | { kind: 'write'; path: string; blob: Blob; baseVersionId?: string; previousPath?: string; source?: NativeFileVersion['source'] }
+  | { kind: 'delete'; path: string; baseVersionId: string }
 
 export interface NativeLegacyFileIdentity {
   resourceId: string
@@ -52,10 +63,13 @@ export type NativeFilePatch =
 
 export interface NativeProgressCommit {
   checkpoint?: unknown
+  localLibraryVersionIds?: readonly string[]
   receipts?: ReadonlyArray<{ id: string; value: unknown }>
   remoteRequests?: ReadonlyArray<{ id: string; value: unknown }>
   completedTurn?: NativeCompletedTurn
   runEvents?: { turnId: string; events: readonly import('../protocol').NativeRunBoundary[] }
+  goalTurn?: { current: NativeGoalRef; runId: string; commandId: string }
+  goalSettlement?: { runId: string; modelCalls: number; report?: NativeGoalReport }
 }
 
 export interface NativeCompletedTurn {
@@ -69,8 +83,9 @@ export interface NativeCompletedTurn {
 }
 
 export type NativeWorkspaceChange =
-  | { type: 'session' | 'checkpoint' | 'deleted' | 'conversation-outbox' | 'conversation-sync'; sessionId: string }
-  | { type: 'files'; sessionId?: string }
+  | { type: 'session' | 'checkpoint' | 'deleted' | 'conversation-outbox' | 'conversation-sync' | 'goal'; sessionId: string }
+  | { type: 'project'; projectId: string }
+  | { type: 'files'; sessionId?: string; projectId?: string }
 
 export interface NativeCloudFile {
   resourceId: string

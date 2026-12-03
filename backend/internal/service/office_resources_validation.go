@@ -21,6 +21,8 @@ var officeFileMIMEs = map[string]string{
 	".pdf":  "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
 	".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json",
 	".html": "text/html", ".htm": "text/html",
+	".js": "text/plain", ".mjs": "text/plain", ".cjs": "text/plain", ".jsx": "text/plain",
+	".ts": "text/plain", ".tsx": "text/plain", ".css": "text/plain",
 	".py": "text/x-python", ".drawio": "application/vnd.jgraph.mxfile", ".zip": "application/zip",
 }
 
@@ -128,7 +130,7 @@ func validateOfficeFile(name string, data []byte) (string, string, error) {
 			seen[name] = true
 			expanded += entry.UncompressedSize64
 		}
-	case ".txt", ".md", ".csv", ".json", ".py", ".drawio", ".html", ".htm":
+	case ".txt", ".md", ".csv", ".json", ".py", ".drawio", ".html", ".htm", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css":
 		if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 			return "", "", ErrOfficeResourceType
 		}

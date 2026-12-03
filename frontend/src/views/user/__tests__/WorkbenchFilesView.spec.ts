@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { workbenchChatApi, type AccountFile } from '@/api/workbenchChat'
 import WorkbenchFilesView from '../WorkbenchFilesView.vue'
 
@@ -24,10 +25,16 @@ const quota = { used_bytes: 2048, max_bytes: 1048576, used_files: 1, max_files: 
 
 let wrapper: ReturnType<typeof mount> | undefined
 async function setup() {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/workbench/files', component: WorkbenchFilesView },
+    { path: '/workbench/native/:conversationId?', name: 'NativeWorkbenchChat', component: { template: '<div />' } },
+  ] })
+  await router.push('/workbench/files')
   wrapper = mount(WorkbenchFilesView, {
     global: {
+      plugins: [router],
       stubs: {
-        AppLayout: { template: '<div><slot /></div>' },
+        WorkbenchChatLayout: { template: '<div data-testid="workbench-layout"><slot /></div>' },
         BaseDialog: { props: ['show', 'title'], template: '<section v-if="show" :aria-label="title"><slot /><slot name="footer" /></section>' },
         AccountFileFilters: true,
         ResourcePreview: { props: ['file'], template: '<div data-testid="preview">{{ file.version_id }}</div>' },
@@ -41,7 +48,7 @@ async function setup() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(workbenchChatApi.status).mockResolvedValue({ uploads_enabled: true })
+  vi.mocked(workbenchChatApi.status).mockResolvedValue({ uploads_enabled: true, browser_native_enabled: true })
   vi.mocked(workbenchChatApi.resources).mockResolvedValue({ items: [file], quota })
   vi.mocked(workbenchChatApi.resourceVersions).mockResolvedValue({ items: [file, firstVersion] })
   vi.mocked(workbenchChatApi.setResourceInLibrary).mockResolvedValue(file)
@@ -51,6 +58,7 @@ afterEach(() => wrapper?.unmount())
 describe('account workbench files', () => {
   it('shows account quota, live conversation count, and opens the exact historical version', async () => {
     const view = await setup()
+    expect(view.get('[data-testid="workbench-layout"]').exists()).toBe(true)
     expect(view.text()).toContain('2 KB / 1 MB')
     expect(view.text()).toContain('2 个对话引用')
     expect(view.get('[aria-label="查看来源对话 工作计划.docx"]').attributes('href')).toBe('/workbench/native/conversation-1')

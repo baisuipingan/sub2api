@@ -43,11 +43,24 @@ describe('Workbench navigation', () => {
     expect(router.resolve('/workbench/native/123').meta).toMatchObject({
       requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal',
     })
+    expect(router.resolve('/workbench/skills').name).toBe('WorkbenchSkills')
+    expect(router.resolve('/workbench/skills').meta).toMatchObject({
+      requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal',
+    })
     expect(router.resolve('/admin/workbench/settings').meta).toMatchObject({
       requiresAuth: true, requiresAdmin: true, workspaceArea: 'workbench', workspaceContext: 'admin',
     })
     expect(router.resolve('/admin/workbench/chat').name).toBe('AdminWorkbenchChat')
     expect(router.resolve('/admin/workbench/chat').meta.requiresAdmin).toBe(true)
+  })
+
+  it('opens an existing browser project files bookmark in authenticated workbench chat', async () => {
+    const router = createWorkbenchRouter()
+    await router.push('/workbench/projects/project-1/files?source=bookmark#files')
+    expect(router.currentRoute.value).toMatchObject({
+      name: 'NativeWorkbenchChat', query: { project: 'project-1', panel: 'project-files', source: 'bookmark' },
+      hash: '#files', meta: { requiresAuth: true, workspaceArea: 'workbench' },
+    })
   })
 
   it.each([

@@ -3,6 +3,8 @@ export interface NativeSkill {
   description: string
   instructions: string
   files: Record<string, string>
+  manualOnly?: boolean
+  source?: { packageName: string; packageVersion?: string; path: string }
 }
 
 export interface NativePlugin {
@@ -11,7 +13,7 @@ export interface NativePlugin {
   name: string
   description: string
   skills: NativeSkill[]
-  capabilities: Array<'workspace-read-batch' | 'mcp-resources'>
+  capabilities: Array<'mcp-resources'>
   hooks?: NativePluginHook[]
 }
 
@@ -27,10 +29,31 @@ export interface NativeConnectorResource {
   mimeType?: string
 }
 
+export interface NativeConnectorTool {
+  name: string
+  title?: string
+  description?: string
+  inputSchema: Record<string, unknown>
+}
+
+export interface NativeConnectorCall {
+  tool: NativeConnectorTool
+  arguments: string
+  turnId: string
+  itemId: string
+  endpoint: string
+}
+
+export type NativeConnectorCallResult =
+  | { status: 'completed' | 'failed'; text: string; requestId?: number }
+  | { status: 'uncertain' }
+
 export interface NativeExtensionGrant {
   userId: number
   sessionId: string
-  kind: 'plugin' | 'project' | 'connector'
+  projectId?: string
+  pluginRevision?: string
+  kind: 'skill' | 'plugin' | 'project' | 'connector'
   id: string
   revision: string
 }
@@ -39,8 +62,9 @@ export interface NativeExtensionSelection {
   userId: number
   sessionId: string
   plugins: Array<{ plugin: NativePlugin; grant: NativeExtensionGrant }>
+  skills?: Array<{ packageId: string; version: number; skills: NativeSkill[]; grant: NativeExtensionGrant }>
   project?: { name: string; path: string; instructions: Record<string, string>; grant: NativeExtensionGrant }
-  connector?: { name: string; resources: NativeConnectorResource[]; grant: NativeExtensionGrant }
+  connector?: { name: string; endpoint?: string; resources: NativeConnectorResource[]; tools?: NativeConnectorTool[]; grant: NativeExtensionGrant }
 }
 
 export interface NativeExtensionResource {
@@ -52,12 +76,20 @@ export interface NativeExtensionResource {
 export type NativeExtensionEvent =
   | { type: 'skill-loaded'; name: string; pluginId: string }
   | { type: 'connector-read'; uri: string; status: 'running' | 'completed' | 'failed' }
-  | { type: 'child-read'; id: string; fileVersionId: string; status: 'running' | 'completed' | 'failed' }
+  | { type: 'connector-call'; name: string; status: 'completed' | 'failed' | 'uncertain' }
   | { type: 'turn-started' | 'turn-settled'; turnId: string }
   | { type: 'tool-started' | 'tool-settled'; turnId: string; toolCallId: string; toolName: string; durationMs?: number }
   | { type: 'hook-settled'; id: string; pluginId: string; label: string; status: 'completed' | 'failed'; durationMs: number }
 
 export const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+export function isRetiredNativeDeliveryPlugin(id: string): boolean {
+  return id === 'builtin-html' || id === 'builtin-workbook'
+}
+
+// The 768 KiB local catalog also needs room for per-turn grants when selected.
+export const maximumNativeExtensionSnapshotBytes = 800 * 1024
+export const maximumNativeExtensionPackages = 24
+export const maximumSkillReferenceBytes = 64 * 1024
 const unsafeSegments = new Set(['.', '..', '__proto__', 'constructor', 'prototype'])
 
 export function validateExtensionPath(path: string): string {
@@ -98,11 +130,18 @@ export function validateNativeSkill(value: unknown): NativeSkill {
   if (entries.length > 24) throw new Error('技能最多包含 24 个引用文件。')
   for (const [path, content] of entries) {
     if (!isSkillResource(path)) throw new Error('技能资源只支持引用资料、文本模板和静态数据。')
-    files[validateExtensionPath(path)] = boundedText(content, 8_192, '技能资源', true)
+    files[validateExtensionPath(path)] = boundedText(content, maximumSkillReferenceBytes, '技能资源', true)
   }
+  const source = input.source === undefined ? undefined : record(input.source)
   return {
     name: validateName(input.name), description: boundedText(input.description, 1_024, '技能描述'),
     instructions: boundedText(input.instructions, 24_576, '技能说明'), files,
+    ...(input.manualOnly === true && { manualOnly: true }),
+    ...(source && { source: {
+      packageName: boundedText(source.packageName, 120, 'Pi 包名称'),
+      ...(source.packageVersion !== undefined && { packageVersion: boundedText(source.packageVersion, 80, 'Pi 包版本') }),
+      path: validateExtensionPath(boundedText(source.path, 240, '技能路径')),
+    } }),
   }
 }
 
@@ -143,7 +182,7 @@ export function validateNativePlugin(value: unknown, builtin = false): NativePlu
   const capabilities = input.capabilities
   if (input.schema !== 1 || typeof input.version !== 'number' || !Number.isSafeInteger(input.version) || input.version < 1 ||
       !Array.isArray(input.skills) || input.skills.length > 12 || !Array.isArray(capabilities) ||
-      capabilities.some(value => value !== 'workspace-read-batch' && value !== 'mcp-resources') || (!builtin && capabilities.length > 0)) {
+      capabilities.some(value => value !== 'mcp-resources') || (!builtin && capabilities.length > 0)) {
     throw new Error('插件格式或权限无效。')
   }
   const id = validateName(input.id)
@@ -201,5 +240,39 @@ export function validateConnectorResource(value: unknown): NativeConnectorResour
       ? { description: boundedText(item.description, 1_024, '资源描述') } : {}),
     ...(typeof item.mimeType === 'string' && item.mimeType.trim()
       ? { mimeType: boundedText(item.mimeType, 128, '资源格式') } : {}),
+  }
+}
+
+export const maxConnectorArguments = 8_192
+export const uncertainConnectorResult = '外部工具执行效果待确认。请检查原服务，避免重复提交。'
+export const nativeMCPToolPrefix = 'mcp_call_'
+
+export function isNativeMCPTool(name: string): boolean {
+  return /^mcp_call_(?:[1-9]|1[0-2])$/.test(name)
+}
+
+export function validateConnectorTool(value: unknown): NativeConnectorTool {
+  const item = record(value)
+  const name = boundedText(item.name, 128, '连接器工具名')
+  if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw new Error('连接器工具名无效。')
+  const inputSchema = record(item.inputSchema)
+  if (inputSchema.type !== 'object') throw new Error('连接器工具须接受 JSON 对象。')
+  boundedText(JSON.stringify(inputSchema), 8_192, '连接器工具参数规范')
+  const pending: Array<{ value: unknown; depth: number }> = [{ value: inputSchema, depth: 0 }]
+  for (let visited = 0; pending.length; visited++) {
+    const node = pending.pop()!
+    if (node.depth > 12 || visited >= 512) throw new Error('连接器工具参数规范过于复杂。')
+    if (!node.value || typeof node.value !== 'object') continue
+    for (const [key, child] of Object.entries(node.value)) {
+      if (['$ref', '$dynamicRef', '$recursiveRef', 'pattern', 'patternProperties', '__proto__', 'constructor', 'prototype'].includes(key)) {
+        throw new Error('连接器工具参数规范包含当前浏览器不支持的引用或匹配规则。')
+      }
+      pending.push({ value: child, depth: node.depth + 1 })
+    }
+  }
+  return {
+    name, inputSchema,
+    ...(typeof item.title === 'string' && item.title.trim() && { title: boundedText(item.title, 240, '连接器工具标题') }),
+    ...(typeof item.description === 'string' && item.description.trim() && { description: boundedText(item.description, 1_536, '连接器工具描述') }),
   }
 }

@@ -22,13 +22,13 @@ const setViewportWidth = (width: number) => {
   })
 }
 
-const mockTriggerRect = (left: number, width: number) => {
+const mockTriggerRect = (left: number, width: number, top = 20) => {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
     x: left,
-    y: 20,
-    top: 20,
+    y: top,
+    top,
     right: left + width,
-    bottom: 60,
+    bottom: top + 40,
     left,
     width,
     height: 40,
@@ -112,6 +112,27 @@ describe('Select dropdown viewport constraints', () => {
     expect(dropdown?.style.left).toBe('312px')
     expect(dropdown?.style.minWidth).toBe('0px')
     expect(dropdown?.style.maxWidth).toBe('0px')
+  })
+
+  it.each([false, true])('points the placement chevron toward the open menu (above=%s)', async (above) => {
+    mockTriggerRect(20, 80, above ? window.innerHeight - 60 : 20)
+    const wrapper = mount(Select, {
+      props: {
+        modelValue: 'example',
+        options: [{ value: 'example', label: 'Example' }],
+        chevronFollowsPlacement: true,
+      },
+    })
+    unmountWrapper = () => wrapper.unmount()
+    expect(wrapper.get('.select-icon svg').classes()).not.toContain('rotate-180')
+
+    await wrapper.get('button').trigger('click')
+    await nextTick()
+    await nextTick()
+
+    const dropdown = document.body.querySelector<HTMLElement>('.select-dropdown-portal')
+    expect(dropdown?.style[above ? 'bottom' : 'top']).toBe('64px')
+    expect(wrapper.get('.select-icon svg').classes().includes('rotate-180')).toBe(above)
   })
 })
 

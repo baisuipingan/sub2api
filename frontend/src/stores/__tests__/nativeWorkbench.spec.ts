@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NativeRunInput, NativeRunUpdate, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeToolActivity } from '@/workbench-native/presentation'
 import { useNativeWorkbenchStore } from '../nativeWorkbench'
 
 const { refreshAuthTokens } = vi.hoisted(() => ({ refreshAuthTokens: vi.fn() }))
@@ -48,6 +49,33 @@ it('asks for missing conversation boundaries and applies only scoped snapshots',
   state({ conversationId: input.sessionId, sequence: 1, events: events.slice(0, 1), reset: false }, 1)
   expect(store.checkpoint?.modelCalls).toBe(3)
   worker.emit({ type: 'idle' })
+})
+
+it('reads additional pages before applying the recovered state and closing the worker', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance!
+  const checkpoint = {
+    version: 1 as const, runId: 'turn', status: 'completed' as const, policy: input.policy,
+    modelCalls: 3, toolCalls: 0, messages: [], turns: [],
+  }
+  const events = [1, 2, 3].map(sequence => ({ kind: 'model' as const, state: 'completed' as const,
+    itemId: `model-${sequence}`, turnId: 'turn', sequence }))
+  worker.emit({ type: 'state', checkpoint, update: {
+    conversationId: input.sessionId, sequence: 3, reset: false, events: events.slice(2),
+  } })
+  worker.emit({ type: 'idle' })
+  worker.emit({ type: 'run-events', update: {
+    conversationId: input.sessionId, sequence: 2, reset: false, replay: true, more: true, events: events.slice(0, 2),
+  } })
+  expect(store.checkpoint).toBeUndefined()
+  expect(store.busy).toBe(true)
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'subscribe', conversationId: input.sessionId, after: 2 })
+  worker.emit({ type: 'state', checkpoint, update: {
+    conversationId: input.sessionId, sequence: 3, reset: false, replay: true, events: events.slice(2),
+  } })
+  expect(store.checkpoint).toEqual(checkpoint)
+  expect(store.busy).toBe(false)
 })
 
 const input: NativeRunInput = {
@@ -125,6 +153,37 @@ it('updates parallel tools in place and leaves committed activity projected afte
   worker?.emit({ type: 'idle' })
   expect(store.busy).toBe(false)
   expect(store.turns[0]?.items.map(item => item.kind === 'tool' && item.state)).toEqual(['done', 'done'])
+})
+
+it('sends stop-child only for a running child of the current turn', () => {
+  const store = useNativeWorkbenchStore()
+  store.start(input)
+  const worker = TestWorker.instance!
+  worker.emit({ type: 'state', checkpoint: {
+    version: 1, runId: 'turn', status: 'running', policy: input.policy,
+    modelCalls: 2, toolCalls: 1, messages: [], turns: [],
+  } })
+  const activity: NativeToolActivity = {
+    kind: 'tool', state: 'running', id: 'tool', label: 'Delegate', preview: '', sources: [],
+    childRuns: [
+      { id: 'active-child', label: 'Active', status: 'running', model_calls: 1, tool_calls: 0 },
+      { id: 'done-child', label: 'Done', status: 'completed', model_calls: 1, tool_calls: 0 },
+    ],
+  }
+  worker.emit({ type: 'tool', turnId: 'turn', activity })
+  worker.postMessage.mockClear()
+  store.stopChild('old-turn', 'active-child')
+  store.stopChild('turn', 'done-child')
+  expect(worker.postMessage).not.toHaveBeenCalled()
+  store.stopChild('turn', 'active-child')
+  expect(worker.postMessage).toHaveBeenCalledOnce()
+  expect(worker.postMessage).toHaveBeenCalledWith({ type: 'stop-child', expectedTurnId: 'turn', childId: 'active-child' })
+  worker.emit({ type: 'tool', turnId: 'turn', activity: { ...activity, childRuns: [
+    { ...activity.childRuns![0]!, status: 'stopping' }, activity.childRuns![1]!,
+  ] } })
+  store.stopChild('turn', 'active-child')
+  expect(worker.postMessage).toHaveBeenCalledOnce()
+  worker.emit({ type: 'idle' })
 })
 
 it('shows the current worker phase and clears it when the task settles', () => {

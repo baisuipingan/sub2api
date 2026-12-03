@@ -1,9 +1,11 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import type { NativeCheckPoint, NativeRunPhase } from '@/workbench-native/protocol'
 import type { NativeFileVersion } from '@/workbench-native/workspace'
 import type { NativeConversationFile } from '@/workbench-native/workspace/conversationSync'
+import { requestedSessionAction } from '@/workbench-native/sessionActions'
 import NativeWorkbenchChatView from '../NativeWorkbenchChatView.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -14,7 +16,14 @@ const mocks = vi.hoisted(() => ({
   checkpoint: vi.fn(),
   earlier: vi.fn(),
   conversationState: vi.fn(),
+  listSessions: vi.fn(),
+  getSession: vi.fn(),
+  getProject: vi.fn(),
+  changeGoal: vi.fn(),
+  conversationChanges: vi.fn(),
+  copyToClipboard: vi.fn(),
   read: vi.fn(),
+  readConversationFile: vi.fn(),
   observe: vi.fn(),
   hydrate: vi.fn(),
   renderDocument: vi.fn(),
@@ -22,7 +31,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { conversationId: 'thread-1' } }),
+  onBeforeRouteLeave: vi.fn(),
+  useRoute: () => route,
   useRouter: () => ({}),
 }))
 vi.mock('@vueuse/core', async importOriginal => ({
@@ -36,6 +46,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/stores/nativeWorkbench', () => ({
   useNativeWorkbenchStore: () => runtime,
 }))
+vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: ref(false), copyToClipboard: mocks.copyToClipboard }) }))
 vi.mock('@/api/workbenchChat', () => ({
   workbenchChatApi: {
     status: async () => ({ browser_native_enabled: true, agent_group_id: 1, files_enabled: true, uploads_enabled: true }),
@@ -43,6 +54,10 @@ vi.mock('@/api/workbenchChat', () => ({
   },
 }))
 vi.mock('@/workbench-native/workspace', () => ({ openNativeWorkspace: mocks.openWorkspace }))
+vi.mock('@/workbench-native/extensions/policy', async importOriginal => ({
+  ...await importOriginal<typeof import('@/workbench-native/extensions/policy')>(),
+  getNativeExtensionPolicy: async () => ({ allow_imports: true, allow_direct_mcp: true, disabled_builtins: [] }),
+}))
 vi.mock('@/workbench-native/workspace/cloud', async importOriginal => ({
   ...await importOriginal<typeof import('@/workbench-native/workspace/cloud')>(),
   assertWorkbenchAccountToken: () => 'fixture-session',
@@ -64,6 +79,8 @@ vi.mock('@/workbench-native/workspace/deliveries', () => ({
 vi.mock('@/components/workbench/chat/docxPreview', () => ({ renderDOCXPreview: mocks.renderDocument }))
 
 const createdAt = '2026-11-28T10:00:00Z'
+const session = { id: 'thread-1', title: '测试对话', createdAt, updatedAt: createdAt }
+const route = reactive({ params: { conversationId: session.id }, query: {} as Record<string, string>, hash: '' })
 const local: NativeFileVersion = {
   id: 'local-version', resourceId: 'local-resource', name: '草稿.docx', mime: 'application/octet-stream',
   bytes: 12, sha256: 'a'.repeat(64), source: 'generated', createdAt, inLibrary: false,
@@ -76,6 +93,7 @@ const remote: NativeConversationFile = {
 let wrapper: VueWrapper | undefined
 const compact = ref(false)
 const runtime = reactive({
+  approvals: [],
   busy: false, accountId: 42, sessionId: 'thread-1', phase: undefined as NativeRunPhase | undefined,
   commentary: '', output: '', recoverableSteering: new Map(), start: vi.fn(),
 })
@@ -86,7 +104,8 @@ async function setup() {
     global: {
       stubs: {
         WorkbenchChatLayout: { template: '<div><slot /></div>' },
-        BaseDialog: true, ConfirmDialog: true, ChatComposer: true, Icon: true, RouterLink: true,
+        BaseDialog: true, ChatComposer: true, ChatExportDialog: true, Icon: true, RouterLink: true, WorkbenchSessionMenu: true,
+        ProjectFilesDrawer: true, NativeDirectoryDialog: true,
       },
     },
   })
@@ -104,28 +123,39 @@ async function activate(view: VueWrapper, selector: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  route.params.conversationId = session.id
+  route.query = {}
   compact.value = false
   Object.assign(runtime, { busy: false, phase: undefined, commentary: '', output: '' })
   mocks.media.mockReturnValue(compact)
   mocks.files.mockResolvedValue([local])
   mocks.checkpoint.mockResolvedValue(undefined)
   mocks.conversationState.mockResolvedValue({})
+  mocks.listSessions.mockResolvedValue([session])
+  mocks.getSession.mockResolvedValue(session)
+  mocks.getProject.mockResolvedValue(undefined)
+  mocks.conversationChanges.mockResolvedValue([])
   mocks.manifest.mockResolvedValue([remote])
   mocks.version.mockImplementation(async id => id === local.id ? local : undefined)
   mocks.read.mockResolvedValue({ name: local.name, arrayBuffer: async () => new ArrayBuffer(12) })
   mocks.renderDocument.mockResolvedValue('<p>Preview</p>')
   mocks.observe.mockReturnValue(() => {})
   mocks.openWorkspace.mockResolvedValue({
-    listSessions: async () => [{ id: 'thread-1', title: '测试对话', createdAt, updatedAt: createdAt }],
+    listSessions: mocks.listSessions,
+    getSession: mocks.getSession,
+    getProject: mocks.getProject,
     listFiles: mocks.files,
     loadCheckpoint: mocks.checkpoint,
     conversationState: mocks.conversationState,
-    listConversationChanges: async () => [],
+    changeGoal: mocks.changeGoal,
+    withSession: async (_id: string, use: (lease: unknown) => Promise<unknown>) => use({}),
+    listConversationChanges: mocks.conversationChanges,
     listConversationFiles: mocks.manifest,
     listConversationOutbox: async () => [],
     listConversationDeliveryFailures: async () => ({}),
     getFileVersion: mocks.version,
     readFile: mocks.read,
+    readConversationFile: mocks.readConversationFile,
     observe: mocks.observe,
     close: () => {},
   })
@@ -133,7 +163,65 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  requestedSessionAction.value = undefined
   document.body.replaceChildren()
+})
+
+it('opens a browser project in hosted chat and supplies the project to the account runtime', async () => {
+  const project = { id: 'local-project', name: '资料项目', createdAt, updatedAt: createdAt }
+  const inProject = { ...session, projectId: project.id }
+  mocks.listSessions.mockResolvedValue([inProject])
+  mocks.getSession.mockResolvedValue(inProject)
+  mocks.getProject.mockResolvedValue(project)
+  mocks.conversationState.mockResolvedValue({ revision: 1, remote: { revision: 1 } })
+  const view = await setup()
+
+  expect(view.text()).toContain('已同步到账号')
+  await view.get('button[aria-label="项目文件"]').trigger('click')
+  expect(view.getComponent({ name: 'ProjectFilesDrawer' }).props('project')).toEqual(project)
+
+  requestedSessionAction.value = { userId: 42, sessionId: session.id, action: 'directory' }
+  await flushPromises()
+  expect(view.findComponent({ name: 'NativeDirectoryDialog' }).exists()).toBe(false)
+
+  const composer = view.getComponent(ChatComposer)
+  composer.vm.$emit('update:modelValue', '读取项目文件')
+  await nextTick()
+  composer.vm.$emit('send')
+  await flushPromises()
+
+  expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({
+    userId: 42, sessionId: session.id, sessionToken: 'fixture-session', prompt: '读取项目文件',
+  }), { id: project.id })
+})
+
+it('explains a project bookmark opened in a browser without the project', async () => {
+  route.params.conversationId = ''
+  route.query = { project: 'other-browser-project', panel: 'project-files' }
+  const view = await setup()
+
+  expect(mocks.getProject).toHaveBeenCalledWith('other-browser-project')
+  expect(view.text()).toContain('此项目在当前浏览器不可用')
+  expect(view.find('button[aria-label="项目文件"]').exists()).toBe(false)
+  expect(view.getComponent(ChatComposer).props('disabled')).toBe(true)
+})
+
+it('saves the composer goal and starts its persisted revision', async () => {
+  const goal = { id: 'saved-goal', revision: 1, objective: '检查文档', acceptance: '列出所有遗漏', status: 'active', updatedAt: createdAt }
+  mocks.changeGoal.mockResolvedValue(goal)
+  const view = await setup()
+  const composer = view.getComponent(ChatComposer)
+  composer.vm.$emit('command', 'goal')
+  await nextTick()
+  expect(composer.props('placeholderOverride')).toContain('验收条件')
+  composer.vm.$emit('update:modelValue', '检查文档\n验收条件：列出所有遗漏')
+  composer.vm.$emit('send')
+  await flushPromises()
+
+  expect(mocks.changeGoal).toHaveBeenCalledWith('thread-1', { kind: 'set', objective: goal.objective, acceptance: goal.acceptance, autoContinue: true })
+  expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ goal: { id: goal.id, revision: goal.revision }, files: [] }))
+  expect(runtime.start.mock.calls[0]?.[0]).not.toHaveProperty('prompt')
+  expect(composer.props('placeholderOverride')).toBeUndefined()
 })
 
 it('distinguishes the first wait, model reasoning, streamed text and file preparation', async () => {
@@ -173,8 +261,35 @@ it('offers only stop reconciliation for an interrupted turn with a saved stop in
   expect(controls.text()).toContain('远端停止状态待确认')
   expect(controls.findAll('button').map(button => button.text())).toEqual(['确认停止状态'])
   await controls.get('button').trigger('click')
+  await flushPromises()
   expect(runtime.start).toHaveBeenCalledWith({ userId: 42, sessionId: 'thread-1', sessionToken: 'fixture-session', policy,
     stopTurnId: 'original-turn' })
+})
+
+it.each(['delivery', 'error'] as const)('keeps the branch menu available when a committed turn has only a %s', async outcome => {
+  const policy = { model: { id: 'fixture' }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 }
+  const status = outcome === 'error' ? 'failed' : 'completed'
+  const timestamp = Date.parse(createdAt)
+  const turnId = 'branch-point'
+  const run: NativeCheckPoint = { version: 1, status, runId: turnId, modelCalls: 1, toolCalls: 0, policy,
+    messages: [{ role: 'user', content: '保存结果', timestamp }], turnsByMessage: { 0: {
+      runId: turnId, ...(outcome === 'delivery' ? { deliveryVersionIds: [local.id] } : {}),
+    } } }
+  mocks.checkpoint.mockResolvedValue(run)
+  mocks.conversationChanges.mockResolvedValue([{ kind: 'turn', turn: { id: turnId, status, messages: [] } }])
+  const view = await setup()
+
+  expect(view.get('.bs-chat-user-actions time').attributes('datetime')).toBe(new Date(timestamp).toISOString())
+  await view.get('[aria-label="复制问题"]').trigger('click')
+  expect(mocks.copyToClipboard).toHaveBeenCalledWith('保存结果')
+  const menu = view.get('[aria-label="更多回答操作"]')
+  expect(menu.attributes('aria-expanded')).toBe('false')
+  expect(view.find('[aria-label="重新生成"]').exists()).toBe(false)
+  await menu.trigger('click')
+  await flushPromises()
+  const branch = [...document.querySelectorAll('[role="menuitem"]')].find(button => button.textContent?.includes('从此轮创建分支'))
+  expect(branch).toBeDefined()
+  expect(branch?.getAttribute('aria-disabled')).toBeNull()
 })
 
 it('keeps loaded history available and anchors the same turn when older messages are inserted', async () => {
@@ -197,7 +312,7 @@ it('keeps loaded history available and anchors the same turn when older messages
   const turns = view.findAll<HTMLElement>('.native-turn')
   expect(turns).toHaveLength(28)
   expect(view.findAll('.native-turn-deferred')).toHaveLength(24)
-  expect(turns[0]?.text()).toBe('消息 0')
+  expect(turns[0]?.get('.bs-chat-user-bubble').text()).toBe('消息 0')
   expect(turns.at(-1)?.classes()).not.toContain('native-turn-deferred')
   const scroll = view.get<HTMLElement>('.bs-chat-message-scroll').element
   vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue({ top: 0 } as DOMRect)
@@ -217,6 +332,56 @@ it('keeps loaded history available and anchors the same turn when older messages
 })
 
 describe('native workbench document preview', () => {
+  it('lazily shows a patch rename from the exact local versions and clears the diff when a version is removed', async () => {
+    const before = { ...local, id: '9ee0832a-26b9-4f9e-8ba7-937f03f9460e', name: '旧稿.html' }
+    const after = { ...local, id: '826ad9bc-8e9e-4450-806a-b9594a677b86', name: '新稿.html', parentVersionId: before.id }
+    const timestamp = Date.parse(createdAt)
+    const tool = { type: 'toolCall' as const, id: 'rename-patch', name: 'apply_patch', arguments: { patch: 'uncommitted patch text' } }
+    mocks.files.mockResolvedValue([before, after])
+    mocks.checkpoint.mockResolvedValue({
+      version: 1, status: 'completed', runId: 'rename-run', modelCalls: 1, toolCalls: 1,
+      policy: { model: { id: 'gpt' }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 },
+      messages: [
+        { role: 'user', content: '改名并更新内容', timestamp },
+        { role: 'assistant', api: 'openai-responses', provider: 'openai', model: 'gpt', timestamp,
+          stopReason: 'toolUse', content: [tool], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+        { role: 'toolResult', toolCallId: tool.id, toolName: tool.name, isError: false, timestamp,
+          content: [], details: { files: [{ name: after.name, previous_name: before.name, status: 'moved',
+            version_id: after.id, parent_version_id: before.id }] } },
+      ],
+    } satisfies NativeCheckPoint)
+    mocks.readConversationFile.mockImplementation(async (_session: string, id: string) => {
+      const bytes = new TextEncoder().encode(id === before.id ? '本机旧内容\n' : '<script>本机新内容</script>\n')
+      return { size: bytes.length, arrayBuffer: async () => bytes.buffer }
+    })
+
+    const view = await setup()
+    const disclosure = view.get('.native-activity-disclosure')
+    const diffButton = disclosure.get('button[aria-label="查看 旧稿.html → 新稿.html 的差异"]')
+    expect(mocks.readConversationFile).not.toHaveBeenCalled()
+    await diffButton.trigger('click')
+    await flushPromises()
+    expect(mocks.readConversationFile.mock.calls).toEqual([
+      ['thread-1', before.id, expect.any(AbortSignal)], ['thread-1', after.id, expect.any(AbortSignal)],
+    ])
+    expect(view.get('.native-diff-removed code').text()).toBe('本机旧内容')
+    expect(view.get('.native-diff-added code').text()).toBe('<script>本机新内容</script>')
+    expect(view.find('.native-diff script').exists()).toBe(false)
+    expect(mocks.hydrate).not.toHaveBeenCalled()
+
+    mocks.files.mockResolvedValue([after])
+    const observe = mocks.observe.mock.calls[0]?.[0] as (event: { type: 'files'; sessionId: string }) => void
+    observe({ type: 'files', sessionId: 'thread-1' })
+    await flushPromises()
+    expect(view.find('.native-diff').exists()).toBe(false)
+    expect(disclosure.text()).toContain('无法显示差异')
+    expect(disclosure.text()).not.toContain('本机旧内容')
+    await diffButton.trigger('click')
+    await diffButton.trigger('click')
+    expect(mocks.readConversationFile).toHaveBeenCalledTimes(2)
+  })
+
   it('shows the diff against the exact cloud parent and returns to the current file preview', async () => {
     const parent = { ...remote, version_id: 'parent', name: '结果.txt' }
     const parentVersion = { ...local, id: parent.version_id, name: parent.name }

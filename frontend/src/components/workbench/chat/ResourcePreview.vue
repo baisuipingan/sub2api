@@ -1,7 +1,7 @@
 <template>
   <section class="bs-chat-workspace bso-workspace" :class="{ fullscreen }" :aria-label="file ? file.name : '文件工作区'">
     <header class="bso-workspace-toolbar">
-      <button v-if="file" type="button" class="bs-chat-icon" aria-label="返回文件列表" title="返回文件列表" @click="emit('preview', null)"><Icon name="arrowLeft" size="sm" /></button>
+      <button v-if="file" ref="backButton" type="button" class="bs-chat-icon" aria-label="返回文件列表" title="返回文件列表" @click="emit('preview', null)"><Icon name="arrowLeft" size="sm" /></button>
       <strong><span class="bso-workspace-title" :title="file?.name">{{ file?.name || '文件工作区' }}</span><span v-if="!file && files.length" class="bso-workspace-count">{{ files.length }}</span></strong>
       <button v-if="file && !readOnly && editable(file)" type="button" class="bso-continue-edit" title="基于当前文件版本继续修改" @click="emit('edit', file)"><Icon name="edit" size="sm" /><span>继续修改</span></button>
       <button v-if="file" type="button" class="bs-chat-icon" :disabled="downloading" aria-label="下载文件" title="下载原文件" @click="download(file)"><Icon :name="downloading ? 'refresh' : 'download'" :class="{ 'bs-chat-spin': downloading }" size="sm" /></button>
@@ -40,9 +40,10 @@ import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbench
 const DrawioPreview = defineAsyncComponent(() => import('./DrawioPreview.vue'))
 const HtmlPreview = defineAsyncComponent(() => import('./HtmlPreview.vue'))
 type AccessVariant = 'preview' | 'original'
-const props = defineProps<{ files: ChatArtifact[]; file: ChatArtifact | null; filesLoading?: boolean; filesLoadFailed?: boolean; fullscreen?: boolean; hideFullscreen?: boolean; readOnly?: boolean; docxOnly?: boolean; editableExtensions?: string[]; loadAccess?: (versionId: string, variant: AccessVariant, signal: AbortSignal) => Promise<ChatResourceAccess> }>()
+const props = defineProps<{ files: ChatArtifact[]; file: ChatArtifact | null; filesLoading?: boolean; filesLoadFailed?: boolean; fullscreen?: boolean; hideFullscreen?: boolean; readOnly?: boolean; docxOnly?: boolean; editableExtensions?: string[]; loadFile?: (versionId: string, signal: AbortSignal) => Promise<File>; loadAccess?: (versionId: string, variant: AccessVariant, signal: AbortSignal) => Promise<ChatResourceAccess> }>()
 const emit = defineEmits<{ preview: [file: ChatArtifact | null]; close: []; fullscreen: []; edit: [file: ChatArtifact]; error: [message: string] }>()
 const loading = ref(false), downloading = ref(false), error = ref(''), previewURL = ref(''), text = ref(''), kind = ref('unsupported')
+const backButton = ref<HTMLButtonElement>()
 const docxMarkup = ref('')
 const auth = useAuthStore()
 const showSource = ref(false)
@@ -74,6 +75,10 @@ async function getAccess(file: ChatArtifact, signal: AbortSignal, force = false,
   return access
 }
 async function previewResponse(file: ChatArtifact, access: ChatResourceAccess, controller: AbortController, original = false) {
+  if (props.loadFile) {
+    const blob = await props.loadFile(file.version_id, controller.signal)
+    return new Response(blob, { headers: { 'Content-Type': blob.type, 'Content-Length': String(blob.size) } })
+  }
   const request = (value: ChatResourceAccess) => fetch(validURL((!original && value.preview_url) || value.url), { signal: controller.signal, referrerPolicy: 'no-referrer', credentials: 'omit' })
   let response = await request(access)
   if (response.status === 403 && !controller.signal.aborted) response = await request(await getAccess(file, controller.signal, true))
@@ -131,10 +136,17 @@ async function loadPreview(force = false) {
   if (force) discardPreview(file.version_id)
   loading.value = true
   try {
-    const access = await getAccess(file, controller.signal, force)
+    const access = props.loadFile ? { url: '' } : await getAccess(file, controller.signal, force)
     if (ownEpoch !== epoch) return
     kind.value = previewKind(file, access)
-    if (kind.value === 'image') previewURL.value = validURL(access.preview_url || access.url)
+    if (kind.value === 'image') {
+      if (props.loadFile) {
+        const blob = await props.loadFile(file.version_id, controller.signal)
+        if (ownEpoch !== epoch) return
+        const value = { kind: 'image', url: URL.createObjectURL(blob), text: '', bytes: blob.size }
+        cachePreview(file.version_id, value); showPreview(value)
+      } else previewURL.value = validURL(access.preview_url || access.url)
+    }
     else if (kind.value === 'pdf') {
       const blob = await pdfPreviewBlob(await previewResponse(file, access, controller))
       if (ownEpoch !== epoch) return
@@ -177,6 +189,11 @@ async function download(file: ChatArtifact) {
   const owner = ownerEpoch, controller = new AbortController(); downloadController = controller
   downloading.value = true; error.value = ''
   try {
+    if (props.loadFile) {
+      const blob = await props.loadFile(file.version_id, controller.signal)
+      if (owner === ownerEpoch && !controller.signal.aborted) saveAs(blob, file.name)
+      return
+    }
     let access = await getAccess(file, controller.signal, false, 'original')
     const original = previewCache.get(file.version_id)?.docx?.original
     if (original) {
@@ -200,5 +217,5 @@ function imageFailed() { error.value = '图片加载失败，请重试'; if (pro
 watch(() => props.file?.version_id, () => { showSource.value = false; void loadPreview() }, { immediate: true })
 watch(() => auth.user?.id, () => { ++ownerEpoch; ++epoch; fetchController?.abort(); downloadController?.abort(); clearCaches(); previewURL.value = ''; text.value = ''; docxMarkup.value = ''; error.value = ''; loading.value = false; downloading.value = false }, { flush: 'sync' })
 onBeforeUnmount(() => { ++ownerEpoch; ++epoch; fetchController?.abort(); downloadController?.abort(); clearCaches() })
-defineExpose({ download })
+defineExpose({ download, focusBack: () => backButton.value?.focus({ preventScroll: true }) })
 </script>

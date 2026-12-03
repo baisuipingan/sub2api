@@ -106,13 +106,13 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 		}
 
 		// Try local override first
-		if !isOfficeAsset(cleanPath) && s.tryServeOverride(c, cleanPath) {
+		if !isBundledRuntimeAsset(cleanPath) && s.tryServeOverride(c, cleanPath) {
 			return
 		}
 
 		// Serve static files normally (hashed assets get long-lived cache headers)
 		applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-		applyOfficeWorkerHeaders(c.Writer.Header(), cleanPath)
+		applyRuntimeWorkerHeaders(c.Writer.Header(), cleanPath)
 		if !serveCompressedOfficeAsset(c.Writer, c.Request, s.distFS, cleanPath) {
 			s.fileServer.ServeHTTP(c.Writer, c.Request)
 		}
@@ -334,11 +334,11 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 		if file, err := distFS.Open(cleanPath); err == nil {
 			_ = file.Close()
 			// Try local override first
-			if !isOfficeAsset(cleanPath) && tryServeOverrideFile(c, overrideDir, cleanPath) {
+			if !isBundledRuntimeAsset(cleanPath) && tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
 			}
 			applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-			applyOfficeWorkerHeaders(c.Writer.Header(), cleanPath)
+			applyRuntimeWorkerHeaders(c.Writer.Header(), cleanPath)
 			if !serveCompressedOfficeAsset(c.Writer, c.Request, distFS, cleanPath) {
 				fileServer.ServeHTTP(c.Writer, c.Request)
 			}

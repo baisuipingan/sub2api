@@ -3,13 +3,16 @@ import type { ChatModel } from '@/types/workbenchChat'
 import type { NativeModelOperation } from './modelTransport'
 import type { NativePresentedCheckPoint, NativeToolActivity } from './presentation'
 import type { NativeContextState } from './context'
-import type { NativeExtensionEvent, NativeExtensionGrant, NativeExtensionResource, NativeExtensionSelection } from './extensions/definitions'
+import type { NativeConnectorCall, NativeConnectorCallResult, NativeExtensionEvent, NativeExtensionGrant, NativeExtensionResource, NativeExtensionSelection } from './extensions/definitions'
 import type { NativeDirectoryAction, NativeDirectoryGrant } from './workspace/directoryProtocol'
+import type { NativeGoalRef, NativeGoalReport } from './workspace/goal'
+import type { HtmlInteractionReport, HtmlInteractionStep } from '@/components/workbench/chat/htmlPreviewProtocol'
 
 export interface NativeRunPolicy {
   model: ChatModel
   reasoning: string
   webSearch: boolean
+  webRead?: boolean
   searchPrice?: number
   office: boolean
   maxModelCalls: number
@@ -20,12 +23,17 @@ export interface NativeRunInput {
   userId: number
   sessionId: string
   sessionToken: string
+  workspaceProjectId?: string | null
+  localOnly?: true
+  htmlInteraction?: true
   policy: NativeRunPolicy
   prompt?: string
   files?: string[]
   replaceRunId?: string
   stopTurnId?: string
   commandId?: string
+  goal?: NativeGoalRef
+  autoGoal?: true
   extensions?: NativeExtensionSelection
   directoryGrant?: NativeDirectoryGrant
 }
@@ -35,8 +43,15 @@ export interface NativeAttachmentLabel {
   name: string
 }
 
+export interface NativeLoadedSkill {
+  name: string
+  pluginId: string
+}
+
 export interface NativeTurnMetadata {
   runId?: string
+  publicActivityOnly?: true
+  localWorkspace?: { policy: NativeRunPolicy; versionIds: string[]; hiddenFileIds: string[] }
   attachments?: NativeAttachmentLabel[]
   completedAt?: number
   steeringMessageIndexes?: number[]
@@ -46,6 +61,10 @@ export interface NativeTurnMetadata {
   queuedSteering?: { id: string; text: string }[]
   steeringIds?: string[]
   plannedItems?: NativePlanItem[]
+  loadedSkills?: NativeLoadedSkill[]
+  toolPreparationMs?: Record<string, number>
+  goalRun?: true
+  goalReport?: NativeGoalReport
 }
 
 export interface NativePlanItem {
@@ -54,7 +73,7 @@ export interface NativePlanItem {
 }
 
 type NativeExecutionState =
-  | { kind: 'model'; state: 'submitted' | 'completed' | 'failed' | 'stopped' }
+  | { kind: 'model'; state: 'submitted' | 'completed' | 'failed' | 'stopped' | 'unknown' }
   | { kind: 'tool'; state: 'ready' | 'completed' | 'failed' | 'stopped' }
   | { kind: 'steering'; state: 'queued' | 'applied' }
 
@@ -77,13 +96,23 @@ export interface NativeRunUpdate extends NativeRunJournal {
   conversationId: string
   reset: boolean
   replay?: true
+  more?: true
 }
 
-export interface NativeApproval {
+type ApprovalIdentity = {
   turnId: string
   itemId: string
-  uri: string
 }
+
+export type NativeApproval = ApprovalIdentity & ({ uri: string; connector?: never; delegatedEdit?: never } | {
+  connector: { endpoint: string; name: string; arguments: string }
+  uri?: never
+  delegatedEdit?: never
+} | {
+  delegatedEdit: import('./delegatedEdits').DelegatedEditApproval
+  uri?: never
+  connector?: never
+})
 
 export interface NativeReplacedTurn {
   messageIndex: number
@@ -106,6 +135,7 @@ export interface NativeCheckPoint {
   policy: NativeRunPolicy
   messages: Message[]
   pending?: NativeModelOperation
+  delegatedOperations?: string[]
   stopRequested?: true
   modelOperationIds?: string[]
   modelCalls: number
@@ -126,10 +156,12 @@ export type NativeWorkerCommand =
   | { type: 'run'; input: NativeRunInput }
   | { type: 'subscribe'; conversationId: string; after: number }
   | { type: 'stop'; expectedTurnId?: string }
+  | { type: 'stop-child'; expectedTurnId: string; childId: string }
   | { type: 'steer'; id: string; text: string; expectedTurnId: string }
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
-  | { type: 'extension-result'; id: string; allowed?: boolean; resource?: NativeExtensionResource }
+  | { type: 'extension-result'; id: string; allowed?: boolean; resource?: NativeExtensionResource; result?: NativeConnectorCallResult; error?: string }
   | { type: 'directory-result'; id: string; value?: object; error?: string }
+  | { type: 'html-test-result'; id: string; report?: HtmlInteractionReport; error?: string }
   | { type: 'approval-decision'; turnId: string; itemId: string; allowed: boolean }
 
 type NativeModelRecovery = { kind: 'reconnecting' | 'retrying' | 'waiting-for-capacity'; attempt: number; limit: number }
@@ -147,6 +179,7 @@ export type NativeTextPlacement = 'commentary' | 'answer'
 
 export type NativeWorkerEvent =
   | { type: 'state'; checkpoint: NativePresentedCheckPoint; update?: NativeRunUpdate }
+  | { type: 'run-events'; update: NativeRunUpdate }
   | { type: 'phase'; phase: NativeRunPhase; turnId?: string; itemId?: string }
   | { type: 'steering-saved'; id: string }
   | { type: 'steering-queued'; id: string }
@@ -155,8 +188,9 @@ export type NativeWorkerEvent =
   | { type: 'tool'; activity: NativeToolActivity; turnId?: string; itemId?: string }
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }
-  | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string }
+  | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string; call?: NativeConnectorCall }
   | { type: 'directory-request'; id: string; turnId: string; itemId: string; grantId: string; action: NativeDirectoryAction }
+  | { type: 'html-test-request'; id: string; turnId: string; versionId: string; steps: HtmlInteractionStep[] }
   | { type: 'extension-event'; event: NativeExtensionEvent }
   | { type: 'approval'; approval: NativeApproval }
   | { type: 'approval-settled'; turnId: string; itemId: string }

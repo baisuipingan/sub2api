@@ -1,7 +1,8 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import NativeTurnActivity from '../NativeTurnActivity.vue'
-import type { NativeToolActivity } from '@/workbench-native/presentation'
+import { projectToolActivity, type NativeToolActivity } from '@/workbench-native/presentation'
+import { workspaceReadErrorLabels } from '@/workbench-native/workspaceReadErrors'
 
 function search(id: string, preview: string): NativeToolActivity {
   return {
@@ -14,6 +15,23 @@ function search(id: string, preview: string): NativeToolActivity {
 }
 
 describe('native turn activity', () => {
+  it('offers cancellation only for a live child that has not begun stopping', async () => {
+    const activity: NativeToolActivity = {
+      kind: 'tool', id: 'delegate', label: '委派只读分析', toolName: 'delegate_readonly', state: 'running', preview: '', sources: [],
+      childRuns: [
+        { id: 'active-child', label: '文件检查', status: 'running', model_calls: 1, tool_calls: 0 },
+        { id: 'stopping-child', label: '独立核对', status: 'stopping', model_calls: 1, tool_calls: 0 },
+      ],
+    }
+    const wrapper = mount(NativeTurnActivity, { props: { items: [activity], canStopChild: true } })
+    expect(wrapper.findAll('button')).toHaveLength(1)
+    await wrapper.get('button[aria-label="停止子任务 文件检查"]').trigger('click')
+    expect(wrapper.emitted('stop-child')).toEqual([['active-child']])
+    expect(wrapper.text()).toContain('正在停止')
+    await wrapper.setProps({ canStopChild: false })
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
   it('uses one disclosure for a single tool and retains useful metadata', () => {
     const wrapper = mount(NativeTurnActivity, { props: { items: [{ ...search('first', '上海天气预报'), durationMs: 3400 }] } })
 
@@ -54,6 +72,32 @@ describe('native turn activity', () => {
       'snake.html · 从字符 0 开始', 'snake.html · 从字符 8000 开始',
     ])
     expect(wrapper.findAll('.native-activity-invocation pre code').map(item => item.text())).toEqual(['{"offset":0}', '{"offset":8000}'])
+  })
+
+  it('shows failed nested reads even when a script completed and keeps raw errors private', () => {
+    const activity = projectToolActivity('code', { type: 'toolCall', id: 'code', name: 'execute_code', arguments: {} }, new Map(), 'done', {
+      content: [{ type: 'text', text: '/Users/example/private/tool-error' }],
+      details: { code_mode_calls: [
+        { tool_name: 'list_workspace_files', state: 'done' },
+        { tool_name: 'read_text', state: 'failed', error_code: 'UNSUPPORTED_TEXT' },
+        { tool_name: 'read_text', state: 'failed', error_code: '/Users/example/private/path' },
+      ] },
+    })
+    const wrapper = mount(NativeTurnActivity, { props: { items: [activity] } })
+
+    expect(wrapper.get('summary').text()).toContain('2 项失败')
+    expect(wrapper.get('.native-activity-sources').text()).toContain(workspaceReadErrorLabels.UNSUPPORTED_TEXT)
+    expect(wrapper.text()).not.toContain('/Users/example/private')
+  })
+
+  it('labels completed file listings using their reported workspace scope', () => {
+    const call = { type: 'toolCall' as const, id: 'list', name: 'list_workspace_files', arguments: {} }
+    const activity = (scope?: string) => projectToolActivity('list', call, new Map(), 'done', {
+      content: [], details: { scope, files: [] },
+    })
+    expect(activity('project').label).toBe('查看项目文件')
+    expect(activity('conversation').label).toBe('查看对话文件')
+    expect(activity().label).toBe('查看对话文件')
   })
 
   it('groups adjacent calls and lets the reader expand each call in order', () => {

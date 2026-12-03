@@ -1,26 +1,28 @@
 <template>
   <div class="bso-html-preview">
     <div class="bso-html-preview-toolbar">
-      <p class="bso-html-preview-note">{{ running ? '内置交互预览' : '静态预览 · 下载原文件可运行页面脚本' }}</p>
+      <p class="bso-html-preview-note">{{ running ? playable ? '内置贪吃蛇预览' : '隔离交互预览' : previewNote }}</p>
       <div class="bso-html-preview-actions">
-        <button v-if="playable" type="button" class="bs-chat-text-button" @click="togglePlay">{{ running ? '停止运行' : '运行预览' }}</button>
+        <button v-if="playable || interactive" type="button" class="bs-chat-text-button" @click="togglePlay">{{ running ? '停止运行' : '运行预览' }}</button>
         <button type="button" class="bs-chat-text-button" :aria-pressed="showSource" @click="toggleSource">查看源码</button>
       </div>
     </div>
     <pre v-if="showSource" class="bso-html-preview-source">{{ html }}</pre>
     <PlayableHtmlPreview v-else-if="running && playable" :spec="playable" />
+    <InteractiveHtmlPreview v-else-if="running && interactive" :markup="interactiveMarkup" :scripts="scripts.scripts" :title="title" @stop="running = false" />
     <iframe v-else :srcdoc="markup" :title="title" class="bs-chat-docx-preview" sandbox="" referrerpolicy="no-referrer" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import DOMPurify from 'dompurify'
 import { readPlayableHtml } from './playableHtml'
+import { previewMarkup, previewScripts } from './htmlPreviewDocument'
+import { canRunIsolatedHTML } from './htmlPreviewProtocol'
 
 const props = defineProps<{ html: string; title: string }>()
 const PlayableHtmlPreview = defineAsyncComponent(() => import('./PlayableHtmlPreview.vue'))
-const policy = "default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+const InteractiveHtmlPreview = defineAsyncComponent(() => import('./InteractiveHtmlPreview.vue'))
 const showSource = ref(false)
 const running = ref(false)
 watch([() => props.title, () => props.html], () => { showSource.value = false; running.value = false })
@@ -33,31 +35,19 @@ const documentFragment = computed(() => {
 })
 
 const playable = computed(() => readPlayableHtml(documentFragment.value))
-const markup = computed(() => {
-  const fragment = documentFragment.value
-  const html = fragment.ownerDocument.createElement('html')
-  const head = fragment.ownerDocument.createElement('head')
-  const body = fragment.ownerDocument.createElement('body')
-  html.append(head, body)
-  body.append(fragment.cloneNode(true))
-  const sanitized = DOMPurify.sanitize(html, {
-    WHOLE_DOCUMENT: true,
-    IN_PLACE: true,
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['base', 'embed', 'form', 'frame', 'frameset', 'iframe', 'link', 'meta', 'object', 'script', 'template'],
-    FORBID_ATTR: ['action', 'download', 'formaction', 'href', 'ping', 'srcset', 'target'],
-  })
-  if (!(sanitized instanceof HTMLElement)) return ''
-
-  const csp = sanitized.ownerDocument.createElement('meta')
-  csp.httpEquiv = 'Content-Security-Policy'
-  csp.content = policy
-  head.prepend(csp)
-  return '<!doctype html>' + sanitized.outerHTML
+const scripts = computed(() => previewScripts(documentFragment.value))
+const interactive = computed(() => !playable.value && scripts.value.scripts.length > 0 && canRunIsolatedHTML())
+const markup = computed(() => previewMarkup(documentFragment.value))
+const interactiveMarkup = computed(() => previewMarkup(documentFragment.value, true))
+const previewNote = computed(() => {
+  if (interactive.value || playable.value) return '静态预览 · 选择运行预览开始交互'
+  if (scripts.value.limitation) return scripts.value.limitation
+  if (scripts.value.scripts.length) return '当前浏览器可查看静态预览，下载原件可运行脚本。'
+  return '静态预览'
 })
 
 function togglePlay() {
-  if (!playable.value) return
+  if (!playable.value && !interactive.value) return
   showSource.value = false
   running.value = !running.value
 }

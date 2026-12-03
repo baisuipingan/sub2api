@@ -2,6 +2,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import { workbenchChatApi } from '@/api/workbenchChat'
 import { useAuthStore } from '@/stores/auth'
 import { workspaceDefault } from './workspace'
+import { workbenchProjectRoute } from './workbenchConversation'
 
 const userMeta = { requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal' } as const
 const adminMeta = { requiresAuth: true, requiresAdmin: true, workspaceArea: 'workbench', workspaceContext: 'admin' } as const
@@ -26,10 +27,25 @@ export const workbenchRoutes: RouteRecordRaw[] = [
     meta: { ...userMeta, title: 'Chat', titleKey: 'nav.workbenchChat' },
   },
   {
+    path: '/workbench/projects/:projectId/files',
+    redirect: to => {
+      const project = workbenchProjectRoute(String(to.params.projectId))
+      return { ...project, query: { ...to.query, ...project.query, panel: 'project-files' }, hash: to.hash }
+    },
+    meta: userMeta,
+  },
+  {
     path: '/workbench/files',
     name: 'WorkbenchFiles',
     component: () => import('@/views/user/WorkbenchFilesView.vue'),
     meta: { ...userMeta, title: 'My Files', titleKey: 'nav.workbenchFiles' },
+  },
+  {
+    path: '/workbench/extensions',
+    alias: '/workbench/skills',
+    name: 'WorkbenchSkills',
+    component: () => import('@/views/user/WorkbenchSkillsView.vue'),
+    meta: { ...userMeta, title: 'Extensions', titleKey: 'nav.workbenchExtensions' },
   },
   {
     path: '/admin/workbench',

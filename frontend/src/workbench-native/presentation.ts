@@ -1,10 +1,23 @@
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
-import type { NativeAttachmentLabel, NativeCheckPoint, NativePlanItem } from './protocol'
+import type { NativeAttachmentLabel, NativeCheckPoint, NativeLoadedSkill, NativePlanItem } from './protocol'
+import type { NativeDelegatedRun } from './readonlyDelegation'
+import { isNativeMCPTool } from './extensions/definitions'
+import { parseStructuredAnswer, structuredAnswerFromText, structuredAnswerMarkdown, structuredOutputToolName } from './extensions/pi/structuredOutput'
+import type { StructuredAnswer } from './extensions/pi/api'
+import { workspaceReadErrorCode, workspaceReadErrorLabels } from './workspaceReadErrors'
 
 export interface NativeActivitySource {
   title: string
   url: string
   snippet?: string
+}
+
+export interface NativePatchFileChange {
+  name: string
+  status: 'added' | 'updated' | 'moved' | 'deleted'
+  previousName?: string
+  beforeId?: string
+  afterId?: string
 }
 
 export interface NativeToolActivity {
@@ -20,9 +33,15 @@ export interface NativeToolActivity {
   result?: string
   sources: NativeActivitySource[]
   durationMs?: number
+  preparationMs?: number
   generatedVersionId?: string
   generatedVersionIds?: string[]
   deliveredVersionIds?: string[]
+  fileChanges?: NativePatchFileChange[]
+  codeModeCalls?: Array<{ name: string; state: 'done' | 'failed' | 'stopped'; durationMs?: number; reason?: string }>
+  childRuns?: NativeDelegatedRun[]
+  structuredAnswer?: StructuredAnswer
+  structuredAt?: number
 }
 
 export type NativeTurnItem =
@@ -34,6 +53,7 @@ export type NativeTurnItem =
 export interface NativePresentedTurn {
   id: string
   runId?: string
+  publicActivityOnly?: true
   user: UserMessage
   attachments: NativeAttachmentLabel[]
   items: NativeTurnItem[]
@@ -41,6 +61,7 @@ export interface NativePresentedTurn {
   deliveryVersionIds?: string[]
   durationMs?: number
   plan?: NativePlanItem[]
+  loadedSkills?: NativeLoadedSkill[]
 }
 
 export interface NativePresentedCheckPoint extends NativeCheckPoint {
@@ -60,6 +81,10 @@ export function splitNativeTurn(turn: NativePresentedTurn) {
 export function nativeSegmentAnswer(items: readonly NativeTurnItem[]) {
   const answers = items.flatMap(item => item.kind === 'assistant' && item.placement === 'answer' &&
     item.message.stopReason !== 'aborted' && item.message.stopReason !== 'error' ? [item.message] : [])
+  const finalItem = items.at(-1)
+  if (!answers.length && finalItem?.kind === 'tool' && finalItem.structuredAnswer) {
+    return { text: structuredAnswerMarkdown(finalItem.structuredAnswer), timestamp: finalItem.structuredAt }
+  }
   return {
     text: answers.flatMap(message => message.content.flatMap(part => part.type === 'text' ? [part.text] : [])).join('\n\n'),
     timestamp: answers.at(-1)?.timestamp,
@@ -76,6 +101,15 @@ const toolLabels = new Map(Object.entries({
   web_search: '联网搜索',
   web_read: '读取网页',
   update_plan: '更新计划',
+  report_goal: '记录目标进展',
+  pi_todo: '更新对话待办',
+  [structuredOutputToolName]: '交付结构化答复',
+  execute_code: '运行 JavaScript',
+  delegate_readonly: '委派只读分析',
+  merge_child_patch: '合并子任务补丁',
+  validate_web_project: '验证网页项目',
+  test_html_interaction: '运行网页交互测试',
+  build_web_project: '构建网页项目',
   list_local_files: '列出本机目录',
   read_local_text: '读取本机文本',
   search_local_text: '搜索本机文本',
@@ -155,6 +189,13 @@ function toolInput(call: ToolCall, fileNames: ReadonlyMap<string, string>, detai
   if (!toolLabels.has(call.name)) return ''
   const file = typeof args.version_id === 'string' ? line(fileNames.get(args.version_id) ?? details.name, 100) : ''
   const name = line(args.name, 100)
+  if (call.name === 'parallel_read_files' && Array.isArray(args.files)) {
+    const names = args.files.slice(0, 4).map(value => {
+      const id = object(value).version_id
+      return typeof id === 'string' ? line(fileNames.get(id), 100) : ''
+    }).filter(Boolean)
+    return [`${args.files.length} 段`, ...names].join(' · ')
+  }
   if (call.name === 'search_text') return [file, line(args.query, 180)].filter(Boolean).join(' · ')
   if (call.name === 'apply_patch') return typeof args.patch === 'string' ? `补丁 ${args.patch.length} 个字符` : ''
   if (call.name === 'read_text') {
@@ -205,10 +246,12 @@ function toolParameters(call: ToolCall): string | undefined {
   if (typeof args.case_sensitive === 'boolean') summary.case_sensitive = args.case_sensitive
   if (typeof args.keep_template_slides === 'boolean') summary.keep_template_slides = args.keep_template_slides
   if (call.name === 'write_text' && typeof args.text === 'string') summary.text = `[省略正文 · ${args.text.length} 个字符]`
+  if (call.name === 'execute_code' && typeof args.code === 'string') summary.code = `[脚本 · ${args.code.length} 个字符]`
+  if (call.name === 'delegate_readonly' && Array.isArray(args.tasks)) summary.tasks = `[${args.tasks.length} 个分析任务]`
   if ((call.name === 'apply_patch' || call.name === 'apply_local_patch') && typeof args.patch === 'string') {
     summary.patch = `[省略补丁内容 · ${args.patch.length} 个字符]`
   }
-  for (const key of ['version_ids', 'paragraphs', 'edits', 'sheets', 'cells', 'ranges', 'slides', 'replacements', 'replace_images', 'remove_slides', 'add_slides']) {
+  for (const key of ['version_ids', 'files', 'paragraphs', 'edits', 'sheets', 'cells', 'ranges', 'slides', 'replacements', 'replace_images', 'remove_slides', 'add_slides']) {
     const items = args[key]
     if (Array.isArray(items)) summary[key] = `[${items.length} 项]`
   }
@@ -243,7 +286,21 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
     const prefix = details.truncated ? '已显示' : '命中'
     return { text: [details.matches.length ? `${prefix} ${details.matches.length} 处` : '未找到匹配', ...places].join(' · '), sources: [] }
   }
-  if (name === 'apply_patch') {
+  if (name === 'parallel_read_files' && Array.isArray(details.results)) {
+    const results = details.results.slice(0, 4).map(object)
+    const completed = results.filter(result => result.status === 'completed')
+    const places = completed.map(result => {
+      const file = line(result.name, 100)
+      const start = lineNumber(result.start_line)
+      const end = lineNumber(result.end_line)
+      return file && start && end && end >= start ? `${file} 第 ${start}–${end} 行` : file
+    }).filter(Boolean)
+    const failed = results.length - completed.length
+    return { text: [`已读取 ${completed.length} 段`, ...(failed ? [`${failed} 段无法读取`] : []), ...places].join(' · '), sources: [] }
+  }
+  if (name === 'pi_todo') return { text: line(details.text, 100), sources: [] }
+  if (name === structuredOutputToolName) return { text: line(details.headline, 100), sources: [] }
+  if (name === 'apply_patch' || name === 'merge_child_patch') {
     if (!Array.isArray(details.files)) return { text: '', sources: [] }
     const names = details.files.slice(0, 5).map(value => {
       const file = object(value)
@@ -261,6 +318,20 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
       }
     }).filter(Boolean)
     return { text: [`${details.files.length} 个文件`, ...names].join(' · '), sources: [] }
+  }
+  if (name === 'validate_web_project' || name === 'build_web_project') {
+    const entry = line(details.entry, 100)
+    const structure = details.structure === 'passed' ? '结构通过' : details.structure === 'failed' ? '结构有错误' : ''
+    const build = details.build === 'passed' ? '编译通过' : details.build === 'failed' ? '编译失败' : ''
+    const artifact = line(details.name, 100)
+    return { text: entry ? [artifact || entry, structure, build, '未运行页面'].filter(Boolean).join(' · ') : '', sources: [] }
+  }
+  if (name === 'test_html_interaction' && Array.isArray(details.checks)) {
+    const failed = details.checks.findIndex(item => object(item).passed !== true)
+    const checks = details.checks.length
+    const explanation = failed >= 0 ? line(object(details.checks[failed]).reason, 160) : ''
+    return { text: failed >= 0 ? [`第 ${failed + 1} 步未通过`, explanation].filter(Boolean).join(' · ')
+      : `${checks} 步通过`, sources: [] }
   }
   if (name === 'list_workspace_files' || name === 'deliver_files') {
     if (!Array.isArray(details.files)) return { text: '', sources: [] }
@@ -280,34 +351,87 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
 
 export function projectToolActivity(
   id: string, call: ToolCall, fileNames: ReadonlyMap<string, string>,
-  state: NativeToolActivity['state'], result?: Pick<ToolResultMessage, 'details' | 'content' | 'durationMs'>,
-  batchId?: string,
+  state: NativeToolActivity['state'], result?: Pick<ToolResultMessage, 'details' | 'content' | 'durationMs'> & Partial<Pick<ToolResultMessage, 'timestamp'>>,
+  batchId?: string, preparationMs?: number,
 ): NativeToolActivity {
-  const details = state === 'done' ? resultDetails(result) : {}
+  const webProject = call.name === 'validate_web_project' || call.name === 'build_web_project' || call.name === 'test_html_interaction'
+  const details = state === 'done' || webProject ? resultDetails(result) : {}
+  const structuredAnswer = state === 'done' && call.name === structuredOutputToolName
+    ? parseStructuredAnswer(details) ?? structuredAnswerFromText(result?.content.find(part => part.type === 'text')?.text ?? '')
+    : undefined
+  const codeCalls = call.name === 'execute_code' ? resultDetails(result).code_mode_calls : undefined
+  const codeModeCalls = Array.isArray(codeCalls) ? codeCalls.slice(0, 16).flatMap<NonNullable<NativeToolActivity['codeModeCalls']>[number]>(value => {
+    const { tool_name: name, state, duration_ms: duration, error_code: errorCode } = object(value)
+    if (typeof name !== 'string' || !['list_workspace_files', 'read_text', 'search_text', 'stage_text'].includes(name) ||
+        state !== 'done' && state !== 'failed' && state !== 'stopped') return []
+    const code = workspaceReadErrorCode(errorCode)
+    const reason = state === 'failed' ? code ? workspaceReadErrorLabels[code]
+      : errorCode === 'SCRIPT_OUTPUT_TOO_LARGE' ? '读取结果过长，可缩小文件范围' : '未能完成读取，请核对参数或文件版本' : undefined
+    return [{ name, state, durationMs: typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined,
+      ...(reason && { reason }) }]
+  }) : undefined
+  const failedCodeCalls = codeModeCalls?.filter(item => item.state === 'failed').length ?? 0
+  const codeSummary = codeModeCalls?.length
+    ? `调用 ${codeModeCalls.length} 个工作区工具${failedCodeCalls ? `，${failedCodeCalls} 项失败` : ''}`
+    : state === 'done' ? '脚本执行完成' : ''
+  const children = call.name === 'delegate_readonly' ? resultDetails(result).child_runs : undefined
+  const childRuns = Array.isArray(children) ? children.slice(0, 2).flatMap<NativeDelegatedRun>(value => {
+    const { id, label, status, model_calls, tool_calls, duration_ms, proposal_files } = object(value)
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id) ||
+        status !== 'running' && status !== 'stopping' && status !== 'completed' && status !== 'failed' && status !== 'cancelled' && status !== 'interrupted') return []
+    const proposed = Array.isArray(proposal_files) ? proposal_files.slice(0, 2).map(file => line(file, 100)).filter(Boolean) : []
+    return [{ id, label: line(label, 80), status,
+      model_calls: readOffset(model_calls) ?? 0, tool_calls: readOffset(tool_calls) ?? 0,
+      ...(proposed.length && { proposal_files: proposed }),
+      ...(typeof duration_ms === 'number' && Number.isFinite(duration_ms) && duration_ms >= 0 && { duration_ms }),
+    }]
+  }) : undefined
   const input = toolInput(call, fileNames, details)
   const outcome = toolResult(call.name, details, input)
-  const text = state === 'failed' && call.name !== 'read_connected_resource'
+  const text = call.name === 'delegate_readonly' ? (childRuns?.length ? `${childRuns.filter(child => child.status === 'completed').length}/${childRuns.length} 个子任务完成` : '')
+    : call.name === 'execute_code' ? codeSummary
+    : state === 'failed' && call.name !== 'read_connected_resource' && (!webProject || !outcome.text)
     ? line(result?.content.find(part => part.type === 'text')?.text, 300) || outcome.text : outcome.text
   const sources = outcome.sources
   const preview = call.name === 'web_search' ? [input, sources.slice(0, 2).map(entry => entry.title).join('、')].filter(Boolean).join(' · ')
     : call.name === 'web_read' ? input || text : text || input
   const isVersionId = (id: unknown): id is string => typeof id === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-  const generatedVersionIds = state === 'done' && call.name === 'apply_patch' && Array.isArray(details.files)
+  const changedFiles = call.name === 'apply_patch' || call.name === 'merge_child_patch'
+  const generatedVersionIds = state === 'done' && (changedFiles || call.name === 'execute_code') && Array.isArray(details.files)
     ? details.files.map(file => object(file).version_id).filter(isVersionId) : undefined
+  const fileChanges = state === 'done' && changedFiles && Array.isArray(details.files)
+    ? details.files.slice(0, 32).flatMap((value): NativePatchFileChange[] => {
+      const file = object(value)
+      const name = line(file.name, 240)
+      const status = file.status
+      if (!name || (status !== 'added' && status !== 'updated' && status !== 'moved' && status !== 'deleted')) return []
+      const beforeId = isVersionId(file.parent_version_id) ? file.parent_version_id : undefined
+      const afterId = isVersionId(file.version_id) ? file.version_id : undefined
+      if (status === 'added' ? !afterId || beforeId : status === 'deleted' ? !beforeId || afterId : !beforeId || !afterId || beforeId === afterId) return []
+      const previousName = status === 'moved' ? line(file.previous_name, 240) : ''
+      return [{ name, status, beforeId, afterId, previousName: previousName || undefined }]
+    }) : undefined
   const generatedVersionId = generatedVersionIds?.[0] ?? (state === 'done' && toolLabels.has(call.name) &&
-    /^(?:write|create|edit|template|batch)_/.test(call.name) && isVersionId(details.version_id) ? details.version_id : undefined)
+    /^(?:write|create|edit|template|batch|build)_/.test(call.name) && isVersionId(details.version_id) ? details.version_id : undefined)
   const durationMs = result?.durationMs
   const toolName = toolLabels.has(call.name) ? call.name : undefined
+  const label = call.name === 'list_workspace_files' && state === 'done' && details.scope === 'project'
+    ? '查看项目文件' : toolLabels.get(call.name) ?? (isNativeMCPTool(call.name) ? '外部工具' : '处理工作区任务')
   const deliveredVersionIds = call.name === 'deliver_files' && Array.isArray(details.delivered_version_ids)
     ? details.delivered_version_ids.filter((id): id is string => typeof id === 'string').slice(0, 16) : undefined
   return {
-    kind: 'tool', id, batchId, label: toolLabels.get(call.name) ?? '处理工作区任务',
+    kind: 'tool', id, batchId, label,
     toolName, parameters: toolName ? toolParameters(call) : undefined,
     state, preview: line(call.name === 'read_text' ? input : preview, 135), input: input || undefined, result: text || undefined, sources, generatedVersionId,
     ...(generatedVersionIds?.length ? { generatedVersionIds } : {}),
     ...(deliveredVersionIds?.length ? { deliveredVersionIds } : {}),
+    ...(fileChanges?.length ? { fileChanges } : {}),
+    ...(codeModeCalls?.length ? { codeModeCalls } : {}),
+    ...(childRuns?.length ? { childRuns } : {}),
+    ...(structuredAnswer ? { structuredAnswer, structuredAt: result?.timestamp } : {}),
     ...(typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}),
+    ...(typeof preparationMs === 'number' && Number.isFinite(preparationMs) && preparationMs >= 0 ? { preparationMs } : {}),
   }
 }
 
@@ -403,7 +527,9 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       finishTurn()
       current = { id: `turn-${messageIndex}`, runId: metadata?.runId, user,
         attachments: metadata?.attachments ?? [], items: [], references: [],
+        ...(metadata?.publicActivityOnly && { publicActivityOnly: true }),
         ...(metadata?.plannedItems?.length ? { plan: metadata.plannedItems } : {}),
+        ...(metadata?.loadedSkills?.length ? { loadedSkills: metadata.loadedSkills } : {}),
         ...(metadata?.deliveryVersionIds ? { deliveryVersionIds: metadata.deliveryVersionIds } : {}) }
       turns.push(current)
       currentMessageIndex = messageIndex
@@ -430,7 +556,8 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
           const batchId = toolBatchID(messageIndex)
           calls.set(part.id, { call: part, index: items.length, batchId })
           items.push(projectToolActivity(toolActivityID(messageIndex, partIndex), part, fileNames,
-            checkpoint.status === 'running' ? 'pending' : 'stopped', undefined, batchId))
+            checkpoint.status === 'running' ? 'pending' : 'stopped', undefined, batchId,
+            currentMessageIndex === undefined ? undefined : checkpoint.turnsByMessage?.[currentMessageIndex]?.toolPreparationMs?.[part.id]))
         }
       })
     } else if (message.role === 'toolResult' && current) {
@@ -439,7 +566,8 @@ export function projectCheckpoint(checkpoint: NativeCheckPoint, files: readonly 
       const previous = current.items[slot.index]!
       const state = message.isError ? (checkpoint.status === 'stopped' && message.content.some(part =>
         part.type === 'text' && part.text === 'Operation aborted') ? 'stopped' : 'failed') : 'done'
-      current.items[slot.index] = projectToolActivity(previous.id, slot.call, fileNames, state, message, slot.batchId)
+      current.items[slot.index] = projectToolActivity(previous.id, slot.call, fileNames, state, message, slot.batchId,
+        previous.kind === 'tool' ? previous.preparationMs : undefined)
       endedAt = Math.max(endedAt, message.timestamp)
     }
   })

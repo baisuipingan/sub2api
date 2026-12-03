@@ -54,6 +54,21 @@
                     <dd><pre><code>{{ tool.parameters }}</code></pre></dd>
                   </div>
                 </dl>
+                <ul v-if="tool.codeModeCalls?.length" class="native-activity-sources">
+                  <li v-for="(call, index) in tool.codeModeCalls" :key="index">
+                    <code>{{ call.name }}</code>
+                    <small>{{ states[call.state] }}<template v-if="call.reason"> · {{ call.reason }}</template><template v-if="call.durationMs !== undefined"> · {{ call.durationMs }} ms</template></small>
+                  </li>
+                </ul>
+                <ul v-if="tool.childRuns?.length" class="native-activity-sources">
+                  <li v-for="child in tool.childRuns" :key="child.id">
+                    <span>{{ child.label }}</span>
+                    <small>{{ childStates[child.status] }} · {{ child.model_calls }} 次模型调用 · {{ child.tool_calls }} 次工具</small>
+                    <small v-if="child.proposal_files?.length">暂存补丁 · {{ child.proposal_files.join('、') }}</small>
+                    <button v-if="canStopChild && tool.state === 'running' && child.status === 'running'" type="button"
+                      class="native-activity-action" :aria-label="`停止子任务 ${child.label}`" @click="emit('stop-child', child.id)">停止子任务</button>
+                  </li>
+                </ul>
                 <p v-if="!row.isBatch && tool.input && tool.input !== row.excerpt">{{ tool.input }}</p>
                 <p v-if="tool.result && tool.result !== tool.input && (tool.hasInvocation || tool.result !== row.excerpt) && !tool.resultIsLinkList">{{ tool.result }}</p>
                 <ul v-if="tool.links.length" class="native-activity-sources">
@@ -64,7 +79,15 @@
                     <small v-if="source.snippet">{{ source.snippet }}</small>
                   </li>
                 </ul>
-                <p v-if="tool.elapsed" class="native-activity-time">{{ tool.elapsed }}</p>
+                <p v-if="tool.preparationMs !== undefined || tool.elapsed" class="native-activity-time">
+                  <template v-if="tool.preparationMs !== undefined">模型生成参数 {{ formatStepTime(tool.preparationMs) }}</template>
+                  <template v-if="tool.preparationMs !== undefined && tool.durationMs !== undefined"> · </template>
+                  <template v-if="tool.durationMs !== undefined">{{ tool.preparationMs === undefined ? tool.elapsed : '工具执行 ' + formatStepTime(tool.durationMs) }}</template>
+                </p>
+                <template v-if="loadPatchDiff && localPatchFileIds">
+                  <NativePatchFileChange v-for="change in tool.fileChanges" :key="change.afterId ?? change.beforeId"
+                    :change="change" :available-file-ids="localPatchFileIds" :load-diff="loadPatchDiff" />
+                </template>
                 <div v-if="tool.files.length && (row.isBatch || tool.files.length > 1)" class="native-activity-files">
                   <button v-for="(versionId, index) in tool.files" :key="versionId" type="button" class="native-activity-action" @click="emit('preview', versionId)">
                     <Icon name="document" size="xs" aria-hidden="true" />
@@ -88,16 +111,25 @@
 import { computed } from 'vue'
 import { Lexer, type Token } from 'marked'
 import Icon from '@/components/icons/Icon.vue'
-import type { NativeToolActivity as Tool, NativeTurnItem } from '@/workbench-native/presentation'
+import type { NativePatchFileChange as PatchFileChange, NativeToolActivity as Tool, NativeTurnItem } from '@/workbench-native/presentation'
+import NativePatchFileChange from './NativePatchFileChange.vue'
+import type { FileDiffResult } from './fileDiff'
 
 type Reasoning = Extract<NativeTurnItem, { kind: 'reasoning' }>
 type ToolRow = { kind: 'tools'; id: string; label: string; batchId?: string; tools: Tool[] }
 
-const props = defineProps<{ items: Array<Tool | Reasoning>; previewableFileIds?: ReadonlySet<string> }>()
-const emit = defineEmits<{ preview: [versionId: string] }>()
+const props = defineProps<{
+  items: Array<Tool | Reasoning>
+  previewableFileIds?: ReadonlySet<string>
+  localPatchFileIds?: ReadonlySet<string>
+  loadPatchDiff?: (change: PatchFileChange, signal: AbortSignal) => Promise<FileDiffResult>
+  canStopChild?: boolean
+}>()
+const emit = defineEmits<{ preview: [versionId: string]; 'stop-child': [childId: string] }>()
 const states: Record<Tool['state'], string> = {
   pending: '等待执行', running: '进行中', done: '已完成', failed: '失败', stopped: '已停止',
 }
+const childStates = { running: '进行中', stopping: '正在停止', completed: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断' }
 const statePriority: Tool['state'][] = ['running', 'pending', 'failed', 'stopped']
 
 const rows = computed(() => {
@@ -131,7 +163,7 @@ const rows = computed(() => {
       const files = [...new Set(ids.filter((id): id is string => !!id && props.previewableFileIds?.has(id) === true))]
       const hasInvocation = Boolean(tool.toolName || tool.parameters)
       return { ...tool, links, elapsed, files, resultIsLinkList, hasInvocation,
-        hasDetails: hasInvocation || Boolean(tool.input || tool.result || links.length || elapsed) }
+        hasDetails: hasInvocation || Boolean(tool.input || tool.result || links.length || elapsed || tool.fileChanges?.length || tool.preparationMs !== undefined) }
     })
     const first = tools[0]!
     const isBatch = tools.length > 1
@@ -164,6 +196,10 @@ function formatElapsed(value?: number) {
   const seconds = Math.floor(value / 1000)
   const minutes = Math.floor(seconds / 60)
   return `用时 ${minutes ? `${minutes} 分 ` : ''}${seconds % 60} 秒`
+}
+
+function formatStepTime(value: number) {
+  return value < 1_000 ? `${Math.round(value)} 毫秒` : `${(value / 1_000).toFixed(1)} 秒`
 }
 
 function safeHref(raw: string) {

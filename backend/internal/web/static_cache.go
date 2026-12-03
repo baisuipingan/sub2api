@@ -18,9 +18,15 @@ import (
 const staticAssetsCacheControl = "public, max-age=31536000, immutable"
 
 const officeWorkerCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+const isolatedWorkerCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; base-uri 'none'; object-src 'none'"
 
 var officeRuntimeAssetPath = regexp.MustCompile(`^assets/native-office-[0-9a-f]{16}/[^/]+\.(mjs|wasm|zip|whl|json|txt)$`)
 var officeWorkerAssetPath = regexp.MustCompile(`^assets/native-office\.worker-[A-Za-z0-9_-]{8}\.js$`)
+var codeWorkerAssetPath = regexp.MustCompile(`^assets/native-code\.worker-[A-Za-z0-9_-]{8}\.js$`)
+var htmlPreviewWorkerAssetPath = regexp.MustCompile(`^assets/html-preview\.worker-[A-Za-z0-9_-]{8}\.js$`)
+var codeWasmAssetPath = regexp.MustCompile(`^assets/quickjs-[A-Za-z0-9_-]{8}\.wasm$`)
+var webValidationWorkerAssetPath = regexp.MustCompile(`^assets/web-project-validation\.worker-[A-Za-z0-9_-]{8}\.js$`)
+var webValidationWasmAssetPath = regexp.MustCompile(`^assets/esbuild-[A-Za-z0-9_-]{8}\.wasm$`)
 
 // isFingerprintedEmbeddedAssetPath reports whether a cleaned URL path refers to
 // a Vite asset whose filename contains the default eight-character build hash.
@@ -56,14 +62,21 @@ func isFingerprintedEmbeddedAssetPath(cleanPath string) bool {
 	return true
 }
 
-func applyOfficeWorkerHeaders(header http.Header, cleanPath string) {
-	if officeWorkerAssetPath.MatchString(cleanPath) {
+func applyRuntimeWorkerHeaders(header http.Header, cleanPath string) {
+	switch {
+	case officeWorkerAssetPath.MatchString(cleanPath):
 		header.Set("Content-Security-Policy", officeWorkerCSP)
+	case codeWorkerAssetPath.MatchString(cleanPath), htmlPreviewWorkerAssetPath.MatchString(cleanPath), webValidationWorkerAssetPath.MatchString(cleanPath):
+		header.Set("Content-Security-Policy", isolatedWorkerCSP)
 	}
 }
 
-func isOfficeAsset(cleanPath string) bool {
-	return officeWorkerAssetPath.MatchString(cleanPath) || officeRuntimeAssetPath.MatchString(strings.TrimSuffix(cleanPath, ".gz"))
+func isBundledRuntimeAsset(cleanPath string) bool {
+	return codeWorkerAssetPath.MatchString(cleanPath) || codeWasmAssetPath.MatchString(cleanPath) ||
+		htmlPreviewWorkerAssetPath.MatchString(cleanPath) ||
+		webValidationWorkerAssetPath.MatchString(cleanPath) || webValidationWasmAssetPath.MatchString(cleanPath) ||
+		officeWorkerAssetPath.MatchString(cleanPath) ||
+		officeRuntimeAssetPath.MatchString(strings.TrimSuffix(cleanPath, ".gz"))
 }
 
 func acceptOfficeGzip(value string) bool {

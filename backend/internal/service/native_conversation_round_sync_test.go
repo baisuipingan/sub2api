@@ -35,6 +35,17 @@ func TestNativeConversationRoundSyncReplayValidation(t *testing.T) {
 	require.False(t, validNativeReplay(replay))
 	replay.Messages = nil
 	require.True(t, validNativeReplay(replay))
+	replay.Projected = true
+	replay.Context.PrunedBeforeTurnID = uuid.NewString()
+	raw, err := json.Marshal(replay)
+	require.NoError(t, err)
+	var projected NativeConversationReplay
+	require.True(t, decodeReplayField(raw, &projected))
+	require.True(t, projected.Projected)
+	require.Equal(t, replay.Context.PrunedBeforeTurnID, projected.Context.PrunedBeforeTurnID)
+	require.True(t, validNativeReplay(projected))
+	projected.Context.PrunedBeforeTurnID = "invalid-turn-id"
+	require.False(t, validNativeReplay(projected))
 }
 
 func TestNativeConversationRoundSyncManifestValidation(t *testing.T) {

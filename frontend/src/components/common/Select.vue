@@ -40,7 +40,7 @@
         <Icon
           name="chevronDown"
           size="md"
-          :class="['transition-transform duration-200', isOpen && 'rotate-180']"
+          :class="['transition-transform duration-200', chevronPointsUp && 'rotate-180']"
         />
       </span>
     </button>
@@ -146,6 +146,7 @@ interface Props {
   error?: boolean
   searchable?: boolean | 'auto'
   compact?: boolean
+  chevronFollowsPlacement?: boolean
   searchPlaceholder?: string
   emptyText?: string
   valueKey?: string
@@ -192,6 +193,7 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const optionsListRef = ref<HTMLElement | null>(null)
 const dropdownPosition = ref<'bottom' | 'top'>('bottom')
+const chevronPointsUp = computed(() => isOpen.value && (!props.chevronFollowsPlacement || dropdownPosition.value === 'top'))
 const triggerRect = ref<DOMRect | null>(null)
 const dropdownViewportPadding = 8
 

@@ -4,6 +4,8 @@ import { buildNativeReplayTurn, prepareNativeContext, restoreNativeReplayTurn, s
 import type { NativeCheckPoint } from './protocol'
 import { streamNativeResponses } from './responses'
 import { completedConversationTurn } from './workspace/conversationRecord'
+import { restoreConversationCheckpoint, syncTurnPresentation } from './workspace/conversationSync'
+import { projectCheckpoint } from './presentation'
 
 const firstTurn = '10000000-0000-4000-8000-000000000001'
 const secondTurn = '10000000-0000-4000-8000-000000000002'
@@ -33,6 +35,52 @@ function checkpoint(messages: Message[]): NativeCheckPoint {
 }
 
 describe('browser workbench replay context', () => {
+  it('shortens an old read near the input budget while preserving its tool pair and the active output', () => {
+    const old = { ...receipt('read_text', 'historical evidence '.repeat(950)), toolCallId: 'call_old|fc_old' }
+    const fresh = { ...receipt('read_text', 'current evidence '.repeat(100)), toolCallId: 'call_fresh|fc_fresh' }
+    const state = checkpoint([
+      user('Old request'), reply([{ type: 'toolCall', id: old.toolCallId, name: 'read_text', arguments: {} }], 'toolUse'),
+      old, reply([{ type: 'text', text: 'summary' }]), user('Continue', 5),
+      reply([{ type: 'toolCall', id: fresh.toolCallId, name: 'read_text', arguments: {} }], 'toolUse', 6), fresh,
+    ])
+    state.runId = secondTurn
+    state.turnsByMessage![4] = { runId: secondTurn }
+    const prepared = prepareNativeContext(state, system, 4)
+    expect(prepared.state).toMatchObject({ prunedBeforeTurnId: secondTurn, unsignedBefore: { turnId: secondTurn, offset: 0 } })
+    expect(prepared.state.fromTurnId).toBeUndefined()
+    expect(prepared.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: [
+      expect.objectContaining({ type: 'toolCall', id: 'call_old' }),
+    ] }))
+    expect(prepared.messages).toContainEqual(expect.objectContaining({ role: 'toolResult', toolCallId: 'call_old',
+      content: [{ type: 'text', text: expect.stringContaining('Earlier tool result shortened') }] }))
+    expect(prepared.messages).toContain(fresh)
+    expect(state.messages[2]).toBe(old)
+
+    const replay = buildNativeReplayTurn({ ...state, context: prepared.state }, 4).replay
+    state.context = restoreNativeReplayTurn(JSON.parse(JSON.stringify(replay))).context
+    expect(state.context).toEqual(prepared.state)
+    state.runId = thirdTurn
+    state.turnsByMessage![7] = { runId: thirdTurn }
+    state.messages.push(user('Follow up', 7))
+    state.policy.model = { ...state.policy.model, max_input_tokens: 70_000, context_window: 80_000 }
+    const continued = prepareNativeContext(state, system, 7)
+    expect(continued.state).toEqual(prepared.state)
+    expect(continued.messages.slice(0, prepared.messages.length)).toEqual(prepared.messages)
+    expect(continued.messages.at(-1)).toEqual(user('Follow up', 7))
+  })
+
+  it('keeps an admitted request recoverable even if it would exceed the current prompt budget', () => {
+    const activePrompt = user('active output '.repeat(3_000))
+    const state = checkpoint([activePrompt])
+    state.pending = { id: 'submitted', attempts: 0 }
+    state.context = { version: 1 }
+    const pending = prepareNativeContext(state, system, 0, true)
+    expect(pending).toEqual({ messages: [system, activePrompt], state: expect.objectContaining({ version: 1, unsignedBefore: undefined }) })
+
+    delete state.pending
+    expect(() => prepareNativeContext(state, system, 0)).toThrow('超过模型上下文预算')
+  })
+
   it('passes plaintext reasoning only to the active tool continuation', async () => {
     const reasoning = new WeakMap<ThinkingContent, ThinkingContent>()
     const item = { type: 'reasoning', id: 'rs_current', content: [{ type: 'reasoning_text', text: 'ephemeral' }] }
@@ -152,6 +200,72 @@ describe('browser workbench replay context', () => {
     expect(buildNativeReplayTurn(readDraft, 0, new Set([fileID])).replay.messages).toBeDefined()
     readDraft.turnsByMessage![0]!.attachments = [{ versionId: fileID, name: 'attached.txt' }]
     expect(buildNativeReplayTurn(readDraft, 0).replay.messages).toBeDefined()
+    const revoked = buildNativeReplayTurn(readDraft, 0, new Set([fileID]), new Set([fileID]))
+    expect(revoked.replay.messages).toBeUndefined()
+    expect(revoked.privateToolActivityIds).toEqual(['tool-1-0'])
+  })
+
+  it('replays matched shared calls within mixed batches and rebases after crossing browsers', async () => {
+    const id = (name: string) => `call_${name}|fc_${name}`
+    const result = (name: string, tool: string, text: string) =>
+      ({ ...receipt(tool, text), toolCallId: id(name) })
+    const state = checkpoint([
+      user('Read the provided file. Keep the report concise.'),
+      reply([{ type: 'toolCall', id: id('before'), name: 'web_search', arguments: { query: 'public source' } }], 'toolUse'),
+      result('before', 'web_search', '{"results":[{"url":"https://example.com/public"}]}'),
+      reply([
+        { type: 'thinking', thinking: '', thinkingSignature: '{"type":"reasoning","id":"rs_private","encrypted_content":"PRIVATE_CIPHER"}' },
+        { type: 'text', text: 'PRIVATE_COMMENTARY' },
+        { type: 'toolCall', id: id('shared'), name: 'read_text', arguments: { version_id: fileID, unexpected: 'PRIVATE_ARGUMENT' } },
+        { type: 'toolCall', id: id('private'), name: 'execute_code', arguments: { code: 'PRIVATE_CODE' } },
+        { type: 'toolCall', id: id('missing'), name: 'read_text', arguments: { version_id: fileID } },
+      ], 'toolUse'),
+      result('private', 'execute_code', 'PRIVATE_RESULT'),
+      result('shared', 'read_text', '{"text":"approved excerpt","unexpected":"PRIVATE_RECEIPT_METADATA"}'),
+      user('Preserve the original constraint.', 5),
+      reply([{ type: 'toolCall', id: id('derived'), name: 'web_search', arguments: { query: 'PRIVATE_DERIVED' } }], 'toolUse', 6),
+      result('derived', 'web_search', '{"results":[]}'),
+      reply([{ type: 'toolCall', id: id('orphan'), name: 'validate_web_project', arguments: { entry_path: 'PRIVATE_PATH' } }], 'toolUse', 7),
+      reply([{ type: 'text', text: 'A partial response', textSignature: 'msg_old' }], 'length', 8),
+    ])
+    state.turnsByMessage![0]!.attachments = [{ versionId: fileID, name: 'brief.txt' }]
+    const projected = buildNativeReplayTurn(state, 0)
+    const wire = JSON.stringify(projected.replay)
+    expect(wire).not.toMatch(/PRIVATE|call_private|call_missing|call_derived|call_orphan|fc_shared|rs_private|msg_old/)
+    const context = restoreNativeReplayTurn(JSON.parse(wire))
+    expect(context.projected).toBe(true)
+    expect(context.messages?.map(message => message.role)).toEqual(['user', 'assistant', 'toolResult', 'assistant', 'toolResult', 'user', 'assistant'])
+    expect(context.messages?.[3]).toMatchObject({ content: [{ name: 'read_text', id: 'call_shared', arguments: { version_id: fileID } }] })
+    expect(context.messages?.[4]).toMatchObject({ toolCallId: 'call_shared', content: [{ type: 'text', text: '{"text":"approved excerpt"}' }] })
+    expect(context.messages?.[6]).toMatchObject({ stopReason: 'length' })
+
+    const cloud = completedConversationTurn(state, { promptIndex: 0, ...projected }, [], { revision: 0 })!
+    expect(JSON.stringify(cloud)).not.toMatch(/PRIVATE/)
+    const changes = [{ revision: 1, kind: 'turn' as const, turn: JSON.parse(JSON.stringify(cloud)) }]
+    const restored = restoreConversationCheckpoint(changes)!
+    expect(restored.contextNeedsRebase).toBe(true)
+    const [synced] = syncTurnPresentation(projectCheckpoint(restored).turns, changes)
+    expect(synced?.items.filter(item => item.kind === 'tool')).toHaveLength(6)
+    expect(synced?.items.find(item => item.kind === 'tool' && item.toolName === 'execute_code')).toMatchObject({ preview: '' })
+    const promptIndex = restored.messages.length
+    restored.runId = secondTurn
+    restored.messages.push(user('Continue from the approved source.', 9))
+    restored.turnsByMessage![promptIndex] = { runId: secondTurn }
+    const prepared = prepareNativeContext(restored, system, promptIndex)
+    expect(prepared.state.unsignedBefore).toMatchObject({ turnId: secondTurn })
+    const model: Model<'openai-responses'> = {
+      id: 'gpt-workbench', name: 'Fixture', api: 'openai-responses', provider: 'openai', baseUrl: 'https://gateway.example.test/v1',
+      reasoning: false, input: ['text'], contextWindow: 128_000, maxTokens: 8_192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    }
+    let body = ''
+    await streamNativeResponses(model, { messages: prepared.messages }, {}, async (_input, init) => {
+      body = String(init?.body)
+      return new Response('data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","output":[]}}\n\n',
+        { headers: { 'content-type': 'text/event-stream' } })
+    }).result()
+    expect(body).not.toMatch(/PRIVATE|fc_shared|call_orphan/)
+    const calls = JSON.parse(body).input.filter((entry: { type?: string }) => entry.type?.startsWith('function_'))
+    expect(calls.map((entry: { call_id: string }) => entry.call_id)).toEqual(['call_before', 'call_before', 'call_shared', 'call_shared'])
   })
 
   it('keeps local-only filenames out of the synced file-list preview and replay', () => {
@@ -172,6 +286,24 @@ describe('browser workbench replay context', () => {
     const visible = completedConversationTurn(state, { promptIndex: 0, ...shared }, [], { revision: 0 })
     expect(shared.replay.messages).toBeDefined()
     expect(visible?.tools?.[0]?.preview).toContain('shared.txt')
+  })
+
+  it('keeps project inventory paths and queries local even if the project was empty or its files were delivered', () => {
+    const listId = 'call_inventory|fc_inventory'
+    const searchId = 'call_search|fc_search'
+    const state = checkpoint([user('check project contents'), reply([
+      { type: 'toolCall', id: listId, name: 'list_workspace_files', arguments: { path: 'project-private-path' } },
+      { type: 'toolCall', id: searchId, name: 'search_text', arguments: { query: 'project-private-query' } },
+    ], 'toolUse'), {
+      ...receipt('list_workspace_files', JSON.stringify({ scope: 'project', files: [], path: 'project-private-path' })), toolCallId: listId,
+    }, {
+      ...receipt('search_text', JSON.stringify({ scope: 'project', matches: [], searched_version_ids: [fileID] })), toolCallId: searchId,
+    }, reply([{ type: 'text', text: 'Checked the project.' }])])
+    const projected = buildNativeReplayTurn(state, 0, new Set([fileID]))
+    const synced = completedConversationTurn(state, { promptIndex: 0, ...projected }, [], { revision: 0 })
+    expect(projected.privateToolActivityIds).toEqual(['tool-1-0', 'tool-1-1'])
+    expect(JSON.stringify(synced)).not.toContain('project-private-')
+    expect(JSON.stringify(synced)).toContain('Checked the project.')
   })
 
   it('keeps a search private if it inspected a local draft even when the draft did not match', () => {
@@ -213,7 +345,7 @@ describe('browser workbench replay context', () => {
     expect(shared.replay.messages).toBeUndefined()
     const visible = completedConversationTurn(state, { promptIndex: 0, ...shared }, [], { revision: 0 })
     expect(visible?.tools?.[0]?.preview).toContain('result.html')
-    expect(JSON.stringify(visible)).not.toContain('unpublished source context')
+    expect(JSON.stringify(visible)).not.toMatch(/unpublished source context|fileChanges|beforeId|afterId/)
   })
 
   it('requires a shared version for each nested presentation image reference', () => {

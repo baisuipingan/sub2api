@@ -7,11 +7,16 @@ import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
 import { closeNativeAccountOutbox, getNativeAccountOutbox } from '@/workbench-native/workspace/accountOutbox'
 import { isNativeExtensionGrantActive, selectNativeExtensions } from '@/workbench-native/extensions/catalog'
-import { closeNativeMCPConnection, nativeMCPConnectionAllowed, readNativeExtensionResource } from '@/workbench-native/extensions/mcp'
+import { callNativeExtensionTool, closeNativeMCPConnection, nativeMCPAuthorizationLive, nativeMCPConnectionAllowed, readNativeExtensionResource } from '@/workbench-native/extensions/mcp'
 import { getNativeExtensionPolicy, nativeGrantAllowed } from '@/workbench-native/extensions/policy'
 import type { NativeExtensionEvent } from '@/workbench-native/extensions/definitions'
 import { currentNativeDirectory, disconnectNativeDirectory, runNativeDirectoryAction } from '@/workbench-native/workspace/directory'
+import { standaloneAgent } from '@/standalone-agent/mode'
 import type { NativeDirectoryApproval } from '@/workbench-native/workspace/directoryProtocol'
+import { canRunIsolatedHTML } from '@/components/workbench/chat/htmlPreviewProtocol'
+import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
+import { openNativeWorkspace } from '@/workbench-native/workspace'
+import { combineNativeSignals } from '@/workbench-native/abort'
 
 export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const auth = useAuthStore()
@@ -21,6 +26,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const startedAt = ref<number>()
   const phase = shallowRef<NativeRunPhase>()
   const approvals = shallowRef<NativeApproval[]>([])
+  const confirmedMCP = new Map<string, NonNullable<NativeApproval['connector']>>()
   const directoryApproval = shallowRef<NativeDirectoryApproval>()
   let resolveDirectoryApproval: ((allowed: boolean) => void) | undefined
   const extensionEvents = shallowRef<NativeExtensionEvent[]>([])
@@ -93,6 +99,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     current.terminate()
     worker = undefined
     approvals.value = []
+    confirmedMCP.clear()
     busy.value = false
     startedAt.value = undefined
     setPhase()
@@ -125,7 +132,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
 
   watch(() => auth.user?.id, (userId, previousUserId) => {
     if (previousUserId !== undefined && previousUserId !== userId) closeNativeAccountOutbox(previousUserId)
-    outbox = userId ? getNativeAccountOutbox(userId) : undefined
+    outbox = userId && !standaloneAgent ? getNativeAccountOutbox(userId) : undefined
     void outbox?.flush()
     if (previousUserId !== undefined && userId !== previousUserId) {
       closeNativeMCPConnection(previousUserId)
@@ -140,13 +147,16 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     worker?.postMessage(command)
   }
 
-  function start(input: NativeRunInput) {
+  function start(input: NativeRunInput, project?: { id: string }) {
     if (busy.value) throw new Error('请先完成当前标签页正在运行的任务。')
     if (auth.user?.id !== input.userId) throw new Error('登录账号已改变，请重新打开工作台。')
     assertWorkbenchAccountToken(input.userId)
     assertWorkbenchAccountToken(input.userId, input.sessionToken)
-    const extensions = selectNativeExtensions(input.userId, input.sessionId)
-    const directoryGrant = currentNativeDirectory(input.userId, input.sessionId)
+    const extensions = selectNativeExtensions(input.userId, input.sessionId, project?.id)
+    if (extensions?.connector && !nativeMCPAuthorizationLive(input.userId, extensions.connector.grant.revision)) {
+      delete extensions.connector
+    }
+    const directoryGrant = standaloneAgent || project ? undefined : currentNativeDirectory(input.userId, input.sessionId)
     worker ??= new Worker(new URL('../workbench-native/agent.worker.ts', import.meta.url), { type: 'module' })
     const current = worker
     const scope = new AbortController()
@@ -164,6 +174,11 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
         if (waitingToFinish) finishWorker(current, true)
       }, 1_000)
     }
+    const finishWhenReady = () => {
+      if (!waitingToFinish || pendingReplay) return
+      finishWorker(current)
+      if (checkpoint.value && !['running', 'interrupted'].includes(checkpoint.value.status)) void outbox?.flush()
+    }
     scope.signal.addEventListener('abort', () => window.clearTimeout(replayTimeout), { once: true })
     subscribeToRun = () => { if (!document.hidden && checkpoint.value) requestReplay() }
     document.addEventListener('visibilitychange', subscribeToRun)
@@ -174,6 +189,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     current.onmessage = ({ data }: MessageEvent<NativeWorkerEvent>) => {
       if (worker !== current) return
       switch (data.type) {
+        case 'run-events':
         case 'state': {
           const update = data.update
           if (update && update.conversationId !== input.sessionId) break
@@ -181,7 +197,11 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
             pendingReplay = false
             window.clearTimeout(replayTimeout)
           }
-          if (update && update.sequence < sequence && !update.reset) break
+          if (update && update.sequence < sequence) {
+            if (data.type === 'run-events') requestReplay()
+            else finishWhenReady()
+            break
+          }
           const events = update?.events.filter(event => event.sequence > sequence) ?? []
           if (update && !update.reset && (events.some((event, index) => event.sequence !== sequence + index + 1) ||
               sequence + events.length !== update.sequence)) {
@@ -197,14 +217,15 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
               approvals.value = approvals.value.filter(approval => approval.turnId !== item.turnId || approval.itemId !== item.itemId)
             }
           }
+          if (update) sequence = update.sequence
+          if (data.type === 'run-events') {
+            requestReplay()
+            break
+          }
           const sameRun = checkpoint.value?.runId === data.checkpoint.runId
           if (!update?.replay || update.reset || events.length || !sameRun) resetTextOutput()
           checkpoint.value = data.checkpoint
-          if (update) sequence = update.sequence
-          if (waitingToFinish && !pendingReplay) {
-            finishWorker(current)
-            if (!['running', 'interrupted'].includes(data.checkpoint.status)) void outbox?.flush()
-          }
+          finishWhenReady()
           break
         }
         case 'phase':
@@ -252,7 +273,9 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
                 assertWorkbenchAccountToken(input.userId)
               }
               reply.value = await runNativeDirectoryAction(input.userId, input.sessionId, data.grantId,
-                `${data.turnId}:${data.itemId}`, data.action, { signal: scope.signal, assertAccount, approve: askDirectoryApproval })
+                `${data.turnId}:${data.itemId}`, data.action, {
+                  signal: scope.signal, assertAccount, approve: askDirectoryApproval,
+                })
             } catch (cause) {
               reply.error = cause instanceof Error ? cause.message : '本机目录操作未完成。'
             } finally {
@@ -264,27 +287,91 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
           void (async () => {
             const reply: Extract<NativeWorkerCommand, { type: 'extension-result' }> = { type: 'extension-result', id: data.id }
             try {
+              const currentProjectId = async () => {
+                if (!project) return undefined
+                const workspace = await openNativeWorkspace(input.userId)
+                try { return (await workspace.getSession(input.sessionId))?.projectId }
+                finally { workspace.close() }
+              }
+              const projectId = await currentProjectId()
               if (scope.signal.aborted || data.grant.userId !== auth.user?.id || data.grant.sessionId !== input.sessionId ||
-                  !isNativeExtensionGrantActive(data.grant)) return
+                  projectId !== project?.id || !isNativeExtensionGrantActive(data.grant, projectId)) return
               assertWorkbenchAccountToken(input.userId)
               if (data.grant.kind !== 'project') {
                 const policy = await refreshExtensionPolicy()
                 scope.signal.throwIfAborted()
                 assertWorkbenchAccountToken(input.userId)
-                if (!isNativeExtensionGrantActive(data.grant) || !nativeGrantAllowed(policy, data.grant)) return
-                if (data.grant.kind === 'connector' && !nativeMCPConnectionAllowed(input.userId, policy)) return
+                if (await currentProjectId() !== projectId || !isNativeExtensionGrantActive(data.grant, projectId) ||
+                    !nativeGrantAllowed(policy, data.grant)) return
+                if (data.grant.kind === 'connector' && (!nativeMCPConnectionAllowed(input.userId, policy) ||
+                    !nativeMCPAuthorizationLive(input.userId, data.grant.revision))) return
               }
               reply.allowed = true
               if (data.uri !== undefined) {
-                const resource = await readNativeExtensionResource(data.grant, data.uri, scope.signal)
+                const resource = await readNativeExtensionResource(data.grant, data.uri, scope.signal, projectId)
                 assertWorkbenchAccountToken(input.userId)
                 scope.signal.throwIfAborted()
                 reply.resource = resource
               }
-            } catch {
+              if (data.call) {
+                const { turnId, itemId, tool, endpoint, arguments: args } = data.call
+                const key = JSON.stringify([turnId, itemId])
+                const confirmed = confirmedMCP.get(key)
+                if (data.grant.kind !== 'connector' || turnId !== checkpoint.value?.runId ||
+                    confirmed?.endpoint !== endpoint || confirmed.name !== tool.name || confirmed.arguments !== args) {
+                  throw new Error('该外部工具调用未经本次确认。')
+                }
+                confirmedMCP.delete(key)
+                const assertAccount = () => {
+                  scope.signal.throwIfAborted()
+                  if (worker !== current || auth.user?.id !== input.userId) throw new Error('连接器操作已结束。')
+                  assertWorkbenchAccountToken(input.userId)
+                }
+                reply.result = await callNativeExtensionTool(data.grant, data.call, async () => {
+                  const latest = await refreshExtensionPolicy()
+                  assertAccount()
+                  if (await currentProjectId() !== projectId || !isNativeExtensionGrantActive(data.grant, projectId) ||
+                      !latest.allow_direct_mcp || !nativeMCPConnectionAllowed(input.userId, latest)) throw new Error('直连 MCP 工具已停用。')
+                }, scope.signal, projectId)
+              }
+            } catch (error) {
               reply.allowed = false
+              if (data.call && !scope.signal.aborted) reply.error = error instanceof Error ? error.message : '连接器工具未能发出。'
             } finally {
               if (worker === current) current.postMessage(reply)
+            }
+          })()
+          break
+        case 'html-test-request':
+          void (async () => {
+            const reply: Extract<NativeWorkerCommand, { type: 'html-test-result' }> = { type: 'html-test-result', id: data.id }
+            const abort = combineNativeSignals([scope.signal, AbortSignal.timeout(9_500)])
+            const assertScope = () => {
+              abort.throwIfAborted()
+              if (worker !== current || auth.user?.id !== input.userId || sessionId.value !== input.sessionId ||
+                  checkpoint.value?.runId !== data.turnId) throw new Error('这次网页验收已不属于当前对话。')
+              assertWorkbenchAccountToken(input.userId)
+            }
+            try {
+              assertScope()
+              const workspace = await openNativeWorkspace(input.userId)
+              let html: string
+              try {
+                const file = await workspace.readConversationFile(input.sessionId, data.versionId, abort)
+                if (!isWorkbenchHTML(file.name) || !file.size || file.size > maxWorkbenchHTMLPreviewBytes) {
+                  throw new Error('请选择当前对话中的有效 HTML 文件。')
+                }
+                html = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+              } finally { workspace.close() }
+              const { testHtmlInteraction } = await import('@/components/workbench/chat/testHtmlInteraction')
+              assertScope()
+              reply.report = await testHtmlInteraction(html, data.steps, abort)
+              assertScope()
+            } catch (error) {
+              delete reply.report
+              reply.error = error instanceof Error ? error.message : '网页交互验收未完成。'
+            } finally {
+              if (worker === current && !scope.signal.aborted) current.postMessage(reply)
             }
           })()
           break
@@ -333,8 +420,9 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     liveTools.value = new Map()
     extensionEvents.value = []
     error.value = ''
-    send({ type: 'run', input: { ...input, commandId: input.commandId ?? crypto.randomUUID(),
-      extensions, directoryGrant } })
+    send({ type: 'run', input: { ...input, workspaceProjectId: project?.id ?? null, commandId: input.commandId ?? crypto.randomUUID(),
+      extensions, directoryGrant, htmlInteraction: canRunIsolatedHTML() ? true : undefined,
+      ...(standaloneAgent ? { localOnly: true } : {}) } })
   }
 
   function askDirectoryApproval(approval: NativeDirectoryApproval, signal: AbortSignal): Promise<boolean> {
@@ -362,8 +450,23 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     extensionScope?.abort()
     send({ type: 'stop', expectedTurnId: checkpoint.value?.runId })
   }
+  function stopChild(expectedTurnId: string, childId: string) {
+    if (!worker || !busy.value || checkpoint.value?.runId !== expectedTurnId || phase.value?.kind === 'stopping' ||
+      accountId.value !== auth.user?.id || ![...liveTools.value.values()].some(tool =>
+        tool.state === 'running' && tool.childRuns?.some(child => child.id === childId && child.status === 'running'))) return
+    send({ type: 'stop-child', expectedTurnId, childId })
+  }
   function decideApproval(approval: NativeApproval, allowed: boolean) {
-    if (!approvals.value.some(item => item.turnId === approval.turnId && item.itemId === approval.itemId)) return
+    const pending = approvals.value.find(item => item.turnId === approval.turnId && item.itemId === approval.itemId)
+    if (!pending) return
+    if (pending.connector || pending.delegatedEdit) {
+      if (pending.connector) {
+        const key = JSON.stringify([pending.turnId, pending.itemId])
+        if (allowed) confirmedMCP.set(key, pending.connector)
+        else confirmedMCP.delete(key)
+      }
+      approvals.value = approvals.value.filter(item => item !== pending)
+    }
     send({ type: 'approval-decision', turnId: approval.turnId, itemId: approval.itemId, allowed })
   }
   function stopAndWait(timeoutMs = 9_000): Promise<void> {
@@ -413,6 +516,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   return {
     sessionId, accountId, busy, startedAt, phase, approvals, decideApproval, directoryApproval, decideDirectoryApproval,
     extensionEvents, steeringPending, recoverableSteering,
-    checkpoint, turns, output, commentary, error, start, stop, stopAndWait, steer, takeRecoverableSteering,
+    checkpoint, turns, output, commentary, error, start, stop, stopChild, stopAndWait, steer, takeRecoverableSteering,
   }
 })

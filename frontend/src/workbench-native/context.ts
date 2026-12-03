@@ -4,6 +4,9 @@ import { toolActivityID } from './presentation'
 import type { NativeCheckPoint } from './protocol'
 import type { NativeCompletedTurn, NativeSessionLease } from './workspace'
 import { nativeDirectoryToolNames } from './workspace/directoryProtocol'
+import { isNativeMCPTool } from './extensions/definitions'
+import { piTodoToolName } from './extensions/pi/todo'
+import { structuredAnswerFromText, structuredOutputToolName } from './extensions/pi/structuredOutput'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -12,8 +15,16 @@ const maximumPromptBytes = 1728 * 1024
 const maximumTextBytes = 128 * 1024
 const maximumSummaryBytes = 8 * 1024
 const maxHistoricalTurns = 12
+const prunableHistoricalTools = new Set(['read_text', 'search_text', 'web_read'])
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-export const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files', ...nativeDirectoryToolNames])
+const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files',
+  'execute_code', 'delegate_readonly', 'merge_child_patch', 'validate_web_project', 'build_web_project', 'test_html_interaction', ...nativeDirectoryToolNames])
+export function isPrivateExtensionTool(name: string): boolean {
+  return privateExtensionTools.has(name) || isNativeMCPTool(name)
+}
+const sharedReplayTools = new Set(['read_text', 'write_text', 'list_workspace_files', 'search_text', 'web_search', 'web_read', 'deliver_files',
+  'update_plan', piTodoToolName, structuredOutputToolName, 'apply_patch', ...Object.keys(officeActions)])
+const safeAfterPrivateTools = new Set(['read_text', 'deliver_files', structuredOutputToolName])
 export const nativeContinuationUnavailable = '本轮模型的临时接续信息已丢失，无法继续工具调用。请发起新一轮对话。'
 
 interface ContextPosition {
@@ -26,6 +37,7 @@ export interface NativeContextState {
   fromTurnId?: string
   summary?: string
   unsignedBefore?: ContextPosition
+  prunedBeforeTurnId?: string
 }
 
 type ReplayToolCall = Pick<ToolCall, 'type' | 'id' | 'name' | 'namespace'> & { arguments: string }
@@ -43,6 +55,7 @@ export interface NativeReplayTurn {
   v: 1
   messages?: NativeReplayMessage[]
   context: NativeContextState
+  projected?: true
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -104,8 +117,9 @@ export function storeNativeAssistant(message: AssistantMessage, reasoning?: Weak
 
 function restoreContext(value: unknown): NativeContextState | undefined {
   if (!object(value) || value.version !== 1) return
-  const { fromTurnId, summary, unsignedBefore } = value
+  const { fromTurnId, summary, unsignedBefore, prunedBeforeTurnId } = value
   if (fromTurnId !== undefined && (typeof fromTurnId !== 'string' || !idPattern.test(fromTurnId))) return
+  if (prunedBeforeTurnId !== undefined && (typeof prunedBeforeTurnId !== 'string' || !idPattern.test(prunedBeforeTurnId))) return
   if (summary !== undefined && !validText(summary, maximumSummaryBytes)) return
   let position: ContextPosition | undefined
   if (unsignedBefore !== undefined) {
@@ -113,7 +127,7 @@ function restoreContext(value: unknown): NativeContextState | undefined {
       typeof unsignedBefore.offset !== 'number' || !Number.isInteger(unsignedBefore.offset) || unsignedBefore.offset < 0 || unsignedBefore.offset > 2048) return
     position = { turnId: unsignedBefore.turnId, offset: unsignedBefore.offset }
   }
-  return { version: 1, fromTurnId, summary, unsignedBefore: position }
+  return { version: 1, fromTurnId, summary, unsignedBefore: position, ...(prunedBeforeTurnId && { prunedBeforeTurnId }) }
 }
 
 function replayParts(content: unknown, role: NativeReplayMessage['role']): (TextContent | ThinkingContent | ToolCall)[] | undefined {
@@ -164,34 +178,35 @@ function restoreMessage(value: unknown): Message | undefined {
   }
 }
 
-export function restoreNativeReplayTurn(value: unknown): { messages?: Message[]; context?: NativeContextState } {
-  if (!object(value) || value.v !== 1) return {}
+export function restoreNativeReplayTurn(value: unknown): { messages?: Message[]; context?: NativeContextState; projected?: true } {
+  if (!object(value) || value.v !== 1 || (value.projected !== undefined && value.projected !== true)) return {}
   const context = restoreContext(value.context)
-  if (!Array.isArray(value.messages) || !value.messages.length || value.messages.length > 192 || byteLength(JSON.stringify(value)) > maximumReplayBytes) return { context }
+  const projection = value.projected ? { context, projected: true as const } : { context }
+  if (!Array.isArray(value.messages) || !value.messages.length || value.messages.length > 192 || byteLength(JSON.stringify(value)) > maximumReplayBytes) return projection
   const messages: Message[] = []
   const calls = new Map<string, string>()
   const seen = new Set<string>()
   for (const entry of value.messages) {
     const message = restoreMessage(entry)
-    if (!message || (!messages.length && message.role !== 'user')) return { context }
+    if (!message || (!messages.length && message.role !== 'user')) return projection
     if (message.role === 'toolResult') {
-      if (calls.get(message.toolCallId) !== message.toolName) return { context }
+      if (calls.get(message.toolCallId) !== message.toolName) return projection
       calls.delete(message.toolCallId)
     } else {
-      if (calls.size) return { context }
+      if (calls.size) return projection
       if (message.role === 'assistant') {
         for (const part of message.content) {
           if (part.type !== 'toolCall') continue
-          if (seen.has(part.id)) return { context }
+          if (seen.has(part.id)) return projection
           seen.add(part.id)
           calls.set(part.id, part.name)
         }
-        if ((message.stopReason === 'toolUse') !== (calls.size > 0)) return { context }
+        if ((message.stopReason === 'toolUse') !== (calls.size > 0)) return projection
       }
     }
     messages.push(message)
   }
-  return calls.size ? { context } : { messages, context }
+  return calls.size ? projection : { messages, ...projection }
 }
 
 function replayMessage(message: Message): NativeReplayMessage | undefined {
@@ -228,15 +243,19 @@ function replayMessage(message: Message): NativeReplayMessage | undefined {
   return { role, timestamp, api: 'openai-responses', provider: 'openai', model, stopReason, providerThinkingLevel, content }
 }
 
-function privateToolActivities(
+function classifyReplayActivities(
   messages: readonly Message[], delivered: ReadonlySet<string>, shared: ReadonlySet<string>,
-): string[] {
+): { excludedCalls: Set<string>; privateActivityIds: string[] } {
   const receipts = new Map(messages.flatMap(message => message.role === 'toolResult' ? [[message.toolCallId, message] as const] : []))
   const canShare = (id: unknown): id is string => typeof id === 'string' && (shared.has(id) || delivered.has(id))
-  const privateIDs: string[] = []
+  const excludedCalls = new Set<string>()
+  const privateActivityIds: string[] = []
+  let privateOutput = false
   function canShareActivity(call: ToolCall): boolean {
-    if (privateExtensionTools.has(call.name)) return false
+    if (isPrivateExtensionTool(call.name) || !sharedReplayTools.has(call.name)) return false
     const office = Object.prototype.hasOwnProperty.call(officeActions, call.name) ? call.name as OfficeActionName : undefined
+    const receipt = receipts.get(call.id)
+    if (receipt?.isError) return false
     if ((call.name === 'read_text' || (office && 'source' in officeActions[office])) && !canShare(call.arguments.version_id)) {
       return false
     }
@@ -251,12 +270,12 @@ function privateToolActivities(
     }
     if (call.name !== 'list_workspace_files' && call.name !== 'write_text' && call.name !== 'search_text' &&
       call.name !== 'apply_patch' && !(office && 'output' in officeActions[office])) return true
-    const text = receipts.get(call.id)?.content.find(part => part.type === 'text')?.text
+    const text = receipt?.content.find(part => part.type === 'text')?.text
     const result = text ? parse(text) : undefined
     if (!object(result)) return false
     if (call.name === 'search_text') {
       const versionId = call.arguments.version_id
-      return (versionId === undefined || canShare(versionId)) &&
+      return result.scope !== 'project' && (versionId === undefined || canShare(versionId)) &&
         (versionId !== undefined || result.truncated !== true) &&
         Array.isArray(result.searched_version_ids) && result.searched_version_ids.every(canShare) &&
         Array.isArray(result.matches) && result.matches.every(match => object(match) && canShare(match.version_id))
@@ -271,36 +290,136 @@ function privateToolActivities(
       })
     }
     if (call.name === 'list_workspace_files') {
-      return result.truncated !== true && Array.isArray(result.files) && result.files.every(file => object(file) && canShare(file.version_id))
+      return result.scope !== 'project' && result.truncated !== true && Array.isArray(result.files) &&
+        result.files.every(file => object(file) && canShare(file.version_id))
     }
     return typeof result.version_id === 'string' && delivered.has(result.version_id)
   }
   for (const [index, message] of messages.entries()) {
     if (message.role !== 'assistant') continue
-    for (const [partIndex, call] of message.content.entries()) {
-      if (call.type === 'toolCall' && !canShareActivity(call)) privateIDs.push(toolActivityID(index, partIndex))
+    const batch = message.content.flatMap((part, partIndex) => part.type === 'toolCall'
+      ? [{ part, id: toolActivityID(index, partIndex), shared: canShareActivity(part) }] : [])
+    if (batch.some(item => !item.shared || item.part.name === 'apply_patch') ||
+        message.content.some(part => part.type === 'thinking' && needsTransientReasoning(part))) privateOutput = true
+    for (const { part, id, shared } of batch) {
+      if (!shared || part.name === 'apply_patch') excludedCalls.add(id)
+      if (!shared || privateOutput && part.name !== 'apply_patch' && !safeAfterPrivateTools.has(part.name)) {
+        privateActivityIds.push(id)
+      }
     }
   }
-  return privateIDs
+  return { excludedCalls, privateActivityIds }
 }
 
-export function buildNativeReplayTurn(checkpoint: NativeCheckPoint, promptIndex: number, shared: ReadonlySet<string> = new Set()) {
+function historicalReplay(round: Message[], excludedCalls: ReadonlySet<string>): NativeReplayMessage[] {
+  const output: NativeReplayMessage[] = []
+  const usedCalls = new Set<string>()
+  let privateOutput = false
+  function append(message: Message) {
+    const wire = replayMessage(message)
+    if (wire) output.push(wire)
+  }
+  for (let index = 0; index < round.length; index++) {
+    const message = round[index]!
+    if (message.role === 'user') {
+      if (typeof message.content === 'string') append(message)
+      else append({ ...message, content: message.content.filter(part => part.type === 'text') })
+      continue
+    }
+    if (message.role !== 'assistant' || message.api !== 'openai-responses' || message.provider !== 'openai' ||
+        (message.stopReason !== 'toolUse' && message.stopReason !== 'stop' && message.stopReason !== 'length')) continue
+    const originIndex = index
+    const receipts = new Map<string, ToolResultMessage>()
+    while (round[index + 1]?.role === 'toolResult') {
+      const receipt = round[++index] as ToolResultMessage
+      receipts.set(receipt.toolCallId, receipt)
+    }
+    // Private context can affect any call in a parallel batch, as well as
+    // later requests. Only deterministic shared-version tools survive that point.
+    const touchesPrivate = message.content.some((part, partIndex) =>
+      part.type === 'toolCall' && excludedCalls.has(toolActivityID(originIndex, partIndex)) ||
+      part.type === 'thinking' && needsTransientReasoning(part))
+    if (touchesPrivate) privateOutput = true
+    const retainedReceipts: ToolResultMessage[] = []
+    const retainedParts: AssistantMessage['content'] = []
+    for (const [partIndex, part] of message.content.entries()) {
+      if (part.type === 'text') {
+        const signature = part.textSignature?.startsWith('{') ? parse(part.textSignature) : undefined
+        const phase = object(signature) ? signature.phase : undefined
+        const commentary = phase === 'commentary' || phase !== 'final_answer' && message.stopReason === 'toolUse'
+        if (!privateOutput || !commentary) {
+          const textSignature = phase === 'commentary' || phase === 'final_answer'
+            ? JSON.stringify({ v: 1, id: `msg_workbench_${originIndex}_${partIndex}`, phase }) : undefined
+          retainedParts.push({ type: 'text', text: part.text, textSignature })
+        }
+      }
+      if (part.type !== 'toolCall' || excludedCalls.has(toolActivityID(originIndex, partIndex)) ||
+          privateOutput && !safeAfterPrivateTools.has(part.name)) continue
+      const receipt = receipts.get(part.id)
+      const callId = part.id.split('|')[0]!
+      if (!receipt || !callId || usedCalls.has(callId) || receipt.toolName !== part.name || receipt.isError) continue
+      let args = part.arguments
+      const result = { ...receipt, toolCallId: callId }
+      if (privateOutput) {
+        // File receipts reconstruct exact tool data from known fields. Ignore
+        // unexpected provider/plugin-shaped text and private metadata entirely.
+        const text = receipt.content.find(part => part.type === 'text')?.text
+        const value = text && parse(text)
+        if (!object(value) || receipt.content.length !== 1) continue
+        if (part.name === 'read_text' && typeof value.text === 'string') {
+          if (typeof part.arguments.version_id !== 'string') continue
+          args = { version_id: part.arguments.version_id, ...Object.fromEntries(['start_line', 'end_line', 'offset'].flatMap(key =>
+            typeof part.arguments[key] === 'number' ? [[key, part.arguments[key]]] : [])) }
+          const bounds = Object.fromEntries(['start_line', 'end_line', 'next_line', 'next_offset', 'offset'].flatMap(key =>
+            typeof value[key] === 'number' ? [[key, value[key]]] : []))
+          result.content = [{ type: 'text', text: JSON.stringify({ text: value.text, ...bounds,
+            ...(typeof value.truncated === 'boolean' && { truncated: value.truncated }) }) }]
+        } else if (part.name === 'deliver_files' && Array.isArray(part.arguments.version_ids) &&
+            Array.isArray(value.delivered_version_ids) && value.delivered_version_ids.every((id: unknown) =>
+              typeof id === 'string' && Array.isArray(part.arguments.version_ids) && part.arguments.version_ids.includes(id))) {
+          args = { version_ids: part.arguments.version_ids }
+          result.content = [{ type: 'text', text: JSON.stringify({ delivered_version_ids: value.delivered_version_ids }) }]
+        } else if (part.name === structuredOutputToolName && text && index === round.length - 1) {
+          const answer = structuredAnswerFromText(text)
+          if (!answer) continue
+          args = { ...answer }
+          result.content = [{ type: 'text', text: JSON.stringify(answer) }]
+        } else continue
+      }
+      if (!replayMessage(result)) continue
+      usedCalls.add(callId)
+      retainedParts.push({ type: 'toolCall', id: callId, name: part.name, arguments: args as JsonObject })
+      retainedReceipts.push(result)
+    }
+    if (!retainedParts.length) continue
+    append({ ...message, content: retainedParts, providerThinkingLevel: undefined,
+      stopReason: retainedReceipts.length ? 'toolUse' : message.stopReason === 'length' ? 'length' : 'stop' })
+    retainedReceipts.forEach(append)
+  }
+  return output
+}
+
+export function buildNativeReplayTurn(checkpoint: NativeCheckPoint, promptIndex: number, shared: ReadonlySet<string> = new Set(),
+  revoked: ReadonlySet<string> = new Set()) {
   const context = restoreContext(checkpoint.context) ?? { version: 1 as const }
   const replay: NativeReplayTurn = { v: 1, context }
   const round = checkpoint.messages.slice(promptIndex)
   const metadata = checkpoint.turnsByMessage?.[promptIndex]
-  const eligible = new Set([...shared, ...(metadata?.attachments?.map(file => file.versionId) ?? [])])
-  const privateToolActivityIds = privateToolActivities(round, new Set(metadata?.deliveryVersionIds), eligible)
-  const result = { replay, privateToolActivityIds }
-  if (privateToolActivityIds.length) return result
-  const messages: NativeReplayMessage[] = []
-  for (const message of round) {
-    const replay = replayMessage(message)
-    if (!replay) return result
-    messages.push(replay)
+  const eligible = new Set([...shared, ...(metadata?.attachments?.map(file => file.versionId) ?? [])].filter(id => !revoked.has(id)))
+  const delivered = new Set(metadata?.deliveryVersionIds?.filter(id => !revoked.has(id)))
+  const { excludedCalls, privateActivityIds } = classifyReplayActivities(round, delivered, eligible)
+  const result = { replay, privateToolActivityIds: privateActivityIds }
+  if (!excludedCalls.size && !privateActivityIds.length) {
+    const messages = round.map(replayMessage)
+    if (messages.every(message => message !== undefined)) {
+      const data = { ...replay, messages }
+      if (restoreNativeReplayTurn(data).messages) return { ...result, replay: data }
+    }
   }
-  const data = { ...replay, messages }
-  return restoreNativeReplayTurn(data).messages ? { ...result, replay: data } : result
+  const messages = historicalReplay(round, excludedCalls)
+  const data: NativeReplayTurn = { ...replay, messages, projected: true }
+  if (messages.some(message => message.role === 'toolResult') && restoreNativeReplayTurn(data).messages) return { ...result, replay: data }
+  return result
 }
 
 export async function buildNativeCompletedTurn(lease: NativeSessionLease, checkpoint: NativeCheckPoint, promptIndex: number,
@@ -312,7 +431,8 @@ export async function buildNativeCompletedTurn(lease: NativeSessionLease, checkp
     return value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' ? [value.id] : []
   })
   const shared = new Set(cloudFiles.filter(file => file.state === 'synced' || file.state === 'pending').map(file => file.version_id))
-  return { promptIndex, replaceRunId, ...buildNativeReplayTurn(checkpoint, promptIndex, shared),
+  const revoked = new Set(cloudFiles.filter(file => file.state === 'revoked').map(file => file.version_id))
+  return { promptIndex, replaceRunId, ...buildNativeReplayTurn(checkpoint, promptIndex, shared, revoked),
     deliveryVersionIds: metadata?.deliveryVersionIds, modelOperationIds: metadata?.modelOperationIds, remoteOperationIds,
   }
 }
@@ -408,7 +528,7 @@ function promptHistory(checkpoint: NativeCheckPoint, promptIndex: number, reason
     if (message.role === 'toolResult' && omittedCalls.has(message.toolCallId)) return { ...message, content: [] }
     if (message.role !== 'assistant') return message
     if (index < promptIndex && message.content.some(part =>
-      (part.type === 'thinking' && needsTransientReasoning(part)) || (part.type === 'toolCall' && privateExtensionTools.has(part.name)))) {
+      (part.type === 'thinking' && needsTransientReasoning(part)) || (part.type === 'toolCall' && isPrivateExtensionTool(part.name)))) {
       for (const part of message.content) if (part.type === 'toolCall') omittedCalls.add(part.id)
       return { ...message, content: message.content.filter(part => part.type === 'text') }
     }
@@ -455,6 +575,21 @@ function promptUsage(messages: Message[]): { bytes: number; tokens: number } {
   return { tokens, bytes }
 }
 
+function pruneHistoricalResults(history: Message[], start: number, end: number): Message[] {
+  let shortened: Message[] | undefined
+  for (let index = start; index < end; index++) {
+    const message = history[index]
+    if (message?.role !== 'toolResult' || message.isError || !prunableHistoricalTools.has(message.toolName) ||
+        !message.content.every(part => part.type === 'text')) continue
+    const text = message.content.map(part => part.text).join('\n')
+    if (byteLength(text) <= 1600) continue
+    shortened ??= history.slice()
+    // Preserve the call/result pair when Responses replays the retained history.
+    shortened[index] = { ...message, content: [{ type: 'text', text: excerpt(text, 1400) + '\n[Earlier tool result shortened. Re-read the source for details.]' }] }
+  }
+  return shortened ?? history
+}
+
 export function prepareNativeContext(checkpoint: NativeCheckPoint, system: SystemMessage, promptIndex: number, rebase = false,
   reasoning?: WeakMap<ThinkingContent, ThinkingContent>): { messages: Message[]; state: NativeContextState } {
   const turns = turnIndexes(checkpoint)
@@ -464,22 +599,40 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
   const recordedIndex = recorded ? turns.get(recorded.turnId) : undefined
   const unsignedBefore = recordedIndex === undefined || !recorded ? 0 : recordedIndex + recorded.offset
   const current = checkpoint.messages.length
-  const requiresRebase = rebase || checkpoint.contextNeedsRebase || (recorded !== undefined && recordedIndex === undefined)
+  const requiresRebase = !checkpoint.pending && (rebase || checkpoint.contextNeedsRebase || (recorded !== undefined && recordedIndex === undefined))
   const rebasedPosition = { turnId: checkpoint.runId, offset: Math.max(0, current - promptIndex) }
-  const state = requiresRebase ? { ...previous, unsignedBefore: rebasedPosition } : previous
+  let state = requiresRebase ? { ...previous, unsignedBefore: rebasedPosition } : previous
   const leading = requiresRebase ? current : unsignedBefore
-  const history = promptHistory(checkpoint, promptIndex, reasoning)
+  let pruneEnd = Math.max(start, Math.min(promptIndex, turns.get(previous.prunedBeforeTurnId ?? '') ?? start))
+  let history = pruneHistoricalResults(promptHistory(checkpoint, promptIndex, reasoning), start, pruneEnd)
   const buildPrompt = (start: number, leading: number, summary: string | undefined) => {
     const messages = promptMessages(system, history, start, Math.min(leading, promptIndex), summary)
     return messages.filter(message => message.role !== 'toolResult' || message.content.length)
   }
-  const initial = buildPrompt(start, leading, previous.summary)
+  let prepared = buildPrompt(start, leading, previous.summary)
+  // A submitted operation reattaches by ID or reuses its persisted request.
+  // Budget the next new request when it is built.
+  if (checkpoint.pending) return { messages: prepared, state }
   const model = checkpoint.policy.model
   const output = model.default_max_output_tokens || model.max_output_tokens || 8_192
   const budget = Math.min(model.max_input_tokens ?? 128_000, (model.context_window ?? 128_000) - output)
   const fits = (usage: ReturnType<typeof promptUsage>, fraction = 1) =>
     usage.tokens <= budget * fraction && usage.bytes <= maximumPromptBytes * fraction
-  if (fits(promptUsage(initial), 0.88)) return { messages: initial, state }
+  let usage = promptUsage(prepared)
+  if (fits(usage, 0.88)) return { messages: prepared, state }
+
+  const shortened = pruneHistoricalResults(history, pruneEnd, promptIndex)
+  if (shortened !== history) {
+    history = shortened
+    pruneEnd = promptIndex
+    // Keep the selected history projection on subsequent requests, even if
+    // the available budget grows. Only a new boundary changes the cached prefix.
+    state = { ...state, prunedBeforeTurnId: checkpoint.runId,
+      unsignedBefore: { turnId: checkpoint.runId, offset: 0 } }
+    prepared = buildPrompt(start, promptIndex, previous.summary)
+    usage = promptUsage(prepared)
+    if (fits(usage, 0.88)) return { messages: prepared, state }
+  }
 
   const candidates = [...turns.entries()].filter(([, index]) => index > start && index <= promptIndex)
     .sort((first, second) => first[1] - second[1])
@@ -494,11 +647,12 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
     const [id, cut] = candidates[middle]!
     const summary = contextSummary(previous.summary, checkpoint.messages.slice(start, cut), checkpoint, start)
     const messages = buildPrompt(cut, current, summary)
-    const usage = promptUsage(messages)
-    if (fits(usage)) {
-      const compacted = { messages, state: { version: 1 as const, fromTurnId: id, summary, unsignedBefore: rebasedPosition } }
+    const compactedUsage = promptUsage(messages)
+    if (fits(compactedUsage)) {
+      const compacted = { messages, state: { version: 1 as const, fromTurnId: id, summary, unsignedBefore: rebasedPosition,
+        ...(cut < pruneEnd && { prunedBeforeTurnId: state.prunedBeforeTurnId }) } }
       fallback = compacted
-      if (fits(usage, 0.72)) {
+      if (fits(compactedUsage, 0.72)) {
         preferred = compacted
         upper = middle - 1
         continue
@@ -508,6 +662,6 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
   }
   if (preferred) return preferred
   if (fallback) return fallback
-  if (fits(promptUsage(initial))) return { messages: initial, state }
+  if (fits(usage)) return { messages: prepared, state }
   throw new Error('本轮内容超过模型上下文预算，请减少附件摘录或新建对话。')
 }

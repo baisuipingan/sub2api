@@ -45,7 +45,11 @@ describe('native conversation sync against earlier servers', () => {
       conversationState: vi.fn(async () => ({ revision: 1 })),
       listConversationOutbox: vi.fn(async () => pending),
       acknowledgeConversationMutation: vi.fn(async () => { pending.length = 0 }),
-      updatePendingConversationMutation: vi.fn(),
+      updatePendingConversationMutation: vi.fn(async (updated: NativeConversationMutation) => {
+        const index = pending.findIndex(item => item.operationId === updated.operationId)
+        if (index >= 0) pending[index] = updated
+      }),
+      updateConversationHeader: vi.fn(),
     }
     localStorage.setItem('auth_token', `header.${btoa(JSON.stringify({ user_id: 42 }))}.signature`)
     vi.stubGlobal('indexedDB', { databases: async () => [] })
@@ -90,6 +94,73 @@ describe('native conversation sync against earlier servers', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(workspace.acknowledgeConversationMutation).not.toHaveBeenCalled()
     expect(workspace.updatePendingConversationMutation).toHaveBeenCalledWith({ ...entry, blockedReason: expect.any(String) })
+  })
+
+  it('drops projected replay on a rollback decoder error while preserving the public timeline', async () => {
+    const { pending, sync } = fixture()
+    const context = { v: 1, projected: true, context: { version: 1 } }
+    const original = { ...entry, turn: { ...entry.turn, context } }
+    pending[0] = original
+    const requests: Array<{ operation_id: string; turn: NativeConversationTurn }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_path: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as typeof requests[number]
+      requests.push(body)
+      if (body.turn.context) return Response.json({ code: 400, reason: 'NATIVE_CONVERSATION_INVALID' }, { status: 400 })
+      return Response.json({ code: 0, data: { conversation: record, revision: 1, turn_id: turnId } })
+    }))
+    await sync.flush()
+    sync.close()
+    expect(requests).toHaveLength(2)
+    expect(requests[1]).toMatchObject({ operation_id: original.operationId, turn: { id: turnId, messages: original.turn.messages } })
+    expect(requests[1]?.turn.context).toBeUndefined()
+  })
+
+  it('persists a rollback-compatible replay request before retrying with the same operation ID', async () => {
+    const { pending, sync, workspace } = fixture()
+    const original: NativeConversationMutation = {
+      ...entry,
+      turn: { ...entry.turn, tools: undefined, context: { v: 1, context: { version: 1, prunedBeforeTurnId: turnId } } },
+    }
+    pending[0] = original
+    const requests: Array<{ operation_id: string; turn: NativeConversationTurn }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_path: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as typeof requests[number]
+      requests.push(body)
+      if (requests.length === 1) {
+        return Response.json({ code: 400, reason: 'NATIVE_CONVERSATION_INVALID' }, { status: 400 })
+      }
+      if (requests.length === 2) {
+        expect(pending[0]).toMatchObject({ operationId: original.operationId, turn: { id: turnId, context: undefined } })
+        throw new DOMException('response lost', 'TimeoutError')
+      }
+      return Response.json({ code: 0, data: { conversation: record, revision: 1, turn_id: turnId } })
+    }))
+    try {
+      await sync.flush()
+      expect(workspace.acknowledgeConversationMutation).not.toHaveBeenCalled()
+      await sync.flush()
+      expect(requests).toHaveLength(3)
+      expect(requests[1]).toEqual(requests[2])
+      expect(requests[2]?.operation_id).toBe(original.operationId)
+      expect(requests[2]?.turn.messages).toEqual(original.turn.messages)
+      expect(requests[2]?.turn.context).toBeUndefined()
+      expect(workspace.acknowledgeConversationMutation).toHaveBeenCalledOnce()
+    } finally { sync.close() }
+  })
+
+  it('places a synced fork with its local source project without sending the project to the server', async () => {
+    const { sync, workspace } = fixture()
+    const branch = { ...record, id: '69c4f503-7125-4ba5-89b9-d854e8ba9f94', branch_from: sessionId }
+    let payload: unknown
+    vi.stubGlobal('fetch', vi.fn(async (_path: string, init: RequestInit) => {
+      payload = JSON.parse(String(init.body))
+      return Response.json({ code: 0, data: { conversation: branch, revision: 1, branched: true, turn_id: turnId } })
+    }))
+    try {
+      await expect(sync.fork(sessionId, turnId)).resolves.toEqual(branch)
+      expect(payload).toEqual({ operation_id: expect.any(String), turn_id: turnId })
+      expect(workspace.updateConversationHeader).toHaveBeenCalledWith(branch, { inheritProjectFrom: sessionId })
+    } finally { sync.close() }
   })
 
   it('continues other sessions when one request times out and preserves the original operation', async () => {

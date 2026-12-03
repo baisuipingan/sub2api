@@ -135,7 +135,7 @@ export function restoreConversationCheckpoint(
   for (const [index, turn] of turns.entries()) {
     const replay = restoreNativeReplayTurn(turn.context)
     const restored = replay.messages ?? publicMessages(turn, model)
-    if (index >= Math.max(0, fromTurnIndex) && !replay.messages) contextNeedsRebase = true
+    if (index >= Math.max(0, fromTurnIndex) && (!replay.messages || replay.projected)) contextNeedsRebase = true
     if (!restored.length || restored[0]?.role !== 'user') continue
     const cursor = messages.length
     const fileNames = new Map((turn.files ?? []).map(file => [file.version_id, file.name]))
@@ -147,6 +147,7 @@ export function restoreConversationCheckpoint(
       modelOperationIds: turn.model_operation_ids,
       deliveryVersionIds: turn.output_version_ids,
       plannedItems: turn.plan?.slice(0, 16).map(item => ({ description: item.description, status: item.status })),
+      publicActivityOnly: replay.projected,
     }
     for (const id of turn.model_operation_ids ?? []) modelOperationIds.add(id)
     messages.push(...restored)
@@ -174,7 +175,7 @@ export function syncTurnPresentation(turns: NativePresentedTurn[], changes: read
 }
 
 function restoreSyncedToolActivity(turn: NativePresentedTurn, remote: NativeConversationTurn): NativePresentedTurn['items'] {
-  if (turn.items.some(item => item.kind === 'tool') || !remote.tools?.length) return turn.items
+  if ((!turn.publicActivityOnly && turn.items.some(item => item.kind === 'tool')) || !remote.tools?.length) return turn.items
   const userIds = remote.messages.filter(message => message.role === 'user').map(message => message.id)
   const tools = new Map<string | undefined, NativePresentedTurn['items']>()
   for (const tool of remote.tools) {
@@ -192,6 +193,7 @@ function restoreSyncedToolActivity(turn: NativePresentedTurn, remote: NativeConv
   let user = 0
   const items = [...(tools.get(userIds[0]) ?? [])]
   for (const item of turn.items) {
+    if (turn.publicActivityOnly && item.kind === 'tool' && !item.structuredAnswer) continue
     items.push(item)
     if (item.kind === 'steering' && ++user < userIds.length) items.push(...(tools.get(userIds[user]) ?? []))
   }
@@ -452,21 +454,23 @@ export function createNativeConversationSync(userId: string | number, workspace:
     return Boolean((await workspace.conversationState(id))?.oldestBefore)
   }
 
-  async function appendTurn(path: string, entry: Extract<NativeConversationMutation, { kind: 'turn' }>) {
-    const send = (turn: NativeConversationTurn) => request<NativeConversationMutationResult>(`${path}/turns`, wire({
+  function appendTurn(path: string, entry: Extract<NativeConversationMutation, { kind: 'turn' }>) {
+    return request<NativeConversationMutationResult>(`${path}/turns`, wire({
       operation_id: entry.operationId, base_revision: entry.baseRevision, base_head: entry.baseHead,
-      base_context_version: entry.baseContextVersion, title: entry.title, turn,
+      base_context_version: entry.baseContextVersion, title: entry.title, turn: entry.turn,
     }, 'POST'))
-    try {
-      return { result: await send(entry.turn), entry }
-    } catch (error) {
-      const { tools, plan, error_summary: errorSummary, ...compatible } = entry.turn
-      if (statusOf(error) !== 400 || (error as APIError).reason !== 'NATIVE_CONVERSATION_INVALID' ||
-          (!plan?.length && !errorSummary && !tools?.some(tool => tool.tool_name !== undefined || tool.parameters_summary !== undefined))) throw error
-      // Older servers reject optional metadata at JSON decoding.
-      const turn = { ...compatible, tools: tools?.map(({ tool_name: _name, parameters_summary: _parameters, ...tool }) => tool) }
-      return { result: await send(turn), entry: { ...entry, turn } }
-    }
+  }
+
+  function compatibleTurn(turn: NativeConversationTurn): NativeConversationTurn | undefined {
+    const { tools, plan, context, error_summary: errorSummary, ...compatible } = turn
+    const replay = restoreNativeReplayTurn(context)
+    const rebase = replay.projected || !!replay.context?.prunedBeforeTurnId
+    if (!rebase && !plan?.length && !errorSummary &&
+        !tools?.some(tool => tool.tool_name !== undefined || tool.parameters_summary !== undefined)) return
+    // An older decoder rejects the replay markers. Drop the replay as a unit
+    // so recipients rebuild model context from the public turns.
+    return { ...compatible, context: rebase ? undefined : context,
+      tools: tools?.map(({ tool_name: _name, parameters_summary: _parameters, ...tool }) => tool) }
   }
 
   async function publish(entry: NativeConversationMutation) {
@@ -492,7 +496,18 @@ export function createNativeConversationSync(userId: string | number, workspace:
       }
       let result: NativeConversationMutationResult
       if (entry.kind === 'turn') {
-        ({ result, entry } = await appendTurn(path, entry))
+        try {
+          result = await appendTurn(path, entry)
+        } catch (error) {
+          if (statusOf(error) !== 400 || (error as APIError).reason !== 'NATIVE_CONVERSATION_INVALID') throw error
+          const turn = compatibleTurn(entry.turn)
+          if (!turn) throw error
+          entry = { ...entry, turn }
+          // Save the exact fallback before sending it so a lost response
+          // cannot lead to a different request with the same operation ID.
+          await workspace.updatePendingConversationMutation(entry)
+          result = await appendTurn(path, entry)
+        }
       } else {
         result = await request<NativeConversationMutationResult>(path, wire({
           operation_id: entry.operationId, base_revision: entry.baseRevision, title: entry.title,
@@ -614,7 +629,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
     if (!result.branched || result.conversation.branch_from !== id || result.turn_id !== turnId) {
       throw new Error('云端分支记录格式有误')
     }
-    await workspace.updateConversationHeader(result.conversation)
+    await workspace.updateConversationHeader(result.conversation, { inheritProjectFrom: id })
     pendingForkIds.delete(key)
     return result.conversation
   }

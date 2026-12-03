@@ -1,9 +1,11 @@
 import type { NativeFileVersion } from './types'
+import type { NativeRunEvent } from '../protocol'
 
 export const nativeWorkspaceMarkerPrefix = 'hahacode-native-workspace-present:'
 
 export interface FileVersionRecord extends NativeFileVersion {
   ownerSessionId?: string
+  projectFile?: { projectId: string; path: string }
 }
 
 export interface FileResourceRecord {
@@ -22,6 +24,14 @@ export interface ReceiptRecord {
   id: string
   value: unknown
   fileVersionId?: string
+  projectWrite?: { projectId: string; signature: string }
+}
+
+export interface RunEventRecord {
+  sessionId: string
+  kind: 'run-event'
+  id: number
+  event: NativeRunEvent
 }
 
 export interface CheckpointRecord {
@@ -38,8 +48,8 @@ export function readRecord<T>(source: RequestSource, key: IDBValidKey): Promise<
   return result<T | undefined>(source.get(key))
 }
 
-export function readRecords<T>(source: RequestSource, key?: IDBValidKey): Promise<T[]> {
-  return result<T[]>(source.getAll(key))
+export function readRecords<T>(source: RequestSource, key?: IDBValidKey | IDBKeyRange, count?: number): Promise<T[]> {
+  return result<T[]>(source.getAll(key, count))
 }
 
 export function readKeys(source: RequestSource, key?: IDBValidKey): Promise<IDBValidKey[]> {

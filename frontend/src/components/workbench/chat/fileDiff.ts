@@ -11,7 +11,7 @@ export interface FileDiffLine {
   before?: number
   after?: number
   text: string
-  ending?: 'CRLF' | '无换行符'
+  ending?: 'CRLF' | 'CR' | '无换行符'
 }
 
 export interface FileDiffResult {
@@ -29,11 +29,11 @@ export function assertFileDiffSize(file: { bytes: number }) {
   if (file.bytes > maxDiffBytes) throw new Error('差异预览支持 256 KiB 以内的文本版本。')
 }
 
-export async function compareFileVersions(before: File, after: File): Promise<FileDiffResult> {
-  assertFileDiffSize({ bytes: before.size })
-  assertFileDiffSize({ bytes: after.size })
+export async function compareFileVersions(before: File | undefined, after: File | undefined): Promise<FileDiffResult> {
+  if (before) assertFileDiffSize({ bytes: before.size })
+  if (after) assertFileDiffSize({ bytes: after.size })
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-  const bytes = await Promise.all([before.arrayBuffer(), after.arrayBuffer()])
+  const bytes = await Promise.all([before?.arrayBuffer(), after?.arrayBuffer()])
   let previous: string
   let current: string
   try {
@@ -47,8 +47,8 @@ export async function compareFileVersions(before: File, after: File): Promise<Fi
 
 export function buildFileDiff(previous: string, current: string): FileDiffResult {
   if (previous === current) return { added: 0, removed: 0, hunks: [], truncated: false }
-  const before = previous.match(/[^\n]*\n|[^\n]+$/g) ?? []
-  const after = current.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const before = previous.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
+  const after = current.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
   if (before.length > maxDiffLines || after.length > maxDiffLines) throw new Error('差异预览支持 4000 行以内的文本版本。')
 
   let start = 0
@@ -85,8 +85,9 @@ export function buildFileDiff(previous: string, current: string): FileDiffResult
       if (last && start <= last.end) last.end = end
       else windows.push({ start, end })
     }
-    const ending = kind === 'context' ? undefined : raw.endsWith('\r\n') ? 'CRLF' : raw.endsWith('\n') ? undefined : '无换行符'
-    lines.push({ kind, before, after, text: raw.replace(/\r?\n$/, ''), ending })
+    const ending = kind === 'context' || raw.endsWith('\n') && !raw.endsWith('\r\n')
+      ? undefined : raw.endsWith('\r\n') ? 'CRLF' : raw.endsWith('\r') ? 'CR' : '无换行符'
+    lines.push({ kind, before, after, text: raw.replace(/(?:\r\n|\r|\n)$/, ''), ending })
   }
 
   for (let line = Math.max(0, start - contextLines); line < start; line++) append('context', before[line]!, line + 1, line + 1)

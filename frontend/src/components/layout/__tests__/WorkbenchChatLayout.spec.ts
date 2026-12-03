@@ -55,7 +55,9 @@ let desktop = true
 
 async function setup(path = '/workbench/native') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/workbench/native/:conversationId?', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
+    { path: '/workbench/native/:conversationId?', name: 'NativeWorkbenchChat', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
+    { path: '/workbench/files', name: 'WorkbenchFiles', component: WorkbenchChatLayout, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
+    { path: '/workbench/extensions', alias: '/workbench/skills', name: 'WorkbenchSkills', component: { template: '<div />' }, meta: { requiresAuth: true, workspaceArea: 'workbench' } },
     ...['/dashboard', '/keys', '/profile', '/tickets', '/admin/workbench'].map(path => ({ path, component: AppLayout, meta: { requiresAuth: true } })),
     { path: '/login', component: { template: '<div />' }, meta: { requiresAuth: false } },
   ] })
@@ -67,6 +69,7 @@ async function setup(path = '/workbench/native') {
     nav: {
       console: 'Console',
       workbench: 'Workbench',
+      workbenchExtensions: 'Extensions',
       workbenchManagement: 'Workbench Management',
       switchAreaLabel: 'Workspace',
       tickets: 'Tickets',
@@ -108,6 +111,18 @@ describe('workbench ticket account menu', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('returns from the workbench file route to the conversation selected before navigation', async () => {
+    const { wrapper, router } = await setup('/workbench/native/117b4a1d-bf26-49f2-abcd-763fa9185ce1')
+    await router.push('/workbench/files')
+    await flushPromises()
+
+    const brand = wrapper.get('a.chat-brand')
+    expect(brand.attributes('href')).toBe('/workbench/native/117b4a1d-bf26-49f2-abcd-763fa9185ce1')
+    await brand.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.params.conversationId).toBe('117b4a1d-bf26-49f2-abcd-763fa9185ce1')
   })
 
   it('opens tickets from the keyboard and shares one live unread poll with the console', async () => {

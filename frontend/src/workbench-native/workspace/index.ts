@@ -1,23 +1,31 @@
 import {
   nativeWorkspaceMarkerPrefix, openDatabase, readKeys, readRecord, readRecords, runTransaction,
   type CheckpointRecord, type FileResourceRecord, type FileVersionRecord,
-  type ReceiptRecord, type Store,
+  type ReceiptRecord, type RunEventRecord, type Store,
 } from './database'
 import { deleteBytes, pruneVersions, publicVersion, readVerifiedBytes, safeFileName, sessionReferences, sha256, stageFile, verifyBytes } from './files'
 import { completedConversationTurn, conversationTitle, type NativeConversationBase, type NativeConversationChange,
   type NativeConversationFile, type NativeConversationMutation, type NativeConversationRecord,
   type NativeConversationTurn, type NativeStoredChange, type NativeStoredConversation, type NativeSyncedConversation } from './conversationRecord'
-import type { NativeCheckPoint, NativeRunJournal } from '../protocol'
-import { appendRunBoundaries } from '../runJournal'
+import type { NativeCheckPoint, NativeRunJournal, NativeRunUpdate } from '../protocol'
+import { appendRunBoundaries, readRunEventPage, runEventPageSize } from '../runJournal'
 import { combineNativeSignals } from '../abort'
+import { settleNativeGoalTurn, startNativeGoalTurn, updateNativeGoal, type NativeGoalChange, type NativeWorkspaceGoal } from './goal'
 import type { NativeCloudResource } from './cloud'
+import { assertProjectFileTree, nativeProjectName, normalizeNativeProjectPath, normalizeProjectFileChanges, projectCatalogScope,
+  projectFileHeadKey, projectFileScope, publicProjectVersion, putNativeProject, readNativeProject, readProjectFileHeads,
+  type NativeProjectRecord, type NativeProjectUpdate, type NativeWorkspaceProject, type ProjectFileHead } from './project'
+import type { NativeDirectoryGrant } from './directoryProtocol'
 import {
   NativeWorkspaceBusyError, NativeWorkspaceConflictError,
   type NativeCloudFile, type NativeCloudUpload, type NativeCompletedTurn, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
-  type NativeFilePatch, type NativeFileVersion, type NativeProgressCommit, type NativeSession, type NativeTurnDelivery, type NativeWorkspaceChange,
+  type NativeFilePatch, type NativeFileVersion, type NativeProgressCommit, type NativeProjectFileChange, type NativeProjectFileVersion,
+  type NativeSession, type NativeTurnDelivery, type NativeWorkspaceChange,
 } from './types'
 
 export * from './types'
+export { normalizeNativeProjectPath, projectFileMaximumBytes, projectChangeMaximumBytes, projectChangeMaximumFiles } from './project'
+export type { NativeProjectUpdate, NativeWorkspaceProject } from './project'
 
 const fileStores: Store[] = ['resources', 'versions', 'references', 'sync', 'fileBytes']
 const conversationStores: Store[] = ['conversationState', 'conversationChanges', 'conversationOutbox', 'conversationDeliveries']
@@ -25,20 +33,25 @@ const conversationStores: Store[] = ['conversationState', 'conversationChanges',
 type SessionRecord = NativeSession & { legacy?: { state: 'staging' | 'imported' }; hiddenFileIds?: string[] }
 type RetiredSessionRecord = { id: string; legacy?: true }
 type FileSyncRecord = Omit<NativeFileSync, 'status'> & { status: NativeFileSync['status'] | 'cancelled' }
+type ProjectFileResults = Array<NativeProjectFileVersion | undefined>
+type ProjectFileOperation<T> = { sessionId: string; operationId: string; receipt: (versions: readonly (NativeProjectFileVersion | undefined)[]) => T }
+type ProjectFileContent = { bytes: ArrayBuffer; sha256: string; mime: string; source: NativeFileVersion['source'] }
 
 function activeSync(record: FileSyncRecord): record is NativeFileSync {
   return record.status !== 'cancelled'
 }
 
-function publicSession({ id, title, createdAt, updatedAt, archived }: SessionRecord): NativeSession {
-  return { id, title, createdAt, updatedAt, ...(archived && { archived }) }
+function publicSession({ id, title, createdAt, updatedAt, archived, projectId }: SessionRecord): NativeSession {
+  return { id, title, createdAt, updatedAt, ...(archived && { archived }), ...(projectId && { projectId }) }
 }
 
 export interface NativeSessionLease {
   readonly id: string
   readonly signal: AbortSignal
+  readonly projectId?: string
   loadCheckpoint<T>(): Promise<T | undefined>
   loadRunJournal?(): Promise<NativeRunJournal | undefined>
+  loadGoal(): Promise<NativeWorkspaceGoal | undefined>
   saveCheckpoint<T>(value: T): Promise<void>
   getReceipt<T>(operationId: string): Promise<T | undefined>
   saveReceipt<T>(operationId: string, value: T): Promise<void>
@@ -55,6 +68,9 @@ export interface NativeSessionLease {
   readFile(versionId: string): Promise<File>
   listConversationFiles(): Promise<NativeConversationFile[]>
   hydrateRemoteFile(version: NativeFileVersion, blob: Blob): Promise<NativeFileVersion>
+  listProjectFiles?(): Promise<NativeProjectFileVersion[]>
+  readProjectFile?(path: string, versionId?: string, signal?: AbortSignal): Promise<File>
+  commitProjectFiles?<T>(changes: readonly NativeProjectFileChange[], operationId: string, receipt: ProjectFileOperation<T>['receipt'], signal?: AbortSignal): Promise<T>
 }
 
 export async function openNativeWorkspace(userId: string | number): Promise<NativeWorkspace> {
@@ -136,18 +152,26 @@ export class NativeWorkspace {
     })
   }
 
-  async updateConversationHeader(record: NativeConversationRecord): Promise<void> {
+  async updateConversationHeader(record: NativeConversationRecord, options: { inheritProjectFrom?: string } = {}): Promise<void> {
     await this.tx(['conversationState', 'sessions', 'retiredSessions', 'conversationOutbox'], 'readwrite', async tx => {
       const state = await this.readConversationState(tx, record.id)
-      if (state.deleted || (state.remote?.revision ?? 0) > record.revision ||
-        (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)) return
-      if (await readRecord(tx.objectStore('retiredSessions'), record.id)) return
+      if (state.deleted || await readRecord(tx.objectStore('retiredSessions'), record.id)) return
+      const sessions = tx.objectStore('sessions')
+      const previous = await readRecord<SessionRecord>(sessions, record.id)
+      // A list request may have already created the fork's header. Preserve
+      // explicit local moves, including moving back to the conversation list.
+      const source = options.inheritProjectFrom && !record.deleted && (!previous || !('projectId' in previous))
+        ? await readRecord<SessionRecord>(sessions, options.inheritProjectFrom) : undefined
+      const inheritedProject = source?.projectId ? { projectId: source.projectId } : {}
+      if ((state.remote?.revision ?? 0) > record.revision || (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)) {
+        if (previous && !previous.legacy && inheritedProject.projectId) sessions.put({ ...previous, ...inheritedProject })
+        return
+      }
       tx.objectStore('conversationState').put({ ...state, remote: record })
       const pending = await readRecords<NativeConversationMutation>(tx.objectStore('conversationOutbox').index('session'), record.id)
-      const previous = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
       if (record.deleted || previous?.legacy) return
-      tx.objectStore('sessions').put({
-        ...previous,
+      sessions.put({
+        ...previous, ...inheritedProject,
         id: record.id, title: pending.length && previous ? previous.title : record.title,
         archived: record.archived,
         createdAt: record.created_at, updatedAt: pending.length && previous ? previous.updatedAt : record.updated_at,
@@ -194,6 +218,13 @@ export class NativeWorkspace {
         const value = materialize(entries, legacy)
         if (value && (previous?.runId !== record.head_turn_id || options.keepOlder || (previous?.messages.length ?? 0) < value.messages.length)) {
           const merged = previous ? this.mergeConversationHistory(previous, value, changes) : value
+          // Retain this browser's skill receipts when rebuilding synchronized turns.
+          const skillsByRun = new Map(Object.values(previous?.turnsByMessage ?? {}).flatMap(turn =>
+            turn.runId && turn.loadedSkills?.length ? [[turn.runId, turn.loadedSkills] as const] : []))
+          for (const turn of Object.values(merged.turnsByMessage ?? {})) {
+            const loadedSkills = turn.runId && skillsByRun.get(turn.runId)
+            if (loadedSkills && !turn.loadedSkills?.length) turn.loadedSkills = loadedSkills
+          }
           const files = await sessionReferences(tx, record.id)
           merged.activeFileIds = files.map(file => file.versionId)
           merged.modelOperationIds = [...new Set([...(previous?.modelOperationIds ?? []), ...(merged.modelOperationIds ?? [])])]
@@ -210,7 +241,8 @@ export class NativeWorkspace {
           parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
         }
         tx.objectStore('conversationState').put({ sessionId: record.id, remote: newerArchive ? state.remote : record, revision: record.revision,
-          oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId, runJournal: state.runJournal })
+          oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId,
+          runJournal: state.runJournal, goal: state.goal })
         locked.throwIfAborted()
         return true
       })
@@ -363,7 +395,7 @@ export class NativeWorkspace {
         }
         const originalSession = await readRecord<SessionRecord>(tx.objectStore('sessions'), entry.sessionId)
         tx.objectStore('sessions').put({ id: record.id, title: record.title, createdAt: record.created_at, updatedAt: record.updated_at,
-          hiddenFileIds: originalSession?.hiddenFileIds })
+          hiddenFileIds: originalSession?.hiddenFileIds, projectId: originalSession?.projectId })
         const upstreamFiles = await this.readCommittedConversationFiles(tx, entry.sessionId)
         const newFiles = new Set(diverged.flatMap(item => item.files?.map(file => file.version_id) ?? []))
         const references = tx.objectStore('references')
@@ -688,19 +720,281 @@ export class NativeWorkspace {
     return result
   }
 
-  async createSession(title: string, id: string = crypto.randomUUID()): Promise<NativeSession> {
-    const session = await this.tx(['sessions', 'retiredSessions', 'conversationState'], 'readwrite', async tx => {
+  async createSession(title: string, id: string = crypto.randomUUID(), projectId?: string): Promise<NativeSession> {
+    if (id === projectCatalogScope) throw new Error('会话标识无效。')
+    const stores: Store[] = ['sessions', 'retiredSessions', 'conversationState']
+    if (projectId) stores.push('receipts')
+    const session = await this.tx(stores, 'readwrite', async tx => {
       if (await readRecord(tx.objectStore('retiredSessions'), id) || (await this.readConversationState(tx, id)).deleted) throw new Error('此会话已删除')
       const sessions = tx.objectStore('sessions')
       const existing = await readRecord<SessionRecord>(sessions, id)
       if (existing?.legacy) throw new Error('此会话已删除')
-      if (existing) return publicSession(existing)
+      if (existing) {
+        if (projectId && existing.projectId !== projectId) throw new Error('会话已属于其他项目。')
+        return publicSession(existing)
+      }
+      if (projectId && !await readNativeProject(tx.objectStore('receipts'), projectId)) throw new Error('项目不存在。')
       const now = new Date().toISOString()
-      const created = { id, title, createdAt: now, updatedAt: now }
+      const created = { id, title, createdAt: now, updatedAt: now, ...(projectId && { projectId }) }
       sessions.add(created)
       return created
     })
     this.emit({ type: 'session', sessionId: id })
+    return session
+  }
+
+  async createGoalSession(title: string, change: Extract<NativeGoalChange, { kind: 'set' }>, projectId?: string):
+    Promise<{ session: NativeSession; goal: NativeWorkspaceGoal }> {
+    const goal = updateNativeGoal(undefined, change)
+    const time = new Date().toISOString()
+    const session = { id: crypto.randomUUID(), title: conversationTitle(title), createdAt: time, updatedAt: time, ...(projectId && { projectId }) }
+    const stores: Store[] = ['sessions', 'conversationState']
+    if (projectId) stores.push('receipts')
+    await this.tx(stores, 'readwrite', async tx => {
+      if (projectId && !await readNativeProject(tx.objectStore('receipts'), projectId)) throw new Error('项目不存在。')
+      tx.objectStore('sessions').add(session)
+      tx.objectStore('conversationState').add({ sessionId: session.id, revision: 0, goal } satisfies NativeStoredConversation)
+    })
+    this.emit({ type: 'session', sessionId: session.id })
+    return { session, goal }
+  }
+
+  listProjects(): Promise<NativeWorkspaceProject[]> {
+    return this.tx(['receipts'], 'readonly', async tx => {
+      const projects = await readRecords<NativeProjectRecord>(tx.objectStore('receipts'),
+        IDBKeyRange.bound([projectCatalogScope, 'project'], [projectCatalogScope, 'project', []]))
+      return projects.map(record => record.value).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name))
+    })
+  }
+
+  getProject(id: string): Promise<NativeWorkspaceProject | undefined> {
+    return this.tx(['receipts'], 'readonly', tx => readNativeProject(tx.objectStore('receipts'), id))
+  }
+
+  async createProject(name: string, directory?: FileSystemDirectoryHandle, directoryMode: NativeDirectoryGrant['mode'] = 'read'):
+    Promise<NativeWorkspaceProject> {
+    const now = new Date().toISOString()
+    const project: NativeWorkspaceProject = {
+      id: crypto.randomUUID(), name: nativeProjectName(name), createdAt: now, updatedAt: now,
+      ...(directory && { directory, directoryMode, directoryRevision: crypto.randomUUID() }),
+    }
+    await this.tx(['receipts'], 'readwrite', async tx => { putNativeProject(tx.objectStore('receipts'), project) })
+    this.emit({ type: 'project', projectId: project.id })
+    return project
+  }
+
+  async updateProject(id: string, update: NativeProjectUpdate): Promise<NativeWorkspaceProject> {
+    const project = await this.tx(['receipts'], 'readwrite', async tx => {
+      const store = tx.objectStore('receipts')
+      const before = await readNativeProject(store, id)
+      if (!before) throw new Error('项目不存在。')
+      const name = update.name === undefined ? before.name : nativeProjectName(update.name)
+      const directory = update.directory === undefined ? before.directory : update.directory ?? undefined
+      const directoryMode = directory ? update.directoryMode ?? before.directoryMode ?? 'read' : undefined
+      const directoryRevision = directory
+        ? update.directory !== undefined || directoryMode !== before.directoryMode ? crypto.randomUUID() : before.directoryRevision
+        : undefined
+      const changed = { ...before, name, directory, directoryMode, directoryRevision, updatedAt: new Date().toISOString() }
+      putNativeProject(store, changed)
+      return changed
+    })
+    this.emit({ type: 'project', projectId: id })
+    return project
+  }
+
+  listProjectFiles(projectId: string): Promise<NativeProjectFileVersion[]> {
+    const scope = projectFileScope(projectId)
+    return this.tx(['receipts', 'versions'], 'readonly', async tx => {
+      const receipts = tx.objectStore('receipts')
+      if (!await readNativeProject(receipts, projectId)) throw new Error('项目不存在。')
+      const heads = await readProjectFileHeads(receipts, scope)
+      const found = await Promise.all(heads.map(async head => {
+        const version = await readRecord<FileVersionRecord>(tx.objectStore('versions'), head.versionId)
+        const file = version && publicProjectVersion(version, projectId)
+        if (!file || file.path !== head.id) throw new NativeWorkspaceConflictError()
+        return file
+      }))
+      return found.sort((first, second) => first.path.localeCompare(second.path))
+    })
+  }
+
+  readProjectFile(projectId: string, path: string, versionId?: string, signal = this.lifetime.signal): Promise<File> {
+    const normalized = normalizeNativeProjectPath(path)
+    return this.withFiles('shared', signal, async () => {
+      const id = await this.tx(['receipts', 'versions'], 'readonly', async tx => {
+        const receipts = tx.objectStore('receipts')
+        if (!await readNativeProject(receipts, projectId)) throw new Error('项目不存在。')
+        const head = versionId === undefined ? await readRecord<ProjectFileHead>(
+          receipts, projectFileHeadKey(projectFileScope(projectId), normalized)) : undefined
+        const id = versionId ?? head?.versionId
+        const version = id ? await readRecord<FileVersionRecord>(tx.objectStore('versions'), id) : undefined
+        if (!version || version.projectFile?.projectId !== projectId || version.projectFile.path !== normalized) {
+          throw new Error('此项目文件版本已删除或不存在。')
+        }
+        return version.id
+      })
+      const file = await this.fileBytes(id)
+      signal.throwIfAborted()
+      this.lifetime.signal.throwIfAborted()
+      return file
+    })
+  }
+
+  commitProjectFiles(projectId: string, changes: readonly NativeProjectFileChange[], signal = this.lifetime.signal): Promise<ProjectFileResults> {
+    return this.writeProjectFiles(projectId, changes, signal)
+  }
+
+  private writeProjectFiles(projectId: string, requested: readonly NativeProjectFileChange[], signal: AbortSignal): Promise<ProjectFileResults>
+  private writeProjectFiles<T>(projectId: string, requested: readonly NativeProjectFileChange[], signal: AbortSignal,
+    operation: ProjectFileOperation<T>): Promise<T>
+  private writeProjectFiles<T>(projectId: string, requested: readonly NativeProjectFileChange[], signal: AbortSignal,
+    operation?: ProjectFileOperation<T>): Promise<T | ProjectFileResults> {
+    const changes = normalizeProjectFileChanges(requested)
+    return this.withFiles('exclusive', signal, async () => {
+      const scope = projectFileScope(projectId)
+      const prepared: Array<{ change: NativeProjectFileChange; data?: ProjectFileContent }> = []
+      for (const change of changes) {
+        signal.throwIfAborted()
+        if (change.kind === 'delete') {
+          prepared.push({ change, data: undefined })
+          continue
+        }
+        const bytes = await change.blob.arrayBuffer()
+        prepared.push({ change, data: { bytes, sha256: await sha256(bytes), mime: change.blob.type, source: change.source ?? 'generated' as const } })
+      }
+      const signature = operation ? JSON.stringify(prepared.map(({ change, data }) => [
+        change.kind, change.path, change.baseVersionId ?? null, change.kind === 'write' ? change.previousPath ?? null : null,
+        data?.sha256 ?? null, data?.mime ?? null, data?.source ?? null,
+      ])) : undefined
+      const changeset = await this.tx(['receipts', 'versions', 'sessions', 'conversationState'], 'readonly', async tx => {
+        const receipts = tx.objectStore('receipts')
+        const project = await readNativeProject(receipts, projectId)
+        if (!project) throw new Error('项目不存在。')
+        if (operation) {
+          await this.requireProjectSession(tx, operation.sessionId, projectId)
+          const receipt = await readRecord<ReceiptRecord>(receipts, [operation.sessionId, 'tool', operation.operationId])
+          if (receipt) {
+            if (receipt.projectWrite?.projectId !== projectId || receipt.projectWrite?.signature !== signature) throw new NativeWorkspaceConflictError()
+            return { cached: true as const, result: receipt.value as T }
+          }
+        }
+        const heads = new Map((await readProjectFileHeads(receipts, scope)).map(head => [head.id, head.versionId]))
+        const now = new Date().toISOString()
+        const files = await Promise.all(prepared.map(async ({ change, data }) => {
+          const previousPath = change.kind === 'write' ? change.previousPath ?? change.path : change.path
+          if (heads.get(previousPath) !== change.baseVersionId || (previousPath !== change.path && heads.has(change.path))) {
+            throw new NativeWorkspaceConflictError()
+          }
+          const parent = change.baseVersionId
+            ? await this.requireVersion(tx, change.baseVersionId) : undefined
+          if (parent && (parent.projectFile?.projectId !== projectId || parent.projectFile.path !== previousPath)) {
+            throw new NativeWorkspaceConflictError()
+          }
+          const version: FileVersionRecord | undefined = data && {
+            id: crypto.randomUUID(), resourceId: parent?.resourceId ?? crypto.randomUUID(), parentVersionId: parent?.id,
+            name: change.path.split('/').at(-1)!, mime: data.mime, bytes: data.bytes.byteLength, sha256: data.sha256,
+            source: data.source, createdAt: now, inLibrary: false, projectFile: { projectId, path: change.path },
+          }
+          return { path: change.path, previousPath, parent, version, bytes: data?.bytes }
+        }))
+        for (const file of files) {
+          heads.delete(file.previousPath)
+          if (file.version) heads.set(file.path, file.version.id)
+        }
+        assertProjectFileTree(heads.keys())
+        return { cached: false as const, files, now }
+      })
+      if (changeset.cached) return changeset.result
+      const { files, now } = changeset
+      const versions = files.map(file => file.version && publicProjectVersion(file.version, projectId))
+      const result = operation ? operation.receipt(versions) : versions
+      if (!files.length && !operation) return result
+      const staged: string[] = []
+      let removed: string[]
+      try {
+        if (this.directory) for (const { version, bytes } of files) {
+          if (!version || !bytes) continue
+          staged.push(version.id)
+          await stageFile(this.directory, version, new Blob([bytes]), signal)
+        }
+        signal.throwIfAborted()
+        removed = await this.tx(['receipts', 'sessions', 'conversationState', ...fileStores], 'readwrite', async tx => {
+          const receipts = tx.objectStore('receipts')
+          const records = tx.objectStore('versions')
+          const references = tx.objectStore('references')
+          const project = await readNativeProject(receipts, projectId)
+          if (!project) throw new Error('项目不存在。')
+          if (operation) await this.requireProjectSession(tx, operation.sessionId, projectId)
+          const affected = new Set<string>()
+          for (const { path, previousPath, parent, version, bytes } of files) {
+            const head = await readRecord<ProjectFileHead>(receipts, projectFileHeadKey(scope, previousPath))
+            if (head?.versionId !== parent?.id ||
+                (previousPath !== path && await readRecord(receipts, projectFileHeadKey(scope, path)))) {
+              throw new NativeWorkspaceConflictError()
+            }
+            receipts.delete(projectFileHeadKey(scope, previousPath))
+            if (parent) references.delete([scope, parent.id])
+            if (version) {
+              records.add(version)
+              tx.objectStore('resources').put({ id: version.resourceId, head: version.id })
+              references.put({ sessionId: scope, versionId: version.id })
+              receipts.put({ sessionId: scope, kind: 'project-file-head', id: path, versionId: version.id } satisfies ProjectFileHead)
+              if (!this.directory) tx.objectStore('fileBytes').add(bytes, version.id)
+            } else if (parent) affected.add(parent.resourceId)
+          }
+          if (files.length) putNativeProject(receipts, { ...project, updatedAt: now })
+          if (operation) receipts.add({
+            sessionId: operation.sessionId, kind: 'tool', id: operation.operationId, value: result,
+            projectWrite: { projectId, signature: signature! },
+          } satisfies ReceiptRecord)
+          const inactive = await pruneVersions(tx, affected)
+          signal.throwIfAborted()
+          return inactive
+        })
+      } catch (error) {
+        await deleteBytes(this.directory, staged)
+        throw error
+      }
+      await deleteBytes(this.directory, removed)
+      if (files.length) this.emit({ type: 'files', projectId, sessionId: operation?.sessionId })
+      return result
+    })
+  }
+
+  private async requireProjectSession(tx: IDBTransaction, sessionId: string, projectId: string): Promise<void> {
+    const session = await this.requireSession(tx, sessionId)
+    if (session.projectId !== projectId || (await this.readConversationState(tx, sessionId)).deleted) {
+      throw new Error('当前会话不再属于此项目。')
+    }
+  }
+
+  private async assertProjectFileAccess(versionId: string, sessionId: string, projectId?: string): Promise<void> {
+    await this.tx(['versions', 'references'], 'readonly', async tx => {
+      const version = await this.requireVersion(tx, versionId)
+      if (version.projectFile && version.projectFile.projectId !== projectId &&
+          !await readRecord(tx.objectStore('references'), [sessionId, versionId])) {
+        throw new Error('此文件版本不属于当前会话或项目。')
+      }
+    })
+  }
+
+  async moveSessionToProject(sessionId: string, projectId?: string): Promise<NativeSession> {
+    const session = await this.withSessionLock(sessionId, () => this.tx(['sessions', 'conversationState', 'receipts', 'checkpoints'], 'readwrite', async tx => {
+      const current = await this.requireSession(tx, sessionId)
+      const state = await this.readConversationState(tx, sessionId)
+      if (current.legacy || state.deleted) throw new Error('此会话已删除。')
+      if (current.projectId === projectId) return publicSession(current)
+      const saved = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId)
+      const run = saved?.value as NativeCheckPoint | undefined
+      if (run?.status === 'running' || run?.status === 'interrupted' || run?.pending || run?.stopRequested) {
+        throw new Error('请先继续或结束当前任务，再移动对话。')
+      }
+      if (projectId && !await readNativeProject(tx.objectStore('receipts'), projectId)) throw new Error('项目不存在。')
+      const changed = { ...current, projectId, updatedAt: new Date().toISOString() }
+      tx.objectStore('sessions').put(changed)
+      return publicSession(changed)
+    }))
+    this.emit({ type: 'session', sessionId })
     return session
   }
 
@@ -756,11 +1050,76 @@ export class NativeWorkspace {
     return session
   }
 
+  async archiveLocalConversation(sessionId: string, archived: boolean): Promise<NativeSession> {
+    const session = await this.withSessionLock(sessionId, () => this.tx(['sessions', 'conversationState'], 'readwrite', async tx => {
+      const current = await this.requireSession(tx, sessionId)
+      const state = await this.readConversationState(tx, sessionId)
+      if (current.legacy || state.deleted) throw new Error('此会话已删除')
+      if (state.remote) throw new Error('此会话由站点同步，不能仅在本机归档。')
+      if (!!current.archived === archived) return publicSession(current)
+      const changed = { ...current, archived, updatedAt: new Date().toISOString() }
+      tx.objectStore('sessions').put(changed)
+      return publicSession(changed)
+    }))
+    this.emit({ type: 'session', sessionId })
+    return session
+  }
+
+  async forkLocalConversation(sessionId: string, turnId: string): Promise<NativeSession> {
+    const fork = await this.withSessionLock(sessionId, signal => this.withFiles('exclusive', signal, () =>
+      this.tx(['sessions', 'checkpoints', 'conversationState', 'versions', 'references', 'fileRevocations'], 'readwrite', async tx => {
+        const source = await this.requireSession(tx, sessionId)
+        const state = await this.readConversationState(tx, sessionId)
+        if (source.legacy || state.deleted) throw new Error('此会话已删除')
+        if (state.remote) throw new Error('此会话由站点同步，请通过站点创建分支。')
+        const checkpoints = tx.objectStore('checkpoints')
+        const saved = (await readRecord<CheckpointRecord>(checkpoints, sessionId))?.value as NativeCheckPoint | undefined
+        const turns = Object.entries(saved?.turnsByMessage ?? {}).sort(([a], [b]) => Number(a) - Number(b))
+        const position = turns.findIndex(([, turn]) => turn.runId === turnId)
+        const selected = turns[position]?.[1]
+        if (!saved || !selected?.completedAt || !selected.localWorkspace) throw new Error('请选择已保存的本机会话轮次。')
+
+        const id = crypto.randomUUID()
+        const time = new Date().toISOString()
+        const local = selected.localWorkspace
+        const session = { id, title: conversationTitle(`${source.title}（分支）`), createdAt: time,
+          updatedAt: time, hiddenFileIds: [...local.hiddenFileIds], projectId: source.projectId } satisfies SessionRecord
+        const versions = tx.objectStore('versions')
+        const revocations = tx.objectStore('fileRevocations')
+        const references = tx.objectStore('references')
+        const copiedVersions: string[] = []
+        for (const versionId of local.versionIds) {
+          const version = await readRecord<FileVersionRecord>(versions, versionId)
+          if (!version || await readRecord(revocations, ['version', versionId]) ||
+              (version.cloud && await readRecord(revocations, ['resource', version.cloud.resourceId]))) continue
+          references.put({ sessionId: id, versionId })
+          copiedVersions.push(versionId)
+        }
+
+        const turnsByMessage = Object.fromEntries(turns.slice(0, position + 1).map(([index, turn]) => {
+          // Model and web receipts belong to the originating conversation.
+          const { modelOperationIds: _operations, queuedSteering: _queued, ...publicTurn } = turn
+          return [index, publicTurn]
+        }))
+        const end = Number(turns[position + 1]?.[0] ?? saved.messages.length)
+        const snapshot: NativeCheckPoint = { version: 1, runId: turnId, status: 'completed', policy: local.policy,
+          messages: saved.messages.slice(0, end), turnsByMessage, activeFileIds: copiedVersions, modelCalls: 0, toolCalls: 0,
+          contextNeedsRebase: true }
+        signal.throwIfAborted()
+        tx.objectStore('sessions').add(session)
+        checkpoints.put({ sessionId: id, value: snapshot })
+        return publicSession(session)
+      })))
+    this.emit({ type: 'session', sessionId: fork.id })
+    return fork
+  }
+
   async withSession<T>(sessionId: string, work: (lease: NativeSessionLease) => Promise<T>, signal?: AbortSignal): Promise<T> {
     return this.withSessionLock(sessionId, async locked => {
-      if (!await this.getSession(sessionId)) throw new Error('会话已删除或不存在')
+      const session = await this.getSession(sessionId)
+      if (!session) throw new Error('会话已删除或不存在')
       locked.throwIfAborted()
-      return work(this.lease(sessionId, locked))
+      return work(this.lease(sessionId, locked, session.projectId))
     }, signal)
   }
 
@@ -780,6 +1139,7 @@ export class NativeWorkspace {
         await this.clearConversationPending(tx, sessionId)
         const changes = tx.objectStore('conversationChanges')
         for (const key of await readKeys(changes.index('session'), sessionId)) changes.delete(key)
+        tx.objectStore('receipts').delete(IDBKeyRange.bound([sessionId], [sessionId, []]))
         const revision = conversation?.remote?.revision ?? conversation?.revision ?? state.remote?.revision ?? 0
         tx.objectStore('conversationState').put({ sessionId, deleted: true, revision, remote: conversation?.remote } satisfies NativeStoredConversation)
         if (conversation && !conversation.remote) {
@@ -801,8 +1161,6 @@ export class NativeWorkspace {
           if (version) affected.add(version.resourceId)
           tx.objectStore('references').delete([sessionId, reference.versionId])
         }
-        const receipts = tx.objectStore('receipts')
-        for (const key of await readKeys(receipts.index('session'), sessionId)) receipts.delete(key)
         tx.objectStore('checkpoints').delete(sessionId)
         tx.objectStore('sessions').delete(sessionId)
         const retired: RetiredSessionRecord = { id: sessionId, ...(session.legacy && { legacy: true }) }
@@ -819,6 +1177,49 @@ export class NativeWorkspace {
       if (session?.legacy || (await this.readConversationState(tx, sessionId)).deleted) return undefined
       const checkpoint = await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId)
       return checkpoint?.value as T | undefined
+    })
+  }
+
+  async getGoal(sessionId: string): Promise<NativeWorkspaceGoal | undefined> {
+    const state = await this.conversationState(sessionId)
+    return state?.deleted ? undefined : state?.goal
+  }
+
+  async changeGoal(sessionId: string, change: NativeGoalChange): Promise<NativeWorkspaceGoal> {
+    const goal = await this.withSessionLock(sessionId, () => this.tx(['sessions', 'conversationState', 'checkpoints'], 'readwrite', async tx => {
+      const session = await this.requireSession(tx, sessionId)
+      const state = await this.readConversationState(tx, sessionId)
+      if (session.legacy || state.deleted) throw new Error('此会话已删除')
+      const checkpoint = (await readRecord<CheckpointRecord>(tx.objectStore('checkpoints'), sessionId))?.value as NativeCheckPoint | undefined
+      if (change.kind === 'set' && checkpoint && (checkpoint.stopRequested || checkpoint.status === 'running' || checkpoint.status === 'interrupted')) {
+        throw new Error('请先继续或结束这轮任务，再设置目标。')
+      }
+      if (change.kind === 'complete' && checkpoint && (checkpoint.stopRequested || checkpoint.status === 'running' || checkpoint.status === 'interrupted')) {
+        throw new Error('请先结束这轮任务，再确认目标完成。')
+      }
+      const goal = updateNativeGoal(state.goal, change)
+      tx.objectStore('conversationState').put({ ...state, goal })
+      return goal
+    }))
+    this.emit({ type: 'goal', sessionId })
+    return goal
+  }
+
+  readRunEventPage(sessionId: string, after: number, through: number): Promise<NativeRunUpdate> {
+    return this.tx(['conversationState', 'receipts'], 'readonly', async tx => {
+      const state = await this.readConversationState(tx, sessionId)
+      const journal = state.runJournal
+      if (state.deleted || !journal || !Number.isSafeInteger(after) || after < 0 ||
+          !Number.isSafeInteger(through) || through < after || through > journal.sequence) {
+        return { conversationId: sessionId, sequence: journal?.sequence ?? 0, reset: true, events: [] }
+      }
+      const end = Math.min(through, after + runEventPageSize)
+      const archiveEnd = Math.min(end, (journal.events[0]?.sequence ?? journal.sequence + 1) - 1)
+      const archived = after < archiveEnd
+        ? await readRecords<RunEventRecord>(tx.objectStore('receipts'),
+          IDBKeyRange.bound([sessionId, 'run-event', after + 1], [sessionId, 'run-event', archiveEnd]), runEventPageSize)
+        : []
+      return readRunEventPage(journal, sessionId, after, through, archived.map(record => record.event))
     })
   }
 
@@ -859,6 +1260,25 @@ export class NativeWorkspace {
 
   readFile(versionId: string, signal = this.lifetime.signal): Promise<File> {
     return this.withFiles('shared', signal, async () => {
+      const file = await this.fileBytes(versionId)
+      signal.throwIfAborted()
+      this.lifetime.signal.throwIfAborted()
+      return file
+    })
+  }
+
+  readConversationFile(sessionId: string, versionId: string, signal = this.lifetime.signal): Promise<File> {
+    return this.withFiles('shared', signal, async () => {
+      await this.tx(['sessions', 'references', 'versions'], 'readonly', async tx => {
+        const session = await this.requireSession(tx, sessionId)
+        const reference = await readRecord(tx.objectStore('references'), [sessionId, versionId])
+        const version = !reference && session.projectId
+          ? await readRecord<FileVersionRecord>(tx.objectStore('versions'), versionId) : undefined
+        if (session.legacy || (!reference && (!version?.projectFile || version.projectFile.projectId !== session.projectId))) {
+          throw new Error('此文件版本已不在当前会话的本机工作区。')
+        }
+      })
+      signal.throwIfAborted()
       const file = await this.fileBytes(versionId)
       signal.throwIfAborted()
       this.lifetime.signal.throwIfAborted()
@@ -999,13 +1419,23 @@ export class NativeWorkspace {
     })
   }
 
-  private lease(sessionId: string, signal: AbortSignal): NativeSessionLease {
+  private lease(sessionId: string, signal: AbortSignal, projectId?: string): NativeSessionLease {
     const read = <T>(kind: ReceiptRecord['kind'], id: string) => this.readReceipt<T>(sessionId, kind, id, signal)
     const commit = (progress: NativeProgressCommit) => this.commitProgress(sessionId, progress, signal)
+    const project: Partial<NativeSessionLease> | undefined = projectId ? {
+      projectId,
+      listProjectFiles: () => { signal.throwIfAborted(); return this.listProjectFiles(projectId) },
+      readProjectFile: (path, versionId, abort) => this.readProjectFile(projectId, path, versionId,
+        abort ? combineNativeSignals([signal, abort]) : signal),
+      commitProjectFiles: (changes, operationId, receipt, abort) => this.writeProjectFiles(projectId, changes,
+        abort ? combineNativeSignals([signal, abort]) : signal, { sessionId, operationId, receipt }),
+    } : undefined
     return {
       id: sessionId, signal,
+      ...project,
       loadCheckpoint: <T>() => { signal.throwIfAborted(); return this.loadCheckpoint<T>(sessionId) },
       loadRunJournal: async () => (await this.conversationState(sessionId))?.runJournal,
+      loadGoal: () => { signal.throwIfAborted(); return this.getGoal(sessionId) },
       saveCheckpoint: async value => { await commit({ checkpoint: value }) },
       getReceipt: id => read('tool', id),
       saveReceipt: async (id, value) => { await commit({ receipts: [{ id, value }] }) },
@@ -1014,8 +1444,8 @@ export class NativeWorkspace {
       listRemoteRequests: async () => {
         signal.throwIfAborted()
         const records = await this.tx(['receipts'], 'readonly', tx =>
-          readRecords<ReceiptRecord>(tx.objectStore('receipts').index('session'), sessionId))
-        return records.filter(record => record.kind === 'remote').map(({ id, value }) => ({ id, value }))
+          readRecords<ReceiptRecord>(tx.objectStore('receipts'), IDBKeyRange.bound([sessionId, 'remote'], [sessionId, 'remote', []])))
+        return records.map(({ id, value }) => ({ id, value }))
       },
       commitProgress: commit,
       commitFile: input => this.commitFile(input, signal, sessionId),
@@ -1028,7 +1458,13 @@ export class NativeWorkspace {
         signal.throwIfAborted()
         return (await this.requireSession(tx, sessionId)).hiddenFileIds ?? []
       }),
-      readFile: versionId => this.readFile(versionId, signal),
+      readFile: versionId => this.withFiles('shared', signal, async () => {
+        await this.assertProjectFileAccess(versionId, sessionId, projectId)
+        const file = await this.fileBytes(versionId)
+        signal.throwIfAborted()
+        this.lifetime.signal.throwIfAborted()
+        return file
+      }),
       listConversationFiles: () => { signal.throwIfAborted(); return this.listConversationFiles(sessionId) },
       hydrateRemoteFile: (version, bytes) => this.commitRemoteFile(version, bytes, sessionId, signal),
     }
@@ -1042,16 +1478,35 @@ export class NativeWorkspace {
 
   private async commitProgress(sessionId: string, progress: NativeProgressCommit, signal: AbortSignal): Promise<NativeRunJournal | undefined> {
     signal.throwIfAborted()
-    const additional: Store[] = progress.completedTurn ? ['conversationOutbox', 'conversationDeliveries', 'versions', 'sync', 'references'] : []
-    const { queued, journal } = await this.tx(['sessions', 'checkpoints', 'receipts', 'conversationState', ...additional], 'readwrite', async tx => {
+    const stores: Store[] = ['sessions', 'checkpoints', 'receipts', 'conversationState']
+    if (progress.completedTurn) stores.push('conversationOutbox', 'conversationDeliveries', 'versions', 'sync', 'references')
+    else if (progress.localLibraryVersionIds?.length) stores.push('versions', 'references')
+    const { queued, journal } = await this.tx(stores, 'readwrite', async tx => {
       const session = await this.requireSession(tx, sessionId)
       const state = await this.readConversationState(tx, sessionId)
       if (state.deleted) throw new Error('此会话已删除')
       if (progress.runEvents?.events.length) {
-        state.runJournal = appendRunBoundaries(state.runJournal, progress.runEvents.turnId, progress.runEvents.events)
-        tx.objectStore('conversationState').put(state)
+        const archive = tx.objectStore('receipts')
+        // Share the existing store so an older client can still open this workspace.
+        state.runJournal = appendRunBoundaries(state.runJournal, progress.runEvents.turnId, progress.runEvents.events,
+          event => archive.put({ sessionId, kind: 'run-event', id: event.sequence, event } satisfies RunEventRecord))
       }
+      if (progress.goalTurn) {
+        const { current, runId, commandId } = progress.goalTurn
+        state.goal = startNativeGoalTurn(state.goal, current, runId, commandId)
+      }
+      if (progress.goalSettlement) {
+        const { runId, modelCalls, report } = progress.goalSettlement
+        const next = settleNativeGoalTurn(state.goal, runId, modelCalls, report)
+        if (next) state.goal = next
+      }
+      if (progress.runEvents?.events.length || progress.goalTurn || progress.goalSettlement) tx.objectStore('conversationState').put(state)
       if ('checkpoint' in progress) this.putCheckpoint(tx, session, progress.checkpoint)
+      for (const versionId of progress.localLibraryVersionIds ?? []) {
+        if (!await readRecord(tx.objectStore('references'), [sessionId, versionId])) throw new NativeWorkspaceConflictError()
+        const file = await this.requireVersion(tx, versionId)
+        tx.objectStore('versions').put({ ...file, inLibrary: true })
+      }
       for (const receipt of progress.receipts ?? []) await this.putReceipt(tx, sessionId, 'tool', receipt.id, receipt.value)
       for (const request of progress.remoteRequests ?? []) await this.putReceipt(tx, sessionId, 'remote', request.id, request.value)
       const added = progress.completedTurn && progress.checkpoint && await this.enqueueCompletedTurn(tx, session,
@@ -1059,7 +1514,9 @@ export class NativeWorkspace {
       signal.throwIfAborted()
       return { queued: Boolean(added), journal: state.runJournal }
     })
+    if (progress.goalTurn || progress.goalSettlement) this.emit({ type: 'goal', sessionId })
     this.emit({ type: 'checkpoint', sessionId })
+    if (progress.localLibraryVersionIds?.length) this.emit({ type: 'files', sessionId })
     if (queued) this.emit({ type: 'conversation-outbox', sessionId })
     return journal
   }
@@ -1310,6 +1767,10 @@ export class NativeWorkspace {
         const version = await this.requireVersion(tx, versionId)
         const references = tx.objectStore('references')
         if (attach) {
+          if (version.projectFile && version.projectFile.projectId !== session.projectId && !version.inLibrary &&
+              !await readRecord(references, [sessionId, versionId])) {
+            throw new Error('此文件版本不属于当前会话或项目。')
+          }
           references.put({ sessionId, versionId })
           if (session.hiddenFileIds?.includes(versionId)) {
             tx.objectStore('sessions').put({ ...session, hiddenFileIds: session.hiddenFileIds.filter(id => id !== versionId) })
@@ -1325,6 +1786,7 @@ export class NativeWorkspace {
   }
 
   private async visibleFile(tx: IDBTransaction, file: FileVersionRecord): Promise<boolean> {
+    if (file.projectFile) return file.inLibrary
     if (file.inLibrary || !file.ownerSessionId) return true
     const sessions = tx.objectStore('sessions')
     if (!(await readRecord<SessionRecord>(sessions, file.ownerSessionId))?.legacy) return true

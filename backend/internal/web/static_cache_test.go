@@ -50,15 +50,25 @@ func TestIsFingerprintedEmbeddedAssetPath(t *testing.T) {
 	}
 }
 
-func TestApplyOfficeWorkerHeaders(t *testing.T) {
+func TestApplyRuntimeWorkerHeaders(t *testing.T) {
 	t.Parallel()
 	header := make(http.Header)
 	header.Set("Content-Security-Policy", "script-src 'self'")
-	applyOfficeWorkerHeaders(header, "assets/agent.worker-AbCd1234.js")
+	applyRuntimeWorkerHeaders(header, "assets/agent.worker-AbCd1234.js")
 	assert.Equal(t, "script-src 'self'", header.Get("Content-Security-Policy"))
-	applyOfficeWorkerHeaders(header, "assets/native-office.worker-AbCd1234.js")
+	applyRuntimeWorkerHeaders(header, "assets/native-office.worker-AbCd1234.js")
 	assert.Equal(t, officeWorkerCSP, header.Get("Content-Security-Policy"))
 	assert.NotContains(t, officeWorkerCSP, "'unsafe-eval'")
+	applyRuntimeWorkerHeaders(header, "assets/native-code.worker-AbCd1234.js")
+	assert.Equal(t, isolatedWorkerCSP, header.Get("Content-Security-Policy"))
+	assert.NotContains(t, isolatedWorkerCSP, "'unsafe-eval'")
+	assert.True(t, isBundledRuntimeAsset("assets/native-code.worker-AbCd1234.js"))
+	applyRuntimeWorkerHeaders(header, "assets/html-preview.worker-AbCd1234.js")
+	assert.Equal(t, isolatedWorkerCSP, header.Get("Content-Security-Policy"))
+	assert.True(t, isBundledRuntimeAsset("assets/html-preview.worker-AbCd1234.js"))
+	applyRuntimeWorkerHeaders(header, "assets/web-project-validation.worker-AbCd1234.js")
+	assert.Equal(t, isolatedWorkerCSP, header.Get("Content-Security-Policy"))
+	assert.True(t, isBundledRuntimeAsset("assets/esbuild-AbCd1234.wasm"))
 }
 
 func TestServeCompressedOfficeAsset(t *testing.T) {

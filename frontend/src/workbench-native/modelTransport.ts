@@ -73,7 +73,7 @@ interface NativeSessionRequest {
 
 const maxSafeModelRetries = 5
 const maxAdmissionRetries = 5
-const maxStreamReconnects = 8
+const maxStreamReconnects = 5
 const maxRetryDelayMs = 45_000
 const maxFrameLength = 6 * 1024 * 1024
 export type NativeCancelOutcome = 'cancelled' | 'failed' | 'succeeded' | 'unknown'

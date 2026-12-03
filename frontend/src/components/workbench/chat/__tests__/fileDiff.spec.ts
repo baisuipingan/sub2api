@@ -26,6 +26,11 @@ describe('file version diff', () => {
     ])
     expect(buildFileDiff('one\n', 'one\n').hunks).toEqual([])
     expect(buildFileDiff('one\n', '').removed).toBe(1)
+    expect(buildFileDiff('one\rtwo\r', 'one\rthree\r').hunks[0]).toMatchObject([
+      { kind: 'context', before: 1, after: 1, text: 'one' },
+      { kind: 'removed', before: 2, text: 'two', ending: 'CR' },
+      { kind: 'added', after: 2, text: 'three', ending: 'CR' },
+    ])
   })
 
   it('bounds both comparison work and displayed line count', () => {

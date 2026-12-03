@@ -1,14 +1,9 @@
 <template>
-  <div class="bs-chat-message-actions native-reply-actions" aria-label="回答操作">
+  <div class="bs-chat-message-actions native-reply-actions" role="group" aria-label="回答操作">
     <button v-if="text" type="button" class="bs-chat-icon" :aria-label="copyLabel" :title="copyLabel" @click="copyToClipboard(text)">
-      <Icon :name="copied ? 'check' : 'copy'" size="sm" />
+      <Icon :name="copied ? 'check' : 'copy'" size="sm" aria-hidden="true" />
     </button>
-    <button v-if="retryable" type="button" class="bs-chat-icon" :disabled="retryDisabled" aria-label="重新生成" title="重新生成" @click="emit('retry')">
-      <Icon name="refresh" size="sm" />
-    </button>
-    <button v-if="text" type="button" class="bs-chat-icon" aria-label="导出回答" title="导出回答" @click="exportOpen = true">
-      <Icon name="download" size="sm" />
-    </button>
+    <WorkbenchActionMenu v-if="menuItems.length" label="更多回答操作" :items="menuItems" align="start" trigger-class="bs-chat-icon" @select="selectAction" />
     <button v-if="sources.length" ref="referencesToggle" type="button" class="bs-chat-reference-entry" :aria-expanded="referencesOpen" :aria-controls="referencesOpen ? referencesId : undefined" @click="toggleReferences">
       <Icon name="globe" size="sm" /><span>参考资料 {{ sources.length }}</span><Icon :name="referencesOpen ? 'chevronDown' : 'chevronRight'" size="xs" />
     </button>
@@ -27,16 +22,17 @@ import { useClipboard } from '@/composables/useClipboard'
 import type { ChatCitation, ChatMessage } from '@/types/workbenchChat'
 import ChatExportDialog from './ChatExportDialog.vue'
 import ChatReferencesPanel from './ChatReferencesPanel.vue'
+import WorkbenchActionMenu from './WorkbenchActionMenu.vue'
 
 const props = defineProps<{
   text: string
   timestamp?: number
   title?: string
   citations?: ChatCitation[]
-  retryable?: boolean
-  retryDisabled?: boolean
+  canBranch?: boolean
+  branchDisabled?: boolean
 }>()
-const emit = defineEmits<{ retry: [] }>()
+const emit = defineEmits<{ branch: [] }>()
 const { copyToClipboard, copied } = useClipboard()
 const copyLabel = computed(() => copied.value ? '已复制' : '复制回答')
 const referencesId = useId()
@@ -44,6 +40,10 @@ const referencesToggle = ref<HTMLElement>()
 const referencesOpen = ref(false)
 const activeCitationId = ref<string>()
 const exportOpen = ref(false)
+const menuItems = computed(() => [
+  ...(props.canBranch ? [{ id: 'branch', label: '从此轮创建分支', icon: 'gitBranch' as const, disabled: props.branchDisabled }] : []),
+  ...(props.text ? [{ id: 'export', label: '导出回答', icon: 'download' as const }] : []),
+])
 const date = computed(() => {
   const value = new Date(props.timestamp || 0)
   return props.timestamp && Number.isFinite(value.getTime()) ? value : undefined
@@ -64,6 +64,11 @@ function showReference(id: string) {
   if (!sources.value.some(source => source.id === id)) return
   activeCitationId.value = id
   referencesOpen.value = true
+}
+
+function selectAction(id: string) {
+  if (id === 'branch' && props.canBranch && !props.branchDisabled) emit('branch')
+  if (id === 'export' && props.text) exportOpen.value = true
 }
 
 function toggleReferences() {

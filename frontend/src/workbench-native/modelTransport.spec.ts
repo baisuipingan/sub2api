@@ -178,7 +178,7 @@ describe('browser-native model transport', () => {
     expect(requests[2]?.url).toContain('/events?after=1')
     expect(requests.every(request => request.headers.get('X-Workbench-Session-ID') === 'session-123')).toBe(true)
     expect(onProgress.mock.calls.flat()).toEqual([
-      { kind: 'generating' }, { kind: 'reconnecting', attempt: 1, limit: 8 }, { kind: 'generating' },
+      { kind: 'generating' }, { kind: 'reconnecting', attempt: 1, limit: 5 }, { kind: 'generating' },
     ])
   })
 
@@ -245,7 +245,7 @@ describe('browser-native model transport', () => {
     await vi.runAllTimersAsync()
     await check
 
-    expect(requests.filter(request => request.method === 'GET')).toHaveLength(8)
+    expect(requests.filter(request => request.method === 'GET')).toHaveLength(5)
     expect(requests.filter(request => request.method === 'POST')).toHaveLength(1)
     expect(failures).toHaveLength(1)
   })

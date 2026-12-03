@@ -1,5 +1,6 @@
 import { zipSync, unzipSync } from 'fflate'
 import { BrowserOfficeClient, BrowserOfficeError, type OfficeResult } from '../../src/workbench-native/office/client'
+import { validateNativeFileDelivery } from '../../src/workbench-native/workspace/files'
 
 void (async () => {
   const display = document.querySelector('pre')!
@@ -66,6 +67,9 @@ void (async () => {
     const largeStart = performance.now()
     const large = await office.run({ action: 'create_xlsx', args: { name: '数据.xlsx', sheets: [{ name: '数据', rows: Array.from({ length: 2000 }, (_, row) => Array.from({ length: 50 }, (_, col) => row * 50 + col)) }] } })
     assert(large.file!.bytes.byteLength > 280000, '100k cell file created')
+    for (const { name, bytes } of [edit.file!, sheetEdit.file!, changed.file!, large.file!]) {
+      await validateNativeFileDelivery(new File([bytes], name))
+    }
     records.largeBytes = large.file!.bytes.byteLength
     log('100kCellsCreateAndVerifyMs', largeStart)
     const stop = new AbortController()

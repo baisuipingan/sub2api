@@ -13,7 +13,7 @@
       aria-label="工作台导航"
     >
       <div class="chat-brand-row">
-        <RouterLink to="/workbench/native" class="chat-brand" :title="appStore.siteName" @click="closeMobile(false)">
+        <RouterLink :to="chatEnabled === false ? '/workbench/files' : chatDestination" class="chat-brand" :title="appStore.siteName" @click="closeMobile(false)">
           <img v-if="appStore.publicSettingsLoaded" :src="siteLogo || '/logo.svg'" alt="" width="24" height="24" />
           <span v-if="!collapsed">{{ appStore.siteName }}</span>
           <span v-else class="sr-only">{{ appStore.siteName }}</span>
@@ -23,7 +23,7 @@
       </div>
 
       <UserAreaSwitcher
-        v-if="authStore.isAdmin || !appStore.backendModeEnabled"
+        v-if="!standaloneAgent && (authStore.isAdmin || !appStore.backendModeEnabled)"
         class="chat-area-switcher"
         area="workbench"
         :collapsed="collapsed"
@@ -33,28 +33,48 @@
       />
 
       <nav class="chat-module-nav" aria-label="工作台功能">
-        <button type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
+        <button v-if="chatEnabled !== false" type="button" class="chat-nav-link chat-new-conversation" :title="collapsed ? '新建对话' : undefined" @click="newConversation">
           <Icon name="edit" size="sm" /><span v-if="!collapsed">新建对话</span><span v-else class="sr-only">新建对话</span>
         </button>
         <RouterLink v-if="filesEnabled" to="/workbench/files" class="chat-nav-link" :title="collapsed ? t('nav.workbenchFiles') : undefined" @click="closeMobile(false)">
           <Icon name="document" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchFiles') }}</span>
         </RouterLink>
+        <RouterLink v-if="chatEnabled !== false && authStore.user" :to="marketDestination" class="chat-nav-link"
+          :class="{ 'chat-nav-selected': route.name === 'WorkbenchSkills' }"
+          :title="collapsed ? t('nav.workbenchExtensions') : undefined" @click="closeMobile(false)">
+          <Icon name="plugin" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchExtensions') }}</span>
+        </RouterLink>
       </nav>
 
-      <div class="chat-history-spacer"><slot v-if="!collapsed" name="history" :close="() => closeMobile(false)" /></div>
+      <div class="chat-history-spacer">
+        <slot v-if="!collapsed && chatEnabled !== false" name="history" :close="() => closeMobile(false)">
+          <WorkbenchConversationHistory :sessions="history.sessions.value" :current-id="rememberedConversationId"
+            :running-id="runningConversationId" :more="history.more.value" :loading="history.loading.value"
+            @navigate="closeMobile(false)" @load-more="history.loadMore()">
+            <template #actions="{ session }">
+              <slot name="history-actions" :session="session" :chat-destination="chatDestination">
+                <WorkbenchSessionMenu :session="session" row @navigate="closeMobile(false)" />
+              </slot>
+            </template>
+          </WorkbenchConversationHistory>
+        </slot>
+      </div>
 
       <footer class="chat-sidebar-footer">
-        <RouterLink v-if="authStore.isAdmin" to="/admin/workbench" class="chat-nav-link chat-admin-entry" :title="collapsed ? t('nav.workbenchManagement') : undefined" @click="closeMobile(false)">
+        <RouterLink v-if="standaloneAgent" to="/workbench/model-settings" class="chat-nav-link chat-admin-entry" title="模型设置" @click="closeMobile(false)">
+          <Icon name="cog" size="sm" /><span :class="{ 'sr-only': collapsed }">模型设置</span>
+        </RouterLink>
+        <RouterLink v-else-if="authStore.isAdmin" to="/admin/workbench" class="chat-nav-link chat-admin-entry" :title="collapsed ? t('nav.workbenchManagement') : undefined" @click="closeMobile(false)">
           <Icon name="cog" size="sm" /><span :class="{ 'sr-only': collapsed }">{{ t('nav.workbenchManagement') }}</span>
         </RouterLink>
         <SubscriptionProgressMini v-if="!collapsed && subscriptionEnabled" class="flex justify-end" placement="top" />
         <div class="chat-global-actions">
-          <AnnouncementBell v-if="authStore.user" />
+          <AnnouncementBell v-if="authStore.user && !standaloneAgent" />
           <LocaleSwitcher placement="top" :compact="collapsed" />
           <button type="button" class="chat-nav-icon" :title="isDark ? '切换浅色模式' : '切换深色模式'" :aria-label="isDark ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme"><Icon :name="isDark ? 'sun' : 'moon'" size="sm" /></button>
           <button v-if="desktop && collapsed" type="button" class="chat-nav-icon" aria-label="展开侧栏" @click="appStore.toggleSidebar()"><Icon name="chevronRight" size="sm" /></button>
         </div>
-        <div v-if="authStore.user" ref="accountMenu" class="chat-account-menu" @focusout="onAccountFocusOut" @keydown.esc="onAccountEscape">
+        <div v-if="authStore.user && !standaloneAgent" ref="accountMenu" class="chat-account-menu" @focusout="onAccountFocusOut" @keydown.esc="onAccountEscape">
           <button
             ref="accountTrigger"
             type="button"
@@ -122,8 +142,8 @@
     <div class="chat-main-column">
       <header class="chat-mobile-header" :inert="mobileOpen && !desktop">
         <button ref="mobileTriggerRef" type="button" class="chat-nav-icon" aria-label="打开工作台导航" :aria-expanded="mobileOpen" :aria-controls="sidebarId" @click="openMobile"><Icon name="menu" size="md" /></button>
-        <span>对话助手</span>
-        <button type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
+        <span>{{ mobileTitle || '对话助手' }}</span>
+        <button v-if="chatEnabled !== false" type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
       </header>
       <main ref="mainRef" class="chat-layout-main" :inert="mobileOpen && !desktop" tabindex="-1"><slot /></main>
     </div>
@@ -131,29 +151,51 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { onClickOutside } from '@vueuse/core'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useTicketStore } from '@/stores/tickets'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
+import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
+import { useWorkbenchConversationHistory } from '@/composables/useWorkbenchConversationHistory'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency } from '@/utils/format'
 import { sanitizeUrl } from '@/utils/url'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
+import WorkbenchConversationHistory from './WorkbenchConversationHistory.vue'
+import WorkbenchSessionMenu from '@/components/workbench/chat/WorkbenchSessionMenu.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { standaloneAgent } from '@/standalone-agent/mode'
+import { rememberWorkbenchConversation, rememberedWorkbenchConversation, workbenchConversationRoute } from '@/router/workbenchConversation'
 
 const { t } = useI18n()
-defineProps<{ filesEnabled?: boolean }>()
+const props = withDefaults(defineProps<{ filesEnabled?: boolean; mobileTitle?: string; chatEnabled?: boolean }>(), { chatEnabled: true })
 const emit = defineEmits<{ newConversation: [] }>()
 const route = useRoute(), router = useRouter()
 const appStore = useAppStore(), authStore = useAuthStore()
+const runtime = useNativeWorkbenchStore()
+const slots = useSlots()
 const ticketStore = useTicketStore()
 const navigation = useWorkspaceNavigationStore()
+const rememberedConversationId = ref<string>()
+const marketDestination = computed(() => ({
+  name: 'WorkbenchSkills',
+  query: {
+    ...(route.name === 'NativeWorkbenchChat' && {
+      conversation: typeof route.params.conversationId === 'string' && route.params.conversationId ? route.params.conversationId : 'new',
+    }),
+    ...(route.name === 'WorkbenchSkills' && typeof route.query.conversation === 'string' && { conversation: route.query.conversation }),
+    ...(typeof route.query.project === 'string' && { project: route.query.project }),
+  },
+}))
+const history = useWorkbenchConversationHistory(computed(() => authStore.user?.id), computed(() => !slots.history && props.chatEnabled !== false))
+const runningConversationId = computed(() => runtime.busy && runtime.accountId === authStore.user?.id ? runtime.sessionId : undefined)
+const chatDestination = computed(() => rememberedConversationId.value ? workbenchConversationRoute(rememberedConversationId.value) : '/workbench/native')
 const sidebarId = `chat-navigation-${useId()}`
 const accountLinksId = `chat-account-links-${useId()}`
 const accountMenu = ref<HTMLElement | null>(null)
@@ -251,7 +293,12 @@ function handleNavigationKey(event: KeyboardEvent) {
   if (active?.closest('[role="dialog"], .select-dropdown-portal') && !sidebarRef.value?.contains(active)) return
   if (event.key === 'Escape') { event.preventDefault(); closeMobile(); return }
   if (event.key !== 'Tab') return
-  const items = [...(sidebarRef.value?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), [tabindex="0"]') ?? [])].filter(el => getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden')
+  const focusable = 'a[href], button:not([disabled]), input:not([disabled]), summary, [tabindex="0"]'
+  const items = [...(sidebarRef.value?.querySelectorAll<HTMLElement>(focusable) ?? [])].filter(el => {
+    const closed = el.closest('details:not([open])')
+    return (!closed || closed.querySelector('summary') === el) &&
+      getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden'
+  })
   const first = items[0], last = items[items.length - 1]
   if (event.shiftKey && (active === first || !sidebarRef.value?.contains(active))) { event.preventDefault(); last?.focus() }
   else if (!event.shiftKey && (active === last || !sidebarRef.value?.contains(active))) { event.preventDefault(); first?.focus() }
@@ -263,6 +310,9 @@ watch(mobileOpen, open => {
 watch(() => [authStore.user?.id, route.fullPath] as const, ([userID]) => {
   navigation.syncUser(userID ?? null)
   navigation.remember(route)
+  const conversationId = route.name === 'NativeWorkbenchChat' && typeof route.params.conversationId === 'string' ? route.params.conversationId : ''
+  if (userID && conversationId) rememberWorkbenchConversation(userID, conversationId)
+  rememberedConversationId.value = userID ? rememberedWorkbenchConversation(userID) : undefined
   accountOpen.value = false
   closeMobile(false)
 }, { immediate: true })
@@ -289,6 +339,7 @@ onBeforeUnmount(() => {
   --chat-nav-border:#e8e9eb;
   --chat-nav-new-background:#f5f5f5;
   --chat-nav-text:#1e1e2e;
+  --chat-nav-secondary:#59606b;
   --bc-muted:#81858c;
   display:flex;
   width:100%;
@@ -304,6 +355,7 @@ html.dark .workbench-chat-layout {
   --chat-nav-border:#333336;
   --chat-nav-new-background:#2c2c2e;
   --chat-nav-text:#e5e7eb;
+  --chat-nav-secondary:#b4b7c0;
   --bc-muted:#a0a2aa;
   --bc-fill-2:#2c2c2e;
   --bc-warning:#fbbf24;
@@ -317,6 +369,7 @@ html.dark .workbench-chat-layout {
 .chat-brand span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-nav-icon { display:inline-flex; width:32px; height:32px; flex-shrink:0; align-items:center; justify-content:center; border:0; border-radius:8px; color:inherit; background:transparent; cursor:pointer; }
 .chat-nav-icon:hover,.chat-nav-link:hover { background:rgb(128 128 128 / 8%); }
+.chat-nav-link.chat-nav-selected { background:rgb(128 128 128 / 12%); }
 .chat-nav-icon:focus-visible,.chat-nav-link:focus-visible,.chat-brand:focus-visible { outline:2px solid #2b7fff; outline-offset:2px; }
 .chat-area-switcher { flex-shrink:0; padding:0; }
 .chat-module-nav { display:flex; flex-shrink:0; flex-direction:column; gap:4px; }

@@ -12,9 +12,9 @@
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="flex items-center gap-2 text-sm"><input v-model="policy.allow_imports" type="checkbox" />{{ t(prefix + 'imports') }}</label>
           <label class="flex items-center gap-2 text-sm"><input v-model="policy.allow_direct_mcp" type="checkbox" />{{ t(prefix + 'direct') }}</label>
-          <label v-for="plugin in builtinOptions" :key="plugin.id" class="flex items-center gap-2 text-sm">
-            <input type="checkbox" :checked="!policy.disabled_builtins.includes(plugin.id)" @change="setBuiltin(plugin.id, $event)" />
-            {{ t(prefix + plugin.label) }}
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" :checked="!policy.disabled_builtins.includes(nativeServiceConnectorId)" @change="setConnectorEnabled" />
+            {{ t(prefix + 'mcp') }}
           </label>
         </div>
         <div class="space-y-3 rounded-xl border border-gray-200 p-4 dark:border-dark-700">
@@ -44,6 +44,7 @@ import { getWorkbenchExtensionPolicy, updateWorkbenchExtensionPolicy } from '@/a
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, type StepUpController } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores'
 import { nativeMCPRedirectPath } from '@/workbench-native/extensions/oauth'
+import { nativeServiceConnectorId } from '@/workbench-native/extensions/presets'
 import type { NativeExtensionPolicy, NativeMCPPublicClient } from '@/workbench-native/extensions/policy'
 
 const props = defineProps<{ stepUp: StepUpController }>()
@@ -51,9 +52,6 @@ const { t } = useI18n()
 const app = useAppStore()
 const prefix = 'admin.workbenchSettings.extensions.'
 const callback = new URL(nativeMCPRedirectPath, window.location.origin).href
-const builtinOptions = [
-  { id: 'builtin-html', label: 'html' }, { id: 'builtin-workbook', label: 'workbook' }, { id: 'builtin-readonly-mcp', label: 'mcp' },
-]
 const oauthFields = [
   { key: 'name', type: 'text', length: 120 }, { key: 'resource', type: 'url', length: 2048 },
   { key: 'issuer', type: 'url', length: 2048 }, { key: 'authorization_url', type: 'url', length: 2048 },
@@ -72,10 +70,10 @@ function apply(value: NativeExtensionPolicy) {
   if (value.oauth) oauth.value = { ...value.oauth }
 }
 
-function setBuiltin(id: string, event: Event) {
+function setConnectorEnabled(event: Event) {
   if (!policy.value) return
-  const disabled = policy.value.disabled_builtins.filter(entry => entry !== id)
-  if (!(event.target as HTMLInputElement).checked) disabled.push(id)
+  const disabled = policy.value.disabled_builtins.filter(entry => entry !== nativeServiceConnectorId)
+  if (!(event.target as HTMLInputElement).checked) disabled.push(nativeServiceConnectorId)
   policy.value.disabled_builtins = disabled
 }
 

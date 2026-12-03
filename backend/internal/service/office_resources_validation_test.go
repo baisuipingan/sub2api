@@ -25,6 +25,17 @@ func TestOfficeResourcesAcceptUTF8HTML(t *testing.T) {
 	}
 }
 
+func TestOfficeResourcesServeWebSourceAsPlainText(t *testing.T) {
+	for _, name := range []string{"main.JS", "worker.mjs", "module.cjs", "main.ts", "panel.jsx", "panel.tsx", "style.css"} {
+		mime, kind, err := validateOfficeFile(name, []byte("const ready = true // 核对"))
+		require.NoError(t, err, name)
+		require.Equal(t, "text/plain", mime)
+		require.Equal(t, "text", kind)
+		_, _, err = validateOfficeFile(name, []byte{0, 255})
+		require.ErrorIs(t, err, ErrOfficeResourceType)
+	}
+}
+
 func officeTestZip(t *testing.T, entries map[string]string, symlink string) []byte {
 	t.Helper()
 	var out bytes.Buffer

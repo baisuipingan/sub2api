@@ -18,7 +18,7 @@ var (
 	ErrWorkbenchExtensionsInvalid = infraerrors.BadRequest("WORKBENCH_EXTENSIONS_INVALID", "Invalid workbench extension policy")
 	extensionHostname             = regexp.MustCompile(`^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+$`)
 	extensionScope                = regexp.MustCompile(`^[a-zA-Z0-9_:./-]{1,128}$`)
-	workbenchBuiltinPlugins       = []string{"builtin-html", "builtin-workbook", "builtin-readonly-mcp"}
+	workbenchBuiltinPlugins       = []string{"builtin-html", "builtin-workbook", "builtin-readonly-mcp", "builtin-pi-todo", "builtin-pi-structured-output"}
 )
 
 type WorkbenchExtensionPolicy struct {

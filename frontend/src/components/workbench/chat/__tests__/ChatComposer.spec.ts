@@ -102,17 +102,45 @@ describe('Workbench composer controls', () => {
     ])
   })
 
-  it('sends once on Enter, keeps draft editing during a run, and stops without sending', async () => {
+  it('steers a running turn with text and stops with an empty draft', async () => {
     const wrapper = composer()
-    await wrapper.find('[role=textbox]').trigger('keydown', { key: 'Enter' })
+    const field = wrapper.get('[role=textbox]')
+    await field.trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('send')).toHaveLength(1)
-    await wrapper.setProps({ busy: true })
-    expect(wrapper.find('[role=textbox]').attributes('contenteditable')).toBe('true')
-    await wrapper.find('[role=textbox]').trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('send')).toHaveLength(1)
-    await wrapper.find('[aria-label="停止生成"]').trigger('click')
+
+    await wrapper.setProps({ busy: true, modelValue: '  ' })
+    expect(field.attributes('contenteditable')).toBe('true')
+    expect(field.attributes('data-placeholder')).toBe('引导，但不打断')
+    expect(wrapper.findAllComponents({ name: 'Select' }).map(select => select.props('disabled'))).toEqual([true, true])
+    expect(wrapper.get('[aria-label="添加附件"]').attributes('disabled')).toBeDefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('stop')).toBeUndefined()
+    await wrapper.get('[aria-label="停止生成"]').trigger('click')
     expect(wrapper.emitted('stop')).toHaveLength(1)
-    expect(wrapper.find('[aria-label="添加附件"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ modelValue: '继续当前任务' })
+    expect(wrapper.find('[aria-label="停止生成"]').exists()).toBe(false)
+    const steer = wrapper.get('[aria-label="发送引导"]')
+    expect(steer.attributes('disabled')).toBeUndefined()
+    await steer.trigger('click')
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('steer')).toHaveLength(2)
+    expect(wrapper.emitted('send')).toHaveLength(1)
+    expect(wrapper.emitted('stop')).toHaveLength(1)
+    expect(document.activeElement).toBe(field.element)
+  })
+
+  it('lets the next steering draft be edited while the current steering is pending', async () => {
+    const wrapper = composer({ busy: true, steeringPending: true })
+    const field = wrapper.get('[role=textbox]')
+    expect(field.attributes('contenteditable')).toBe('true')
+    expect(wrapper.get('[aria-label="发送引导"]').attributes('disabled')).toBeDefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('steer')).toBeUndefined()
+    await wrapper.setProps({ steeringPending: false, steeringDisabled: true })
+    expect(wrapper.get('[aria-label="发送引导"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ steeringDisabled: false })
+    expect(wrapper.get('[aria-label="发送引导"]').attributes('disabled')).toBeUndefined()
   })
 
   it('blocks all send paths during upload, waiting for clarification, or without a model', async () => {
