@@ -1,7 +1,6 @@
 <template>
   <div class="dist-panel">
-    <!-- 头部：维度是主切换，指标/来源是文字次级，项数贴在最右 -->
-    <div class="dist-panel-head">
+    <div class="dist-panel-head" :class="{ 'dist-has-sources': showSourceToggle }">
       <div class="dist-tabs" role="tablist">
         <button
           v-for="tab in tabs"
@@ -17,38 +16,35 @@
         </button>
       </div>
 
-      <div class="dist-panel-meta">
-        <div v-if="showMetricToggle" class="dist-links" role="radiogroup">
-          <button
-            v-for="m in metricOptions"
-            :key="m.value"
-            type="button"
-            role="radio"
-            class="dist-link"
-            :class="{ 'dist-link-on': metric === m.value }"
-            :aria-checked="metric === m.value"
-            @click="emit('update:metric', m.value)"
-          >
-            {{ m.label }}
-          </button>
-        </div>
-        <span v-if="showMetricToggle && showSourceToggle && sourceOptions.length > 1" class="dist-links-split" aria-hidden="true"></span>
-        <div v-if="showSourceToggle && sourceOptions.length > 1" class="dist-links" role="radiogroup">
-          <button
-            v-for="src in sourceOptions"
-            :key="src.value"
-            type="button"
-            role="radio"
-            class="dist-link"
-            :class="{ 'dist-link-on': currentSource === src.value }"
-            :aria-checked="currentSource === src.value"
-            @click="selectSource(src.value)"
-          >
-            {{ src.label }}
-          </button>
-        </div>
-        <span class="dist-count">{{ loading && currentItems.length === 0 ? t('common.loading') : t('usage.distribution.itemCount', { count: currentItems.length }) }}</span>
+      <div v-if="showMetricToggle" class="dist-links dist-metric" role="radiogroup">
+        <button
+          v-for="m in metricOptions"
+          :key="m.value"
+          type="button"
+          role="radio"
+          class="dist-link"
+          :class="{ 'dist-link-on': metric === m.value }"
+          :aria-checked="metric === m.value"
+          @click="emit('update:metric', m.value)"
+        >
+          {{ m.label }}
+        </button>
       </div>
+      <div v-if="showSourceToggle && sourceOptions.length > 1" class="dist-links dist-source" role="radiogroup">
+        <button
+          v-for="src in sourceOptions"
+          :key="src.value"
+          type="button"
+          role="radio"
+          class="dist-link"
+          :class="{ 'dist-link-on': currentSource === src.value }"
+          :aria-checked="currentSource === src.value"
+          @click="selectSource(src.value)"
+        >
+          {{ src.label }}
+        </button>
+      </div>
+      <span class="dist-count">{{ loading && currentItems.length === 0 ? t('common.loading') : t('usage.distribution.itemCount', { count: currentItems.length }) }}</span>
     </div>
 
     <!-- 横条列表：固定高度可滚 -->

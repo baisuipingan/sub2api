@@ -1551,13 +1551,9 @@
   }
 
   .dist-panel-head {
-    @apply flex flex-wrap items-center justify-between gap-2;
+    @apply grid items-center gap-2;
     @apply border-b border-gray-200/70 px-4 py-2.5;
     @apply dark:border-dark-700/60;
-  }
-
-  .dist-panel-meta {
-    @apply flex items-center gap-2;
   }
 
   .dist-count {
@@ -3005,19 +3001,51 @@
 }
 
 .oxa-usage-dist .dist-panel {
+  container: usage-distribution / inline-size;
   flex: none;
   height: auto;
 }
 
 .oxa-usage-dist .dist-panel-head {
-  align-items: center;
+  grid-template: "tabs metric source count" auto / max-content max-content minmax(0, 1fr) max-content;
+  gap: 8px;
   border: 0;
   padding: 22px 32px 8px;
 }
 
-.oxa-usage-dist .dist-panel-meta {
-  flex-wrap: wrap;
-  gap: 14px;
+.oxa-usage-dist .dist-tabs { grid-area: tabs; justify-self: start; }
+.oxa-usage-dist .dist-metric { grid-area: metric; }
+.oxa-usage-dist .dist-source { grid-area: source; justify-self: start; }
+.oxa-usage-dist .dist-count { grid-area: count; justify-self: end; }
+
+.oxa-usage-dist .dist-metric + .dist-source {
+  border-inline-start: 1px solid #d5dbe6;
+  padding-inline-start: 8px;
+}
+
+/* Keep the filter groups together and reserve the same rows on every tab. */
+@container usage-distribution (max-width: 496px) {
+  .oxa-usage-dist .dist-panel-head {
+    grid-template: "tabs tabs count" auto "metric source source" auto / max-content minmax(0, 1fr) max-content;
+    padding-inline: 16px;
+  }
+}
+
+@container usage-distribution (min-width: 496px) and (max-width: 680px) {
+  .oxa-usage-dist .dist-has-sources:lang(en) {
+    grid-template: "tabs tabs count" auto "metric source source" auto / max-content minmax(0, 1fr) max-content;
+  }
+}
+
+@container usage-distribution (max-width: 340px) {
+  .oxa-usage-dist .dist-has-sources:lang(en) {
+    grid-template: "tabs tabs" auto "metric count" auto "source source" 22px / minmax(0, 1fr) max-content;
+  }
+
+  .oxa-usage-dist .dist-has-sources:lang(en) .dist-source {
+    border: 0;
+    padding: 0;
+  }
 }
 
 .oxa-usage-dist .dist-links {
@@ -3048,12 +3076,6 @@
   color: #121537;
 }
 
-.oxa-usage-dist .dist-links-split {
-  width: 1px;
-  height: 12px;
-  background: #d5dbe6;
-}
-
 .dark .oxa-usage-dist .dist-link:hover,
 .dark .oxa-usage-dist .dist-link-on {
   background: #242833;
@@ -3065,8 +3087,8 @@
   color: #a2a5b5;
 }
 
-.dark .oxa-usage-dist .dist-links-split {
-  background: #3a4050;
+.dark .oxa-usage-dist .dist-metric + .dist-source {
+  border-color: #3a4050;
 }
 
 .oxa-usage-dist .dist-tabs,
