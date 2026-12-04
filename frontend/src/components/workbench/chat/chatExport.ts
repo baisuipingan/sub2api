@@ -52,6 +52,7 @@ function messageFragment(message: ChatMessage): DocumentFragment {
   renderer.image = ({ text }) => escapeHtml(`[图片${text ? `：${text}` : ''}]`)
   const rendered = marked.parse(messageText(message), { renderer, gfm: true, breaks: false, async: false }) as string
   const fragment = DOMPurify.sanitize(rendered, { ALLOWED_TAGS: allowedTags, ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false, RETURN_DOM_FRAGMENT: true })
+  if (!fragment) throw new Error('无法安全导出此消息，请改用 Markdown 格式。')
   const names = fileNames(message)
   if (names.length) { const paragraph = document.createElement('p'); paragraph.textContent = `文件：${names.join('、')}`; fragment.append(paragraph) }
   return fragment
