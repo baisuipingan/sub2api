@@ -2,7 +2,9 @@
 
 <img src="assets/logo.svg" alt="Sub2API Logo" width="128" />
 
-# Sub2API
+# HaHaCode
+
+HaHaCode is based on Sub2API and adds a browser-native agent workspace with conversation and file sync. [Upstream project](https://github.com/Wei-Shaw/sub2api) · [Build and deployment](deploy/HAHACODE_RELEASE.md)
 
 [![Go](https://img.shields.io/badge/Go-1.27.0-00ADD8.svg)](https://golang.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.4+-4FC08D.svg)](https://vuejs.org/)

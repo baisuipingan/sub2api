@@ -2,7 +2,9 @@
 
 <img src="assets/logo.svg" alt="Sub2API Logo" width="128" />
 
-# Sub2API
+# HaHaCode
+
+HaHaCode は Sub2API をベースに、会話と成果物をブラウザー間で同期できるエージェント用ワークスペースを追加した派生版です。[上流プロジェクト](https://github.com/Wei-Shaw/sub2api) · [ビルドとデプロイ](deploy/HAHACODE_RELEASE.md)
 
 [![Go](https://img.shields.io/badge/Go-1.27.0-00ADD8.svg)](https://golang.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.4+-4FC08D.svg)](https://vuejs.org/)

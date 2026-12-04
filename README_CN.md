@@ -2,7 +2,9 @@
 
 <img src="assets/logo.svg" alt="Sub2API Logo" width="128" />
 
-# Sub2API
+# HaHaCode
+
+HaHaCode 基于 Sub2API 二次开发，增加了浏览器原生 Agent 工作台，支持跨浏览器同步对话与交付文件。[上游项目](https://github.com/Wei-Shaw/sub2api) · [构建与部署](deploy/HAHACODE_RELEASE.md)
 
 [![Go](https://img.shields.io/badge/Go-1.27.0-00ADD8.svg)](https://golang.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.4+-4FC08D.svg)](https://vuejs.org/)
