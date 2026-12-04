@@ -145,6 +145,7 @@ type openAIWSPassthroughUsageMeta struct {
 
 	// 仅在 client->upstream filter goroutine 中读写；Load 侧通过上方原子指针同步。
 	sessionRequestModel string
+	sessionHasEffort    bool
 }
 
 func newOpenAIWSPassthroughUsageMeta(initialRequestModel string, firstFrame []byte) *openAIWSPassthroughUsageMeta {
@@ -166,20 +167,34 @@ func (m *openAIWSPassthroughUsageMeta) initFromFirstFrame(policyOutput []byte, m
 	m.storeTurnModels(m.sessionRequestModel, policyOutput)
 }
 
-func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, modelCandidates ...string) {
-	if m == nil {
-		return
+func (m *openAIWSPassthroughUsageMeta) applyReasoningEffort(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
+	if m.sessionHasEffort && explicitRequestedReasoningEffortFromBody(payload) == "" {
+		// The upstream inherits this explicit preference from session.update.
+		m.requestedReasoningEffort.Store(CanonicalRequestedReasoningEffort(payload, model))
+		return payload, nil
 	}
-	candidates := append([]string{m.sessionRequestModel}, modelCandidates...)
-	m.requestedReasoningEffort.Store(CanonicalRequestedReasoningEffort(originalBody, candidates...))
+	updated, requested, err := applyOpenAIWSReasoningEffortPolicy(payload, hooks, model)
+	if err == nil {
+		m.requestedReasoningEffort.Store(requested)
+	}
+	return updated, err
 }
 
-func (m *openAIWSPassthroughUsageMeta) updateSessionRequestModel(payload []byte) {
-	if m == nil {
+func (m *openAIWSPassthroughUsageMeta) updateSession(payload []byte) {
+	if strings.TrimSpace(gjson.GetBytes(payload, "type").String()) != "session.update" {
 		return
 	}
-	if model := openAIWSPassthroughRequestModelFromSessionFrame(payload); model != "" {
+	if model := strings.TrimSpace(gjson.GetBytes(payload, "session.model").String()); model != "" {
 		m.sessionRequestModel = model
+	}
+	effort := gjson.GetBytes(payload, "session.reasoning.effort")
+	if !effort.Exists() {
+		effort = gjson.GetBytes(payload, "session.reasoning_effort")
+	}
+	if effort.Exists() {
+		m.sessionHasEffort = strings.TrimSpace(effort.Str) != ""
+	} else if reasoning := gjson.GetBytes(payload, "session.reasoning"); reasoning.Exists() && reasoning.Type == gjson.Null {
+		m.sessionHasEffort = false
 	}
 }
 
@@ -251,13 +266,6 @@ func openAIWSPassthroughRequestModelForFrame(payload []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(gjson.GetBytes(payload, "model").String())
-}
-
-func openAIWSPassthroughRequestModelFromSessionFrame(payload []byte) string {
-	if len(payload) == 0 || strings.TrimSpace(gjson.GetBytes(payload, "type").String()) != "session.update" {
-		return ""
-	}
-	return strings.TrimSpace(gjson.GetBytes(payload, "session.model").String())
 }
 
 const openaiWSV2PassthroughModeFields = "ws_mode=passthrough ws_router=v2"
@@ -705,11 +713,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 		firstClientMessage = liteFirstMessage
 	}
-	originalFirstClientMessage := firstClientMessage
-	if next, policyErr := applyOpenAIWSReasoningEffortPolicy(firstClientMessage, hooks); policyErr != nil {
+	initialRequestModel := ""
+	if hooks != nil {
+		initialRequestModel = strings.TrimSpace(hooks.InitialRequestModel)
+	}
+	usageMeta := newOpenAIWSPassthroughUsageMeta(initialRequestModel, firstClientMessage)
+	initialRequestModel = usageMeta.sessionRequestModel
+	firstClientMessage, policyErr := usageMeta.applyReasoningEffort(firstClientMessage, initialRequestModel, hooks)
+	if policyErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
-	} else {
-		firstClientMessage = next
 	}
 	requestModel := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String())
 	requestPreviousResponseID := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "previous_response_id").String())
@@ -735,13 +747,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// negotiated at session.update time. Without this fallback, an empty
 	// model would miss any admin-configured model whitelist and be silently
 	// passed through, defeating that policy on every frame after the first.
-	initialRequestModel := ""
-	if hooks != nil {
-		initialRequestModel = strings.TrimSpace(hooks.InitialRequestModel)
-	}
-	if initialRequestModel == "" {
-		initialRequestModel = openAIWSPassthroughRequestModelForFrame(firstClientMessage)
-	}
 	if hooks != nil && hooks.MapRequestModel != nil {
 		mappedModel, mapErr := hooks.MapRequestModel(1, initialRequestModel)
 		if mapErr != nil {
@@ -778,7 +783,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if accountScoped {
 		firstClientMessage = accountScopedFirst
 	}
-	usageMeta := newOpenAIWSPassthroughUsageMeta(initialRequestModel, firstClientMessage)
 	updatedFirst, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, capturedSessionModel, firstClientMessage)
 	if policyErr != nil {
 		return fmt.Errorf("apply openai fast policy on first ws frame: %w", policyErr)
@@ -816,7 +820,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// goroutine）和 OnTurnComplete / final result（runUpstreamToClient
 	// goroutine）之间同步当前 turn 的 usage metadata。
 	usageMeta.initFromFirstFrame(firstClientMessage, capturedSessionModel)
-	usageMeta.captureRequestedReasoningEffort(originalFirstClientMessage, capturedSessionModel)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
@@ -1015,8 +1018,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}()
 			}
+			requestModelForThisFrame := ""
 			responsesLite := isResponseCreate && isOpenAIResponsesLiteWebSocketPayload(payload)
 			if isResponseCreate {
+				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
+				if requestModelForThisFrame == "" {
+					requestModelForThisFrame = capturedSessionModel
+				}
 				if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, payload, account, responsesLite); normalizeErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", normalizeErr)
 				} else if compatibilityChanged {
@@ -1042,32 +1050,24 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					payload = accountScopedPayload
 				}
 			}
-			if isResponseCreate {
-				if responsesLite {
-					litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(payload, account)
-					if liteErr != nil {
-						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, liteErr.Error(), liteErr)
-					}
-					payload = litePayload
+			if responsesLite {
+				litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(payload, account)
+				if liteErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, liteErr.Error(), liteErr)
 				}
-				originalResponseCreate := payload
-				if next, policyErr := applyOpenAIWSReasoningEffortPolicy(payload, hooks); policyErr != nil {
-					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
-				} else {
-					payload = next
-				}
-				usageMeta.captureRequestedReasoningEffort(originalResponseCreate)
+				payload = litePayload
 			}
 			turnNo := int(completedTurns.Load()) + 1
 			if turnNo < 2 {
 				turnNo = 2
 			}
-			requestModelForThisFrame := ""
 			if isResponseCreate {
-				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
-				if requestModelForThisFrame == "" {
-					requestModelForThisFrame = capturedSessionModel
+				// OAuth compatibility resolves legacy reasoning.mode before group mappings.
+				next, policyErr := usageMeta.applyReasoningEffort(payload, requestModelForThisFrame, hooks)
+				if policyErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 				}
+				payload = next
 				if hooks != nil && hooks.BeforeRequest != nil {
 					if err := hooks.BeforeRequest(turnNo, payload, requestModelForThisFrame); err != nil {
 						return payload, nil, err
@@ -1098,7 +1098,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if updated := openAIWSPassthroughPolicyModelFromSessionFrame(account, payload); updated != "" {
 				capturedSessionModel = updated
 			}
-			usageMeta.updateSessionRequestModel(payload)
+			usageMeta.updateSession(payload)
 			if requestModelForThisFrame == "" {
 				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
 			}

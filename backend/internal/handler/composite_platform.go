@@ -96,11 +96,15 @@ func anthropicCompatibleReasoningEffortPolicy(maxEffort string, mappings []servi
 	if service.NormalizeMaxReasoningEffort(maxEffort) == "minimal" {
 		maxEffort = "low"
 	}
-	normalizedMappings := append([]service.ReasoningEffortMapping(nil), mappings...)
-	for i := range normalizedMappings {
-		if service.NormalizeMaxReasoningEffort(normalizedMappings[i].To) == "minimal" {
-			normalizedMappings[i].To = "low"
+	normalizedMappings := make([]service.ReasoningEffortMapping, 0, len(mappings))
+	for _, mapping := range mappings {
+		if strings.EqualFold(strings.TrimSpace(mapping.From), service.ReasoningEffortUnspecified) {
+			continue
 		}
+		if service.NormalizeMaxReasoningEffort(mapping.To) == "minimal" {
+			mapping.To = "low"
+		}
+		normalizedMappings = append(normalizedMappings, mapping)
 	}
 	return maxEffort, normalizedMappings
 }
@@ -133,13 +137,17 @@ func stampForwardRequestedReasoningEffort(result *service.ForwardResult, request
 	result.RequestedReasoningEffort = requested
 }
 
-func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte) ([]byte, bool, error) {
+func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte, effortPath string) ([]byte, bool, error) {
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
 		return body, false, nil
 	}
-	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	updated, changed, defaulted, err := service.ApplyOpenAIReasoningEffortPolicyForFormat(body, maxEffort, mappings, overLimit, effortPath)
+	if defaulted && c != nil && c.Request != nil {
+		c.Request = c.Request.WithContext(service.WithRequestedReasoningEffort(c.Request.Context(), service.ReasoningEffortUnspecified))
+	}
+	return updated, changed, err
 }
 
 func respondOpenAIReasoningEffortPolicyError(c *gin.Context, err error, write func(*gin.Context, int, string, string)) {

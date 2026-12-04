@@ -144,6 +144,9 @@
                 clearable
                 @update:model-value="updatePair(group.id, pair.id, 'from', $event)"
               />
+              <p v-if="pair.from === reasoningEffortUnspecified" class="input-hint">
+                {{ t("admin.groups.form.reasoningEffortUnspecifiedHint") }}
+              </p>
               <p
                 v-if="showValidation && pairErrors(pair.id).from"
                 class="mt-1 text-xs text-red-600 dark:text-red-400"
@@ -220,6 +223,7 @@ import {
   reasoningEffortSourceOptionsForPlatform,
   reasoningEffortTargetOptionsForPlatform,
   reasoningEffortMappingDeny,
+  reasoningEffortUnspecified,
   reasoningEffortOverLimitDeny,
   reasoningEffortOverLimitDowngrade,
   validateReasoningEffortMappings,
@@ -247,7 +251,11 @@ const reasoningEffortOptions = computed(() =>
   reasoningEffortOptionsForPlatform(props.platform),
 );
 const reasoningEffortSourceOptions = computed(() =>
-  reasoningEffortSourceOptionsForPlatform(props.platform),
+  reasoningEffortSourceOptionsForPlatform(props.platform).map((option) =>
+    option.value === reasoningEffortUnspecified
+      ? { ...option, label: t("usage.reasoningEffortUnspecified") }
+      : option,
+  ),
 );
 const reasoningEffortTargetOptions = computed(() =>
   reasoningEffortTargetOptionsForPlatform(props.platform).map((option) =>

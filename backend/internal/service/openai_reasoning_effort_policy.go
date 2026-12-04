@@ -23,6 +23,11 @@ const (
 	// ReasoningEffortMappingDeny is a mapping target that rejects the request
 	// when the matching source reasoning effort is present.
 	ReasoningEffortMappingDeny = "deny"
+	// ReasoningEffortUnspecified is a group mapping source and requested-usage
+	// label. It is never a model-facing effort value.
+	ReasoningEffortUnspecified = "unspecified"
+	OpenAIResponsesEffortPath  = "reasoning.effort"
+	OpenAIChatEffortPath       = "reasoning_effort"
 )
 
 var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
@@ -33,6 +38,13 @@ func normalizeReasoningEffortMappingSource(raw string) string {
 		return "none"
 	}
 	return NormalizeMaxReasoningEffort(raw)
+}
+
+func normalizeConfiguredEffortSource(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), ReasoningEffortUnspecified) {
+		return ReasoningEffortUnspecified
+	}
+	return normalizeReasoningEffortMappingSource(raw)
 }
 
 func normalizeReasoningEffortMappingTarget(raw string) string {
@@ -55,8 +67,8 @@ type openAIReasoningEffortPolicy struct {
 	mappings  []ReasoningEffortMapping
 }
 
-// ReasoningEffortOverLimitError is returned when a group policy is set to deny
-// requests whose explicit reasoning effort exceeds the ceiling.
+// ReasoningEffortOverLimitError is returned when the effort after mapping
+// exceeds the group's ceiling and the group denies over-limit requests.
 type ReasoningEffortOverLimitError struct {
 	Requested string
 	Max       string
@@ -80,8 +92,8 @@ func (e *ReasoningEffortOverLimitError) Error() string {
 	return fmt.Sprintf("reasoning effort %q exceeds this group's limit of %q", requested, max)
 }
 
-// ReasoningEffortMappingDeniedError is returned when a group mapping target is
-// set to deny the explicit reasoning effort on the request.
+// ReasoningEffortMappingDeniedError is returned when a matching group mapping
+// has deny as its target.
 type ReasoningEffortMappingDeniedError struct {
 	Requested string
 }
@@ -282,7 +294,7 @@ func selectReasoningEffortMapping(mappings []ReasoningEffortMapping, from, reque
 	}
 	candidates := make([]candidate, 0, len(mappings))
 	for i, mapping := range mappings {
-		if normalizeReasoningEffortMappingSource(mapping.From) != from {
+		if normalizeConfiguredEffortSource(mapping.From) != from {
 			continue
 		}
 		model := strings.TrimSpace(mapping.Model)
@@ -345,7 +357,7 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 	normalized := make([]ReasoningEffortMapping, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
 	for i, mapping := range raw {
-		from := normalizeReasoningEffortMappingSource(mapping.From)
+		from := normalizeConfiguredEffortSource(mapping.From)
 		to := normalizeReasoningEffortMappingTarget(mapping.To)
 		if from == "" || to == "" {
 			return nil, fmt.Errorf("reasoning effort mapping %d contains an empty or unknown value", i+1)
@@ -353,7 +365,11 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 		if len(from) > maxReasoningEffortValueLen || len(to) > maxReasoningEffortValueLen {
 			return nil, fmt.Errorf("reasoning effort mapping %d values cannot exceed %d characters", i+1, maxReasoningEffortValueLen)
 		}
-		if from != "none" {
+		if from == ReasoningEffortUnspecified {
+			if platform != PlatformOpenAI && platform != PlatformComposite {
+				return nil, fmt.Errorf("reasoning effort mapping %d: unspecified source requires an OpenAI or Composite group", i+1)
+			}
+		} else if from != "none" {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, from); err != nil {
 				return nil, fmt.Errorf("reasoning effort mapping %d source: %w", i+1, err)
 			}
@@ -521,25 +537,59 @@ func sanitizeGroupReasoningEffortPolicy(group *Group) {
 // so upstream defaults stay in control. It understands both OpenAI and
 // Anthropic request field shapes.
 func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
+	result, changed, _, err := applyReasoningEffortPolicy(body, maxEffort, mappings, overLimit, "", "")
+	return result, changed, err
+}
+
+// ApplyOpenAIReasoningEffortPolicyForFormat also applies an explicitly configured
+// default. defaulted reports that the gateway supplied a previously absent effort.
+func ApplyOpenAIReasoningEffortPolicyForFormat(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit, effortPath string) (updated []byte, changed, defaulted bool, err error) {
+	return applyReasoningEffortPolicy(body, maxEffort, mappings, overLimit, effortPath, "")
+}
+
+func applyReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit, effortPath, fallbackModel string) ([]byte, bool, bool, error) {
 	maxRank, hasMax := reasoningEffortRank(maxEffort)
 	if len(body) == 0 || (!hasMax && len(mappings) == 0) {
-		return body, false, nil
+		return body, false, false, nil
 	}
 	deny := hasMax && NormalizeMaxReasoningEffortOverLimit(overLimit) == ReasoningEffortOverLimitDeny
 	canonicalMax := NormalizeMaxReasoningEffort(maxEffort)
+	limit := func(effective string) (string, error) {
+		rank, recognized := reasoningEffortRank(effective)
+		if !recognized {
+			return effective, nil
+		}
+		effective = NormalizeMaxReasoningEffort(effective)
+		if !hasMax || rank <= maxRank {
+			return effective, nil
+		}
+		if deny {
+			return "", &ReasoningEffortOverLimitError{Requested: effective, Max: canonicalMax}
+		}
+		return canonicalMax, nil
+	}
 
 	requestModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if requestModel == "" {
+		requestModel = fallbackModel
+	}
 	result := body
 	changed := false
-	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
+	unspecified := effortPath == OpenAIResponsesEffortPath || effortPath == OpenAIChatEffortPath
+	for _, path := range []string{OpenAIResponsesEffortPath, OpenAIChatEffortPath, "output_config.effort"} {
 		field := gjson.GetBytes(result, path)
-		if !field.Exists() || field.Type != gjson.String {
+		if field.Type == gjson.Null {
+			continue
+		}
+		if field.Type != gjson.String {
+			unspecified = false
 			continue
 		}
 		original := strings.TrimSpace(field.String())
 		if original == "" {
 			continue
 		}
+		unspecified = false
 
 		effective, mapped := mapReasoningEffort(original, mappings, requestModel)
 		if mapped && isReasoningEffortMappingDeny(effective) {
@@ -547,16 +597,11 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 			if requested == "" {
 				requested = original
 			}
-			return body, false, &ReasoningEffortMappingDeniedError{Requested: requested}
+			return body, false, false, &ReasoningEffortMappingDeniedError{Requested: requested}
 		}
-		if currentRank, recognized := reasoningEffortRank(effective); recognized {
-			effective = NormalizeMaxReasoningEffort(effective)
-			if hasMax && currentRank > maxRank {
-				if deny {
-					return body, false, &ReasoningEffortOverLimitError{Requested: effective, Max: canonicalMax}
-				}
-				effective = canonicalMax
-			}
+		effective, err := limit(effective)
+		if err != nil {
+			return body, false, false, err
 		}
 		if effective == original {
 			continue
@@ -569,21 +614,61 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 		result = updated
 		changed = true
 	}
-	return result, changed, nil
+	if !unspecified || len(mappings) == 0 {
+		return result, changed, false, nil
+	}
+	rule, ok := selectReasoningEffortMapping(mappings, ReasoningEffortUnspecified, requestModel)
+	if !ok || deriveOpenAIReasoningEffortFromModel(requestModel) != "" {
+		return result, changed, false, nil
+	}
+	if effortPath == OpenAIChatEffortPath && isResponsesShapedChatRequest(body) {
+		effortPath = OpenAIResponsesEffortPath
+	}
+	if effortPath == OpenAIResponsesEffortPath {
+		reasoning := gjson.GetBytes(body, "reasoning")
+		if (reasoning.Type != gjson.Null && !reasoning.IsObject()) || latestResponsesInputEffort(body) != "" {
+			return result, changed, false, nil
+		}
+		// Earlier OpenAI models use pro mode as an explicit request for max.
+		if strings.EqualFold(strings.TrimSpace(reasoning.Get("mode").Str), "pro") && !isOpenAIGPT6Model(requestModel) {
+			return result, changed, false, nil
+		}
+	}
+	if isReasoningEffortMappingDeny(rule.To) {
+		return body, false, false, &ReasoningEffortMappingDeniedError{Requested: ReasoningEffortUnspecified}
+	}
+	effective, err := limit(rule.To)
+	if err != nil {
+		return body, false, false, err
+	}
+	updated, err := sjson.SetBytes(result, effortPath, effective)
+	if err != nil {
+		return body, false, false, err
+	}
+	return updated, true, true, nil
 }
 
-func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHooks) ([]byte, error) {
+func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHooks, fallbackModel string) ([]byte, *string, error) {
+	model := strings.TrimSpace(gjson.GetBytes(payload, "model").String())
+	if model == "" {
+		model = fallbackModel
+	}
+	requested := CanonicalRequestedReasoningEffort(payload, model)
 	if hooks == nil || (hooks.MaxReasoningEffort == "" && len(hooks.ReasoningEffortMappings) == 0) {
-		return payload, nil
+		return payload, requested, nil
 	}
-	capped, changed, err := ApplyOpenAIReasoningEffortPolicy(payload, hooks.MaxReasoningEffort, hooks.ReasoningEffortMappings, hooks.MaxReasoningEffortOverLimit)
+	frameType := gjson.GetBytes(payload, "type").String()
+	if frameType != "" && frameType != "response.create" {
+		return payload, requested, nil
+	}
+	capped, _, defaulted, err := applyReasoningEffortPolicy(payload, hooks.MaxReasoningEffort, hooks.ReasoningEffortMappings, hooks.MaxReasoningEffortOverLimit, OpenAIResponsesEffortPath, model)
 	if err != nil {
-		return payload, err
+		return payload, requested, err
 	}
-	if changed {
-		return capped, nil
+	if defaulted {
+		requested = optionalTrimmedStringPtr(ReasoningEffortUnspecified)
 	}
-	return payload, nil
+	return capped, requested, nil
 }
 
 // ApplyOpenAIReasoningEffortPolicy is retained for OpenAI forwarding callers.

@@ -33,6 +33,10 @@ var cursorResponsesUnsupportedFields = []string{
 	"stop",
 }
 
+func isResponsesShapedChatRequest(body []byte) bool {
+	return !gjson.GetBytes(body, "messages").Exists() && gjson.GetBytes(body, "input").Exists()
+}
+
 // Kimi Chat can append function declarations to the conversation in system
 // messages. Responses and Anthropic use a request-level tool list for the
 // current generation. Native Chat forwarding keeps the declarations in place.
@@ -149,7 +153,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// Cursor compatibility: some clients send a Responses-shaped body to the
 	// /v1/chat/completions URL. Detect it before protocol routing so adaptive
 	// accounts never forward the body unchanged to a Chat Completions endpoint.
-	isResponsesShape := !gjson.GetBytes(body, "messages").Exists() && gjson.GetBytes(body, "input").Exists()
+	isResponsesShape := isResponsesShapedChatRequest(body)
 	inbound := APIProtocolChatCompletions
 	if isResponsesShape {
 		inbound = APIProtocolResponses

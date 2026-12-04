@@ -13,7 +13,7 @@ vi.mock("vue-i18n", async () => {
 });
 
 describe("ReasoningEffortPolicyFields", () => {
-  it("offers none only in the mapping source selector", () => {
+  it("offers none and localized Unspecified only in the mapping source selector", async () => {
     const mapping = createReasoningEffortMappingRow({
       from: "none",
       to: "low",
@@ -32,7 +32,7 @@ describe("ReasoningEffortPolicyFields", () => {
           Select: {
             props: ["id", "options"],
             template:
-              '<div :id="id"><span v-for="option in options" :key="option.value" :data-value="option.value" /></div>',
+              '<div :id="id"><span v-for="option in options" :key="option.value" :data-value="option.value">{{ option.label }}</span></div>',
           },
         },
       },
@@ -62,6 +62,13 @@ describe("ReasoningEffortPolicyFields", () => {
     expect(
       optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`),
     ).toContain("deny");
+    const source = `#edit-group-reasoning-${mapping.pairs[0].id}-from`;
+    expect(wrapper.get(`${source} [data-value="unspecified"]`).text())
+      .toBe("usage.reasoningEffortUnspecified");
+    expect(optionValues("edit-group-reasoning-max-effort")).not.toContain("unspecified");
+    expect(optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`)).not.toContain("unspecified");
+    await wrapper.setProps({ platform: "anthropic" });
+    expect(wrapper.find(`${source} [data-value="unspecified"]`).exists()).toBe(false);
   });
 
   it("renders model scope fields for each mapping", () => {

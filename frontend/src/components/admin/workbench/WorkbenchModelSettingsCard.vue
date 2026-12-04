@@ -156,7 +156,7 @@ import type { WorkbenchModelConfig, WorkbenchModelOption, WorkbenchModelProfile,
 import Input from '@/components/common/Input.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { reasoningEffortSourceOptionsForPlatform } from '@/views/admin/groupsReasoningEffort'
+import { openAIRequestReasoningEffortValues } from '@/views/admin/groupsReasoningEffort'
 
 const props = defineProps<{
   modelValue: WorkbenchModelConfig
@@ -266,7 +266,7 @@ const profileReasoning = computed(() => {
     const protocol = props.modelOption?.protocol ?? ''
     return profile.value.reasoning_efforts_by_protocol?.[protocol] ?? profile.value.official_reasoning_levels ?? []
   }
-  return props.modelOption?.reasoning_efforts ?? reasoningEffortSourceOptionsForPlatform('openai').map(option => option.value)
+  return props.modelOption?.reasoning_efforts ?? [...openAIRequestReasoningEffortValues]
 })
 const reasoningLevels = computed(() => overrides.value?.reasoning_efforts ?? profileReasoning.value)
 const reasoningOptions = computed(() => {

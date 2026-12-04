@@ -12,10 +12,7 @@ const openAIReasoningEffortValues = [
   "xhigh",
   "max",
 ] as const;
-const openAIReasoningEffortSourceValues = [
-  "none",
-  ...openAIReasoningEffortValues,
-] as const;
+export const openAIRequestReasoningEffortValues = ["none", ...openAIReasoningEffortValues] as const;
 
 const anthropicReasoningEffortValues = [
   "low",
@@ -34,6 +31,7 @@ const reasoningEffortMatchTypes: readonly ReasoningEffortMatchType[] = [
 export const reasoningEffortOverLimitDowngrade = "downgrade";
 export const reasoningEffortOverLimitDeny = "deny";
 export const reasoningEffortMappingDeny = "deny";
+export const reasoningEffortUnspecified = "unspecified";
 
 const reasoningEffortValuesForPlatform = (
   platform: GroupPlatform,
@@ -60,10 +58,14 @@ export function reasoningEffortOptionsForPlatform(platform: GroupPlatform) {
 export function reasoningEffortSourceOptionsForPlatform(
   platform: GroupPlatform,
 ) {
-  return (supportsReasoningEffortPolicyPlatform(platform)
-    ? openAIReasoningEffortSourceValues
-    : []
-  ).map((value) => ({ value, label: value }));
+  return reasoningEffortSourceValuesForPlatform(platform).map((value) => ({ value, label: value }));
+}
+
+function reasoningEffortSourceValuesForPlatform(platform: GroupPlatform): readonly string[] {
+  if (platform === "openai" || platform === "composite") {
+    return [reasoningEffortUnspecified, ...openAIRequestReasoningEffortValues];
+  }
+  return platform === "anthropic" ? ["none", ...anthropicReasoningEffortValues] : [];
 }
 
 export function reasoningEffortTargetOptionsForPlatform(
@@ -94,10 +96,9 @@ export function normalizeReasoningEffortSourceForPlatform(
   value: string | null | undefined,
 ): string {
   const normalized = value?.trim().toLowerCase() ?? "";
-  return supportsReasoningEffortPolicyPlatform(platform) &&
-    normalized === "none"
-    ? "none"
-    : normalizeReasoningEffortForPlatform(platform, value);
+  return reasoningEffortSourceValuesForPlatform(platform).includes(normalized)
+    ? normalized
+    : "";
 }
 
 export function normalizeReasoningEffortTargetForPlatform(

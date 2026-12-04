@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { i18n, loadLocaleMessages } from '@/i18n'
 import {
   formatReasoningEffort,
   formatReasoningEffortMapping,
@@ -10,10 +11,25 @@ describe('formatReasoningEffort', () => {
     expect(formatReasoningEffort('max')).toBe('Max')
     expect(formatReasoningEffort('x-high')).toBe('XHigh')
     expect(formatReasoningEffort(null)).toBe('-')
+    expect(formatReasoningEffort('none')).toBe('None')
+    expect(formatReasoningEffort('minimal')).toBe('Minimal')
   })
 })
 
 describe('formatReasoningEffortMapping', () => {
+  it.each([['en', 'Unspecified'], ['zh', '未指定']] as const)(
+    'shows the defaulted request and its forwarded value in %s', async (locale, label) => {
+      const previous = i18n.global.locale.value
+      try {
+        await loadLocaleMessages(locale)
+        i18n.global.locale.value = locale
+        expect(formatReasoningEffortMapping('unspecified', 'high')).toBe(`${label} → High`)
+        expect(formatReasoningEffortMapping('unspecified', 'minimal')).toBe(`${label} → Minimal`)
+      } finally {
+        i18n.global.locale.value = previous
+      }
+    },
+  )
   it('shows a single value when requested and forwarded match', () => {
     expect(formatReasoningEffortMapping('max', 'max')).toBe('Max')
     expect(formatReasoningEffortMapping(null, 'high')).toBe('High')
