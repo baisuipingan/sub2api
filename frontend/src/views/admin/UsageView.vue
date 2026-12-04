@@ -24,7 +24,7 @@
                 />
               </div>
             </header>
-            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
+            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :error="chartsError" bare />
           </section>
 
           <section class="card oxa-panel oxa-usage-dist">
@@ -193,6 +193,8 @@ type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 const route = useRoute()
 const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
 const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
+const chartsError = ref(false)
+let chartStartTimer: number | undefined
 const modelDistributionSource = ref<ModelDistributionSource>('requested')
 const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
   requested: false,
@@ -492,8 +494,10 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 }
 
 const loadChartData = async () => {
+  window.clearTimeout(chartStartTimer)
   const seq = ++chartReqSeq
   chartsLoading.value = true
+  chartsError.value = false
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
@@ -521,7 +525,15 @@ const loadChartData = async () => {
     if (seq !== chartReqSeq) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
-  } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
+  } catch (error) {
+    if (seq !== chartReqSeq) return
+    chartsError.value = true
+    trendData.value = []
+    groupStats.value = []
+    console.error('Failed to load chart data:', error)
+  } finally {
+    if (seq === chartReqSeq) chartsLoading.value = false
+  }
 }
 const applyFilters = () => {
   breakdownRefreshKey.value++
@@ -535,7 +547,10 @@ const applyFilters = () => {
   if (activeTab.value === 'errors') {
     loadAdminErrors()
   } else {
+    errReqSeq++
     errRows.value = []
+    errTotal.value = 0
+    errLoading.value = false
   }
 }
 const refreshData = () => {
@@ -819,6 +834,7 @@ const errPageSize = ref(20)
 const errTotal = ref(0)
 const errSortBy = ref('created_at')
 const errSortOrder = ref<'asc' | 'desc'>('desc')
+let errReqSeq = 0
 const showErrorModal = ref(false)
 const selectedErrorId = ref<number | null>(null)
 
@@ -827,6 +843,7 @@ const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined 
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
 const loadAdminErrors = async () => {
+  const seq = ++errReqSeq
   errLoading.value = true
   try {
     const resp = await listErrorLogs({
@@ -846,13 +863,17 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
+    if (seq !== errReqSeq) return
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
+    if (seq !== errReqSeq) return
+    errRows.value = []
+    errTotal.value = 0
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (seq === errReqSeq) errLoading.value = false
   }
 }
 
@@ -876,15 +897,30 @@ const handleColumnClickOutside = (event: MouseEvent) => {
 }
 
 watch(
-  () => [getSingleQueryValue(route.query.start_date), getSingleQueryValue(route.query.end_date), getNumericQueryValue(route.query.user_id)] as const,
-  (next, previous) => {
-    if (!previous || (next[0] === previous[0] && next[1] === previous[1] && next[2] === previous[2])) return
-    applyRouteQueryFilters()
-    void loadRouteUserFilterLabel()
-    loadLogs()
-    loadStats()
-    loadModelStats(modelDistributionSource.value, true)
-    void loadChartData()
+  [
+    () => getSingleQueryValue(route.query.start_date),
+    () => getSingleQueryValue(route.query.end_date),
+    () => getNumericQueryValue(route.query.user_id),
+  ],
+  ([queryStart, queryEnd, queryUserId], [previousStart, previousEnd, previousUserId]) => {
+    if (queryStart !== previousStart) startDate.value = queryStart ?? defaultRange.start
+    if (queryEnd !== previousEnd) endDate.value = queryEnd ?? defaultRange.end
+    if (queryStart !== previousStart || queryEnd !== previousEnd) {
+      granularity.value = getGranularityForRange(startDate.value, endDate.value)
+    }
+
+    const userChanged = queryUserId !== previousUserId
+    filters.value = {
+      ...filters.value,
+      user_id: userChanged ? queryUserId : filters.value.user_id,
+      start_date: startDate.value,
+      end_date: endDate.value
+    }
+    if (userChanged) {
+      usageFiltersRef.value?.setUserKeyword?.(queryUserId ? String(queryUserId) : '')
+      void loadRouteUserFilterLabel()
+    }
+    applyFilters()
   },
 )
 
@@ -894,14 +930,20 @@ onMounted(() => {
   loadLogs()
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
-  window.setTimeout(() => {
+  chartStartTimer = window.setTimeout(() => {
     void loadChartData()
   }, 120)
   loadSavedColumns()
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => {
+  window.clearTimeout(chartStartTimer)
+  errReqSeq++
+  abortController?.abort()
+  exportAbortController?.abort()
+  document.removeEventListener('click', handleColumnClickOutside)
+})
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

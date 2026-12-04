@@ -2054,7 +2054,7 @@
   justify-content: center;
 }
 
-.area-switch-btn[aria-selected='true'],
+.area-switch-btn.is-current,
 .area-switch-btn:hover {
   color: #1a34c2;
 }
@@ -2063,7 +2063,7 @@
   color: #7f8297;
 }
 
-.dark .area-switch-btn[aria-selected='true'],
+.dark .area-switch-btn.is-current,
 .dark .area-switch-btn:hover {
   color: #fff;
 }
@@ -2992,7 +2992,7 @@
   min-height: 300px;
 }
 
-.oxa-usage-charts .oxa-chart-fill-plot > * {
+.oxa-usage-charts .oxa-chart-fill-plot > canvas {
   height: 100%;
   min-height: 0;
 }
@@ -3016,6 +3016,7 @@
 }
 
 .oxa-usage-dist .dist-panel-meta {
+  flex-wrap: wrap;
   gap: 14px;
 }
 
@@ -3030,7 +3031,7 @@
   background: transparent;
   padding: 2px 6px;
   border-radius: 5px;
-  color: #a2a5b5;
+  color: #656b82;
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
@@ -3057,6 +3058,11 @@
 .dark .oxa-usage-dist .dist-link-on {
   background: #242833;
   color: #fff;
+}
+
+.dark .oxa-usage-dist .dist-link:not(:hover):not(.dist-link-on),
+.dark .oxa-usage-dist .dist-count {
+  color: #a2a5b5;
 }
 
 .dark .oxa-usage-dist .dist-links-split {
@@ -3090,7 +3096,8 @@
 
 .oxa-usage-dist .dist-count {
   font-size: 12px;
-  color: #a2a5b5;
+  color: #656b82;
+  white-space: nowrap;
 }
 
 .oxa-usage-charts > .oxa-usage-dist {
@@ -3105,26 +3112,42 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 8px 32px 0;
 }
 
 @media (min-width: 1280px) {
-  .oxa-usage-charts > .oxa-panel {
-    align-self: start;
-    height: auto;
+  .oxa-usage-charts > .oxa-usage-dist {
+    /* The trend panel sizes the row. Distribution results scroll independently. */
+    contain: size;
+    min-width: 0;
   }
 
   .oxa-usage-dist .dist-panel {
-    flex: none;
-    height: auto;
+    flex: 1 1 0;
+    min-height: 0;
   }
 
   .oxa-usage-dist .dist-scroll {
-    flex: 0 0 auto;
+    flex: 1 1 0;
     height: auto;
-    max-height: 324px;
+    max-height: none;
     min-height: 0;
     padding-bottom: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .oxa-usage-charts .oxa-panel-head,
+  .oxa-usage-dist .dist-panel-head,
+  .oxa-usage-dist .dist-scroll {
+    padding-inline: 16px;
+  }
+
+  .oxa-usage-charts .oxa-panel-tools {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 
@@ -3200,8 +3223,7 @@
   filter: brightness(1.35) saturate(0.22);
 }
 
-.app-frame .card table thead,
-.app-frame .card .table-header {
+.app-frame .card table thead:not(.table-header) {
   background: transparent;
 }
 
@@ -3211,7 +3233,10 @@
   line-height: 16px;
   letter-spacing: 0;
   text-transform: none;
-  color: #a2a5b5;
+  color: #656b82;
+}
+
+.app-frame .card table th:not(.sticky-header-cell) {
   background: transparent;
 }
 
@@ -3232,7 +3257,7 @@
 }
 
 .dark .app-frame .card table th {
-  color: #7f8297;
+  color: #a2a5b5;
 }
 
 .dark .app-frame .card table td {

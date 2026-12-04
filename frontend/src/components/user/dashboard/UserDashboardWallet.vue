@@ -1,41 +1,37 @@
 <template>
   <div class="wallet">
     <div class="rotor" :class="{ flipped }">
-      <div class="face">
+      <div class="face" :inert="flipped">
         <article class="card" @click="onFlip">
           <div class="gloss" aria-hidden="true" />
-          <div class="summary" :class="{ away: detail }">
+          <div class="summary" :class="{ away: detail }" :inert="detail">
             <div class="summary-main">
               <div class="kicker-row">
                 <span>{{ t('dashboard.walletTitle') }}</span>
-                <button type="button" class="eye" :aria-label="hidden ? t('dashboard.availableBalance') : t('dashboard.walletTitle')" @click.stop="hidden = !hidden">
+                <button type="button" class="eye" :aria-label="hidden ? t('dashboard.showWalletAmounts') : t('dashboard.hideWalletAmounts')" @click.stop="hidden = !hidden">
                   <Icon :name="hidden ? 'eyeOff' : 'eye'" size="sm" :stroke-width="1.8" />
                 </button>
               </div>
               <div class="amount-row">
                 <span class="amount">{{ hidden ? '********' : formatUSD(balance, 2) }}</span>
-                <button type="button" class="glass pill" @click.stop="detail = true">{{ t('dashboard.details') }}</button>
+                <button ref="detailsButton" type="button" class="glass pill" @click.stop="setDetail(true)">{{ t('dashboard.details') }}</button>
               </div>
-              <div v-if="hidden" class="glass delta">********</div>
-              <div v-else class="glass delta">
-                <span class="delta-money">{{ formatUSD(delta, 2) }}</span>
-                <span class="delta-pct" :class="{ down: delta < 0 }">
-                  <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M5 1.2 8.4 6.6H1.6Z" fill="currentColor" /></svg>
-                  {{ pctText }}
-                </span>
+              <div class="glass spend">
+                <span>{{ t('dashboard.todayCost') }}</span>
+                <span>{{ hidden ? '********' : formatUSD(todayCost, 2) }}</span>
               </div>
-              <p class="note">
+              <p v-if="note" class="note">
                 <Icon name="infoCircle" size="sm" :stroke-width="1.8" />
                 <span>{{ note }}</span>
               </p>
             </div>
             <div class="actions">
-              <button type="button" class="glass action" @click.stop="goToPurchase">{{ t('nav.recharge') }}</button>
+              <button v-if="rechargeTarget" type="button" class="glass action" @click.stop="goToPurchase">{{ t('nav.recharge') }}</button>
               <button type="button" class="glass action" @click.stop="goToRedeem">{{ t('dashboard.walletRedeem') }}</button>
             </div>
           </div>
-          <div class="detail" :class="{ on: detail }">
-            <button type="button" class="glass detail-back" @click.stop="detail = false">
+          <div class="detail" :class="{ on: detail }" :inert="!detail">
+            <button ref="backButton" type="button" class="glass detail-back" @click.stop="setDetail(false)">
               <Icon name="arrowLeft" size="xs" :stroke-width="2" />
               {{ t('common.back') }}
             </button>
@@ -46,7 +42,7 @@
             </div>
           </div>
         </article>
-        <button type="button" class="dock" @click="goWorkbench">
+        <button v-if="canUseWorkbench" type="button" class="dock" @click="goWorkbench">
           <span class="dock-shine">
             <Icon name="cube" size="lg" :stroke-width="1.7" />
             <span>{{ t('dashboard.enterWorkbench') }}</span>
@@ -54,7 +50,7 @@
         </button>
       </div>
 
-      <div class="face rear">
+      <div class="face rear" :inert="!flipped">
         <article class="card" @click="onFlip">
           <div class="gloss" aria-hidden="true" />
           <div class="back-copy">
@@ -63,7 +59,7 @@
             <p>{{ t('dashboard.todayRequests') }} {{ todayRequests }}</p>
           </div>
         </article>
-        <button type="button" class="dock" @click="goWorkbench">
+        <button v-if="canUseWorkbench" type="button" class="dock" @click="goWorkbench">
           <span class="dock-shine">
             <Icon name="cube" size="lg" :stroke-width="1.7" />
             <span>{{ t('dashboard.enterWorkbench') }}</span>
@@ -75,15 +71,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, inject, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
+import { personalWorkbenchAccessKey } from '@/components/layout/shell'
 import { formatUSD } from '@/utils/format'
-import { parseRechargeTarget } from '@/utils/rechargeTarget'
+import { resolveRechargeTarget } from '@/utils/rechargeTarget'
 import Icon from '@/components/icons/Icon.vue'
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   todayCost?: number
   todayRequests?: number
 }>(), {
@@ -95,27 +92,28 @@ const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPublicSettings))
+const canUseWorkbench = inject(personalWorkbenchAccessKey, ref(false))
 
 const flipped = ref(false)
 const detail = ref(false)
 const hidden = ref(false)
+const detailsButton = ref<HTMLButtonElement | null>(null)
+const backButton = ref<HTMLButtonElement | null>(null)
 
 const balance = computed(() => Number(authStore.user?.balance || 0))
 const frozen = computed(() => Number(authStore.user?.frozen_balance || 0))
 const total = computed(() => balance.value + frozen.value)
 const note = computed(() => frozen.value > 0
-  ? `${t('dashboard.frozenBalance')} ${formatUSD(frozen.value, 2)}`
-  : t('dashboard.walletHint'))
-const delta = computed(() => {
-  const value = -Number(props.todayCost || 0)
-  return Math.abs(value) < 0.0000001 ? 0 : value
-})
-const pct = computed(() => {
-  const start = balance.value - delta.value
-  if (start === 0) return 0
-  return (delta.value / start) * 100
-})
-const pctText = computed(() => `${Math.abs(pct.value).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`)
+  ? `${t('dashboard.frozenBalance')} ${hidden.value ? '********' : formatUSD(frozen.value, 2)}`
+  : rechargeTarget.value ? t('dashboard.walletHint') : '')
+
+async function setDetail(open: boolean) {
+  detail.value = open
+  await nextTick()
+  const button = open ? backButton.value : detailsButton.value
+  button?.focus()
+}
 
 const onFlip = (event: MouseEvent) => {
   const selection = window.getSelection()
@@ -126,13 +124,13 @@ const onFlip = (event: MouseEvent) => {
 }
 
 const goToPurchase = () => {
-  const settings = appStore.cachedPublicSettings
-  const custom = settings?.recharge_link_mode === 'custom' ? parseRechargeTarget(settings.recharge_custom_url) : undefined
-  if (custom && 'url' in custom) {
-    window.open(custom.url, '_blank', 'noopener,noreferrer')
+  const target = rechargeTarget.value
+  if (!target) return
+  if ('url' in target) {
+    window.open(target.url, '_blank', 'noopener,noreferrer')
     return
   }
-  router.push(custom && 'path' in custom ? custom.path : '/purchase')
+  router.push(target.path)
 }
 
 const goToRedeem = () => router.push('/redeem')
@@ -275,9 +273,10 @@ const goWorkbench = () => router.push('/workbench')
   cursor: pointer;
 }
 
-.delta {
+.spend {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   width: fit-content;
   margin-top: 2px;
   border-radius: 4px;
@@ -285,32 +284,6 @@ const goWorkbench = () => router.push('/workbench')
   font-size: 10px;
   font-weight: 400;
   line-height: 14px;
-}
-
-.delta-money {
-  position: relative;
-  padding-right: 8px;
-}
-
-.delta-money::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 1px;
-  height: 100%;
-  background: rgba(255, 255, 255, 0.5);
-}
-
-.delta-pct {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding-left: 8px;
-}
-
-.delta-pct.down svg {
-  transform: rotate(180deg);
 }
 
 .note {

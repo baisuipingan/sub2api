@@ -22,9 +22,11 @@ export function isMediaBarIcon(icon: string): icon is MediaBarIcon {
 }
 
 export function isMediaBarURL(raw: string): boolean {
+  const target = raw.trim()
+  if (!/^https?:\/\/[^/]/i.test(target) || /[\\\s\p{Cc}]/u.test(target)) return false
   try {
-    const url = new URL(raw.trim())
-    return url.protocol === 'http:' || url.protocol === 'https:'
+    const url = new URL(target)
+    return Boolean(url.hostname) && !url.username && !url.password
   } catch {
     return false
   }

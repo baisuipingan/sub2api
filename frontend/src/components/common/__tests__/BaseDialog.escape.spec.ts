@@ -27,4 +27,15 @@ describe('stacked dialog Escape handling', () => {
     pressEscape()
     expect(parent.emitted('close')).toHaveLength(1)
   })
+
+  it('leaves the filter open when its date picker uses Escape first', () => {
+    const filter = mount(BaseDialog, { props: { show: true, title: 'Filter', variant: 'filter' } })
+    const consumeEscape = (event: KeyboardEvent) => event.preventDefault()
+    document.addEventListener('keydown', consumeEscape, { capture: true, once: true })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    expect(filter.emitted('close')).toBeUndefined()
+
+    pressEscape()
+    expect(filter.emitted('close')).toHaveLength(1)
+  })
 })

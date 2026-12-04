@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { visibleMediaBarItems } from '../mediaBar'
+import { isMediaBarURL, visibleMediaBarItems } from '../mediaBar'
 
 const items = [
   { id: 'a', icon: 'telegram', label: ' TG ', url: ' https://t.me/haha ', sort_order: 2 },
@@ -7,6 +7,14 @@ const items = [
   { id: 'c', icon: 'made-up', label: 'X', url: 'https://x.com/haha', sort_order: 1 },
   { id: 'd', icon: 'wechat', label: '微信', url: 'https://weixin.qq.com', sort_order: 0 },
 ]
+
+describe('isMediaBarURL', () => {
+  it('keeps ordinary external links including fragment-based contact links', () => {
+    expect(isMediaBarURL(' https://web.telegram.org/a/#group ')).toBe(true)
+    expect(isMediaBarURL('https://member@example.com')).toBe(false)
+    expect(isMediaBarURL('https:example.com')).toBe(false)
+  })
+})
 
 describe('visibleMediaBarItems', () => {
   it('hides the rail when the switch is off or nothing is configured', () => {

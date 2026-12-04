@@ -1,8 +1,11 @@
 <template>
   <div class="relative" ref="containerRef">
     <button
+      ref="triggerRef"
       type="button"
       @click="toggle"
+      :aria-expanded="isOpen"
+      :aria-controls="isOpen ? panelId : undefined"
       :class="['date-picker-trigger', quiet && 'date-picker-trigger-quiet', isOpen && 'date-picker-trigger-open']"
     >
       <span class="date-picker-icon">
@@ -21,12 +24,13 @@
     </button>
 
     <Transition name="date-picker-dropdown">
-      <div v-if="isOpen" class="date-picker-dropdown">
+      <div v-if="isOpen" :id="panelId" class="date-picker-dropdown" :style="{ left: `${dropdownLeft}px` }">
         <!-- Quick presets -->
         <div class="date-picker-presets">
           <button
             v-for="preset in presets"
             :key="preset.value"
+            type="button"
             @click="selectPreset(preset)"
             :class="['date-picker-preset', isPresetActive(preset) && 'date-picker-preset-active']"
           >
@@ -39,8 +43,9 @@
         <!-- Custom date range inputs -->
         <div class="date-picker-custom">
           <div class="date-picker-field">
-            <label class="date-picker-label">{{ t('dates.startDate') }}</label>
+            <label :for="`${panelId}-start`" class="date-picker-label">{{ t('dates.startDate') }}</label>
             <input
+              :id="`${panelId}-start`"
               type="date"
               v-model="localStartDate"
               :max="localEndDate || tomorrow()"
@@ -52,8 +57,9 @@
             <Icon name="arrowRight" size="sm" class="text-gray-400" />
           </div>
           <div class="date-picker-field">
-            <label class="date-picker-label">{{ t('dates.endDate') }}</label>
+            <label :for="`${panelId}-end`" class="date-picker-label">{{ t('dates.endDate') }}</label>
             <input
+              :id="`${panelId}-end`"
               type="date"
               v-model="localEndDate"
               :min="localStartDate"
@@ -66,7 +72,7 @@
 
         <!-- Apply button -->
         <div class="date-picker-actions">
-          <button @click="apply" class="date-picker-apply">
+          <button type="button" @click="apply" class="date-picker-apply">
             {{ t('dates.apply') }}
           </button>
         </div>
@@ -76,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -105,6 +111,9 @@ const { t, locale } = useI18n()
 
 const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
+const triggerRef = ref<HTMLButtonElement | null>(null)
+const panelId = useId()
+const dropdownLeft = ref(0)
 const localStartDate = ref(props.startDate)
 const localEndDate = ref(props.endDate)
 const activePreset = ref<string | null>('last24Hours')
@@ -257,8 +266,20 @@ const onDateChange = () => {
   }
 }
 
+function positionDropdown() {
+  const container = containerRef.value
+  if (!container || !isOpen.value) return
+
+  const inset = 16
+  const width = Math.min(320, window.innerWidth - 2 * inset)
+  const { left } = container.getBoundingClientRect()
+  const viewportLeft = Math.max(inset, Math.min(left, window.innerWidth - width - inset))
+  dropdownLeft.value = viewportLeft - left
+}
+
 const toggle = () => {
   isOpen.value = !isOpen.value
+  if (isOpen.value) positionDropdown()
 }
 
 const apply = () => {
@@ -270,6 +291,7 @@ const apply = () => {
     preset: activePreset.value
   })
   isOpen.value = false
+  triggerRef.value?.focus()
 }
 
 const handleClickOutside = (event: MouseEvent) => {
@@ -279,8 +301,10 @@ const handleClickOutside = (event: MouseEvent) => {
 }
 
 const handleEscape = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && isOpen.value) {
+  if (event.key === 'Escape' && !event.defaultPrevented && isOpen.value) {
+    event.preventDefault()
     isOpen.value = false
+    triggerRef.value?.focus()
   }
 }
 
@@ -311,14 +335,16 @@ watch(
 
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
-  document.addEventListener('keydown', handleEscape)
+  document.addEventListener('keydown', handleEscape, true)
+  window.addEventListener('resize', positionDropdown)
   // Initialize active preset detection
   onDateChange()
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside)
-  document.removeEventListener('keydown', handleEscape)
+  document.removeEventListener('keydown', handleEscape, true)
+  window.removeEventListener('resize', positionDropdown)
 })
 </script>
 
@@ -354,6 +380,11 @@ onUnmounted(() => {
   @apply border-primary-500 ring-2 ring-primary-500/30;
 }
 
+.date-picker-trigger:focus-visible {
+  outline: 2px solid #3478f6;
+  outline-offset: 2px;
+}
+
 .date-picker-icon {
   @apply text-gray-400 dark:text-dark-400;
 }
@@ -367,13 +398,13 @@ onUnmounted(() => {
 }
 
 .date-picker-dropdown {
-  @apply absolute left-0 z-[100] mt-2;
+  @apply absolute z-[100] mt-2;
   @apply bg-white dark:bg-dark-800;
   @apply rounded-xl;
   @apply border border-gray-200 dark:border-dark-700;
   @apply shadow-lg shadow-black/10 dark:shadow-black/30;
   @apply overflow-hidden;
-  @apply min-w-[320px];
+  width: min(320px, calc(100vw - 32px));
 }
 
 .date-picker-presets {
@@ -401,7 +432,7 @@ onUnmounted(() => {
 }
 
 .date-picker-field {
-  @apply flex-1;
+  @apply min-w-0 flex-1;
 }
 
 .date-picker-label {
@@ -427,6 +458,17 @@ onUnmounted(() => {
 
 .date-picker-separator {
   @apply flex items-center justify-center pb-1;
+}
+
+@media (max-width: 380px) {
+  .date-picker-custom {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .date-picker-separator {
+    display: none;
+  }
 }
 
 .date-picker-actions {

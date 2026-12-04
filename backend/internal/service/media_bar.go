@@ -2,9 +2,9 @@ package service
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
+	"unicode"
 )
 
 // Media bar icons shipped with the console. The order matches the OxaPay
@@ -37,7 +37,15 @@ func MediaBarIconAllowed(icon string) bool {
 
 // MediaBarURLAllowed reports whether raw is an absolute http(s) URL.
 func MediaBarURLAllowed(raw string) bool {
-	return config.ValidateAbsoluteHTTPURL(strings.TrimSpace(raw)) == nil
+	raw = strings.TrimSpace(raw)
+	if strings.ContainsFunc(raw, func(r rune) bool {
+		return r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return false
+	}
+	link, err := url.Parse(raw)
+	return err == nil && (link.Scheme == "http" || link.Scheme == "https") &&
+		link.Hostname() != "" && link.User == nil
 }
 
 type mediaBarItem struct {

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { ref } from 'vue'
 
 import type { DashboardStats } from '@/types'
 import DashboardView from '../DashboardView.vue'
@@ -42,6 +43,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
+      locale: ref('en'),
       t: (key: string) => key
     })
   }
@@ -141,6 +143,34 @@ describe('admin DashboardView', () => {
     resolveTokens({ trend: [{ date: '2026-01-01', user_id: 1, username: 'tokens', email: '', requests: 1, tokens: 100, cost: 1, actual_cost: 1 }] })
     await flushPromises()
     expect(chart.props('data').datasets[0].data).toEqual([5])
+  })
+
+  it('does not show old metric data while refreshing the user ranking series', async () => {
+    getUserUsageTrend.mockResolvedValueOnce({ trend: [{ date: '2026-01-01', user_id: 1, username: 'tokens', email: '', requests: 1, tokens: 100, cost: 1, actual_cost: 1 }] })
+    let rejectSpending!: (reason: Error) => void
+    getUserUsageTrend.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSpending = reject }))
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const wrapper = mount(DashboardView, {
+        global: { stubs: {
+          LoadingSpinner: true, Icon: true, DateRangePicker: true, Select: true,
+          ModelDistributionChart: true, TokenUsageTrend: true
+        } }
+      })
+      await flushPromises()
+      expect(wrapper.find('.line-chart').exists()).toBe(true)
+      await wrapper.get('.oxa-slot-usertrend [role="radio"][aria-checked="false"]').trigger('click')
+      expect(getUserUsageTrend).toHaveBeenLastCalledWith(expect.objectContaining({ metric: 'actual_cost' }))
+      expect(getUserSpendingRanking).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.line-chart').exists()).toBe(false)
+      rejectSpending(new Error('network'))
+      await flushPromises()
+      expect(wrapper.get('.oxa-slot-usertrend [role="alert"]').text()).toBe('admin.dashboard.failedToLoad')
+      expect(wrapper.find('.oxa-slot-usertrend [role="status"]').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it('uses last 24 hours as default dashboard range', async () => {

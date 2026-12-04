@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, reactive, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
 import DistributionBars from '@/components/charts/DistributionBars.vue'
 
-const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
+const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -20,7 +20,6 @@ const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listE
     getById: vi.fn(),
     getModelStats: vi.fn(),
     listErrorLogs: vi.fn(),
-    routeQuery: {} as Record<string, string>,
 		aoaToSheet: vi.fn(() => ({})),
 		sheetAddAoa: vi.fn(),
 		saveAs: vi.fn(),
@@ -107,6 +106,8 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+let routeQuery = reactive<Record<string, string>>({})
+
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     query: routeQuery
@@ -169,14 +170,14 @@ const mountRouteFilteredUsageView = () => mount(UsageView, {
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     DistributionBars: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
-    EndpointDistributionChart: true, UserTokenRanking: true,
+    EndpointDistributionChart: true, UserTokenRanking: true, OpsErrorLogTable: true,
   } },
 })
 
 describe('admin UsageView route filters', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
+    routeQuery = reactive({})
     list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
     getStats.mockReset().mockResolvedValue({
       total_requests: 0,
@@ -194,7 +195,7 @@ describe('admin UsageView route filters', () => {
   })
 
   afterEach(() => {
-    Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
+    routeQuery = reactive({})
     vi.useRealTimers()
   })
 
@@ -267,6 +268,32 @@ describe('admin UsageView route filters', () => {
 
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ user_id: 42 }), expect.anything())
     expect(wrapper.find('[data-test="user-filter-label"]').text()).toBe('42')
+  })
+
+  it('resets pagination and reloads cached model sources and errors when the route filter is removed', async () => {
+    routeQuery.user_id = '42'
+    getById.mockResolvedValue({ id: 42, email: 'route-user@test.com' })
+    listErrorLogs.mockReset().mockResolvedValue({ items: [], total: 0 })
+    const wrapper = mountRouteFilteredUsageView()
+    const vm = wrapper.vm as any
+    await flushPromises()
+    vm.modelDistributionSource = 'upstream'
+    await flushPromises()
+    vm.modelDistributionSource = 'requested'
+    vm.handlePageChange(3)
+    vm.switchTab('errors')
+    await flushPromises()
+
+    delete routeQuery.user_id
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="user-filter-label"]').text()).toBe('')
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, user_id: undefined }), expect.anything())
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, user_id: undefined }))
+    vm.modelDistributionSource = 'upstream'
+    await flushPromises()
+    expect(getModelStats).toHaveBeenLastCalledWith(expect.objectContaining({ model_source: 'upstream', user_id: undefined }))
+    wrapper.unmount()
   })
 })
 

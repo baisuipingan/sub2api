@@ -1,17 +1,21 @@
 <template>
   <header class="app-topbar sticky top-0 z-30 backdrop-blur-md" :class="{ 'is-embedded': embeddedTitle }">
-    <div class="flex h-14 items-center justify-between gap-3 px-3 md:px-5">
+    <div class="app-topbar-row flex h-14 items-center justify-between gap-3 px-3 md:px-5">
       <!-- Left: Mobile Menu Toggle + Page Title -->
       <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
         <button
+          type="button"
           @click="toggleMobileSidebar"
-          class="btn-ghost btn-icon lg:hidden"
+          class="btn-ghost btn-icon pointer-events-auto lg:hidden"
           :aria-label="t('common.toggleMenu')"
+          :aria-controls="appSidebarId"
+          :aria-expanded="appStore.mobileOpen"
         >
           <Icon name="menu" size="md" />
         </button>
 
-        <div v-if="!embeddedTitle" class="min-w-0">
+        <h1 v-if="embeddedTitle" class="sr-only">{{ pageTitle }}</h1>
+        <div v-else class="min-w-0">
           <p v-if="route.meta.workspaceArea === 'workbench'" class="oxa-page-sub">
             {{ t(route.meta.requiresAdmin ? 'nav.workbenchManagement' : 'nav.workbench') }}
           </p>
@@ -55,20 +59,20 @@
         <LocaleSwitcher variant="oxa" />
         <AnnouncementBell v-if="user" appearance="oxa" />
 
-        <div v-if="user" ref="themeRef" class="oxa-tool-menu">
-          <button type="button" class="oxa-tool is-icon" :aria-label="isDark ? t('nav.lightMode') : t('nav.darkMode')" :aria-expanded="themeOpen" @click="themeOpen = !themeOpen">
+        <div v-if="user" ref="themeRef" class="oxa-tool-menu" @keydown.esc="escapeTheme" @focusout="leaveTheme">
+          <button ref="themeTrigger" type="button" class="oxa-tool is-icon" :aria-label="t(isDark ? 'nav.lightMode' : 'nav.darkMode')" :aria-expanded="themeOpen" :aria-controls="themeOpen ? themeMenuId : undefined" @click="themeOpen = !themeOpen">
             <Icon :name="isDark ? 'moon' : 'sun'" size="sm" />
           </button>
-          <div v-if="themeOpen" class="oxa-pop" role="menu">
-            <button type="button" role="menuitem" :class="{ 'is-on': !isDark }" @click="setTheme(false)">
+          <div v-if="themeOpen" :id="themeMenuId" class="oxa-pop">
+            <button type="button" :aria-pressed="!isDark" :class="{ 'is-on': !isDark }" @click="setTheme(false)">
               <Icon name="sun" size="sm" />
               <span>{{ t('nav.lightMode') }}</span>
-              <Icon v-if="!isDark" name="check" size="sm" class="ml-auto" />
+              <Icon v-if="!isDark" name="check" size="sm" class="ml-auto" aria-hidden="true" />
             </button>
-            <button type="button" role="menuitem" :class="{ 'is-on': isDark }" @click="setTheme(true)">
+            <button type="button" :aria-pressed="isDark" :class="{ 'is-on': isDark }" @click="setTheme(true)">
               <Icon name="moon" size="sm" />
               <span>{{ t('nav.darkMode') }}</span>
-              <Icon v-if="isDark" name="check" size="sm" class="ml-auto" />
+              <Icon v-if="isDark" name="check" size="sm" class="ml-auto" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -78,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -91,6 +95,8 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { appSidebarId } from './shell'
+import { useIsDark } from '@/composables/useIsDark'
 
 const route = useRoute()
 const { t } = useI18n()
@@ -101,18 +107,34 @@ const adminSettingsStore = useAdminSettingsStore()
 const user = computed(() => authStore.user)
 const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
-const isDark = ref(document.documentElement.classList.contains('dark'))
+const isDark = useIsDark()
 const themeOpen = ref(false)
 const themeRef = ref<HTMLElement | null>(null)
+const themeTrigger = ref<HTMLButtonElement | null>(null)
+const themeMenuId = `theme-options-${useId()}`
 
 function setTheme(dark: boolean) {
   isDark.value = dark
   document.documentElement.classList.toggle('dark', dark)
-  localStorage.setItem('theme', dark ? 'dark' : 'light')
+  try { localStorage.setItem('theme', dark ? 'dark' : 'light') }
+  catch { /* Keep the current theme when browser storage is unavailable. */ }
   themeOpen.value = false
+  themeTrigger.value?.focus()
 }
 
-function closeTheme(event: MouseEvent) {
+function escapeTheme(event: KeyboardEvent) {
+  if (!themeOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  themeOpen.value = false
+  themeTrigger.value?.focus()
+}
+
+function leaveTheme(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !themeRef.value?.contains(event.relatedTarget)) themeOpen.value = false
+}
+
+function clickOutsideTheme(event: MouseEvent) {
   if (themeRef.value && !themeRef.value.contains(event.target as Node)) themeOpen.value = false
 }
 
@@ -143,10 +165,26 @@ const pageDescription = computed(() => {
   return (route.meta.description as string) || ''
 })
 
-function toggleMobileSidebar() {
+function toggleMobileSidebar(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
   appStore.toggleMobileSidebar()
 }
 
-onMounted(() => document.addEventListener('click', closeTheme))
-onBeforeUnmount(() => document.removeEventListener('click', closeTheme))
+watch(() => route.fullPath, () => { themeOpen.value = false })
+onMounted(() => document.addEventListener('click', clickOutsideTheme))
+onBeforeUnmount(() => document.removeEventListener('click', clickOutsideTheme))
 </script>
+
+<style scoped>
+@media (max-width: 1023px) {
+  .app-topbar.is-embedded {
+    position: sticky;
+    inset: 0 auto auto;
+    pointer-events: auto;
+  }
+  .app-topbar.is-embedded > .app-topbar-row {
+    min-height: 56px;
+    padding-inline: 12px;
+  }
+}
+</style>

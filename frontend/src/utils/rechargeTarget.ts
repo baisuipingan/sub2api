@@ -1,4 +1,17 @@
+import type { PublicSettings } from '@/types'
+import { FeatureFlags, resolveFeatureFlag } from './featureFlags'
+
 type RechargeTarget = { path: string } | { url: string }
+
+export function resolveRechargeTarget(settings: Partial<PublicSettings> | null | undefined): RechargeTarget | undefined {
+  if (settings?.recharge_link_mode === 'custom') {
+    const custom = parseRechargeTarget(settings.recharge_custom_url)
+    if (custom) return custom
+  }
+  if (settings?.payment_balance_disabled !== true && resolveFeatureFlag(settings, FeatureFlags.payment)) {
+    return { path: '/purchase' }
+  }
+}
 
 export function parseRechargeTarget(value: string | undefined): RechargeTarget | undefined {
   const target = value?.trim()

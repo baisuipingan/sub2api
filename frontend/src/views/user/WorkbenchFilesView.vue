@@ -340,7 +340,7 @@ onBeforeUnmount(() => { ++epoch; versionRequest?.abort(); downloadRequest?.abort
   flex: 1;
   min-width: 0;
   align-content: start;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 12px;
   overflow: auto;
   padding: 16px 32px 20px;
@@ -399,6 +399,6 @@ onBeforeUnmount(() => { ++epoch; versionRequest?.abort(); downloadRequest?.abort
 .account-file-main > span { min-width: 0; }
 @media (max-width: 767px) {
   .account-files-toolbar, .account-files-grid { padding-inline: 12px; }
-  .account-files-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .account-files-grid { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); }
 }
 </style>

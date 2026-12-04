@@ -1,6 +1,7 @@
 export default {
   dashboard: {
     title: 'Dashboard',
+    loadFailed: 'Could not load the dashboard.',
     welcomeMessage: "Here's an overview of your account.",
     overview: 'Overview',
     overviewHint: "Today's requests and spend",
@@ -8,6 +9,8 @@ export default {
     usageBoardHint: 'Tokens, rate, and response time',
     walletTitle: 'Balance',
     walletHint: 'Top up to keep calling the API.',
+    showWalletAmounts: 'Show wallet amounts',
+    hideWalletAmounts: 'Hide wallet amounts',
     balance: 'Balance',
     details: 'Details',
     availableBalance: 'Available',

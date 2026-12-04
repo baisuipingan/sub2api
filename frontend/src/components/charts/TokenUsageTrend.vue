@@ -10,7 +10,14 @@
     <div v-else-if="loading" :class="['flex items-center justify-center', bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot']">
       <LoadingSpinner />
     </div>
-    <ChartFrame v-else :class="bare ? undefined : 'oxa-trend-plot'" :labels="[]" caption="" />
+    <div
+      v-else
+      class="flex items-center justify-center text-sm"
+      :class="[bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot', error ? 'text-red-700 dark:text-red-400' : 'text-gray-500 dark:text-gray-400']"
+      :role="error ? 'alert' : 'status'"
+    >
+      {{ t(error ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable') }}
+    </div>
   </div>
 </template>
 
@@ -32,7 +39,6 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { formatCompactUSD as formatCompact } from '@/utils/format'
 import type { TrendDataPoint } from '@/types'
 
@@ -52,6 +58,7 @@ const { t } = useI18n()
 const props = defineProps<{
   trendData: TrendDataPoint[]
   loading?: boolean
+  error?: boolean
   /** 去掉外层卡片与标题，供父级卡片内嵌 */
   bare?: boolean
 }>()

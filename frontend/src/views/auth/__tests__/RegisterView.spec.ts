@@ -109,6 +109,16 @@ describe('RegisterView', () => {
     registerMock.mockResolvedValue({})
   })
 
+  it('offers a way to sign in when registration is disabled', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, registration_enabled: false })
+    const wrapper = mountRegister()
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.registrationDisabled')
+    expect(wrapper.get('router-link-stub[to="/login"]').exists()).toBe(true)
+    expect(wrapper.find('form').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('does not flash the promo-code field before disabled settings finish loading', async () => {
     let resolveSettings!: (settings: typeof publicSettings) => void
     getPublicSettingsMock.mockReturnValueOnce(

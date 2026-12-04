@@ -1,6 +1,6 @@
 <template>
   <div class="auth-shell" :class="{ 'is-dark': isDark }">
-    <section class="auth-form">
+    <main class="auth-form">
       <div class="auth-form-inner">
         <div v-if="settingsLoaded" class="mb-8 text-center">
           <div class="mb-4 inline-flex h-12 w-12 items-center justify-center overflow-hidden rounded-[14px] bg-white">
@@ -15,7 +15,7 @@
           <slot name="footer" />
         </div>
       </div>
-    </section>
+    </main>
 
     <aside class="auth-hero" aria-hidden="true">
       <div class="max-w-md text-center">
@@ -105,5 +105,8 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 
 .auth-shell.is-dark .auth-hero h2 {
   color: #fff;
+}
+.auth-shell.is-dark .auth-hero p {
+  color: #a2a5b5;
 }
 </style>

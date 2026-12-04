@@ -123,7 +123,7 @@
             scope="col"
             :aria-sort="column.sortable ? getColumnAriaSort(column.key) : undefined"
             :class="[
-              'sticky-header-cell py-3 text-left text-xs font-medium normal-case tracking-normal text-[#a2a5b5] dark:text-[#7f8297]',
+              'sticky-header-cell py-3 text-left text-xs font-medium normal-case tracking-normal text-[#656b82] dark:text-[#a2a5b5]',
               getAdaptivePaddingClass(),
               { 'cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700': column.sortable },
               getStickyColumnClass(column, index),

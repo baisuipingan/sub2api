@@ -58,15 +58,17 @@
             <p>{{ displayRange }}</p>
             <div class="oxa-chart-toolbar-tools">
               <SegmentedControl
+                control="radio"
                 :model-value="granularity"
                 :options="granularityOptions"
+                :aria-label="t('admin.dashboard.granularity')"
                 @update:model-value="onGranularity"
               />
               <button type="button" class="oxa-filter-btn" @click="openFilter">
                 <Icon name="filter" size="sm" />
                 {{ t('common.filter') }}
               </button>
-              <button type="button" class="oxa-filter-btn" :disabled="chartsLoading" @click="loadDashboardStats">
+              <button type="button" class="oxa-filter-btn" :disabled="chartsLoading || userTrendLoading || rankingLoading" @click="loadDashboardStats">
                 {{ t('common.refresh') }}
               </button>
             </div>
@@ -78,7 +80,7 @@
             </section>
             <section class="oxa-filter-section">
               <div class="oxa-filter-section-head">{{ t('admin.dashboard.granularity') }}</div>
-              <SegmentedControl v-model="draftGranularity" block :options="granularityOptions" />
+              <SegmentedControl v-model="draftGranularity" block control="radio" :options="granularityOptions" :aria-label="t('admin.dashboard.granularity')" />
             </section>
           </OxaFilterDialog>
 
@@ -130,6 +132,7 @@
               :ranking-total-requests="rankingTotalRequests"
               :ranking-total-tokens="rankingTotalTokens"
               :loading="chartsLoading"
+              :error="chartsError"
               :ranking-loading="rankingLoading"
               :ranking-error="rankingError"
               :start-date="startDate"
@@ -173,14 +176,15 @@
                 </div>
               </dl>
             </section>
-            <TokenUsageTrend class="oxa-slot-trend" :trend-data="trendData" :loading="chartsLoading" />
+            <TokenUsageTrend class="oxa-slot-trend" :trend-data="trendData" :loading="chartsLoading" :error="chartsError" />
             <div class="card p-4 oxa-slot-usertrend">
-            <div class="mb-4 flex items-center justify-between gap-3">
-              <h3 class="text-lg font-semibold leading-7 text-[#121537] dark:text-white">{{ t('admin.dashboard.recentUsage') }} (Top 12)</h3>
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h3 class="text-lg font-semibold leading-7 text-[#121537] dark:text-white">{{ t('admin.dashboard.userUsageTrend') }}</h3>
               <SegmentedControl
+                control="radio"
                 :model-value="userTrendMetric"
                 :options="userTrendOptions"
-                :aria-label="t('admin.dashboard.recentUsage')"
+                :aria-label="t('admin.dashboard.userUsageTrend')"
                 @update:model-value="setUserTrendMetric($event as 'tokens' | 'actual_cost')"
               />
             </div>
@@ -189,12 +193,16 @@
               <div v-else-if="userTrendLoading" class="flex h-full items-center justify-center">
                 <LoadingSpinner size="md" />
               </div>
-              <ChartFrame v-else :labels="[]" :caption="t('admin.dashboard.noDataAvailable')" />
+              <ChartFrame v-else :caption="t(userTrendError ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable')" :error="userTrendError" />
             </div>
           </div>
           </div>
         </div>
       </template>
+      <div v-else class="card flex flex-wrap items-center justify-between gap-3 p-4">
+        <p role="alert">{{ t('admin.dashboard.failedToLoad') }}</p>
+        <button type="button" class="btn btn-secondary" @click="loadDashboardStats">{{ t('common.refresh') }}</button>
+      </div>
     </div>
   
 </template>
@@ -205,7 +213,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 import { adminAPI } from '@/api/admin'
 import type {
   DashboardStats,
@@ -256,7 +264,9 @@ const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const stats = ref<DashboardStats | null>(null)
 const loading = ref(false)
 const chartsLoading = ref(false)
+const chartsError = ref(false)
 const userTrendLoading = ref(false)
+const userTrendError = ref(false)
 const rankingLoading = ref(false)
 const rankingError = ref(false)
 
@@ -298,14 +308,18 @@ const draftStart = ref(defaultRange.start)
 const draftEnd = ref(defaultRange.end)
 const draftGranularity = ref<'day' | 'hour'>('hour')
 
-// Granularity options for Select component
 const displayRange = computed(() => {
-  const fmt = (value: string) => {
-    const [, month, day] = value.split('-')
-    if (!month || !day) return value
-    return `${Number(month)}月${Number(day)}日`
-  }
-  return `${fmt(startDate.value)} – ${fmt(endDate.value)}`
+  const start = new Date(`${startDate.value}T00:00:00`)
+  const end = new Date(`${endDate.value}T00:00:00`)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return `${startDate.value} – ${endDate.value}`
+
+  const formatter = new Intl.DateTimeFormat(locale.value, {
+    month: 'short',
+    day: 'numeric',
+    year: start.getFullYear() === end.getFullYear() ? undefined : 'numeric'
+  })
+  const from = formatter.format(start)
+  return startDate.value === endDate.value ? from : `${from} – ${formatter.format(end)}`
 })
 
 const granularityOptions = computed(() => [
@@ -324,7 +338,7 @@ const userTrendLabels = computed(() => {
 
 // Chart colors
 const chartColors = computed(() => ({
-  text: isDarkMode.value ? '#7f8297' : '#a2a5b5',
+  text: isDarkMode.value ? '#a2a5b5' : '#656b82',
   ink: isDarkMode.value ? '#ffffff' : '#121537',
   grid: isDarkMode.value ? '#3a3b4b' : '#edeef6'
 }))
@@ -524,6 +538,7 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     loading.value = true
   }
   chartsLoading.value = true
+  chartsError.value = false
   try {
     const response = await adminAPI.dashboard.getSnapshotV2({
       start_date: startDate.value,
@@ -543,6 +558,7 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     modelStats.value = response.models || []
   } catch (error) {
     if (currentSeq !== chartLoadSeq) return
+    chartsError.value = true
     appStore.showError(t('admin.dashboard.failedToLoad'))
     console.error('Error loading dashboard snapshot:', error)
   } finally {
@@ -568,29 +584,43 @@ const resetFilter = () => {
 }
 
 const applyFilter = () => {
+  const rangeChanged = startDate.value !== draftStart.value || endDate.value !== draftEnd.value
+  const granularityChanged = granularity.value !== draftGranularity.value
+  filterOpen.value = false
+  if (!rangeChanged && !granularityChanged) return
+
+  trendData.value = []
+  userTrend.value = []
+  if (rangeChanged) {
+    modelStats.value = []
+    rankingItems.value = []
+  }
   startDate.value = draftStart.value
   endDate.value = draftEnd.value
   granularity.value = draftGranularity.value
-  filterOpen.value = false
-  loadChartData()
+  void loadChartData(rangeChanged)
 }
 
 const onGranularity = (value: string) => {
   if (value !== 'day' && value !== 'hour') return
   if (granularity.value === value) return
+  trendData.value = []
+  userTrend.value = []
   granularity.value = value
-  loadChartData()
+  void loadChartData(false)
 }
 
 const setUserTrendMetric = (metric: 'tokens' | 'actual_cost') => {
   if (userTrendMetric.value === metric) return
+  userTrend.value = []
   userTrendMetric.value = metric
-  loadUsersTrend()
+  void loadUsersTrend()
 }
 
 const loadUsersTrend = async () => {
   const currentSeq = ++usersTrendLoadSeq
   userTrendLoading.value = true
+  userTrendError.value = false
   try {
     const response = await adminAPI.dashboard.getUserUsageTrend({
       start_date: startDate.value,
@@ -605,6 +635,7 @@ const loadUsersTrend = async () => {
     if (currentSeq !== usersTrendLoadSeq) return
     console.error('Error loading users trend:', error)
     userTrend.value = []
+    userTrendError.value = true
   } finally {
     if (currentSeq === usersTrendLoadSeq) {
       userTrendLoading.value = false
@@ -650,11 +681,11 @@ const loadDashboardStats = async () => {
   ])
 }
 
-const loadChartData = async () => {
+const loadChartData = async (includeRanking: boolean) => {
   await Promise.all([
     loadDashboardSnapshot(false),
     loadUsersTrend(),
-    loadUserSpendingRanking()
+    includeRanking ? loadUserSpendingRanking() : undefined
   ])
 }
 

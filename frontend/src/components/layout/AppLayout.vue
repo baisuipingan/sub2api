@@ -3,12 +3,16 @@
     class="min-h-screen bg-[#F9FAFB] text-[#121537] dark:bg-black dark:text-white"
     :class="{ 'h-dvh overflow-hidden': immersive }"
   >
-    <AppSidebar />
-    <MediaRail v-if="!immersive && authStore.isAuthenticated" />
+    <AppSidebar @personal-workbench-access="personalWorkbenchAccess = $event" />
+    <MediaRail
+      v-if="authStore.isAuthenticated && !appStore.mobileOpen"
+      :class="{ 'workbench-media-rail': immersive }"
+    />
 
     <div
       class="app-frame relative min-h-screen transition-[margin-left] duration-300"
       :class="[sidebarCollapsed ? 'lg:ml-[148px]' : 'lg:ml-[322px]', { 'is-immersive': immersive }]"
+      :inert="appStore.mobileOpen"
     >
       <AppHeader />
 
@@ -24,7 +28,7 @@
 
 <script setup lang="ts">
 import '@/styles/onboarding.css'
-import { computed, onBeforeUnmount, onMounted, provide, useSlots, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
@@ -34,7 +38,7 @@ import { pageStateKey } from '@/router/pageStateKey'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import MediaRail from './MediaRail.vue'
-import { appShellKey } from './shell'
+import { appShellKey, personalWorkbenchAccessKey } from './shell'
 
 const props = defineProps<{ immersive?: boolean }>()
 
@@ -49,6 +53,8 @@ const isAdmin = computed(() => authStore.user?.role === 'admin')
 const onConsolePage = computed(() => route.meta.shell !== 'immersive' && route.meta.workspaceArea !== 'workbench')
 
 provide(appShellKey, true)
+const personalWorkbenchAccess = ref(false)
+provide(personalWorkbenchAccessKey, personalWorkbenchAccess)
 
 const { replayTour, startTour, hasSeen } = useOnboardingTour({
   storageKey: isAdmin.value ? 'admin_guide' : 'user_guide',
@@ -107,6 +113,11 @@ defineExpose({ replayTour })
   height: 0;
   min-height: 0;
   overflow: hidden;
+}
+@media (max-width: 1023px) {
+  .workbench-media-rail {
+    display: none;
+  }
 }
 @media (min-width: 1024px) {
   .app-frame.is-immersive {

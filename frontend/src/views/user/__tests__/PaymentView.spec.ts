@@ -247,6 +247,7 @@ async function mountSubscriptionConfirm(options: Parameters<typeof checkoutInfoW
         AppLayout: {
           template: '<div><slot /></div>',
         },
+        SegmentedControl: false,
         Teleport: true,
         Transition: false,
       },
@@ -287,6 +288,7 @@ async function mountSubscriptionPlanList(planCount: number) {
         AppLayout: {
           template: '<div><slot /></div>',
         },
+        SegmentedControl: false,
         Teleport: true,
         Transition: false,
       },
@@ -828,9 +830,8 @@ describe('PaymentView subscription feature flag', () => {
 
   function tabLabels(wrapper: Awaited<ReturnType<typeof mountSubscriptionPlanList>>) {
     return wrapper
-      .findAll('button')
+      .findAll('[role="tab"]')
       .map((button) => button.text())
-      .filter((text) => text === 'payment.tabTopUp' || text === 'payment.tabSubscribe')
   }
 
   it('keeps the top-up / subscribe switcher when subscription_enabled is absent (opt-out default)', async () => {

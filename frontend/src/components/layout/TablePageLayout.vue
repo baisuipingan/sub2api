@@ -105,11 +105,6 @@ onUnmounted(() => {
   display: table;
 }
 
-.table-scroll-container :deep(thead),
-.table-scroll-container :deep(.table-header) {
-  background: transparent;
-}
-
 .table-scroll-container :deep(th) {
   padding: 18px 12px;
   text-align: left;
@@ -118,8 +113,7 @@ onUnmounted(() => {
   line-height: 16px;
   letter-spacing: 0;
   text-transform: none;
-  color: #a2a5b5;
-  background: transparent;
+  color: #656b82;
   border-bottom: 1px solid #eef1f6;
 }
 
@@ -143,7 +137,7 @@ onUnmounted(() => {
 }
 
 .dark .table-scroll-container :deep(th) {
-  color: #7f8297;
+  color: #a2a5b5;
   border-bottom-color: #2c3140;
 }
 
@@ -161,6 +155,10 @@ onUnmounted(() => {
   overflow: visible;
   background: transparent;
   box-shadow: none;
+}
+
+.table-page-layout.mobile-mode {
+  height: auto;
 }
 
 .table-page-layout.mobile-mode .layout-section-scrollable {

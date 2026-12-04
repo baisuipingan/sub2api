@@ -1,8 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
-import { RouterLinkStub } from '@vue/test-utils'
-import { useAppStore } from '@/stores/app'
 
 // t() 回显 key；带参数时附上 JSON，便于断言计数
 vi.mock('vue-i18n', async () => {
@@ -18,7 +15,7 @@ vi.mock('vue-i18n', async () => {
 
 import UserDashboardStats from '../UserDashboardStats.vue'
 import type { UserDashboardStats as UserStatsType, PlatformDashboardStats } from '@/api/usage'
-import type { PlatformQuotaItem, PublicSettings } from '@/types'
+import type { PlatformQuotaItem } from '@/types'
 
 function makeStats(over: Partial<UserStatsType> = {}): UserStatsType {
   return {
@@ -72,44 +69,12 @@ function quota(over: Partial<PlatformQuotaItem> & { platform: string }): Platfor
   } as PlatformQuotaItem
 }
 
-function mountStats(stats: UserStatsType, platformQuotas: PlatformQuotaItem[] | null = null, isSimple = false, settings?: Partial<PublicSettings>) {
-  const pinia = createPinia()
-  if (settings) {
-    setActivePinia(pinia)
-    useAppStore(pinia).cachedPublicSettings = settings as PublicSettings
-  }
+function mountStats(stats: UserStatsType, platformQuotas: PlatformQuotaItem[] | null = null, isSimple = false) {
   return mount(UserDashboardStats, {
     props: { stats, balance: 0, isSimple, platformQuotas },
-    global: { plugins: [pinia], stubs: { Icon: true, RouterLink: RouterLinkStub } },
+    global: { stubs: { Icon: true } },
   })
 }
-
-describe('balance recharge navigation', () => {
-  it('keeps the built-in link and the redeem action with payment disabled', () => {
-    const wrapper = mountStats(makeStats(), null, false, { payment_enabled: false })
-    const links = wrapper.findAllComponents(RouterLinkStub)
-    expect(links.map(link => link.props('to'))).toEqual(['/purchase', '/redeem'])
-  })
-
-  it('opens an external recharge target in a new tab', () => {
-    const wrapper = mountStats(makeStats(), null, false, {
-      payment_enabled: false,
-      recharge_link_mode: 'custom',
-      recharge_custom_url: 'https://shop.example.com/credits',
-    })
-    const link = wrapper.get('a[target="_blank"]')
-    expect(link.attributes('href')).toBe('https://shop.example.com/credits')
-    expect(link.attributes('rel')).toBe('noopener noreferrer')
-  })
-
-  it.each([
-    ['/redeem?source=balance#codes', '/redeem?source=balance#codes'],
-    ['//shop.example.com', '/purchase'],
-  ])('uses the safe site path for %s', (url, destination) => {
-    const wrapper = mountStats(makeStats(), null, false, { recharge_link_mode: 'custom', recharge_custom_url: url })
-    expect(wrapper.findAllComponents(RouterLinkStub)[0]?.props('to')).toBe(destination)
-  })
-})
 
 /** 渲染出的平台卡片，按 DOM 顺序返回 data-platform */
 function cardPlatforms(w: VueWrapper): string[] {

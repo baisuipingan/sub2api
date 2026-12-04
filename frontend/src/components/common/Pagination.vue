@@ -1,6 +1,6 @@
 <template>
   <div class="pager flex items-center justify-between">
-    <div class="flex flex-1 items-center justify-between sm:hidden">
+    <div class="flex flex-1 flex-wrap items-center justify-between gap-2 sm:hidden">
       <!-- Mobile pagination -->
       <button
         @click="goToPage(page - 1)"
@@ -15,15 +15,15 @@
       <button
         @click="goToPage(page + 1)"
         :disabled="page === totalPages"
-        class="relative ml-3 inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+        class="relative inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
       >
         {{ t('pagination.next') }}
       </button>
     </div>
 
-    <div class="hidden sm:flex sm:flex-1 sm:items-center sm:justify-between">
+    <div class="hidden min-w-0 sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
       <!-- Desktop pagination info -->
-      <div class="flex items-center space-x-4">
+      <div class="flex flex-wrap items-center gap-3">
         <p class="text-sm text-gray-700 dark:text-gray-300">
           {{ t('pagination.showing') }}
           <span class="font-medium">{{ fromItem }}</span>
@@ -43,6 +43,7 @@
             <Select
               :model-value="pageSize"
               :options="pageSizeSelectOptions"
+              :aria-label="t('pagination.perPage')"
               @update:model-value="handlePageSizeChange"
             />
           </div>
@@ -56,6 +57,7 @@
             min="1"
             :max="totalPages"
             class="input w-20 text-sm"
+            :aria-label="t('pagination.jumpTo')"
             :placeholder="t('pagination.jumpPlaceholder')"
             @keyup.enter="submitJump"
           />
@@ -247,12 +249,13 @@ const submitJump = () => {
 .pager {
   border-top: 1px solid #eef1f6;
   background: transparent;
-  padding: 12px 32px;
+  padding: 12px clamp(12px, 2.5vw, 32px);
   color: #7f8297;
 }
 
 .pager-nav {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -269,6 +272,11 @@ const submitJump = () => {
   border-color: #121537;
   background: #121537;
   color: #fff;
+}
+
+.pager button:focus-visible {
+  outline: 2px solid #3478f6;
+  outline-offset: 2px;
 }
 
 .dark .pager {

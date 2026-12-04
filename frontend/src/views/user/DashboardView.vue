@@ -1,6 +1,10 @@
 <template>
   
-    <div v-if="statsPending && !stats" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
+    <div v-if="statsPending && !stats" class="flex items-center justify-center py-12" role="status" :aria-label="t('common.loading')"><LoadingSpinner /></div>
+    <div v-else-if="!stats && statsError" class="card flex flex-col items-center gap-4 px-4 py-12 text-center">
+      <p role="alert">{{ t('dashboard.loadFailed') }}</p>
+      <button class="btn btn-secondary" type="button" @click="refreshAll">{{ t('common.refresh') }}</button>
+    </div>
     <div v-else-if="stats" class="oxa-home">
       <div class="oxa-home-main">
         <header class="oxa-home-head">
@@ -9,7 +13,7 @@
         </header>
         <div class="oxa-home-top oxa-bento">
           <UserDashboardStats :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" />
-          <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="chartsPending" :trend="trendData" :models="modelStats" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
+          <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="chartsPending" :load-error="chartsError" :trend="currentCharts?.trend ?? []" :models="currentCharts?.models ?? []" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
           <UserDashboardRecentUsage class="oxa-slot-recent" :data="recentUsage" :loading="recentPending" />
         </div>
       </div>
@@ -44,36 +48,45 @@ const { t } = useI18n()
 const authStore = useAuthStore(); const user = computed(() => authStore.user)
 const platformQuotas = ref<PlatformQuotaItem[] | null>(null)
 const startDate = ref(formatDateLocalInput(new Date(Date.now() - 6 * 86400000))); const endDate = ref(formatDateLocalInput(new Date())); const granularity = ref<'day' | 'hour'>('day')
+const chartQuery = computed(() => ({ start_date: startDate.value, end_date: endDate.value, granularity: granularity.value }))
 
-const statsResource = useResource(async () => {
-  try { await authStore.refreshUser(); return await usageAPI.getDashboardStats() }
-  catch (error) { console.error('Failed to load dashboard stats:', error); throw error }
-})
+const { data: stats, pending: statsPending, error: statsError, refresh: refreshStats } = useResource(usageAPI.getDashboardStats)
 const chartsResource = useResource(async () => {
-  try {
-    const [trend, models] = await Promise.all([
-      usageAPI.getDashboardTrend({ start_date: startDate.value, end_date: endDate.value, granularity: granularity.value }),
-      usageAPI.getDashboardModels({ start_date: startDate.value, end_date: endDate.value }),
-    ])
-    return { trend: trend.trend || [], models: models.models || [] }
-  } catch (error) { console.error('Failed to load charts:', error); throw error }
+  const query = chartQuery.value
+  const { start_date, end_date } = query
+  const [trend, models] = await Promise.all([
+    usageAPI.getDashboardTrend(query),
+    usageAPI.getDashboardModels({ start_date, end_date }),
+  ])
+  return { query, trend: trend.trend || [], models: models.models || [] }
 })
 const recentResource = useResource(async () => {
   try { const res = await usageAPI.getByDateRange(startDate.value, endDate.value); return res.items.slice(0, 5) }
   catch (error) { console.error('Failed to load recent usage:', error); throw error }
 })
-const stats = computed(() => statsResource.data.value)
-const statsPending = computed(() => statsResource.pending.value)
 const chartsPending = computed(() => chartsResource.pending.value)
+const chartsError = computed(() => Boolean(chartsResource.error.value) && !chartsPending.value)
+const currentCharts = computed(() => {
+  const charts = chartsResource.data.value
+  const { start_date, end_date, granularity } = chartQuery.value
+  if (charts?.query.start_date === start_date && charts.query.end_date === end_date && charts.query.granularity === granularity) {
+    return charts
+  }
+  return null
+})
 const recentPending = computed(() => recentResource.pending.value)
-const trendData = computed(() => chartsResource.data.value?.trend ?? [])
-const modelStats = computed(() => chartsResource.data.value?.models ?? [])
 const recentUsage = computed(() => recentResource.data.value ?? [])
 const loadCharts = () => { void chartsResource.refresh() }
 const loadPlatformQuotas = async () => { try { const data = await getMyPlatformQuotas(); platformQuotas.value = data.platform_quotas ?? [] } catch (error) { console.warn('Failed to load platform quotas:', error); platformQuotas.value = [] } }
-const refreshAll = () => { void statsResource.refresh(); void chartsResource.refresh(); void recentResource.refresh(); void loadPlatformQuotas() }
+const refreshAll = () => {
+  void authStore.refreshUser().catch((error: unknown) => console.warn('Failed to refresh dashboard user:', error))
+  void refreshStats()
+  void chartsResource.refresh()
+  void recentResource.refresh()
+  void loadPlatformQuotas()
+}
 
-onMounted(() => { refreshAll() })
+onMounted(refreshAll)
 </script>
 
 <style scoped>

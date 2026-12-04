@@ -3,20 +3,21 @@
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl :model-value="statusFilter" :options="statusOptions" @update:model-value="onStatus" />
-        <form class="flex items-center gap-2" @submit.prevent="reload">
+        <form class="flex w-full max-w-xs items-center gap-2 sm:w-auto" @submit.prevent="reload">
           <input
             v-model="search"
-            class="input !h-10 !w-56 !py-0 text-sm"
+            class="input min-w-0 flex-1 !h-10 !py-0 text-sm sm:w-56"
+            :aria-label="t('tickets.searchPlaceholder')"
             :placeholder="t('tickets.searchPlaceholder')"
           />
-          <button class="btn btn-secondary" type="submit">
+          <button class="btn btn-secondary shrink-0" type="submit">
             {{ t('tickets.search') }}
           </button>
         </form>
       </div>
 
-      <div class="card overflow-hidden">
-        <table class="w-full text-sm">
+      <div class="card overflow-x-auto">
+        <table class="w-full min-w-[640px] text-sm">
           <thead class="bg-gray-50 text-xs text-gray-500 dark:bg-dark-800 dark:text-dark-400">
             <tr>
               <th class="w-16 px-4 py-2.5 text-left font-medium">#</th>
@@ -66,7 +67,7 @@
         </table>
       </div>
 
-      <div v-if="total > pageSize" class="flex items-center justify-between text-xs text-gray-500">
+      <div v-if="total > pageSize" class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
         <span>{{ t('tickets.totalCount', { total }) }}</span>
         <div class="flex items-center gap-2">
           <button class="btn btn-secondary !px-2.5 !py-1.5" type="button" :disabled="page <= 1" @click="changePage(page - 1)">

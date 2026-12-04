@@ -33,7 +33,7 @@ function injectBranding(html: string, config: { site_name?: string; site_logo?: 
   if (siteName) {
     brandedHtml = brandedHtml.replace(
       /<title>[^<]*<\/title>/i,
-      `<title>${escapeHtml(siteName)} - AI API Gateway</title>`,
+      () => `<title>${escapeHtml(siteName)} - AI API Gateway</title>`,
     )
   }
 
@@ -41,7 +41,7 @@ function injectBranding(html: string, config: { site_name?: string; site_logo?: 
   if (siteLogo && isSafeImageUrl(siteLogo)) {
     brandedHtml = brandedHtml.replace(
       /<link\s+rel=["']icon["'][^>]*>/i,
-      `<link rel="icon" href="${escapeHtml(siteLogo)}" />`,
+      () => `<link rel="icon" href="${escapeHtml(siteLogo)}" />`,
     )
   }
   return brandedHtml
@@ -65,8 +65,9 @@ function injectPublicSettings(backendUrl: string): Plugin {
           if (response.ok) {
             const data = await response.json()
             if (data.code === 0 && data.data) {
-              const script = `<script>window.__APP_CONFIG__=${JSON.stringify(data.data)};</script>`
-              return injectBranding(html, data.data).replace('</head>', `${script}\n</head>`)
+              const settingsJSON = JSON.stringify(data.data).replace(/</g, '\\u003c')
+              const script = `<script>window.__APP_CONFIG__=${settingsJSON};</script>`
+              return injectBranding(html, data.data).replace('</head>', () => `${script}\n</head>`)
             }
           }
         } catch (e) {

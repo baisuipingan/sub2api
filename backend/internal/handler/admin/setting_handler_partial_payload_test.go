@@ -4,6 +4,7 @@ package admin
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -18,12 +19,15 @@ import (
 // login page silently changed name.
 
 func TestUpdateSettingsPartialPayloadKeepsUnsentKeys(t *testing.T) {
+	mediaItems := `[{"id":"telegram","icon":"telegram","label":"TG","url":"https://t.me/haha","sort_order":0}]`
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
 		service.SettingKeySiteName:         "Example Gateway",
 		service.SettingKeySiteSubtitle:     "Example Gateway Platform",
 		service.SettingKeySMTPHost:         "smtp.example.com",
 		service.SettingKeySMTPFrom:         "noreply@example.com",
 		service.SettingKeyTurnstileEnabled: "true",
+		service.SettingKeyMediaBarEnabled:  "true",
+		service.SettingKeyMediaBarItems:    mediaItems,
 	})
 
 	rec := doUpdateSettings(t, h, map[string]any{"risk_control_enabled": true}, nil)
@@ -37,6 +41,25 @@ func TestUpdateSettingsPartialPayloadKeepsUnsentKeys(t *testing.T) {
 	require.Equal(t, "smtp.example.com", repo.values[service.SettingKeySMTPHost])
 	require.Equal(t, "noreply@example.com", repo.values[service.SettingKeySMTPFrom])
 	require.Equal(t, "true", repo.values[service.SettingKeyTurnstileEnabled])
+	require.Equal(t, "true", repo.values[service.SettingKeyMediaBarEnabled])
+	require.Equal(t, mediaItems, repo.values[service.SettingKeyMediaBarItems])
+}
+
+func TestUpdateSettingsMediaBarAcceptsA40CharacterChineseLabel(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	label := strings.Repeat("群", 40)
+	item := map[string]any{"id": "telegram", "icon": "telegram", "label": label, "url": "https://web.telegram.org/a/#group"}
+	rec := doUpdateSettings(t, h, map[string]any{
+		"media_bar_enabled": true,
+		"media_bar_items":   []map[string]any{item},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, repo.values[service.SettingKeyMediaBarItems], label)
+	require.Contains(t, repo.values[service.SettingKeyMediaBarItems], "#group")
+
+	item["label"] = label + "群"
+	rec = doUpdateSettings(t, h, map[string]any{"media_bar_items": []map[string]any{item}}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 // A full payload keeps whole-document semantics: fields explicitly set to their

@@ -1,20 +1,22 @@
 <template>
-  <div class="card p-4">
-    <div class="mb-4 flex items-center justify-between gap-3">
+  <div class="card p-4" :aria-busy="(activeView === 'model_distribution' ? loading : rankingLoading) || undefined">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
       <h3 class="text-lg font-semibold leading-7 text-[#121537] dark:text-white">
         {{ !enableRankingView || activeView === 'model_distribution'
           ? t('admin.dashboard.modelDistribution')
           : t('admin.dashboard.spendingRankingTitle') }}
       </h3>
-      <div class="flex flex-wrap items-center justify-end gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
         <SegmentedControl
-          v-if="showSourceToggle"
+          v-if="showSourceToggle && activeView === 'model_distribution'"
+          control="radio"
           :model-value="source"
           :options="sourceOptions"
           @update:model-value="emit('update:source', $event as ModelSource)"
         />
         <SegmentedControl
-          v-if="showMetricToggle"
+          v-if="showMetricToggle && activeView === 'model_distribution'"
+          control="radio"
           :model-value="metric"
           :options="metricOptions"
           @update:model-value="emit('update:metric', $event as DistributionMetric)"
@@ -59,11 +61,17 @@
                   :class="enableBreakdown ? 'text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300' : 'text-gray-900 dark:text-white'"
                   :title="model.model"
                 >
-                  <span class="inline-flex items-center gap-1">
-                    <svg v-if="enableBreakdown && expandedKey === `model-${model.model}`" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
-                    <svg v-else-if="enableBreakdown" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+                  <button
+                    v-if="enableBreakdown"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                    :aria-expanded="expandedKey === `model-${model.model}`"
+                    @click.stop="toggleBreakdown('model', model.model)"
+                  >
+                    <Icon :name="expandedKey === `model-${model.model}` ? 'chevronDown' : 'chevronRight'" size="xs" aria-hidden="true" />
                     {{ model.model }}
-                  </span>
+                  </button>
+                  <span v-else>{{ model.model }}</span>
                 </td>
                 <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
                   {{ formatNumber(model.requests) }}
@@ -83,7 +91,10 @@
               </tr>
               <tr v-if="expandedKey === `model-${model.model}`">
                 <td :colspan="distributionColspan" class="p-0">
-                  <UserBreakdownSubTable
+                  <p v-if="breakdownError" class="py-2 text-center text-xs text-red-700 dark:text-red-400" role="alert">
+                    {{ t('admin.dashboard.failedToLoad') }}
+                  </p>
+                  <UserBreakdownSubTable v-else
                     :items="breakdownItems"
                     :loading="breakdownLoading"
                     :show-account-cost="showAccountCost"
@@ -100,19 +111,14 @@
     </div>
     <ChartFrame
       v-else-if="activeView === 'model_distribution'"
-      :labels="[]"
-      :caption="t('admin.dashboard.noDataAvailable')"
+      :caption="t(error ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable')"
+      :error="error"
     />
 
     <div v-else-if="rankingLoading && rankingDisplayItems.length === 0" class="flex h-48 items-center justify-center">
       <LoadingSpinner />
     </div>
-    <div
-      v-else-if="rankingError"
-      class="flex h-48 items-center justify-center text-sm text-gray-500 dark:text-gray-400"
-    >
-      {{ t('admin.dashboard.failedToLoad') }}
-    </div>
+    <ChartFrame v-else-if="rankingError" :caption="t('admin.dashboard.failedToLoad')" error />
     <div v-else-if="rankingDisplayItems.length > 0 && rankingChartData" class="flex min-w-0 flex-col items-center gap-4 sm:flex-row sm:items-start sm:gap-6">
       <div class="h-48 w-48 shrink-0">
         <Doughnut :data="rankingChartData" :options="rankingDoughnutOptions" />
@@ -142,12 +148,16 @@
                   <span class="shrink-0 text-[11px] font-semibold text-gray-500 dark:text-gray-400">
                     {{ item.isOther ? 'Σ' : `#${index + 1}` }}
                   </span>
-                  <span
-                    class="block max-w-56 truncate font-medium text-gray-900 dark:text-white"
+                  <button
+                    v-if="!item.isOther"
+                    type="button"
+                    class="block max-w-56 truncate rounded font-medium text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-white"
                     :title="getRankingRowLabel(item)"
+                    @click.stop="emit('ranking-click', item)"
                   >
                     {{ getRankingRowLabel(item) }}
-                  </span>
+                  </button>
+                  <span v-else class="font-medium text-gray-900 dark:text-white">{{ getRankingRowLabel(item) }}</span>
                 </div>
               </td>
               <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">
@@ -164,16 +174,17 @@
         </table>
       </div>
     </div>
-    <ChartFrame v-else :labels="[]" :caption="t('admin.dashboard.noDataAvailable')" />
+    <ChartFrame v-else :caption="t('admin.dashboard.noDataAvailable')" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import { Doughnut } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { formatCompactUSD as formatCompact } from '@/utils/format'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import SegmentedControl from '@/components/common/SegmentedControl.vue'
@@ -199,6 +210,7 @@ const props = withDefaults(defineProps<{
   rankingTotalRequests?: number
   rankingTotalTokens?: number
   loading?: boolean
+  error?: boolean
   metric?: DistributionMetric
   showSourceToggle?: boolean
   showMetricToggle?: boolean
@@ -245,16 +257,29 @@ const viewOptions = computed(() => [
 const expandedKey = ref<string | null>(null)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
+const breakdownError = ref(false)
+let breakdownRequest: AbortController | undefined
+
+function closeBreakdown() {
+  breakdownRequest?.abort()
+  breakdownRequest = undefined
+  expandedKey.value = null
+  breakdownLoading.value = false
+  breakdownError.value = false
+  breakdownItems.value = []
+}
 
 const toggleBreakdown = async (type: string, id: string) => {
   const key = `${type}-${id}`
   if (expandedKey.value === key) {
-    expandedKey.value = null
+    closeBreakdown()
     return
   }
+  closeBreakdown()
+  const request = new AbortController()
+  breakdownRequest = request
   expandedKey.value = key
   breakdownLoading.value = true
-  breakdownItems.value = []
   try {
     const res = await getUserBreakdown({
       ...props.filters,
@@ -262,12 +287,15 @@ const toggleBreakdown = async (type: string, id: string) => {
       end_date: props.endDate,
       model: id,
       model_source: props.source,
-    })
-    breakdownItems.value = res.users || []
+    }, { signal: request.signal })
+    if (breakdownRequest === request) breakdownItems.value = res.users || []
   } catch {
-    breakdownItems.value = []
+    if (breakdownRequest === request) breakdownError.value = true
   } finally {
-    breakdownLoading.value = false
+    if (breakdownRequest === request) {
+      breakdownRequest = undefined
+      breakdownLoading.value = false
+    }
   }
 }
 
@@ -281,6 +309,9 @@ const enableRankingView = computed(() => props.enableRankingView)
 const showAccountCost = computed(() => props.showAccountCost)
 const distributionColspan = computed(() => showAccountCost.value ? 6 : 5)
 const activeView = ref<'model_distribution' | 'spending_ranking'>('model_distribution')
+
+watch(() => [props.startDate, props.endDate, props.source, props.filters, props.enableBreakdown, activeView.value], closeBreakdown, { deep: true })
+onBeforeUnmount(closeBreakdown)
 
 const chartColors = [
   '#3b82f6',
@@ -317,7 +348,7 @@ const chartData = computed(() => {
     datasets: [
       {
         data: displayModelStats.value.map((m) => toFiniteNumber(props.metric === 'actual_cost' ? m.actual_cost : m.total_tokens)),
-        backgroundColor: chartColors.slice(0, displayModelStats.value.length),
+        backgroundColor: displayModelStats.value.map((_, index) => chartColors[index % chartColors.length]!),
         borderWidth: 0
       }
     ]
@@ -329,7 +360,7 @@ const rankingChartData = computed(() => {
 
   const labels = props.rankingItems.map((item, index) => `#${index + 1} ${getRankingUserLabel(item)}`)
   const data = props.rankingItems.map((item) => toFiniteNumber(item.actual_cost))
-  const backgroundColor = chartColors.slice(0, props.rankingItems.length)
+  const backgroundColor = props.rankingItems.map((_, index) => chartColors[index % chartColors.length]!)
 
   if (otherRankingItem.value) {
     labels.push(t('admin.dashboard.spendingRankingOther'))

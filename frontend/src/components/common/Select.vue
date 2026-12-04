@@ -524,6 +524,10 @@ onUnmounted(() => {
 
 <style scoped>
 .select-trigger {
+  --select-border: #d5dbe6;
+  --select-hover-border: #c5cedd;
+  --select-focus-border: #3478f6;
+  --select-focus-shadow: rgba(52, 120, 246, 0.2);
   display: flex;
   width: 100%;
   height: 44px;
@@ -531,7 +535,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   border-radius: 14px;
-  border: 1px solid #d5dbe6;
+  border: 1px solid var(--select-border);
   background: #fff;
   padding: 0 16px;
   font-size: 14px;
@@ -541,28 +545,32 @@ onUnmounted(() => {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.select-trigger:hover {
-  border-color: #c5cedd;
-}
-
-.select-trigger:focus,
-.select-trigger-open {
-  border-color: #3478f6;
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(52, 120, 246, 0.2);
-}
-
 .dark .select-trigger {
-  border-color: #3a4050;
+  --select-border: #3a4050;
+  --select-hover-border: #4a5164;
   background: #1e1e2c;
   color: #f4f6fa;
 }
 
-.select-trigger-error {
-  @apply border-red-500 focus:border-red-500 focus:ring-red-500/30;
+.select-trigger:hover:enabled {
+  border-color: var(--select-hover-border);
 }
 
-.select-trigger-disabled {
+.select-trigger:focus-visible,
+.select-trigger.select-trigger-open {
+  border-color: var(--select-focus-border);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--select-focus-shadow);
+}
+
+.select-trigger.select-trigger-error {
+  --select-border: #ef4444;
+  --select-hover-border: #ef4444;
+  --select-focus-border: #ef4444;
+  --select-focus-shadow: rgba(239, 68, 68, 0.3);
+}
+
+.select-trigger.select-trigger-disabled {
   @apply cursor-not-allowed bg-gray-100 opacity-60 dark:bg-dark-900;
 }
 

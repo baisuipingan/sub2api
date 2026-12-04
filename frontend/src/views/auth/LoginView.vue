@@ -3,17 +3,17 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-[28px] font-semibold tracking-tight text-[#121537] dark:text-white">
+        <h1 class="text-[28px] font-semibold tracking-tight text-[#121537] dark:text-white">
           {{ t('auth.welcomeBack') }}
-        </h2>
+        </h1>
         <p class="mt-2 text-sm text-[#5F6276] dark:text-dark-400">
           {{ t('auth.signInToAccount') }}
         </p>
       </div>
-      <div v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" class="auth-switch" role="tablist">
+      <nav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" class="auth-switch">
         <router-link to="/login" class="auth-switch-item is-active">{{ t('auth.signIn') }}</router-link>
         <router-link to="/register" class="auth-switch-item">{{ t('auth.signUp') }}</router-link>
-      </div>
+      </nav>
       <!-- Login Form -->
       <form @submit.prevent="handleLogin" class="space-y-5">
         <!-- Email Input -->

@@ -273,6 +273,9 @@ watch(
   { flush: 'sync' },
 )
 watch(() => props.loading, (loading) => { if (loading) resetBreakdown() }, { flush: 'sync' })
+watch(() => [activeTab.value, props.modelSource, props.endpointSource, props.metric], () => {
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+})
 onUnmounted(resetBreakdown)
 
 const tabs = computed(() => {
@@ -322,8 +325,6 @@ function selectSource(value: string) {
 
 function switchTab(key: DistTab) {
   activeTab.value = key
-  // 切 Tab 时回到顶部，避免沿用一个 Tab 的滚动位置
-  if (scrollRef.value) scrollRef.value.scrollTop = 0
 }
 
 /** 把三种不同的 stat 结构归一成 DistItem */

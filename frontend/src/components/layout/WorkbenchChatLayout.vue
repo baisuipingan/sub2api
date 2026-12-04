@@ -79,7 +79,7 @@
           <span>{{ mobileTitle || '对话助手' }}</span>
           <button v-if="chatEnabled !== false" type="button" class="chat-nav-icon" aria-label="新建对话" @click="newConversation"><Icon name="edit" size="sm" /></button>
         </header>
-        <main ref="mainRef" class="chat-layout-main" :inert="mobileOpen && !desktop" tabindex="-1"><slot /></main>
+        <component :is="standaloneAgent ? 'main' : 'div'" ref="mainRef" class="chat-layout-main" :inert="mobileOpen && !desktop" tabindex="-1"><slot /></component>
       </div>
     </div>
   </component>

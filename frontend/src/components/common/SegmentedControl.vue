@@ -7,7 +7,7 @@
     <div class="oxa-seg2-track">
       <div class="oxa-seg2-pill" :style="pillStyle" aria-hidden="true"></div>
       <button
-        v-for="option in options"
+        v-for="(option, optionIndex) in options"
         :key="option.value"
         type="button"
         :role="control === 'radio' ? 'radio' : 'tab'"
@@ -15,7 +15,9 @@
         :data-testid="option.testId"
         :aria-selected="control === 'radio' ? undefined : option.value === modelValue"
         :aria-checked="control === 'radio' ? option.value === modelValue : undefined"
+        :tabindex="optionIndex === activeIndex ? 0 : -1"
         @click="choose(option.value)"
+        @keydown="handleKeydown($event, optionIndex)"
       >
         <slot name="option" :option="option">{{ option.label }}</slot>
       </button>
@@ -46,7 +48,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
-const index = computed(() => {
+const activeIndex = computed(() => {
   const found = props.options.findIndex((option) => option.value === props.modelValue)
   return found < 0 ? 0 : found
 })
@@ -55,7 +57,7 @@ const pillStyle = computed(() => {
   const count = Math.max(props.options.length, 1)
   return {
     width: `calc(100% / ${count})`,
-    left: `calc((100% / ${count}) * ${index.value})`,
+    left: `calc((100% / ${count}) * ${activeIndex.value})`,
   }
 })
 
@@ -63,4 +65,63 @@ function choose(value: string) {
   if (value === props.modelValue) return
   emit('update:modelValue', value)
 }
+
+function handleKeydown(event: KeyboardEvent, index: number) {
+  const count = props.options.length
+  let nextIndex: number
+  switch (event.key) {
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      if (event.key === 'ArrowUp' && props.control === 'tab') return
+      nextIndex = (index + count - 1) % count
+      break
+    case 'ArrowRight':
+    case 'ArrowDown':
+      if (event.key === 'ArrowDown' && props.control === 'tab') return
+      nextIndex = (index + 1) % count
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = count - 1
+      break
+    default:
+      return
+  }
+
+  const option = props.options[nextIndex]
+  if (!option) return
+  event.preventDefault()
+  const track = (event.currentTarget as HTMLButtonElement).parentElement
+  track?.querySelectorAll<HTMLButtonElement>('.oxa-seg2-btn')[nextIndex]?.focus()
+  choose(option.value)
+}
 </script>
+
+<style scoped>
+.oxa-seg2 .oxa-seg2-btn {
+  color: #656b82;
+}
+
+.dark .oxa-seg2 .oxa-seg2-btn {
+  color: #a2a5b5;
+}
+
+.oxa-seg2-btn[aria-selected='true'],
+.oxa-seg2-btn[aria-checked='true'] {
+  color: #121537;
+  font-weight: 500;
+}
+
+.dark .oxa-seg2-btn[aria-selected='true'],
+.dark .oxa-seg2-btn[aria-checked='true'] {
+  color: #fff;
+}
+
+.oxa-seg2-btn:focus-visible {
+  outline: 2px solid #3478f6;
+  outline-offset: -2px;
+  border-radius: 5px;
+}
+</style>

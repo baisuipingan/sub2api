@@ -1,6 +1,7 @@
 export default {
   dashboard: {
     title: '仪表盘',
+    loadFailed: '仪表盘加载失败。',
     welcomeMessage: '这是你的账户概览。',
     overview: '概览',
     overviewHint: '今天的调用和消费',
@@ -8,6 +9,8 @@ export default {
     usageBoardHint: 'Token、速率和响应',
     walletTitle: '账户余额',
     walletHint: '充值后即可继续调用。',
+    showWalletAmounts: '显示钱包金额',
+    hideWalletAmounts: '隐藏钱包金额',
     balance: '余额',
     details: '详情',
     availableBalance: '可用余额',

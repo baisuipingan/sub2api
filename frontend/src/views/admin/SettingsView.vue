@@ -7017,7 +7017,7 @@
                     {{ t("admin.settings.mediaBar.enabledHint") }}
                   </p>
                 </div>
-                <Toggle v-model="form.media_bar_enabled" data-testid="media-bar-toggle" />
+                <Toggle v-model="form.media_bar_enabled" data-testid="media-bar-toggle" :aria-label="t('admin.settings.mediaBar.enabled')" />
               </div>
 
               <div
@@ -7088,25 +7088,27 @@
                     </div>
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+                    <label :for="`media-bar-label-${index}`" class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
                       {{ t("admin.settings.mediaBar.name") }}
                     </label>
                     <input
+                      :id="`media-bar-label-${index}`"
                       v-model="item.label"
                       type="text"
                       class="input text-sm"
-                      maxlength="40"
                       :placeholder="t('admin.settings.mediaBar.namePlaceholder')"
                     />
                   </div>
                   <div>
-                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+                    <label :for="`media-bar-url-${index}`" class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
                       {{ t("admin.settings.mediaBar.url") }}
                     </label>
                     <input
+                      :id="`media-bar-url-${index}`"
                       v-model="item.url"
                       type="url"
                       class="input font-mono text-sm"
+                      maxlength="2048"
                       :placeholder="t('admin.settings.mediaBar.urlPlaceholder')"
                     />
                   </div>
@@ -9187,7 +9189,7 @@ import type {
 import type { ProviderInstance } from "@/types/payment";
 import Icon from "@/components/icons/Icon.vue";
 import MediaIcon from "@/components/layout/MediaIcon.vue";
-import { MEDIA_BAR_ICONS } from "@/utils/mediaBar";
+import { isMediaBarURL, MEDIA_BAR_ICONS } from "@/utils/mediaBar";
 import Select, { type SelectOption } from "@/components/common/Select.vue";
 import {
   SITE_BILLING_MODES,
@@ -11540,6 +11542,17 @@ async function saveSettings() {
     const rechargeURL = form.recharge_custom_url?.trim() || "";
     if ((form.recharge_link_mode === "custom" || rechargeURL) && !parseRechargeTarget(rechargeURL)) {
       appStore.showError(t("admin.settings.site.rechargeCustomUrlInvalid"));
+      return;
+    }
+
+    const invalidMediaLabel = form.media_bar_items.findIndex((item) => Array.from(item.label.trim()).length > 40);
+    if (invalidMediaLabel >= 0) {
+      appStore.showError(t("admin.settings.mediaBar.nameTooLong", { n: invalidMediaLabel + 1 }));
+      return;
+    }
+    const invalidMediaURL = form.media_bar_items.findIndex((item) => item.url.trim() && !isMediaBarURL(item.url));
+    if (invalidMediaURL >= 0) {
+      appStore.showError(t("admin.settings.mediaBar.invalidUrl", { n: invalidMediaURL + 1 }));
       return;
     }
 

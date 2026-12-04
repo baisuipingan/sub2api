@@ -15,7 +15,7 @@
                 <SegmentedControl :model-value="granularity" :options="granularityOptions" @update:model-value="setGranularity" />
               </div>
             </header>
-            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
+            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :error="chartsError" bare />
           </section>
           <section class="card oxa-panel oxa-usage-dist">
             <DistributionBars
@@ -229,6 +229,7 @@ const endpointPathStats = ref<EndpointStat[]>([])
 
 const loading = ref(false)
 const chartsLoading = ref(false)
+const chartsError = ref(false)
 const modelStatsLoading = ref(false)
 const endpointStatsLoading = ref(false)
 const exporting = ref(false)
@@ -488,6 +489,7 @@ const loadModelStats = async () => {
 const loadChartData = async () => {
   const seq = ++chartReqSeq
   chartsLoading.value = true
+  chartsError.value = false
   try {
     const snapshot = await usageAPI.getDashboardSnapshotV2({
       ...normalizedFilters.value,
@@ -501,6 +503,7 @@ const loadChartData = async () => {
     groupStats.value = snapshot.groups || []
   } catch (error) {
     if (seq !== chartReqSeq) return
+    chartsError.value = true
     console.error('Failed to load chart data:', error)
     trendData.value = []
     groupStats.value = []

@@ -1,12 +1,12 @@
 <template>
   <div class="oxa-charts">
-    <section class="card oxa-panel oxa-slot-model">
+    <section class="card oxa-panel oxa-slot-model" :aria-busy="loading || undefined">
       <header class="oxa-panel-head">
         <div>
           <h3>{{ t('dashboard.modelDistribution') }}</h3>
           <p>{{ t('dashboard.modelDistributionHint') }}</p>
         </div>
-        <div class="oxa-panel-tools">
+        <div class="oxa-panel-tools min-w-0 flex-wrap">
           <DateRangePicker quiet :start-date="startDate" :end-date="endDate" @update:startDate="$emit('update:startDate', $event)" @update:endDate="$emit('update:endDate', $event)" @change="$emit('dateRangeChange', $event)" />
           <button type="button" class="oxa-icon-btn" :disabled="loading" :aria-label="t('common.refresh')" @click="$emit('refresh')">
             <Icon name="refresh" size="sm" />
@@ -41,16 +41,17 @@
         </div>
       </div>
       <div v-else-if="loading" class="oxa-chart-loading oxa-chart-fill"><LoadingSpinner size="md" /></div>
-      <div v-else class="oxa-chart-fill"><ChartFrame :labels="axisLabels" caption="" /></div>
+      <div v-else class="oxa-chart-fill"><ChartFrame :caption="chartStatus" :error="loadError" /></div>
     </section>
 
-    <section class="card oxa-panel oxa-slot-trend">
+    <section class="card oxa-panel oxa-slot-trend" :aria-busy="loading || undefined">
       <header class="oxa-panel-head">
         <div>
           <h3>{{ t('dashboard.tokenUsageTrend') }}</h3>
           <p>{{ t('dashboard.tokenTrendHint') }}</p>
         </div>
           <SegmentedControl
+            control="radio"
             :model-value="granularity"
             :options="granularityOptions"
             :aria-label="t('dashboard.granularity')"
@@ -59,8 +60,11 @@
       </header>
       <TokenUsageTrend v-if="trend.length" class="oxa-chart-fill" bare :trend-data="trend" :loading="loading" />
       <div v-else-if="loading" class="oxa-chart-loading oxa-chart-fill"><LoadingSpinner size="md" /></div>
-      <div v-else class="oxa-chart-fill"><ChartFrame :labels="axisLabels" caption="" /></div>
+      <div v-else class="oxa-chart-fill"><ChartFrame :caption="chartStatus" :error="loadError" /></div>
     </section>
+    <p v-if="loadError && modelData && trend.length" class="col-span-full text-sm text-red-700 dark:text-red-400" role="alert">
+      {{ chartStatus }}
+    </p>
   </div>
 </template>
 
@@ -76,12 +80,23 @@ import { Doughnut } from 'vue-chartjs'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import type { TrendDataPoint, ModelStat } from '@/types'
 import { formatNumberLocaleString as formatNumber, formatTokensK as formatTokens, formatUSD } from '@/utils/format'
-import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler } from 'chart.js'
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler)
+import { Chart as ChartJS, ArcElement, Tooltip } from 'chart.js'
 
-const props = defineProps<{ loading: boolean, startDate: string, endDate: string, granularity: string, trend: TrendDataPoint[], models: ModelStat[] }>()
+ChartJS.register(ArcElement, Tooltip)
+
+const props = defineProps<{
+  loading: boolean
+  loadError?: boolean
+  startDate: string
+  endDate: string
+  granularity: string
+  trend: TrendDataPoint[]
+  models: ModelStat[]
+}>()
 const emit = defineEmits(['update:startDate', 'update:endDate', 'update:granularity', 'dateRangeChange', 'granularityChange', 'refresh'])
 const { t } = useI18n()
+
+const chartStatus = computed(() => t(props.loadError ? 'dashboard.loadFailed' : 'dashboard.noDataAvailable'))
 
 const granularityOptions = computed(() => [
   { value: 'day', label: t('dashboard.day') },
@@ -94,20 +109,6 @@ const setGranularity = (value: string) => {
   emit('granularityChange')
 }
 
-const axisMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-const axisLabels = computed(() => {
-  const start = new Date(`${props.startDate}T00:00:00`)
-  const end = new Date(`${props.endDate}T00:00:00`)
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return []
-  const dayCount = Math.max(0, Math.round((end.getTime() - start.getTime()) / 86400000))
-  if (dayCount === 0) return ['00:00', '06:00', '12:00', '18:00', '24:00']
-  const steps = dayCount <= 14 ? dayCount : 6
-  return Array.from({ length: steps + 1 }, (_, index) => {
-    const date = new Date(start.getTime() + Math.round((dayCount * index) / steps) * 86400000)
-    return `${String(date.getDate()).padStart(2, '0')} ${axisMonths[date.getMonth()]}`
-  })
-})
 const formatCost = (amountUSD: number) => formatUSD(amountUSD, 4)
 
 const modelData = computed(() => !props.models?.length ? null : {
@@ -125,7 +126,7 @@ const doughnutOptions = {
     legend: { display: false },
     tooltip: {
       callbacks: {
-        label: (context: any) => `${context.label}: ${formatTokens(context.parsed)} tokens`
+        label: (context: any) => `${context.label}: ${formatTokens(context.parsed)} ${t('dashboard.tokens')}`
       }
     }
   }

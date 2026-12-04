@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -1422,7 +1423,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				response.BadRequest(c, "Media bar icon is not supported")
 				return
 			}
-			if len(items[i].Label) > maxMediaBarLabelLen {
+			if utf8.RuneCountInString(items[i].Label) > maxMediaBarLabelLen {
 				response.BadRequest(c, "Media bar label is too long (max 40 characters)")
 				return
 			}
@@ -1431,7 +1432,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 					response.BadRequest(c, "Media bar URL is too long (max 2048 characters)")
 					return
 				}
-				if err := config.ValidateAbsoluteHTTPURL(items[i].URL); err != nil {
+				if !service.MediaBarURLAllowed(items[i].URL) {
 					response.BadRequest(c, "Media bar URL must be an absolute http(s) URL")
 					return
 				}

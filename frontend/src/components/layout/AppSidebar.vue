@@ -1,7 +1,12 @@
 <template>
   <aside
+    :id="appSidebarId"
+    ref="sidebarRef"
     class="sidebar"
     :inert="!desktopViewport && !mobileOpen"
+    :role="!desktopViewport && mobileOpen ? 'dialog' : undefined"
+    :aria-modal="!desktopViewport && mobileOpen ? true : undefined"
+    :aria-label="t('common.toggleMenu')"
     :class="[
       sidebarCollapsed ? 'w-[106px] lg:w-[106px]' : 'w-[280px]',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
@@ -39,6 +44,9 @@
         <!-- Version Badge -->
         <VersionBadge :version="siteVersion" />
       </div>
+      <button ref="mobileCloseRef" type="button" class="btn-ghost btn-icon ml-auto lg:hidden" :aria-label="t('common.close')" @click="closeMobile()">
+        <Icon name="x" size="sm" />
+      </button>
     </div>
 
     <UserAreaSwitcher
@@ -180,11 +188,29 @@
         <small>{{ t('common.balance') }}</small>
         <div class="sidebar-balance-row">
           <span>{{ formatSidebarMoney(Number(authStore.user.balance || 0)) }}</span>
-          <button type="button" class="sidebar-recharge" @click="goToPurchase">{{ t('nav.recharge') }}</button>
+          <button v-if="rechargeTarget" type="button" class="sidebar-recharge" @click="goToPurchase">{{ t('nav.recharge') }}</button>
         </div>
         <small v-if="Number(authStore.user.frozen_balance || 0) > 0">{{ t('common.frozenBalance') }} {{ formatSidebarMoney(Number(authStore.user.frozen_balance || 0)) }}</small>
       </div>
-      <AccountMenu placement="sidebar" :collapsed="sidebarCollapsed" />
+      <AccountMenu placement="sidebar" :collapsed="sidebarCollapsed" :workbench-context="workspace.area === 'workbench'" :unread-tickets="workspace.area === 'workbench' ? ticketStore.userUnreadCount : 0">
+        <template #links="{ close }">
+          <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="dropdown-item" :class="{ 'md:hidden': workspace.area !== 'workbench' }" @click="close">
+            <Icon name="book" size="sm" />{{ t('nav.docs') }}
+          </a>
+          <template v-if="workspace.area === 'workbench'">
+            <RouterLink v-if="flagModelPlaza()" :to="{ path: '/model-plaza', query: { embedded: '1' } }" class="dropdown-item" @click="close">
+              <Icon name="grid" size="sm" />{{ t('nav.modelPlaza') }}
+            </RouterLink>
+            <RouterLink v-if="flagSubscription() && !authStore.isSimpleMode" to="/subscriptions" class="dropdown-item" @click="close">
+              <Icon name="creditCard" size="sm" />{{ t('nav.mySubscriptions') }}
+            </RouterLink>
+            <RouterLink to="/tickets" class="dropdown-item" @click="close">
+              <Icon name="chatBubble" size="sm" />{{ t('nav.tickets') }}
+              <span v-if="ticketStore.userUnreadCount > 0" :class="badgeClass[0]" :aria-label="t('tickets.unreadCount', { count: ticketStore.userUnreadCount })">{{ formatBadge(ticketStore.userUnreadCount) }}</span>
+            </RouterLink>
+          </template>
+        </template>
+      </AccountMenu>
     </div>
   </aside>
 
@@ -192,8 +218,9 @@
   <transition name="fade">
     <div
       v-if="mobileOpen"
-      class="fixed inset-0 z-30 bg-black/50 lg:hidden"
-      @click="closeMobile"
+      class="fixed inset-0 z-[39] bg-black/50 lg:hidden"
+      aria-hidden="true"
+      @click="closeMobile()"
     ></div>
   </transition>
 </template>
@@ -211,12 +238,13 @@ import AccountMenu from './AccountMenu.vue'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatUSD } from '@/utils/format'
-import { parseRechargeTarget } from '@/utils/rechargeTarget'
+import { resolveRechargeTarget } from '@/utils/rechargeTarget'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { appSidebarId } from './shell'
 
 interface NavItem {
   path: string
@@ -256,6 +284,7 @@ function applyFeatureFlags(items: NavItem[]): NavItem[] {
 }
 
 const { t } = useI18n()
+const emit = defineEmits<{ personalWorkbenchAccess: [available: boolean] }>()
 
 const route = useRoute()
 const router = useRouter()
@@ -272,6 +301,8 @@ const desktopViewport = ref(desktopQuery.matches)
 const sidebarCollapsed = computed(() => desktopViewport.value && appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
+const sidebarRef = ref<HTMLElement | null>(null)
+const mobileCloseRef = ref<HTMLButtonElement | null>(null)
 const sidebarNavRef = ref<HTMLElement | null>(null)
 const workbenchStatus = ref<{ files_enabled: boolean; browser_native_enabled: boolean } | null>(null)
 const badgeClass = computed(() => [
@@ -311,6 +342,7 @@ const canOpenWorkbenchChat = computed(() => workbenchStatus.value?.browser_nativ
 const canUsePersonalWorkbench = computed(() =>
   (isAdmin.value || !appStore.backendModeEnabled) && Boolean(canOpenWorkbenchChat.value || workbenchStatus.value?.files_enabled)
 )
+watch(canUsePersonalWorkbench, available => emit('personalWorkbenchAccess', available), { immediate: true })
 const showWorkspaceSwitcher = computed(() => {
   return canManageWorkbench.value || canUsePersonalWorkbench.value
 })
@@ -355,6 +387,7 @@ const groupExpandOverrides = ref<Map<string, boolean>>(new Map())
 // Site settings from appStore (cached, no flicker)
 const siteName = computed(() => appStore.siteName)
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const docUrl = computed(() => sanitizeUrl(appStore.docUrl || ''))
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 
@@ -548,6 +581,8 @@ const ChevronDownIcon = {
 // yet. Admin-only flags (not in public settings) stay inline below.
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
+const flagModelPlaza = makeSidebarFlag(FeatureFlags.modelPlaza)
+const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPublicSettings))
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)
 
@@ -763,26 +798,65 @@ function formatSidebarMoney(value: number) {
 }
 
 function goToPurchase() {
-  const settings = appStore.cachedPublicSettings
-  const custom = settings?.recharge_link_mode === 'custom' ? parseRechargeTarget(settings.recharge_custom_url) : undefined
-  if (custom && 'url' in custom) {
-    window.open(custom.url, '_blank', 'noopener,noreferrer')
+  const target = rechargeTarget.value
+  if (!target) return
+  if ('url' in target) {
+    window.open(target.url, '_blank', 'noopener,noreferrer')
+    closeMobile()
   } else {
-    router.push(custom && 'path' in custom ? custom.path : '/purchase')
+    void router.push(target.path)
+    closeMobile(false)
   }
-  if (mobileOpen.value) closeMobile()
 }
 
-function closeMobile() {
+let previousFocus: HTMLElement | null = null
+let previousOverflow: string | undefined
+
+function closeMobile(restoreFocus = true) {
+  if (!mobileOpen.value) return
   appStore.setMobileOpen(false)
+  const focus = previousFocus
+  previousFocus = null
+  if (restoreFocus) void nextTick(() => focus?.focus())
+}
+
+watch(mobileOpen, async (open) => {
+  if (!open) {
+    if (previousOverflow !== undefined) document.body.style.overflow = previousOverflow
+    previousOverflow = undefined
+    return
+  }
+  if (desktopViewport.value) { closeMobile(false); return }
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  previousOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  if (mobileOpen.value) mobileCloseRef.value?.focus()
+}, { flush: 'sync' })
+
+watch(() => [route.fullPath, authStore.user?.id], () => closeMobile(false))
+
+function handleMobileKey(event: KeyboardEvent) {
+  if (!mobileOpen.value || desktopViewport.value || event.defaultPrevented) return
+  const sidebar = sidebarRef.value
+  if (!sidebar) return
+  const active = document.activeElement
+  if (active?.closest('[role="dialog"], .select-dropdown-portal') && !sidebar.contains(active)) return
+  if (event.key === 'Escape') { event.preventDefault(); closeMobile(); return }
+  if (event.key !== 'Tab') return
+  const items = [...sidebar.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), summary, [tabindex="0"]')].filter(element => {
+    const closed = element.closest('details:not([open])')
+    return element.tabIndex >= 0 && !element.closest('[inert]') && (!closed || closed.querySelector('summary') === element) &&
+      getComputedStyle(element).display !== 'none' && getComputedStyle(element).visibility !== 'hidden'
+  })
+  const first = items[0]
+  const last = items.at(-1)
+  if (event.shiftKey && (active === first || !sidebar.contains(active))) { event.preventDefault(); last?.focus() }
+  else if (!event.shiftKey && (active === last || !sidebar.contains(active))) { event.preventDefault(); first?.focus() }
 }
 
 function handleMenuItemClick(itemPath: string) {
-  if (mobileOpen.value) {
-    setTimeout(() => {
-      appStore.setMobileOpen(false)
-    }, 150)
-  }
+  closeMobile(false)
 
   // Map paths to tour selectors
   const pathToSelector: Record<string, string> = {
@@ -850,6 +924,7 @@ watch(
 
 onMounted(() => {
   desktopQuery.addEventListener('change', onDesktopViewportChange)
+  document.addEventListener('keydown', handleMobileKey)
   void refreshBatchImageAccess()
   if (isAdmin.value) {
     adminSettingsStore.fetch()
@@ -859,11 +934,14 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   desktopQuery.removeEventListener('change', onDesktopViewportChange)
+  document.removeEventListener('keydown', handleMobileKey)
+  closeMobile(false)
   saveSidebarScroll()
 })
 
 function onDesktopViewportChange(event: MediaQueryListEvent) {
   desktopViewport.value = event.matches
+  if (event.matches) closeMobile(false)
 }
 </script>
 
