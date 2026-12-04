@@ -553,7 +553,7 @@ func newHaHaSearchProvider(provider, key string, client *http.Client) websearch.
 	case websearch.ProviderTypeBrave:
 		return websearch.NewBraveProvider(key, client)
 	case websearch.ProviderTypeTavily:
-		return websearch.NewTavilyBearerProvider(key, client)
+		return websearch.NewTavilyProvider(key, client)
 	case websearch.ProviderTypeExa:
 		return websearch.NewExaProvider(key, client)
 	default:

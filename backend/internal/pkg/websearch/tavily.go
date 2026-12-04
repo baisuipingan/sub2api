@@ -19,7 +19,6 @@ const (
 type TavilyProvider struct {
 	apiKey     string
 	httpClient *http.Client
-	bearerAuth bool
 }
 
 // NewTavilyProvider creates a Tavily Search provider.
@@ -29,13 +28,6 @@ func NewTavilyProvider(apiKey string, httpClient *http.Client) *TavilyProvider {
 		httpClient = http.DefaultClient
 	}
 	return &TavilyProvider{apiKey: apiKey, httpClient: httpClient}
-}
-
-// NewTavilyBearerProvider uses the Authorization header for the Tavily Search API.
-func NewTavilyBearerProvider(apiKey string, httpClient *http.Client) *TavilyProvider {
-	provider := NewTavilyProvider(apiKey, httpClient)
-	provider.bearerAuth = true
-	return provider
 }
 
 func (t *TavilyProvider) Name() string { return tavilyProviderName }
@@ -51,9 +43,6 @@ func (t *TavilyProvider) Search(ctx context.Context, req SearchRequest) (*Search
 		MaxResults:  maxResults,
 		SearchDepth: tavilySearchDepthBasic,
 	}
-	if !t.bearerAuth {
-		payload.APIKey = &t.apiKey
-	}
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -65,9 +54,8 @@ func (t *TavilyProvider) Search(ctx context.Context, req SearchRequest) (*Search
 		return nil, fmt.Errorf("tavily: build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if t.bearerAuth {
-		httpReq.Header.Set("Authorization", "Bearer "+t.apiKey)
-	}
+	// Tavily authenticates with a Bearer token; the documented request body has no api_key field.
+	httpReq.Header.Set("Authorization", "Bearer "+t.apiKey)
 
 	resp, err := t.httpClient.Do(httpReq)
 	if err != nil {
@@ -102,10 +90,9 @@ func (t *TavilyProvider) Search(ctx context.Context, req SearchRequest) (*Search
 }
 
 type tavilyRequest struct {
-	APIKey      *string `json:"api_key,omitempty"`
-	Query       string  `json:"query"`
-	MaxResults  int     `json:"max_results"`
-	SearchDepth string  `json:"search_depth"`
+	Query       string `json:"query"`
+	MaxResults  int    `json:"max_results"`
+	SearchDepth string `json:"search_depth"`
 }
 
 type tavilyResponse struct {
