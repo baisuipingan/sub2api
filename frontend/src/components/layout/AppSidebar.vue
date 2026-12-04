@@ -3,16 +3,27 @@
     class="sidebar"
     :inert="!desktopViewport && !mobileOpen"
     :class="[
-      sidebarCollapsed ? 'w-[58px]' : 'w-[220px]',
+      sidebarCollapsed ? 'w-[106px] lg:w-[106px]' : 'w-[280px]',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
     ]"
   >
+    <button
+      type="button"
+      class="sidebar-edge-toggle"
+      :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+      :aria-label="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+      :aria-expanded="!sidebarCollapsed"
+      @click="toggleSidebar"
+    >
+      <Icon :name="sidebarCollapsed ? 'chevronRight' : 'chevronLeft'" size="sm" />
+    </button>
+
     <!-- Logo/Brand -->
     <div class="sidebar-header" :class="{ 'sidebar-header-collapsed': sidebarCollapsed }">
       <!-- Custom Logo or Default Logo -->
       <router-link
         :to="homePath"
-        class="sidebar-logo flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl shadow-glow transition-opacity hover:opacity-80"
+        class="sidebar-logo flex h-[39px] w-[39px] items-center justify-center overflow-hidden bg-transparent"
         @click="handleMenuItemClick(homePath)"
       >
         <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
@@ -20,7 +31,7 @@
       <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :inert="sidebarCollapsed">
         <router-link
           :to="homePath"
-          class="sidebar-brand-title text-lg font-bold text-gray-900 transition-colors hover:text-primary-600 dark:text-white dark:hover:text-primary-400"
+          class="sidebar-brand-title text-[0.94rem] font-medium text-[#121537] dark:text-white"
           @click="handleMenuItemClick(homePath)"
         >
           {{ siteName }}
@@ -53,21 +64,18 @@
             <template v-if="item.children?.length">
               <button
                 type="button"
-                class="sidebar-link mb-1 w-full"
+                class="sidebar-link mb-1"
                 :class="{
                   'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
                   'sidebar-link-collapsed': sidebarCollapsed
                 }"
                 :aria-label="sidebarCollapsed ? item.label : undefined"
                 :title="sidebarCollapsed ? item.label : undefined"
+                :aria-expanded="sidebarCollapsed ? undefined : isGroupExpanded(item)"
                 @click="handleGroupClick(item)"
               >
                 <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-                <span
-                  class="sidebar-label sidebar-label-flex"
-                  :class="{ 'sidebar-label-collapsed': sidebarCollapsed }"
-                  :aria-hidden="sidebarCollapsed ? 'true' : 'false'"
-                >
+                <span v-if="!sidebarCollapsed" class="sidebar-label sidebar-label-flex">
                   <span class="min-w-0 truncate">{{ item.label }}</span>
                   <ChevronDownIcon
                     class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
@@ -167,37 +175,16 @@
       </template>
     </nav>
 
-    <!-- Bottom Section -->
-    <div class="mt-auto border-t border-gray-100 p-2.5 dark:border-dark-800">
-      <!-- Theme Toggle -->
-      <button
-        @click="toggleTheme"
-        class="sidebar-link mb-1.5 w-full"
-        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
-        :aria-label="sidebarCollapsed ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
-        :title="sidebarCollapsed ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
-      >
-        <SunIcon v-if="isDark" class="h-5 w-5 flex-shrink-0 text-amber-500" />
-        <MoonIcon v-else class="h-5 w-5 flex-shrink-0" />
-        <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{
-          isDark ? t('nav.lightMode') : t('nav.darkMode')
-        }}</span>
-      </button>
-
-      <!-- Collapse Button -->
-      <button
-        v-if="desktopViewport"
-        @click="toggleSidebar"
-        class="sidebar-link w-full py-2 text-gray-500 dark:text-dark-400"
-        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
-        :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
-        :aria-label="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
-        :aria-expanded="!sidebarCollapsed"
-      >
-        <ChevronDoubleLeftIcon v-if="!sidebarCollapsed" class="h-[18px] w-[18px] flex-shrink-0" />
-        <ChevronDoubleRightIcon v-else class="h-[18px] w-[18px] flex-shrink-0" />
-        <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ t('nav.collapse') }}</span>
-      </button>
+    <div class="sidebar-foot">
+      <div v-if="authStore.user && !sidebarCollapsed" class="sidebar-balance">
+        <small>{{ t('common.balance') }}</small>
+        <div class="sidebar-balance-row">
+          <span>{{ formatSidebarMoney(Number(authStore.user.balance || 0)) }}</span>
+          <button type="button" class="sidebar-recharge" @click="goToPurchase">{{ t('nav.recharge') }}</button>
+        </div>
+        <small v-if="Number(authStore.user.frozen_balance || 0) > 0">{{ t('common.frozenBalance') }} {{ formatSidebarMoney(Number(authStore.user.frozen_balance || 0)) }}</small>
+      </div>
+      <AccountMenu placement="sidebar" :collapsed="sidebarCollapsed" />
     </div>
   </aside>
 
@@ -220,8 +207,11 @@ import { workbenchChatApi } from '@/api/workbenchChat'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
 import { workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea } from '@/router/workspace'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
+import AccountMenu from './AccountMenu.vue'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { formatUSD } from '@/utils/format'
+import { parseRechargeTarget } from '@/utils/rechargeTarget'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
@@ -283,7 +273,6 @@ const sidebarCollapsed = computed(() => desktopViewport.value && appStore.sideba
 const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
 const sidebarNavRef = ref<HTMLElement | null>(null)
-const isDark = ref(document.documentElement.classList.contains('dark'))
 const workbenchStatus = ref<{ files_enabled: boolean; browser_native_enabled: boolean } | null>(null)
 const badgeClass = computed(() => [
   'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
@@ -369,414 +358,175 @@ const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRela
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 
-// SVG Icon Components
-const DashboardIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z'
-        })
-      ]
-    )
+// Filled two-tone menu marks. Inactive links desaturate them in CSS.
+const ACCENT = '#1a34c2'
+const SOFT = '#bcc4eb'
+
+function oxaIcon(children: ReturnType<typeof h>[]) {
+  return {
+    render: () =>
+      h(
+        'svg',
+        {
+          class: 'oxa-duo',
+          xmlns: 'http://www.w3.org/2000/svg',
+          viewBox: '0 0 24 24',
+          fill: 'none'
+        },
+        children
+      )
+  }
 }
 
-const KeyIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z'
-        })
-      ]
-    )
-}
+const box = (x: number, y: number, w: number, height: number, fill: string, rx = 2) =>
+  h('rect', { x, y, width: w, height, rx, fill })
+const dot = (cx: number, cy: number, radius: number, fill: string) =>
+  h('circle', { cx, cy, r: radius, fill })
+const shape = (d: string, fill: string) => h('path', { d, fill })
 
-const BatchImageIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.25 2.25 0 00-1.906-1.059H9.554a2.25 2.25 0 00-1.906 1.059l-.821 1.316z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z'
-        })
-      ]
-    )
-}
+const DashboardIcon = oxaIcon([
+  box(2, 2, 9, 9, ACCENT, 2.4),
+  box(13, 2, 9, 9, SOFT, 2.4),
+  box(2, 13, 9, 9, SOFT, 2.4),
+  box(13, 13, 9, 9, SOFT, 2.4)
+])
 
-const ChartIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z'
-        })
-      ]
-    )
-}
+const KeyIcon = oxaIcon([
+  dot(8.2, 9, 4.6, ACCENT),
+  dot(8.2, 9, 1.8, SOFT),
+  box(11, 7.8, 10, 2.6, SOFT, 1.3),
+  box(16.4, 10.2, 2.2, 3.2, ACCENT, 0.7)
+])
 
-const GiftIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M21 11.25v8.25a1.5 1.5 0 01-1.5 1.5H5.25a1.5 1.5 0 01-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 109.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1114.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z'
-        })
-      ]
-    )
-}
+const BatchImageIcon = oxaIcon([
+  box(7.4, 4.2, 9.2, 3.2, ACCENT, 1.4),
+  box(3, 7.2, 18, 12.2, SOFT, 3),
+  dot(12, 13.2, 3.1, ACCENT),
+  dot(12, 13.2, 1.3, SOFT)
+])
 
-const UserIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z'
-        })
-      ]
-    )
-}
+const ChartIcon = oxaIcon([
+  box(3.2, 13, 4.6, 7.6, SOFT, 1.6),
+  box(9.7, 7.4, 4.6, 13.2, ACCENT, 1.6),
+  box(16.2, 4, 4.6, 16.6, SOFT, 1.6)
+])
 
-const UsersIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z'
-        })
-      ]
-    )
-}
+const GiftIcon = oxaIcon([
+  box(3, 11, 18, 9.4, SOFT, 2.2),
+  box(2.2, 7.4, 19.6, 4, ACCENT, 1.4),
+  box(10.7, 7.4, 2.6, 13, ACCENT, 0.8),
+  dot(8.2, 6.2, 2, SOFT),
+  dot(15.8, 6.2, 2, SOFT)
+])
 
-const FolderIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z'
-        })
-      ]
-    )
-}
+const UserIcon = oxaIcon([
+  dot(12, 8, 3.6, ACCENT),
+  shape('M5.2 19.8c1.1-3.5 3.6-5.2 6.8-5.2s5.7 1.7 6.8 5.2c.3.8-.3 1.6-1.1 1.6H6.3c-.8 0-1.4-.8-1.1-1.6Z', SOFT)
+])
 
-const ChannelIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M6.429 9.75L2.25 12l4.179 2.25m0-4.5l5.571 3 5.571-3m-11.142 0L2.25 7.5 12 2.25l9.75 5.25-4.179 2.25m0 0l4.179 2.25L12 17.25 2.25 12m15.321-2.25l4.179 2.25L12 17.25l-9.75-5.25'
-        })
-      ]
-    )
-}
+const UsersIcon = oxaIcon([
+  dot(9, 8.2, 3.1, ACCENT),
+  dot(16.2, 9, 2.5, SOFT),
+  shape('M3.8 19.4c.9-3 3-4.5 5.6-4.5 2.4 0 4.3 1.3 5.3 3.6.2.5 0 1-.5 1.1H4.4c-.6 0-.9-.6-.6-1.2Z', SOFT),
+  shape('M13.2 18.6c.4-1.6 1.5-2.7 3.2-2.7 1.5 0 2.6.8 3.2 2.2.2.4 0 .9-.5.9h-5.4c-.2 0-.4-.2-.5-.4Z', ACCENT)
+])
 
-const CreditCardIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z'
-        })
-      ]
-    )
-}
+const FolderIcon = oxaIcon([
+  box(3, 8.4, 18, 11.2, SOFT, 2.4),
+  shape('M3 9.2V8A2 2 0 0 1 5 6h3.3L10 8.4H5.2A2.2 2.2 0 0 0 3 9.2Z', ACCENT)
+])
 
-const RechargeSubscriptionIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'currentColor', viewBox: '0 0 1024 1024' },
-      [
-        h('path', {
-          d: 'M512 992C247.3 992 32 776.7 32 512S247.3 32 512 32s480 215.3 480 480c0 84.4-22.2 167.4-64.2 240-8.9 15.3-28.4 20.6-43.7 11.7-15.3-8.8-20.5-28.4-11.7-43.7 36.4-62.9 55.6-134.8 55.6-208 0-229.4-186.6-416-416-416S96 282.6 96 512s186.6 416 416 416c17.7 0 32 14.3 32 32s-14.3 32-32 32z'
-        }),
-        h('path', {
-          d: 'M640 512H384c-17.7 0-32-14.3-32-32s14.3-32 32-32h256c17.7 0 32 14.3 32 32s-14.3 32-32 32zM640 640H384c-17.7 0-32-14.3-32-32s14.3-32 32-32h256c17.7 0 32 14.3 32 32s-14.3 32-32 32z'
-        }),
-        h('path', {
-          d: 'M512 480c-8.2 0-16.4-3.1-22.6-9.4l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l128 128c12.5 12.5 12.5 32.8 0 45.3-6.3 6.3-14.5 9.4-22.7 9.4z'
-        }),
-        h('path', {
-          d: 'M512 480c-8.2 0-16.4-3.1-22.6-9.4-12.5-12.5-12.5-32.8 0-45.3l128-128c12.5-12.5 32.8-12.5 45.3 0s12.5 32.8 0 45.3l-128 128c-6.3 6.3-14.5 9.4-22.7 9.4z'
-        }),
-        h('path', {
-          d: 'M512 736c-17.7 0-32-14.3-32-32V448c0-17.7 14.3-32 32-32s32 14.3 32 32v256c0 17.7-14.3 32-32 32zM896 992H512c-17.7 0-32-14.3-32-32s14.3-32 32-32h306.8l-73.4-73.4c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l128 128c9.2 9.2 11.9 22.9 6.9 34.9S908.9 992 896 992z'
-        })
-      ]
-    )
-}
+const ChannelIcon = oxaIcon([
+  box(3.5, 4, 17, 4.4, ACCENT, 1.8),
+  box(3.5, 9.8, 17, 4.4, SOFT, 1.8),
+  box(3.5, 15.6, 17, 4.4, SOFT, 1.8)
+])
 
-const GlobeIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418'
-        })
-      ]
-    )
-}
+const CreditCardIcon = oxaIcon([
+  box(2.2, 5.2, 19.6, 13.6, SOFT, 2.8),
+  box(2.2, 9, 19.6, 3.2, ACCENT, 0),
+  dot(7.2, 15.2, 1.3, ACCENT)
+])
 
-const ServerIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7m0 0a3 3 0 01-3 3m0 3h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008zm-3 6h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008z'
-        })
-      ]
-    )
-}
+const RechargeSubscriptionIcon = oxaIcon([
+  box(3, 6.2, 18, 12.4, SOFT, 2.6),
+  box(3, 6.2, 18, 4.2, ACCENT, 2),
+  dot(16.2, 14.2, 1.5, ACCENT)
+])
 
-const PluginIcon = {
-  render: () => h(Icon, { name: 'cube' })
-}
+const GlobeIcon = oxaIcon([
+  dot(12, 12, 8, SOFT),
+  shape('M12 4.2c2 2.3 3.1 5 3.1 7.8s-1.1 5.5-3.1 7.8c-2-2.3-3.1-5-3.1-7.8s1.1-5.5 3.1-7.8Z', ACCENT),
+  box(5, 11, 14, 2, ACCENT, 1)
+])
+
+const ServerIcon = oxaIcon([
+  box(4, 3, 16, 5, ACCENT, 1.8),
+  box(4, 9.5, 16, 5, SOFT, 1.8),
+  box(4, 16, 16, 5, SOFT, 1.8),
+  dot(7.2, 5.5, 0.9, SOFT),
+  dot(7.2, 12, 0.9, ACCENT),
+  dot(7.2, 18.5, 0.9, ACCENT)
+])
+
+const PluginIcon = oxaIcon([
+  shape('M12 3.2 20 7.6 12 12 4 7.6Z', ACCENT),
+  shape('M4 9.2V16.4L12 20.8V13.6Z', SOFT),
+  shape('M20 9.2V16.4L12 20.8V13.6Z', '#9aabeb')
+])
 
 const MCPIcon = {
   render: () => h(Icon, { name: 'mcp' })
 }
 
-const BellIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75V9a6 6 0 10-12 0v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0'
-        })
-      ]
-    )
-}
+const BellIcon = oxaIcon([
+  shape('M12 3.4a1.5 1.5 0 0 1 1.5 1.4c2.6.5 4.5 2.8 4.5 5.6v3.2l1.3 2.2a1 1 0 0 1-.8 1.5H5.5a1 1 0 0 1-.8-1.5l1.3-2.2V10.4c0-2.8 1.9-5.1 4.5-5.6A1.5 1.5 0 0 1 12 3.4Z', ACCENT),
+  dot(12, 19.4, 1.6, SOFT)
+])
 
-const TicketIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M16.5 6v.75m0 3v.75m0 3v.75m0 3V18m-9-5.25h5.25M7.5 15h3M3.375 5.25c-.621 0-1.125.504-1.125 1.125v3.026a2.999 2.999 0 010 5.198v3.026c0 .621.504 1.125 1.125 1.125h17.25c.621 0 1.125-.504 1.125-1.125v-3.026a2.999 2.999 0 010-5.198V6.375c0-.621-.504-1.125-1.125-1.125H3.375z'
-        })
-      ]
-    )
-}
+const TicketIcon = oxaIcon([
+  box(3, 7, 6.2, 10, ACCENT, 2),
+  box(8.2, 7, 12.8, 10, SOFT, 2),
+  dot(6, 12, 1.1, SOFT)
+])
 
-const CogIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15 12a3 3 0 11-6 0 3 3 0 016 0z'
-        })
-      ]
-    )
-}
+const CogIcon = oxaIcon([
+  h('path', {
+    d: 'M10.35 4.84 L10.51 2.57 A9.55 9.55 0 0 1 13.49 2.57 L13.65 4.84 A7.35 7.35 0 0 1 15.89 5.77 L17.61 4.27 A9.55 9.55 0 0 1 19.73 6.39 L18.23 8.11 A7.35 7.35 0 0 1 19.16 10.35 L21.43 10.51 A9.55 9.55 0 0 1 21.43 13.49 L19.16 13.65 A7.35 7.35 0 0 1 18.23 15.89 L19.73 17.61 A9.55 9.55 0 0 1 17.61 19.73 L15.89 18.23 A7.35 7.35 0 0 1 13.65 19.16 L13.49 21.43 A9.55 9.55 0 0 1 10.51 21.43 L10.35 19.16 A7.35 7.35 0 0 1 8.11 18.23 L6.39 19.73 A9.55 9.55 0 0 1 4.27 17.61 L5.77 15.89 A7.35 7.35 0 0 1 4.84 13.65 L2.57 13.49 A9.55 9.55 0 0 1 2.57 10.51 L4.84 10.35 A7.35 7.35 0 0 1 5.77 8.11 L4.27 6.39 A9.55 9.55 0 0 1 6.39 4.27 L8.11 5.77 A7.35 7.35 0 0 1 10.35 4.84 Z M9.25 12.00 a2.75 2.75 0 1 1 5.50 0 a2.75 2.75 0 1 1 -5.50 0 Z',
+    fill: ACCENT,
+    'fill-rule': 'evenodd'
+  })
+])
 
-const SunIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z'
-        })
-      ]
-    )
-}
+const OrderIcon = oxaIcon([
+  shape('M7 3.4h6.6L19 8.8V20a1.6 1.6 0 0 1-1.6 1.6H7A1.6 1.6 0 0 1 5.4 20V5A1.6 1.6 0 0 1 7 3.4Z', SOFT),
+  shape('M13.4 3.6V8.6H18.6Z', ACCENT),
+  box(8.2, 12, 7.2, 1.6, ACCENT, 0.8),
+  box(8.2, 15.4, 5.2, 1.6, ACCENT, 0.8)
+])
 
-const MoonIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M21.752 15.002A9.718 9.718 0 0118 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 003 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 009.002-5.998z'
-        })
-      ]
-    )
-}
+const OrderListIcon = oxaIcon([
+  box(4, 4, 16, 16, SOFT, 2.4),
+  box(7, 8, 10, 1.7, ACCENT, 0.8),
+  box(7, 11.2, 8, 1.7, ACCENT, 0.8),
+  box(7, 14.4, 6, 1.7, ACCENT, 0.8)
+])
 
-const ChevronDoubleLeftIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'm18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5'
-        })
-      ]
-    )
-}
+const SignalIcon = oxaIcon([
+  h('path', { d: 'M5.8 13.2a8.6 8.6 0 0 1 12.4 0', fill: 'none', stroke: SOFT, 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
+  h('path', { d: 'M8.6 15.6a4.8 4.8 0 0 1 6.8 0', fill: 'none', stroke: ACCENT, 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
+  dot(12, 18.4, 1.6, ACCENT)
+])
 
-const OrderIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15a2.25 2.25 0 012.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z'
-        })
-      ]
-    )
-}
+const ShieldIcon = oxaIcon([
+  shape('M12 3 19.2 6v5.6c0 4.3-2.9 7.3-7.2 9.2C7.7 18.9 4.8 15.9 4.8 11.6V6Z', SOFT),
+  shape('M12 6.6 16.2 8.2v3.2c0 2.5-1.7 4.2-4.2 5.3-2.5-1.1-4.2-2.8-4.2-5.3V8.2Z', ACCENT)
+])
 
-const OrderListIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z'
-        })
-      ]
-    )
-}
-
-const ChevronDoubleRightIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'm5.25 4.5 7.5 7.5-7.5 7.5m6-15 7.5 7.5-7.5 7.5'
-        })
-      ]
-    )
-}
-
-const SignalIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.348 14.651a3.75 3.75 0 010-5.303m5.304 0a3.75 3.75 0 010 5.303m-7.425 2.122a6.75 6.75 0 010-9.546m9.546 0a6.75 6.75 0 010 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.807 3.808 9.98 0 13.788M12 12h.008v.008H12V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z'
-        })
-      ]
-    )
-}
-
-const ShieldIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z'
-        })
-      ]
-    )
-}
-
-const PriceTagIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M6 6h.008v.008H6V6z'
-        })
-      ]
-    )
-}
+const PriceTagIcon = oxaIcon([
+  shape('M12.2 4.2 20 4.2 20 12 11.2 20.6 3.6 13Z', SOFT),
+  dot(16.4, 7.6, 1.4, ACCENT)
+])
 
 const ChevronDownIcon = {
   render: () =>
@@ -829,7 +579,8 @@ function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem
   if (area === 'workbench') {
     return [
       ...(canOpenWorkbenchChat.value ? [{ path: '/workbench/native', label: t('nav.workbenchChat'), icon: TicketSupportIcon }] : []),
-      ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
+      // 对话助手里已经有「我的文件」。侧栏只在没有对话入口时保留它，避免同一页出现两个入口。
+      ...(!canOpenWorkbenchChat.value && workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
     ]
   }
   const items: NavItem[] = []
@@ -1007,10 +758,19 @@ function toggleSidebar() {
   appStore.toggleSidebar()
 }
 
-function toggleTheme() {
-  isDark.value = !isDark.value
-  document.documentElement.classList.toggle('dark', isDark.value)
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
+function formatSidebarMoney(value: number) {
+  return formatUSD(Number.isFinite(value) ? value : 0, 2)
+}
+
+function goToPurchase() {
+  const settings = appStore.cachedPublicSettings
+  const custom = settings?.recharge_link_mode === 'custom' ? parseRechargeTarget(settings.recharge_custom_url) : undefined
+  if (custom && 'url' in custom) {
+    window.open(custom.url, '_blank', 'noopener,noreferrer')
+  } else {
+    router.push(custom && 'path' in custom ? custom.path : '/purchase')
+  }
+  if (mobileOpen.value) closeMobile()
 }
 
 function closeMobile() {
@@ -1075,16 +835,6 @@ function handleGroupClick(item: NavItem) {
     router.push(item.path)
   }
   groupExpandOverrides.value.set(item.path, true)
-}
-
-// Initialize theme
-const savedTheme = localStorage.getItem('theme')
-if (
-  savedTheme === 'dark' ||
-  (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
-) {
-  isDark.value = true
-  document.documentElement.classList.add('dark')
 }
 
 // Fetch admin settings (for feature-gated nav items like Ops).
@@ -1156,8 +906,12 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 }
 
 .sidebar-link-collapsed {
+  align-self: center;
+  width: auto;
   justify-content: center;
   gap: 0;
+  margin-right: 0;
+  margin-left: 0;
   padding-inline: 0;
 }
 
@@ -1235,6 +989,7 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 }
 
 .sidebar-label-collapsed {
+  display: none;
   max-width: 0;
   opacity: 0;
   transform: translateX(-4px);

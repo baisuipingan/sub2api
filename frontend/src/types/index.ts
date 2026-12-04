@@ -185,6 +185,14 @@ export interface SendVerifyCodeResponse {
   countdown: number
 }
 
+export interface MediaBarItem {
+  id: string
+  icon: string
+  label: string
+  url: string
+  sort_order: number
+}
+
 export interface CustomMenuItem {
   id: string
   label: string
@@ -248,6 +256,8 @@ export interface PublicSettings {
   table_default_page_size: number
   table_page_size_options: number[]
   custom_menu_items: CustomMenuItem[]
+  media_bar_enabled?: boolean
+  media_bar_items?: MediaBarItem[]
   custom_endpoints: CustomEndpoint[]
   linuxdo_oauth_enabled: boolean
   dingtalk_oauth_enabled?: boolean

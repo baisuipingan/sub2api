@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useIsDark } from '@/composables/useIsDark'
+import { categoryTimeTicks, timeAxisTitle } from '@/utils/chartTimeAxis'
 import { useI18n } from 'vue-i18n'
 import {
   Chart as ChartJS,
@@ -31,7 +33,8 @@ interface Props {
 const props = defineProps<Props>()
 const { t } = useI18n()
 
-const isDarkMode = computed(() => document.documentElement.classList.contains('dark'))
+const isDarkMode = useIsDark()
+const axisLabels = computed(() => props.points.map((point) => point.bucket_start))
 const colors = computed(() => ({
   teal: '#14b8a6',
   tealAlpha: '#14b8a620',
@@ -44,7 +47,7 @@ const totalRequests = computed(() => sumNumbers(props.points.map((p) => p.reques
 const chartData = computed(() => {
   if (!props.points.length || totalRequests.value <= 0) return null
   return {
-    labels: props.points.map((p) => formatHistoryLabel(p.bucket_start, props.timeRange)),
+    labels: axisLabels.value,
     datasets: [
       {
         label: t('admin.ops.switchRate'),
@@ -92,6 +95,7 @@ const options = computed(() => {
         padding: 10,
         displayColors: true,
         callbacks: {
+          title: (items: Array<{ dataIndex?: number }>) => timeAxisTitle(items, axisLabels.value),
           label: (context: any) => {
             const value = typeof context?.parsed?.y === 'number' ? context.parsed.y : 0
             return `${t('admin.ops.switchRate')}: ${value.toFixed(3)}`
@@ -107,8 +111,8 @@ const options = computed(() => {
           color: c.text,
           font: { size: 10 },
           maxTicksLimit: 8,
-          autoSkip: true,
-          autoSkipPadding: 10
+          autoSkipPadding: 10,
+          ...categoryTimeTicks(axisLabels.value, (label) => formatHistoryLabel(label, props.timeRange))
         }
       },
       y: {

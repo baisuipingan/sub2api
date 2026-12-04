@@ -1,7 +1,5 @@
 <template>
-  <div
-    class="flex items-center justify-between border-t border-gray-200 bg-white px-4 py-3 dark:border-dark-700 dark:bg-dark-800 sm:px-6"
-  >
+  <div class="pager flex items-center justify-between">
     <div class="flex flex-1 items-center justify-between sm:hidden">
       <!-- Mobile pagination -->
       <button
@@ -68,10 +66,7 @@
       </div>
 
       <!-- Desktop pagination buttons -->
-      <nav
-        class="relative z-0 inline-flex -space-x-px rounded-md shadow-sm"
-        aria-label="Pagination"
-      >
+      <nav class="pager-nav" aria-label="Pagination">
         <!-- Previous button -->
         <button
           @click="goToPage(page - 1)"
@@ -242,6 +237,53 @@ const submitJump = () => {
 
 <style scoped>
 .page-size-select :deep(.select-trigger) {
-  @apply px-3 py-1.5 text-sm;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+</style>
+
+<style>
+.pager {
+  border-top: 1px solid #eef1f6;
+  background: transparent;
+  padding: 12px 32px;
+  color: #7f8297;
+}
+
+.pager-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pager button {
+  border-radius: 10px;
+  border-color: #f0f0f2;
+  background: #fff;
+  color: #121537;
+  box-shadow: none;
+}
+
+.pager button[aria-current='page'] {
+  border-color: #121537;
+  background: #121537;
+  color: #fff;
+}
+
+.dark .pager {
+  border-top-color: #2c3140;
+}
+
+.dark .pager button {
+  border-color: #2a2a3c;
+  background: #1e1e2c;
+  color: #fff;
+}
+
+.dark .pager button[aria-current='page'] {
+  border-color: #fff;
+  background: #fff;
+  color: #121537;
 }
 </style>

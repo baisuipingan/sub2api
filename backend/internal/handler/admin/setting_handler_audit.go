@@ -452,6 +452,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.CustomMenuItems != after.CustomMenuItems {
 		changed = append(changed, "custom_menu_items")
 	}
+	if before.MediaBarEnabled != after.MediaBarEnabled {
+		changed = append(changed, "media_bar_enabled")
+	}
+	if before.MediaBarItems != after.MediaBarItems {
+		changed = append(changed, "media_bar_items")
+	}
 	if before.CustomEndpoints != after.CustomEndpoints {
 		changed = append(changed, "custom_endpoints")
 	}

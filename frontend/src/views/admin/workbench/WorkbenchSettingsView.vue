@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <div class="space-y-6">
       <form class="space-y-6" @submit.prevent="save">
         <section class="card p-5 sm:p-6" data-testid="workbench-access-settings" :aria-busy="busy">
@@ -222,7 +222,7 @@
       </section>
       <TotpStepUpDialog :controller="stepUp" />
     </div>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -238,7 +238,6 @@ import WorkbenchModelSettingsCard from '@/components/admin/workbench/WorkbenchMo
 import WorkbenchProfileCatalogSettings from '@/components/admin/workbench/WorkbenchProfileCatalogSettings.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores'
 import type { AdminGroup } from '@/types'

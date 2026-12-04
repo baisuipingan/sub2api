@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useIsDark } from '@/composables/useIsDark'
+import { categoryTimeTicks, timeAxisTitle } from '@/utils/chartTimeAxis'
 import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, CategoryScale, Filler, Legend, LineElement, LinearScale, PointElement, Title, Tooltip } from 'chart.js'
 import { Line } from 'vue-chartjs'
@@ -43,7 +45,8 @@ watch(
   }
 )
 
-const isDarkMode = computed(() => document.documentElement.classList.contains('dark'))
+const isDarkMode = useIsDark()
+const axisLabels = computed(() => props.points.map((point) => point.bucket_start))
 const colors = computed(() => ({
   blue: '#3b82f6',
   blueAlpha: '#3b82f620',
@@ -58,7 +61,7 @@ const totalRequests = computed(() => sumNumbers(props.points.map((p) => p.reques
 const chartData = computed(() => {
   if (!props.points.length || totalRequests.value <= 0) return null
   return {
-    labels: props.points.map((p) => formatHistoryLabel(p.bucket_start, props.timeRange)),
+    labels: axisLabels.value,
     datasets: [
       {
         label: 'QPS',
@@ -112,6 +115,7 @@ const options = computed(() => {
         padding: 10,
         displayColors: true,
         callbacks: {
+          title: (items: Array<{ dataIndex?: number }>) => timeAxisTitle(items, axisLabels.value),
           label: (context: any) => {
             let label = context.dataset.label || ''
             if (label) label += ': '
@@ -134,8 +138,8 @@ const options = computed(() => {
           color: c.text,
           font: { size: 10 },
           maxTicksLimit: 8,
-          autoSkip: true,
-          autoSkipPadding: 10
+          autoSkipPadding: 10,
+          ...categoryTimeTicks(axisLabels.value, (label) => formatHistoryLabel(label, props.timeRange))
         }
       },
       y: {

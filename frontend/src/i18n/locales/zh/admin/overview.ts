@@ -3,6 +3,8 @@ export default {
     dashboard: {
       title: '管理控制台',
       description: '系统概览与统计数据',
+      usageBoard: '用量',
+      usageBoardHint: 'Token、速率和响应',
       apiKeys: 'API 密钥',
       totalApiKeys: 'API 密钥总数',
       activeApiKeys: '活跃密钥',

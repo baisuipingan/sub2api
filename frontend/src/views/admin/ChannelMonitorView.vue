@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <div class="w-full min-w-0 space-y-6 pb-8">
       <header
         class="page-header mb-0 rounded-3xl bg-white p-5 shadow-sm ring-1 ring-gray-900/5 dark:bg-dark-800 dark:ring-dark-700 sm:p-6"
@@ -165,7 +165,7 @@
       @confirm="confirmDelete"
       @cancel="showDeleteDialog = false"
     />
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -181,7 +181,6 @@ import type {
   Provider,
 } from '@/api/admin/channelMonitor'
 import type { Column } from '@/components/common/types'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'

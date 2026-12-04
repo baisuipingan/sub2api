@@ -1,22 +1,22 @@
 <template>
-  <div class="min-h-screen bg-gray-50 dark:bg-dark-950">
-    <!-- Background Decoration -->
-    <div v-if="!immersive" class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
-
-    <!-- Sidebar -->
+  <div
+    class="min-h-screen bg-[#F9FAFB] text-[#121537] dark:bg-black dark:text-white"
+    :class="{ 'h-dvh overflow-hidden': immersive }"
+  >
     <AppSidebar />
+    <MediaRail v-if="!immersive && authStore.isAuthenticated" />
 
-    <!-- Main Content Area -->
     <div
-      class="relative min-h-screen transition-all duration-300"
-      :class="[sidebarCollapsed ? 'lg:ml-[58px]' : 'lg:ml-[220px]']"
+      class="app-frame relative min-h-screen transition-[margin-left] duration-300"
+      :class="[sidebarCollapsed ? 'lg:ml-[148px]' : 'lg:ml-[322px]', { 'is-immersive': immersive }]"
     >
-      <!-- Header -->
       <AppHeader />
 
-      <!-- Main Content -->
-      <main :class="immersive ? 'h-[calc(100dvh-4rem-1px)] min-h-0 overflow-hidden' : 'p-4 md:p-6 lg:p-8'">
-        <slot />
+      <main :class="immersive ? 'workbench-immersive-main' : ['app-main px-4 pb-16 lg:px-8', embeddedTitle ? 'pt-4 lg:pt-0' : 'pt-5']">
+        <slot v-if="slots.default" />
+        <RouterView v-else v-slot="{ Component, route: childRoute }">
+          <component :is="Component" :key="pageStateKey(childRoute)" />
+        </RouterView>
       </main>
     </div>
   </div>
@@ -24,33 +24,94 @@
 
 <script setup lang="ts">
 import '@/styles/onboarding.css'
-import { computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, provide, useSlots, watch } from 'vue'
+import { RouterView, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
 import { useOnboardingStore } from '@/stores/onboarding'
+import { pageStateKey } from '@/router/pageStateKey'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
+import MediaRail from './MediaRail.vue'
+import { appShellKey } from './shell'
 
-defineProps<{ immersive?: boolean }>()
+const props = defineProps<{ immersive?: boolean }>()
 
+const slots = useSlots()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const route = useRoute()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const embeddedTitle = computed(() => route.meta.embeddedTitle === true)
+const immersive = computed(() => props.immersive === true || route.meta.shell === 'immersive')
 const isAdmin = computed(() => authStore.user?.role === 'admin')
+const onConsolePage = computed(() => route.meta.shell !== 'immersive' && route.meta.workspaceArea !== 'workbench')
 
-const { replayTour } = useOnboardingTour({
+provide(appShellKey, true)
+
+const { replayTour, startTour, hasSeen } = useOnboardingTour({
   storageKey: isAdmin.value ? 'admin_guide' : 'user_guide',
-  autoStart: route.meta.workspaceArea !== 'workbench'
+  autoStart: false,
 })
 
 const onboardingStore = useOnboardingStore()
+let tourTimer: ReturnType<typeof setTimeout> | null = null
+let tourArmed = false
+
+watch(onConsolePage, (active) => {
+  if (!active) {
+    if (tourTimer) {
+      clearTimeout(tourTimer)
+      tourTimer = null
+    }
+    return
+  }
+  if (tourArmed || authStore.isSimpleMode || authStore.user?.role !== 'admin' || hasSeen()) return
+  tourTimer = setTimeout(() => {
+    tourTimer = null
+    if (!onConsolePage.value || hasSeen()) return
+    tourArmed = true
+    void startTour()
+  }, 1000)
+}, { immediate: true })
 
 onMounted(() => {
   onboardingStore.setReplayCallback(replayTour)
 })
 
+onBeforeUnmount(() => {
+  if (tourTimer) clearTimeout(tourTimer)
+})
+
 defineExpose({ replayTour })
 </script>
+
+<style scoped>
+.app-frame.is-immersive {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  height: auto;
+  min-height: 0;
+  flex-direction: column;
+  padding-top: 0;
+  overflow: hidden;
+}
+.app-frame.is-immersive > :deep(header.app-topbar) {
+  flex: 0 0 auto;
+}
+.workbench-immersive-main {
+  position: relative;
+  flex: 1 1 0;
+  height: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+@media (min-width: 1024px) {
+  .app-frame.is-immersive {
+    top: 32px;
+    bottom: 32px;
+  }
+}
+</style>

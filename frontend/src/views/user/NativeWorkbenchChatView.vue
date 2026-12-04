@@ -18,7 +18,7 @@
       <template v-else>
         <header class="bs-chat-header native-header">
           <div class="native-title">
-            <h1 :title="currentSession?.title || projectDetails?.name">{{ currentSession?.title || projectDetails?.name || '对话助手' }}</h1>
+            <h1 v-if="currentSession || projectDetails" :title="currentSession?.title || projectDetails?.name">{{ currentSession?.title || projectDetails?.name }}</h1>
             <span v-if="currentSession?.archived">已归档</span>
             <RouterLink v-if="currentSession && projectDetails" :to="workbenchProjectRoute(projectDetails.id)" class="bs-chat-text-button">
               {{ projectDetails.name }}

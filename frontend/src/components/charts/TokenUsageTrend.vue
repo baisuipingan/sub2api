@@ -1,30 +1,24 @@
 <template>
   <!-- bare=true 时去掉自带卡片与标题，供父级卡片内嵌使用 -->
-  <div :class="bare ? '' : 'card p-4'">
-    <h3 v-if="!bare" class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
+  <div :class="bare ? 'oxa-chart-fill' : 'card p-4'" :aria-busy="loading || undefined">
+    <h3 v-if="!bare" class="mb-4 shrink-0 text-lg font-semibold leading-7 text-[#121537] dark:text-white">
       {{ t('admin.dashboard.tokenUsageTrend') }}
     </h3>
-    <div v-if="loading" :class="['flex items-center justify-center', bare ? 'h-[250px]' : 'h-48']">
-      <LoadingSpinner />
-    </div>
-    <div v-else-if="trendData.length > 0 && chartData" :class="bare ? 'h-[250px]' : 'h-48'">
+    <div v-if="trendData.length > 0 && chartData" :class="bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot'">
       <Line :data="chartData" :options="lineOptions" />
     </div>
-    <div
-      v-else
-      :class="[
-        'flex items-center justify-center text-sm text-gray-500 dark:text-gray-400',
-        bare ? 'h-[250px]' : 'h-48',
-      ]"
-    >
-      {{ t('admin.dashboard.noDataAvailable') }}
+    <div v-else-if="loading" :class="['flex items-center justify-center', bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot']">
+      <LoadingSpinner />
     </div>
+    <ChartFrame v-else :class="bare ? undefined : 'oxa-trend-plot'" :labels="[]" caption="" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useIsDark } from '@/composables/useIsDark'
+import { categoryTimeTicks, timeAxisTitle } from '@/utils/chartTimeAxis'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -38,6 +32,7 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { formatCompactUSD as formatCompact } from '@/utils/format'
 import type { TrendDataPoint } from '@/types'
 
@@ -61,13 +56,19 @@ const props = defineProps<{
   bare?: boolean
 }>()
 
-const isDarkMode = computed(() => {
-  return document.documentElement.classList.contains('dark')
-})
+const isDarkMode = useIsDark()
+
+const axisLabels = computed(() => props.trendData?.map((point) => point.date) ?? [])
+
+const chartFont = {
+  family: '"SF Pro Display", "SF Pro Text", Inter, Helvetica, "PingFang SC", sans-serif',
+  size: 12,
+  weight: 400
+}
 
 const chartColors = computed(() => ({
-  text: isDarkMode.value ? '#e5e7eb' : '#374151',
-  grid: isDarkMode.value ? '#374151' : '#e5e7eb',
+  text: isDarkMode.value ? '#7f8297' : '#a2a5b5',
+  grid: isDarkMode.value ? '#3a3b4b' : '#edeef6',
   input: '#3b82f6',
   output: '#10b981',
   cacheCreation: '#f59e0b',
@@ -79,7 +80,7 @@ const chartData = computed(() => {
   if (!props.trendData?.length) return null
 
   return {
-    labels: props.trendData.map((d) => d.date),
+    labels: axisLabels.value,
     datasets: [
       {
         label: 'Input',
@@ -137,24 +138,28 @@ const lineOptions = computed(() => ({
     intersect: false,
     mode: 'index' as const
   },
+  color: isDarkMode.value ? '#ffffff' : '#121537',
   plugins: {
     legend: {
       position: 'top' as const,
       align: 'end' as const,
       labels: {
-        color: chartColors.value.text,
+        color: isDarkMode.value ? '#ffffff' : '#121537',
         usePointStyle: true,
         pointStyle: 'circle',
-        boxWidth: 6,
-        boxHeight: 6,
-        padding: 10,
+        boxWidth: 8,
+        boxHeight: 8,
+        padding: 14,
         font: {
-          size: 10
+          family: chartFont.family,
+          size: 14,
+          weight: 400
         }
       }
     },
     tooltip: {
       callbacks: {
+        title: (items: Array<{ dataIndex?: number }>) => timeAxisTitle(items, axisLabels.value),
         label: (context: any) => {
           if (context.dataset.yAxisID === 'yPercent') {
             return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
@@ -179,9 +184,8 @@ const lineOptions = computed(() => ({
       },
       ticks: {
         color: chartColors.value.text,
-        font: {
-          size: 10
-        }
+        font: chartFont,
+        ...categoryTimeTicks(axisLabels.value)
       }
     },
     y: {
@@ -190,9 +194,7 @@ const lineOptions = computed(() => ({
       },
       ticks: {
         color: chartColors.value.text,
-        font: {
-          size: 10
-        },
+        font: chartFont,
         callback: (value: string | number) => formatTokens(Number(value))
       }
     },
@@ -205,9 +207,7 @@ const lineOptions = computed(() => ({
       },
       ticks: {
         color: chartColors.value.cacheHitRate,
-        font: {
-          size: 10
-        },
+        font: chartFont,
         callback: (value: string | number) => `${value}%`
       }
     }

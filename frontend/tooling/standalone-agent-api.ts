@@ -27,6 +27,8 @@ export const standalonePublicSettings = {
   mcp_enabled: false,
   risk_control_enabled: false,
   custom_menu_items: [],
+  media_bar_enabled: false,
+  media_bar_items: [],
   custom_endpoints: [],
 }
 

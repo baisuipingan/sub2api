@@ -187,6 +187,8 @@ type UpdateSettingsRequest struct {
 	TableDefaultPageSize        int                   `json:"table_default_page_size"`
 	TablePageSizeOptions        []int                 `json:"table_page_size_options"`
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
+	MediaBarEnabled             bool                  `json:"media_bar_enabled"`
+	MediaBarItems               *[]dto.MediaBarItem   `json:"media_bar_items"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 
 	// 默认配置
@@ -1396,6 +1398,75 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		customMenuJSON = string(menuBytes)
 	}
 
+	const (
+		maxMediaBarItems    = 12
+		maxMediaBarLabelLen = 40
+		maxMediaBarURLLen   = 2048
+		maxMediaBarIDLen    = 32
+	)
+	mediaBarJSON := previousSettings.MediaBarItems
+	if strings.TrimSpace(mediaBarJSON) == "" {
+		mediaBarJSON = "[]"
+	}
+	if req.MediaBarItems != nil {
+		items := *req.MediaBarItems
+		if len(items) > maxMediaBarItems {
+			response.BadRequest(c, "Too many media bar items (max 12)")
+			return
+		}
+		for i, item := range items {
+			items[i].Icon = strings.TrimSpace(item.Icon)
+			items[i].Label = strings.TrimSpace(item.Label)
+			items[i].URL = strings.TrimSpace(item.URL)
+			if items[i].Icon != "" && !service.MediaBarIconAllowed(items[i].Icon) {
+				response.BadRequest(c, "Media bar icon is not supported")
+				return
+			}
+			if len(items[i].Label) > maxMediaBarLabelLen {
+				response.BadRequest(c, "Media bar label is too long (max 40 characters)")
+				return
+			}
+			if items[i].URL != "" {
+				if len(items[i].URL) > maxMediaBarURLLen {
+					response.BadRequest(c, "Media bar URL is too long (max 2048 characters)")
+					return
+				}
+				if err := config.ValidateAbsoluteHTTPURL(items[i].URL); err != nil {
+					response.BadRequest(c, "Media bar URL must be an absolute http(s) URL")
+					return
+				}
+			}
+			if strings.TrimSpace(item.ID) == "" {
+				id, err := generateMenuItemID()
+				if err != nil {
+					response.Error(c, http.StatusInternalServerError, "Failed to generate media bar item ID")
+					return
+				}
+				items[i].ID = id
+			} else if len(item.ID) > maxMediaBarIDLen {
+				response.BadRequest(c, "Media bar item ID is too long (max 32 characters)")
+				return
+			} else if !menuItemIDPattern.MatchString(item.ID) {
+				response.BadRequest(c, "Media bar item ID contains invalid characters")
+				return
+			}
+		}
+		seenMedia := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			if _, exists := seenMedia[item.ID]; exists {
+				response.BadRequest(c, "Duplicate media bar item ID: "+item.ID)
+				return
+			}
+			seenMedia[item.ID] = struct{}{}
+		}
+		mediaBytes, err := json.Marshal(items)
+		if err != nil {
+			response.BadRequest(c, "Failed to serialize media bar items")
+			return
+		}
+		mediaBarJSON = string(mediaBytes)
+	}
+
 	// 自定义端点验证
 	const (
 		maxCustomEndpoints        = 10
@@ -1699,6 +1770,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
 		TablePageSizeOptions:                   req.TablePageSizeOptions,
 		CustomMenuItems:                        customMenuJSON,
+		MediaBarEnabled:                        req.MediaBarEnabled,
+		MediaBarItems:                          mediaBarJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
 		DefaultBalance:                         req.DefaultBalance,
@@ -2365,6 +2438,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,
 		TablePageSizeOptions:                                   updatedSettings.TablePageSizeOptions,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
+		MediaBarEnabled:                                        updatedSettings.MediaBarEnabled,
+		MediaBarItems:                                          dto.ParseMediaBarItems(updatedSettings.MediaBarItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,

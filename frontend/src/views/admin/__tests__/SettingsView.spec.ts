@@ -395,6 +395,8 @@ const baseSettingsResponse = {
   table_page_size_options: [10, 20, 50, 100],
   backend_mode_enabled: false,
   custom_menu_items: [],
+  media_bar_enabled: false,
+  media_bar_items: [],
   custom_endpoints: [],
   frontend_url: "",
   smtp_host: "",

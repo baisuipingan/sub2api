@@ -1,29 +1,18 @@
 <template>
-  <AppLayout>
-    <div class="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-8">
+  
+    <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('tickets.adminTitle') }}</h1>
-          <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ t('tickets.adminHint') }}</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <Select
-            v-model="statusFilter"
-            :options="statusOptions"
-            class="w-40"
-            :aria-label="t('tickets.columnStatus')"
-            @change="reload"
-          />
+        <SegmentedControl :model-value="statusFilter" :options="statusOptions" @update:model-value="onStatus" />
+        <form class="flex items-center gap-2" @submit.prevent="reload">
           <input
             v-model="search"
-            class="input !w-56 !py-1.5 text-sm"
+            class="input !h-10 !w-56 !py-0 text-sm"
             :placeholder="t('tickets.searchPlaceholder')"
-            @keyup.enter="reload"
           />
-          <button class="btn btn-secondary !py-1.5" type="button" @click="reload">
+          <button class="btn btn-secondary" type="submit">
             {{ t('tickets.search') }}
           </button>
-        </div>
+        </form>
       </div>
 
       <div class="card overflow-hidden">
@@ -122,7 +111,7 @@
         </div>
       </template>
     </BaseDialog>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -134,7 +123,6 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Textarea from '@/components/common/TextArea.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
@@ -142,7 +130,7 @@ import TicketScreenshotPicker from '@/components/tickets/TicketScreenshotPicker.
 import TicketMessageAttachments from '@/components/tickets/TicketMessageAttachments.vue'
 import { clearTicketAttachmentCache, createTicketOperation } from '@/lib/ticketAttachments'
 import { ticketErrorKey } from '@/lib/ticketErrors'
-import Select from '@/components/common/Select.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import StatusBadge from '@/components/tickets/TicketStatusBadge.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -223,6 +211,11 @@ async function load() {
 function reload() {
   page.value = 1
   void load()
+}
+
+function onStatus(value: string) {
+  statusFilter.value = value
+  reload()
 }
 
 function changePage(next: number) {

@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <TablePageLayout>
       <template #filters>
         <form class="card flex flex-wrap items-end gap-3 p-4" @submit.prevent="search">
@@ -36,7 +36,7 @@
       <WorkbenchConversationDetail v-if="selected" :key="selected.rowKey" :entry="selected" />
     </BaseDialog>
     <TotpStepUpDialog :controller="stepUp" />
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -47,7 +47,6 @@ import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 import { chatError } from '@/utils/workbenchChatError'

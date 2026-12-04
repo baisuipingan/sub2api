@@ -23,10 +23,12 @@
         </p>
       </div>
       <div class="bs-chat-files-body">
-        <section class="account-files-list" aria-label="文件列表" :aria-busy="loading">
-          <article v-for="file in files" :key="file.version_id" class="account-file-row">
-            <button type="button" class="account-file-main bs-chat-text-button" @click="selected = file">
-              <Icon name="document" size="md" />
+        <section class="account-files-grid" aria-label="文件列表" :aria-busy="loading">
+          <article v-for="file in files" :key="file.version_id" class="account-file-card" :class="{ 'is-open': selected?.version_id === file.version_id }">
+            <button type="button" class="account-file-open" @click="selected = file">
+              <span class="account-file-mark" aria-hidden="true">
+                <Icon name="document" size="md" />
+              </span>
               <span>
                 <strong :title="file.name">{{ file.name }}</strong>
                 <small>{{ formatBytes(file.bytes) }} · {{ file.source === 'generated' || file.role === 'output' ? '对话成果' : '上传资料' }}<span v-if="file.conversation_count"> · {{ file.conversation_count }} 个对话引用</span><span v-if="file.in_library && file.conversation_count"> · 已保留</span></small>
@@ -43,7 +45,7 @@
                 <Icon name="clock" size="sm" />
               </button>
               <button v-if="file.conversation_count && !file.in_library" type="button" class="bs-chat-text-button" title="删除原对话后仍保留此文件" :disabled="saving" @click="save(file)">保留</button>
-              <button type="button" class="bs-chat-icon" :aria-label="`删除${file.name}`" title="删除" @click="askDelete(file)">
+              <button type="button" class="bs-chat-icon account-file-delete" :aria-label="`删除${file.name}`" title="删除" @click="askDelete(file)">
                 <Icon name="trash" size="sm" />
               </button>
             </div>
@@ -51,8 +53,8 @@
           <p v-if="!files.length && !loading && !error" class="bs-chat-empty-library">
             {{ query || source || kind ? '没有找到匹配的文件。' : '上传的资料和对话成果会显示在这里。' }}
           </p>
-          <p v-if="loading" class="bs-chat-muted p-3" role="status">正在加载文件…</p>
-          <button v-if="cursor" type="button" class="bs-chat-text-button" :disabled="loading" @click="loadMore">加载更多</button>
+          <p v-if="loading" class="bs-chat-muted account-files-status" role="status">正在加载文件…</p>
+          <button v-if="cursor" type="button" class="bs-chat-text-button account-files-more" :disabled="loading" @click="loadMore">加载更多</button>
         </section>
         <div v-if="selected" class="bs-chat-files-preview">
           <ResourcePreview :file="selected" :files="files" :load-file="standaloneAgent ? readStandaloneFile : undefined" read-only hide-fullscreen
@@ -332,16 +334,71 @@ onBeforeUnmount(() => { ++epoch; versionRequest?.abort(); downloadRequest?.abort
 </script>
 
 <style scoped>
-.account-files-toolbar { padding: 12px 24px; border-bottom: 1px solid var(--bc-border); }
-.account-files-list { flex: 1; min-width: 0; overflow: auto; padding: 4px 24px; }
-.account-file-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--bc-border); padding: 6px 0; }
+.account-files-toolbar { padding: 16px 32px; border-bottom: 1px solid var(--bc-border); }
+.account-files-grid {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  overflow: auto;
+  padding: 16px 32px 20px;
+}
+.account-file-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--bc-border);
+  border-radius: 14px;
+  background: var(--bc-fill);
+  padding: 14px 14px 8px;
+}
+.account-file-card:hover,
+.account-file-card.is-open { border-color: #c5cedd; }
+.dark .account-file-card:hover,
+.dark .account-file-card.is-open { border-color: #4a5164; }
+.account-file-card.is-open { box-shadow: inset 0 0 0 1px var(--bc-blue); }
+.account-file-open {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.account-file-mark {
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--bc-page);
+  color: var(--bc-blue);
+}
+.account-file-open > span:last-child { min-width: 0; max-width: 100%; }
+.account-file-open strong,
+.account-file-main strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.account-file-open small,
+.account-file-main small { display: block; color: var(--bc-muted); font-size: 12px; line-height: 18px; }
+.account-file-actions { display: flex; align-items: center; gap: 2px; margin: 0 -4px; }
+.account-file-delete { margin-left: auto; }
+.account-files-status,
+.account-files-more,
+.bs-chat-empty-library { grid-column: 1 / -1; }
+.account-file-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--bc-border); padding: 12px 0; }
 .account-file-main { display: flex; flex: 1; min-width: 0; text-align: start; }
 .account-file-main > svg { flex: none; color: var(--bc-muted); }
 .account-file-main > span { min-width: 0; }
-.account-file-main strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.account-file-main small { display: block; color: var(--bc-muted); font-size: 12px; }
-.account-file-actions { display: flex; align-items: center; gap: 2px; }
 @media (max-width: 767px) {
-  .account-files-toolbar, .account-files-list { padding-inline: 12px; }
+  .account-files-toolbar, .account-files-grid { padding-inline: 12px; }
+  .account-files-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 }
 </style>

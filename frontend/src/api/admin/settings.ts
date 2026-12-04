@@ -9,6 +9,7 @@ import type {
   AccountPlatform,
   CustomEndpoint,
   CustomMenuItem,
+  MediaBarItem,
   LoginAgreementDocument,
   NotifyEmailEntry,
 } from "@/types";
@@ -496,6 +497,8 @@ export interface SystemSettings {
   table_page_size_options: number[];
   backend_mode_enabled: boolean;
   custom_menu_items: CustomMenuItem[];
+  media_bar_enabled: boolean;
+  media_bar_items: MediaBarItem[];
   custom_endpoints: CustomEndpoint[];
   // SMTP settings
   smtp_host: string;
@@ -850,6 +853,8 @@ export interface UpdateSettingsRequest {
   table_page_size_options?: number[];
   backend_mode_enabled?: boolean;
   custom_menu_items?: CustomMenuItem[];
+  media_bar_enabled?: boolean;
+  media_bar_items?: MediaBarItem[];
   custom_endpoints?: CustomEndpoint[];
   smtp_host?: string;
   smtp_port?: number;

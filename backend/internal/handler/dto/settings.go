@@ -7,6 +7,15 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+// MediaBarItem is one icon on the left contact rail.
+type MediaBarItem struct {
+	ID        string `json:"id"`
+	Icon      string `json:"icon"`
+	Label     string `json:"label"`
+	URL       string `json:"url"`
+	SortOrder int    `json:"sort_order"`
+}
+
 // CustomMenuItem represents a user-configured custom menu entry.
 type CustomMenuItem struct {
 	ID             string `json:"id"`
@@ -165,6 +174,8 @@ type SystemSettings struct {
 	TableDefaultPageSize        int              `json:"table_default_page_size"`
 	TablePageSizeOptions        []int            `json:"table_page_size_options"`
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
+	MediaBarEnabled             bool             `json:"media_bar_enabled"`
+	MediaBarItems               []MediaBarItem   `json:"media_bar_items"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
 	DefaultConcurrency           int                          `json:"default_concurrency"`
@@ -407,6 +418,8 @@ type PublicSettings struct {
 	TableDefaultPageSize                int                      `json:"table_default_page_size"`
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
+	MediaBarEnabled                     bool                     `json:"media_bar_enabled"`
+	MediaBarItems                       []MediaBarItem           `json:"media_bar_items"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
@@ -595,6 +608,36 @@ type PreviewEmailTemplateRequest struct {
 type EmailTemplatePreviewResponse struct {
 	Subject string `json:"subject"`
 	HTML    string `json:"html"`
+}
+
+// ParseMediaBarItems parses a JSON string into media bar rows.
+// Returns an empty slice on empty or invalid input.
+func ParseMediaBarItems(raw string) []MediaBarItem {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return []MediaBarItem{}
+	}
+	var items []MediaBarItem
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return []MediaBarItem{}
+	}
+	if items == nil {
+		return []MediaBarItem{}
+	}
+	return items
+}
+
+// PublicMediaBar hides the rail unless it is enabled and at least one row has
+// a built-in icon plus an absolute http(s) link.
+func PublicMediaBar(enabled bool, raw string) (bool, []MediaBarItem) {
+	if !enabled {
+		return false, []MediaBarItem{}
+	}
+	items := ParseMediaBarItems(string(service.DisplayableMediaBarJSON(raw)))
+	if len(items) == 0 {
+		return false, []MediaBarItem{}
+	}
+	return true, items
 }
 
 // ParseCustomMenuItems parses a JSON string into a slice of CustomMenuItem.

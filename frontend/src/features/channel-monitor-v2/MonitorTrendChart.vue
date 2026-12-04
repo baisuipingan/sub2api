@@ -60,6 +60,8 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { computed, ref, watch } from 'vue'
+import { useIsDark } from '@/composables/useIsDark'
+import { categoryTimeTicks, timeAxisTitle } from '@/utils/chartTimeAxis'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -98,9 +100,7 @@ const chartRef = ref<HTMLElement | null>(null)
 const zoom = ref<ZoomState>(resetZoom())
 const zoomed = computed(() => isZoomed(zoom.value))
 
-const isDark = computed(() =>
-  typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
-)
+const isDark = useIsDark()
 
 const bucketLabel = computed(() => {
   const seconds = props.coverage?.bucket_seconds || 60
@@ -114,14 +114,7 @@ const bucketLabel = computed(() => {
 const chartData = computed(() => {
   const points = visibleTrend.value
   if (!points.length) return null
-  const labels = points.map((p) =>
-    new Intl.DateTimeFormat(locale.value || undefined, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(p.bucket_start))
-  )
+  const labels = points.map((p) => p.bucket_start)
   const errorRates = smoothTrend(points.map((p) => (p.metrics.error_rate || 0) * 100))
   const cacheRates = smoothTrend(points.map((p) => (p.metrics.cache_rate || 0) * 100))
   const ttftP50 = smoothTrend(points.map((p) => p.metrics.ttft?.p50_ms ?? null))
@@ -225,6 +218,7 @@ const chartOptions = computed(() => {
         padding: 10,
         displayColors: true,
         callbacks: {
+          title: (items: Array<{ dataIndex?: number }>) => timeAxisTitle(items, chartData.value?.labels ?? []),
           label(ctx: { dataset: { label?: string }; parsed: { y: number | null } }) {
             const label = ctx.dataset.label || ''
             const y = ctx.parsed.y
@@ -239,7 +233,18 @@ const chartOptions = computed(() => {
     },
     scales: {
       x: {
-        ticks: { color: text, maxRotation: 0, autoSkip: true, maxTicksLimit: 8, autoSkipPadding: 10, font: { size: 10 } },
+        ticks: {
+          color: text,
+          maxTicksLimit: 8,
+          autoSkipPadding: 10,
+          font: { size: 10 },
+          ...categoryTimeTicks(chartData.value?.labels ?? [], (label) => new Intl.DateTimeFormat(locale.value || undefined, {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          }).format(new Date(label))),
+        },
         grid: { display: false },
       },
       yPct: {

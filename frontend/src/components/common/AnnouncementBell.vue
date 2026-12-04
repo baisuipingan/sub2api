@@ -1,5 +1,5 @@
 <template>
-  <button type="button" class="relative flex h-9 w-9 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-dark-300 dark:hover:bg-dark-800" :aria-label="t('announcements.title')" @click="openCenter">
+  <button type="button" :class="appearance === 'oxa' ? 'oxa-tool is-icon relative' : 'relative flex h-9 w-9 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-dark-300 dark:hover:bg-dark-800'" :aria-label="t('announcements.title')" @click="openCenter">
     <Icon name="bell" size="md" />
     <span v-if="unreadCount" class="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500" :aria-label="t('announcements.newCount', { count: unreadCount })" />
   </button>
@@ -81,6 +81,7 @@ import { useAnnouncementStore } from '@/stores/announcements'
 import { extractApiErrorCode } from '@/utils/apiError'
 import type { AnnouncementCenterTab } from '@/api/announcements'
 
+withDefaults(defineProps<{ appearance?: 'plain' | 'oxa' }>(), { appearance: 'plain' })
 const { t, locale } = useI18n()
 const appStore = useAppStore()
 const announcementStore = useAnnouncementStore()

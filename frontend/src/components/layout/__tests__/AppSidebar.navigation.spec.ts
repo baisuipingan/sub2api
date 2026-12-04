@@ -85,14 +85,15 @@ describe('workspace sidebar navigation', () => {
 
   it('opens management from the admin console and the personal assistant from the creations section', async () => {
     const { sidebar, router } = await setup('/admin/dashboard')
-    await sidebar.get('.user-area-switcher a[href="/admin/workbench"]').trigger('click')
+    await sidebar.findAll('.user-area-switcher button')[1].trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/admin/workbench')
 
     const [management, personal] = sidebar.findAll('.sidebar-section')
     expect(management.text()).toContain('nav.workbenchManagement')
     expect(personal.text()).toContain('nav.myCreations')
-    expect(personal.get('a[href="/workbench/files"]').text()).toBe('nav.workbenchFiles')
+    expect(personal.get('a[href="/workbench/native"]').text()).toBe('nav.workbenchChat')
+    expect(personal.find('a[href="/workbench/files"]').exists()).toBe(false)
     expect(sidebar.find('a[href="/workbench/image"]').exists()).toBe(false)
 
     expect(management.get('a[href="/admin/workbench"]').classes()).toContain('sidebar-link-active')
@@ -107,12 +108,13 @@ describe('workspace sidebar navigation', () => {
   it('keeps personal destinations and excludes management links for regular users', async () => {
     auth.isAdmin = false
     const { sidebar, router } = await setup('/usage?period=month')
-    await sidebar.get('.user-area-switcher a[href="/workbench/native"]').trigger('click')
+    await sidebar.findAll('.user-area-switcher button')[1].trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/workbench/native')
     expect(sidebar.find('a[href^="/admin/workbench"]').exists()).toBe(false)
-    expect(sidebar.get('.sidebar-nav a[href="/workbench/files"]').text()).toBe('nav.workbenchFiles')
-    await sidebar.get('.user-area-switcher a[href="/usage?period=month"]').trigger('click')
+    expect(sidebar.get('.sidebar-nav a[href="/workbench/native"]').text()).toBe('nav.workbenchChat')
+    expect(sidebar.find('a[href="/workbench/files"]').exists()).toBe(false)
+    await sidebar.findAll('.user-area-switcher button')[0].trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/usage?period=month')
   })
@@ -130,16 +132,16 @@ describe('workspace sidebar navigation', () => {
   it('keeps the desktop collapse preference while showing full labels in the mobile drawer', async () => {
     app.sidebarCollapsed = true
     const { sidebar } = await setup('/admin/workbench')
-    expect(sidebar.get('aside').classes()).toContain('w-[58px]')
-    expect(sidebar.get('.user-area-switcher button').attributes('aria-expanded')).toBe('false')
+    expect(sidebar.get('aside').classes()).toContain('w-[106px]')
+    expect(sidebar.find('.user-area-switcher button span').exists()).toBe(false)
     expect(sidebar.get('a[href="/workbench/native"]').attributes('aria-label')).toBe('nav.workbenchChat')
 
     desktopQuery.matches = false
     desktopQuery.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
     app.mobileOpen = true
     await flushPromises()
-    expect(sidebar.get('aside').classes()).toContain('w-[220px]')
-    expect(sidebar.find('.user-area-switcher nav').exists()).toBe(true)
+    expect(sidebar.get('aside').classes()).toContain('w-[280px]')
+    expect(sidebar.find('.user-area-switcher button span').exists()).toBe(true)
     expect(sidebar.get('a[href="/workbench/native"] .sidebar-label').attributes('aria-hidden')).toBe('false')
     expect(app.sidebarCollapsed).toBe(true)
   })

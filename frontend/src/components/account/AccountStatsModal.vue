@@ -486,6 +486,7 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useIsDark } from '@/composables/useIsDark'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -532,9 +533,7 @@ const loading = ref(false)
 const stats = ref<AccountUsageStatsResponse | null>(null)
 
 // Dark mode detection
-const isDarkMode = computed(() => {
-  return document.documentElement.classList.contains('dark')
-})
+const isDarkMode = useIsDark()
 
 // Chart colors
 const chartColors = computed(() => ({

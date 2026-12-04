@@ -76,6 +76,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyTableDefaultPageSize:                      "20",
 		SettingKeyTablePageSizeOptions:                      "[10,20,50,100]",
 		SettingKeyCustomMenuItems:                           "[]",
+		SettingKeyMediaBarEnabled:                           "false",
+		SettingKeyMediaBarItems:                             "[]",
 		SettingKeyCustomEndpoints:                           "[]",
 		SettingKeyWeChatConnectEnabled:                      "false",
 		SettingKeyWeChatConnectAppID:                        "",
@@ -375,6 +377,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		RechargeLinkMode:                       s.getStringOrDefault(settings, SettingKeyRechargeLinkMode, "internal"),
 		RechargeCustomURL:                      strings.TrimSpace(settings[SettingKeyRechargeCustomURL]),
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
+		MediaBarEnabled:                        settings[SettingKeyMediaBarEnabled] == "true",
+		MediaBarItems:                          settings[SettingKeyMediaBarItems],
 		CustomEndpoints:                        settings[SettingKeyCustomEndpoints],
 		BackendModeEnabled:                     settings[SettingKeyBackendModeEnabled] == "true",
 	}

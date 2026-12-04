@@ -3,7 +3,7 @@
     <button
       type="button"
       @click="toggle"
-      :class="['date-picker-trigger', isOpen && 'date-picker-trigger-open']"
+      :class="['date-picker-trigger', quiet && 'date-picker-trigger-quiet', isOpen && 'date-picker-trigger-open']"
     >
       <span class="date-picker-icon">
         <Icon name="calendar" size="sm" />
@@ -89,6 +89,7 @@ interface DatePreset {
 interface Props {
   startDate: string
   endDate: string
+  quiet?: boolean
 }
 
 interface Emits {
@@ -325,13 +326,28 @@ onUnmounted(() => {
 .date-picker-trigger {
   @apply flex items-center gap-2;
   @apply rounded-lg px-3 py-2 text-sm;
-  @apply bg-white dark:bg-dark-800;
-  @apply border border-gray-200 dark:border-dark-600;
-  @apply text-gray-700 dark:text-gray-300;
+  border: 1px solid #d5dbe6;
+  background: #fff;
+  color: #5c6278;
   @apply transition-all duration-200;
-  @apply focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/30;
-  @apply hover:border-gray-300 dark:hover:border-dark-500;
+  @apply focus:border-[#3478f6] focus:outline-none focus:ring-2 focus:ring-[#3478f6]/30;
   @apply cursor-pointer;
+}
+
+.date-picker-trigger:hover {
+  border-color: #c5cedd;
+  background: #f4f6fa;
+}
+
+.dark .date-picker-trigger {
+  border-color: #3a4050;
+  background: #1e1e2c;
+  color: #c5cad6;
+}
+
+.dark .date-picker-trigger:hover {
+  border-color: #4a5164;
+  background: #262633;
 }
 
 .date-picker-trigger-open {

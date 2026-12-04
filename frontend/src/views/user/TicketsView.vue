@@ -1,32 +1,11 @@
 <template>
-  <AppLayout>
-    <div class="mx-auto max-w-6xl space-y-4 px-4 py-5 sm:px-8">
-      <!-- 标题 + 新建 -->
-      <div class="flex items-center justify-between gap-3">
-        <h1 class="text-lg font-semibold text-gray-900 dark:text-white">
-          {{ t('tickets.myTitle') }}
-        </h1>
+  
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl :model-value="activeStatus" :options="statusOptions" @update:model-value="selectStatus" />
         <button class="btn btn-primary" type="button" @click="openCreate">
           <Icon name="plus" size="sm" />
           {{ t('tickets.create') }}
-        </button>
-      </div>
-
-      <!-- 筛选 -->
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          v-for="tab in statusTabs"
-          :key="tab.value"
-          type="button"
-          class="rounded-full px-3 py-1.5 text-xs font-medium transition-colors"
-          :class="
-            activeStatus === tab.value
-              ? 'bg-primary-600 text-white'
-              : 'bg-white text-gray-600 ring-1 ring-gray-200 hover:bg-gray-50 dark:bg-dark-800 dark:text-dark-300 dark:ring-dark-600'
-          "
-          @click="selectStatus(tab.value)"
-        >
-          {{ t(tab.labelKey) }}
         </button>
       </div>
 
@@ -153,7 +132,7 @@
         </div>
       </template>
     </BaseDialog>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -166,9 +145,9 @@
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import Input from '@/components/common/Input.vue'
 import Textarea from '@/components/common/TextArea.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
@@ -204,12 +183,12 @@ const total = ref(0)
 const pages = ref(1)
 const activeStatus = ref<string>('')
 
-const statusTabs = [
-  { value: '', labelKey: 'tickets.filterAll' },
-  { value: 'pending', labelKey: 'tickets.status.pending' },
-  { value: 'replied', labelKey: 'tickets.status.replied' },
-  { value: 'closed', labelKey: 'tickets.status.closed' }
-] as const
+const statusOptions = computed(() => [
+  { value: '', label: t('tickets.filterAll') },
+  { value: 'pending', label: t('tickets.status.pending') },
+  { value: 'replied', label: t('tickets.status.replied') },
+  { value: 'closed', label: t('tickets.status.closed') }
+])
 
 const createOpen = ref(false)
 const form = reactive({ title: '', content: '' })

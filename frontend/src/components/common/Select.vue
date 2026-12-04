@@ -524,19 +524,38 @@ onUnmounted(() => {
 
 <style scoped>
 .select-trigger {
-  @apply flex w-full items-center justify-between gap-2;
-  @apply rounded-xl px-4 py-2.5 text-sm;
-  @apply bg-white dark:bg-dark-800;
-  @apply border border-gray-200 dark:border-dark-600;
-  @apply text-gray-900 dark:text-gray-100;
-  @apply transition-all duration-200;
-  @apply focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/30;
-  @apply hover:border-gray-300 dark:hover:border-dark-500;
-  @apply cursor-pointer;
+  display: flex;
+  width: 100%;
+  height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 14px;
+  border: 1px solid #d5dbe6;
+  background: #fff;
+  padding: 0 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #10142c;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.select-trigger:hover {
+  border-color: #c5cedd;
+}
+
+.select-trigger:focus,
 .select-trigger-open {
-  @apply border-primary-500 ring-2 ring-primary-500/30;
+  border-color: #3478f6;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(52, 120, 246, 0.2);
+}
+
+.dark .select-trigger {
+  border-color: #3a4050;
+  background: #1e1e2c;
+  color: #f4f6fa;
 }
 
 .select-trigger-error {

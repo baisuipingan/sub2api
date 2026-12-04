@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useIsDark } from '@/composables/useIsDark'
+import { categoryTimeTicks, timeAxisTitle } from '@/utils/chartTimeAxis'
 import { useI18n } from 'vue-i18n'
 import {
   Chart as ChartJS,
@@ -34,7 +36,8 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 
-const isDarkMode = computed(() => document.documentElement.classList.contains('dark'))
+const isDarkMode = useIsDark()
+const axisLabels = computed(() => props.points.map((point) => point.bucket_start))
 const colors = computed(() => ({
   red: '#ef4444',
   redAlpha: '#ef444420',
@@ -63,7 +66,7 @@ const hasUpstreamErrors = computed(() => totalUpstreamErrors.value > 0)
 const chartData = computed(() => {
   if (!props.points.length || totalDisplayed.value <= 0) return null
   return {
-    labels: props.points.map((p) => formatHistoryLabel(p.bucket_start, props.timeRange)),
+    labels: axisLabels.value,
     datasets: [
       {
         label: t('admin.ops.errorsSla'),
@@ -125,7 +128,10 @@ const options = computed(() => {
         borderColor: c.grid,
         borderWidth: 1,
         padding: 10,
-        displayColors: true
+        displayColors: true,
+        callbacks: {
+          title: (items: Array<{ dataIndex?: number }>) => timeAxisTitle(items, axisLabels.value)
+        }
       }
     },
     scales: {
@@ -136,8 +142,8 @@ const options = computed(() => {
           color: c.text,
           font: { size: 10 },
           maxTicksLimit: 8,
-          autoSkip: true,
-          autoSkipPadding: 10
+          autoSkipPadding: 10,
+          ...categoryTimeTicks(axisLabels.value, (label) => formatHistoryLabel(label, props.timeRange))
         }
       },
       y: {

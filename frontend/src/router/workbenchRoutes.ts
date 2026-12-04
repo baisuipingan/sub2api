@@ -4,7 +4,7 @@ import { useAuthStore } from '@/stores/auth'
 import { workspaceDefault } from './workspace'
 import { workbenchProjectRoute } from './workbenchConversation'
 
-const userMeta = { requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal' } as const
+const userMeta = { requiresAuth: true, requiresAdmin: false, workspaceArea: 'workbench', workspaceContext: 'personal', shell: 'immersive' } as const
 const adminMeta = { requiresAuth: true, requiresAdmin: true, workspaceArea: 'workbench', workspaceContext: 'admin' } as const
 
 export const workbenchRoutes: RouteRecordRaw[] = [

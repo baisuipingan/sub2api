@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <TablePageLayout>
       <template #filters><div class="card p-4 sm:p-6"><header class="mb-4 flex flex-wrap items-start justify-between gap-3"><div><h2 class="text-lg font-semibold">用户文件</h2><p class="mt-1 text-xs text-gray-500 dark:text-dark-400">查看用户上传的资料和对话助手生成的文件。点击文件后加载内容。</p></div><button type="button" class="btn btn-secondary" :disabled="loading" @click="load"><Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />刷新</button></header><form class="flex flex-wrap items-end gap-3" @submit.prevent="search"><div class="w-full sm:w-80"><UserSearchSelect ref="userPicker" id="office-files-user" v-model="userId" label="用户" placeholder="搜索名称、昵称或邮箱" :error="filterError" @change="onUserChange" /></div><button type="submit" class="btn btn-primary" :disabled="loading">搜索</button><button type="button" class="btn btn-secondary" @click="reset">重置</button></form><p v-if="error" role="alert" class="mt-3 text-sm text-red-600">{{ error }}</p></div></template>
       <template #table><DataTable class="workbench-resources-table" :data="items" :columns="columns" :loading="loading" row-key="version_id">
@@ -31,11 +31,10 @@
       <template #pagination><Pagination v-if="total" :total="total" :page="page" :page-size="pageSize" @update:page="setPage" @update:page-size="setPageSize" /></template>
     </TablePageLayout>
     <BaseDialog :show="!!selected" title="查看用户文件" width="extra-wide" @close="selected = null"><p class="mb-3 text-xs text-gray-500">{{ selected?.user_name || selected?.user_email }} · #{{ selected?.user_id }}</p><div v-if="selected" class="bs-chat h-[70dvh] overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600"><WorkbenchAdminResourcePreview :key="selected.version_id" :file="selected" @close="selected = null" /></div></BaseDialog>
-  </AppLayout>
+  
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'

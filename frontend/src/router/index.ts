@@ -14,6 +14,8 @@ import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import { workbenchRoutes } from './workbenchRoutes'
+import { withAppShell } from './appShell'
+import { pageStateKey } from './pageStateKey'
 
 /**
  * Route definitions with lazy loading
@@ -202,7 +204,8 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: false,
       title: 'Dashboard',
       titleKey: 'dashboard.title',
-      descriptionKey: 'dashboard.welcomeMessage'
+      descriptionKey: 'dashboard.welcomeMessage',
+      embeddedTitle: true
     }
   },
   {
@@ -779,13 +782,14 @@ const routes: RouteRecordRaw[] = [
  */
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  routes,
-  scrollBehavior(_to, _from, savedPosition) {
-    // Scroll to saved position when using browser back/forward
+  routes: withAppShell(routes),
+  scrollBehavior(to, from, savedPosition) {
     if (savedPosition) {
       return savedPosition
     }
-    // Scroll to top for new routes
+    if (from.matched.length > 0 && pageStateKey(to) === pageStateKey(from)) {
+      return false
+    }
     return { top: 0 }
   }
 })
