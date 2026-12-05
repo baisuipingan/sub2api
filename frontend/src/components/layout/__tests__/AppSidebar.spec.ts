@@ -40,6 +40,11 @@ describe('AppSidebar scroll position persistence', () => {
     expect(componentSource).toContain('workspaceNavigation.scrollPositions')
     expect(componentSource).toContain('nextTick')
   })
+
+  it('keys sidebar scroll by area and role rather than route context so admin console scrolling stays stable', () => {
+    expect(componentSource).toContain("workspaceKey(workspace.value.area, isAdmin.value ? 'admin' : 'personal')")
+    expect(componentSource).not.toContain('workspaceKey(workspace.value.area, workspace.value.context)')
+  })
 })
 
 describe('AppSidebar collapsible groups', () => {

@@ -58,7 +58,8 @@
 .bs-composer-ctx-action.is-emphasized { border-color:transparent; background:var(--bc-ink); color:var(--bc-page); }
 .bs-composer-ctx-action.is-emphasized:hover:enabled { opacity:0.88; }
 .bs-composer-tool-tag { display:inline-flex; flex:none; min-height:30px; align-items:center; gap:5px; padding:2px 11px; border:1px solid transparent; border-radius:999px; background:transparent; color:var(--bc-muted); font-family:inherit; font-size:12.5px; font-weight:500; line-height:18px; white-space:nowrap; cursor:pointer; transition:background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
-.bs-composer-tool-tag.is-active { border-color:var(--bc-border); background:var(--bc-fill-2); color:var(--bc-ink); }
+.bs-composer-tool-tag.is-active { border-color:rgba(52,120,246,0.28); background:#eef4ff; color:#1a34c2; }
+.dark .bs-composer-tool-tag.is-active { border-color:rgba(75,144,241,0.36); background:rgba(52,120,246,0.16); color:#7cb0ff; }
 .bs-composer-tool-tag:disabled,.bs-composer-tool-tag[aria-disabled=true] { color:var(--bc-muted); opacity:0.48; cursor:default; }
 .bs-composer-tool-tag>svg { flex:none; width:14px; height:14px; }
 .bs-composer-tool-tag>.bs-composer-tool-remove { width:12px; height:12px; margin-inline-start:1px; }
@@ -112,7 +113,7 @@
 .bs-composer-picker-status { display:flex; align-items:center; justify-content:center; gap:8px; padding:48px 16px; color:var(--bc-muted); font-size:13px; }
 .bs-composer-picker-more { width:100%; min-height:36px; margin-top:8px; border:0; border-radius:8px; background:var(--bc-fill); color:var(--bc-blue); font-size:13px; }
 .bs-composer-picker-footer { display:flex; width:100%; align-items:center; gap:8px; }.bs-composer-picker-footer>span { flex:1; color:#81858c; font-size:13px; }
-@media (hover:hover) and (pointer:fine) { .bs-composer-tool-tag:hover:enabled:not([aria-disabled=true]) { background:var(--bc-fill-2); color:var(--bc-ink); }.bs-composer-tool-tag.is-active:hover:enabled { background:var(--bc-fill-2); }.bs-native-composer .bs-composer-add:hover,.bs-native-composer .select-trigger:hover { background:var(--bc-fill-2); color:var(--bc-ink); }.bs-native-composer .bs-chat-submit:hover:enabled { opacity:0.86; }.bs-composer-menu .bs-composer-command-row:hover:enabled,.bs-composer-menu .bs-composer-command-row:focus-visible { background:var(--bc-fill-2); } }
+@media (hover:hover) and (pointer:fine) { .bs-composer-tool-tag:hover:enabled:not([aria-disabled=true]) { background:var(--bc-fill-2); color:var(--bc-ink); }.bs-composer-tool-tag.is-active:hover:enabled { border-color:rgba(52,120,246,0.42); background:#e1ecff; color:#1a34c2; }.dark .bs-composer-tool-tag.is-active:hover:enabled { border-color:rgba(75,144,241,0.5); background:rgba(52,120,246,0.24); color:#9cc4ff; }.bs-native-composer .bs-composer-add:hover,.bs-native-composer .select-trigger:hover { background:var(--bc-fill-2); color:var(--bc-ink); }.bs-native-composer .bs-chat-submit:hover:enabled { opacity:0.86; }.bs-composer-menu .bs-composer-command-row:hover:enabled,.bs-composer-menu .bs-composer-command-row:focus-visible { background:var(--bc-fill-2); } }
 @container (width <= 560px) { .bs-native-composer .bs-chat-composer-trailing { gap:8px; } }
 @media (max-width:767px) { .bs-native-composer .bs-composer-editor { font-size:16px; }.bs-native-composer .bs-chat-composer-toolbar,.bs-native-composer .bs-chat-composer-leading { gap:8px; }.bs-native-composer .bs-chat-model-select { max-width:160px; } }
 @media (max-width:420px) { .bs-native-composer .bs-chat-model-select { max-width:140px; min-width:70px; }.bs-native-composer .bs-chat-composer-trailing { gap:4px; }.bs-composer-command-description { font-size:11px; } }

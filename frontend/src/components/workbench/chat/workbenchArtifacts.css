@@ -3,7 +3,11 @@
  * Kept local to the workbench; inherited colors also support its preview portal. */
 .bso-task-turn { min-width:0; }
 .bs-chat-turn-process-body { margin-top:4px; }
-.bs-chat-step-commentary { margin:8px 0 6px; color:var(--bc-ink); white-space:pre-wrap; }
+/* 中间说明文字通过 ChatMarkdown(breaks:true) 渲染，禁止继承 white-space:pre-wrap 导致 </p>\n 产生底部大空行；
+ * 同时采用上宽下窄间距（12px / 6px），符合「承上启下、引出下方工具调用」的视觉归属节奏 */
+.bs-chat-step-commentary { margin:12px 0 6px; color:var(--bc-ink); }
+.bs-chat-step-commentary .bs-chat-markdown,
+.bs-chat-step-commentary.bs-chat-markdown { font-size:13.5px; line-height:1.65; }
 .bso-breathing { display:inline-flex; align-items:center; gap:7px; min-height:24px; margin:6px 0 4px; color:var(--bc-muted,#7a7f94); font-size:12.5px; line-height:18px; }
 .bso-breathing svg { flex:none; color:var(--bc-ink,#121537); opacity:.7; }
 .bso-file-type-icon { display:inline-flex; flex:0 0 36px; align-items:center; justify-content:center; width:36px; height:36px; position:relative; border-radius:10px; background:#f2f3f6; color:#374151; }

@@ -107,7 +107,6 @@
               <span class="oxa-admin-asset-label">{{ t('admin.dashboard.activeUsers') }}</span>
               <span class="oxa-admin-asset-val">
                 {{ formatNumber(stats.active_users) }}
-                <small>{{ formatDuration(stats.average_duration_ms) }}</small>
               </span>
             </div>
           </section>

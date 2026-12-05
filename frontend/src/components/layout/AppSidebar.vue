@@ -401,7 +401,9 @@ const adminCustomIds = computed(() => isAdmin.value
   ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => String(item.id))
   : [])
 const workspace = computed(() => workspaceLocation(route, adminCustomIds.value))
-const scrollKey = computed(() => workspaceKey(workspace.value.area, workspace.value.context))
+// 管理员在同一区域（控制台或工作台）内上下共用同一个侧栏滚动容器，
+// 按「角色 + 区域」记录滚动位置，避免点击底部个人菜单时把最底端 scrollTop 误存进 admin:console，导致切回仪表盘时自动滚到底部
+const scrollKey = computed(() => workspaceKey(workspace.value.area, isAdmin.value ? 'admin' : 'personal'))
 let sidebarOwner = { userId: authStore.user?.id ?? null, key: scrollKey.value }
 let restoringSidebar = false
 

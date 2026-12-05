@@ -1,5 +1,5 @@
 <template>
-  <div class="card oxa-panel" :aria-busy="(activeView === 'model_distribution' ? loading : rankingLoading) || undefined">
+  <div class="card oxa-panel flex flex-col" :aria-busy="(activeView === 'model_distribution' ? loading : rankingLoading) || undefined">
     <div class="oxa-panel-head">
       <h3 class="oxa-panel-title">
         {{ !enableRankingView || activeView === 'model_distribution'
@@ -32,12 +32,12 @@
 
     <div
       v-if="activeView === 'model_distribution' && displayModelStats.length > 0 && chartData"
-      class="flex min-w-0 flex-col items-center gap-4 px-7 pb-6 sm:flex-row sm:items-center sm:gap-5"
+      class="flex min-h-0 flex-1 min-w-0 flex-col items-center gap-4 px-7 pb-6 sm:flex-row sm:items-center sm:gap-5"
     >
       <div class="h-36 w-36 shrink-0">
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
-      <div class="max-h-56 min-w-0 w-full flex-1 overflow-auto">
+      <div class="max-h-[268px] min-w-0 w-full flex-1 overflow-auto">
         <table class="oxa-dist-table w-max min-w-full whitespace-nowrap text-xs">
           <thead>
             <tr class="text-[#7f8297] dark:text-[#7f8297]">
@@ -124,11 +124,11 @@
       <LoadingSpinner />
     </div>
     <ChartFrame v-else-if="rankingError" class="px-7 pb-6" :caption="t('admin.dashboard.failedToLoad')" error />
-    <div v-else-if="rankingDisplayItems.length > 0 && rankingChartData" class="flex min-w-0 flex-col items-center gap-4 px-7 pb-6 sm:flex-row sm:items-center sm:gap-5">
+    <div v-else-if="rankingDisplayItems.length > 0 && rankingChartData" class="flex min-h-0 flex-1 min-w-0 flex-col items-center gap-4 px-7 pb-6 sm:flex-row sm:items-center sm:gap-5">
       <div class="h-36 w-36 shrink-0">
         <Doughnut :data="rankingChartData" :options="rankingDoughnutOptions" />
       </div>
-      <div class="max-h-56 min-w-0 w-full flex-1 overflow-auto">
+      <div class="max-h-[268px] min-w-0 w-full flex-1 overflow-auto">
         <table class="oxa-dist-table w-max min-w-full whitespace-nowrap text-xs">
           <thead>
             <tr class="text-[#7f8297]">
