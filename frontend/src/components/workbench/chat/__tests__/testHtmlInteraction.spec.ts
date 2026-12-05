@@ -111,7 +111,7 @@ describe('InteractiveHtmlPreview', () => {
 
     const iframe = wrapper.get('iframe')
     expect(iframe.attributes('src')).toBe(workbenchSandboxURL)
-    expect(iframe.attributes('sandbox')).toBe('allow-scripts')
+    expect(iframe.attributes('sandbox')).toBe('allow-scripts allow-forms')
     expect(iframe.attributes('sandbox')).not.toContain('allow-same-origin')
     expect(iframe.attributes('referrerpolicy')).toBe('no-referrer')
 

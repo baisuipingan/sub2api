@@ -112,7 +112,7 @@
     }
   }
 
-  async function mountUserDocument(html) {
+  async function mountUserDocument(html, mode) {
     const parser = new DOMParser()
     const parsed = parser.parseFromString(String(html || ''), 'text/html')
     sanitizeExternalAttributes(parsed)
@@ -211,7 +211,7 @@
     if (typeof window.onload === 'function') {
       try { window.onload(new Event('load')) } catch (err) { recordError(err instanceof Error ? err.message : err) }
     }
-    await nextAnimationFrame()
+    await settleFrame(mode === 'test')
   }
 
   function executeScript(spec) {
@@ -233,13 +233,17 @@
     })
   }
 
-  function nextAnimationFrame() {
+  // 跨源隔离 iframe（sandbox="allow-scripts" 无 allow-same-origin）在离屏或不可见时，
+  // Chromium 会彻底冻结 requestAnimationFrame 导致永久挂起；测试态固定用 setTimeout，预览态加 50ms 兜底竞速。
+  function settleFrame(isTest = true) {
+    if (isTest || typeof requestAnimationFrame !== 'function') {
+      return new Promise(resolve => setTimeout(resolve, 20))
+    }
     return new Promise(resolve => {
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => setTimeout(resolve, 16))
-      } else {
-        setTimeout(resolve, 16)
-      }
+      let done = false
+      const finish = () => { if (!done) { done = true; resolve() } }
+      const timer = setTimeout(finish, 50)
+      requestAnimationFrame(() => { clearTimeout(timer); setTimeout(finish, 16) })
     })
   }
 
@@ -365,7 +369,7 @@
           }
           el.dispatchEvent(new Event('input', { bubbles: true }))
           el.dispatchEvent(new Event('change', { bubbles: true }))
-          await nextAnimationFrame()
+          await settleFrame(true)
         } else if (step.action === 'click') {
           const el = resolveTarget(step.target)
           assertInteractable(el, step.target)
@@ -386,7 +390,7 @@
           } else {
             el.dispatchEvent(new MouseEvent('click', coords))
           }
-          await nextAnimationFrame()
+          await settleFrame(true)
         } else if (step.action === 'press') {
           const el = step.target ? resolveTarget(step.target) : (document.activeElement || document.body)
           const key = step.key === 'Space' ? ' ' : step.key
@@ -394,7 +398,7 @@
           const init = { key, code, bubbles: true, cancelable: true }
           el.dispatchEvent(new KeyboardEvent('keydown', init))
           el.dispatchEvent(new KeyboardEvent('keyup', init))
-          await nextAnimationFrame()
+          await settleFrame(true)
         } else {
           throw new Error(`不支持的测试动作：${step.action}`)
         }
@@ -435,7 +439,7 @@
     hostPort.start()
 
     try {
-      await mountUserDocument(data.html)
+      await mountUserDocument(data.html, data.mode)
       if (data.mode === 'test') {
         const report = await runSteps(Array.isArray(data.steps) ? data.steps : [])
         hostPort.postMessage({ type: 'test-report', report })

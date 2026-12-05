@@ -6,9 +6,8 @@
       ref="frame"
       :src="workbenchSandboxURL"
       :title="title"
-      sandbox="allow-scripts"
+      sandbox="allow-scripts allow-forms"
       referrerpolicy="no-referrer"
-      @load="onFrameLoad"
     />
   </div>
 </template>
@@ -26,11 +25,9 @@ const failure = ref('')
 
 let port: MessagePort | undefined
 let sentInit = false
-let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 let bootTimeout: ReturnType<typeof setTimeout> | undefined
 
 function cleanup() {
-  if (fallbackTimer !== undefined) { clearTimeout(fallbackTimer); fallbackTimer = undefined }
   if (bootTimeout !== undefined) { clearTimeout(bootTimeout); bootTimeout = undefined }
   window.removeEventListener('message', onWindowMessage)
   if (port) {
@@ -47,7 +44,6 @@ function leave() {
 function sendInit() {
   if (sentInit || !frame.value?.contentWindow) return
   sentInit = true
-  if (fallbackTimer !== undefined) { clearTimeout(fallbackTimer); fallbackTimer = undefined }
 
   const channel = new MessageChannel()
   port = channel.port1
@@ -90,12 +86,6 @@ function onWindowMessage(event: MessageEvent) {
   if (event.data?.type === 'hahacode-sandbox-boot') {
     sendInit()
   }
-}
-
-function onFrameLoad() {
-  if (sentInit) return
-  // 兜底触发：防止极少数浏览器在 load 前错过 boot 通知
-  fallbackTimer = setTimeout(() => sendInit(), 40)
 }
 
 onMounted(() => {

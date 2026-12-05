@@ -22,20 +22,22 @@ export async function testHtmlInteraction(
 
   const host = document.createElement('div')
   host.setAttribute('aria-hidden', 'true')
+  // 必须保持在视口内且非 opacity:0，防止 Chromium 将跨源隔离 iframe 判定为离屏不可见而冻结其动画帧与定时器
   Object.assign(host.style, {
     position: 'fixed',
-    left: '-2000px',
+    left: '0',
     top: '0',
     width: '1024px',
     height: '720px',
     pointerEvents: 'none',
-    opacity: '0',
+    opacity: '0.001',
+    zIndex: '-1',
   })
 
   const iframe = document.createElement('iframe')
   iframe.title = '隔离 HTML 交互验收'
   iframe.tabIndex = -1
-  iframe.setAttribute('sandbox', 'allow-scripts')
+  iframe.setAttribute('sandbox', 'allow-scripts allow-forms')
   iframe.setAttribute('referrerpolicy', 'no-referrer')
   Object.assign(iframe.style, {
     width: '1024px',
@@ -48,10 +50,8 @@ export async function testHtmlInteraction(
     let settled = false
     let sentInit = false
     let port: MessagePort | undefined
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 
     function cleanup() {
-      if (fallbackTimer !== undefined) { clearTimeout(fallbackTimer); fallbackTimer = undefined }
       window.removeEventListener('message', onWindowMessage)
       signal.removeEventListener('abort', onAbort)
       if (port) {
@@ -83,7 +83,6 @@ export async function testHtmlInteraction(
     function sendInit() {
       if (sentInit || settled || !iframe.contentWindow) return
       sentInit = true
-      if (fallbackTimer !== undefined) { clearTimeout(fallbackTimer); fallbackTimer = undefined }
 
       const channel = new MessageChannel()
       port = channel.port1
@@ -117,14 +116,11 @@ export async function testHtmlInteraction(
 
     signal.addEventListener('abort', onAbort, { once: true })
     window.addEventListener('message', onWindowMessage)
-    iframe.addEventListener('load', () => {
-      if (!sentInit && !settled) {
-        fallbackTimer = setTimeout(() => sendInit(), 40)
-      }
-    }, { once: true })
     iframe.addEventListener('error', () => fail(new Error('隔离 HTML 验收沙箱加载失败。')), { once: true })
 
-    document.body.append(host)
+    // 先设置 src 再挂入 DOM，避免空 iframe 触发 about:blank 抢跑事件；
+    // 严格等待 /workbench-sandbox.html 主动发出 hahacode-sandbox-boot 后再握手发送 init。
     iframe.src = workbenchSandboxURL
+    document.body.append(host)
   })
 }

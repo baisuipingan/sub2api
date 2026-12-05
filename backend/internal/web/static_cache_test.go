@@ -75,7 +75,7 @@ func TestApplyRuntimeWorkerHeaders(t *testing.T) {
 	applyRuntimeWorkerHeaders(sandboxHeader, workbenchSandboxPath)
 	assert.Equal(t, workbenchSandboxCSP, sandboxHeader.Get("Content-Security-Policy"))
 	assert.Equal(t, "SAMEORIGIN", sandboxHeader.Get("X-Frame-Options"))
-	assert.Contains(t, workbenchSandboxCSP, "sandbox allow-scripts;")
+	assert.Contains(t, workbenchSandboxCSP, "sandbox allow-scripts allow-forms;")
 	assert.NotContains(t, workbenchSandboxCSP, "allow-same-origin")
 	assert.Contains(t, workbenchSandboxCSP, "connect-src 'none'")
 	assert.Contains(t, workbenchSandboxCSP, "form-action 'none'")

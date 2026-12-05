@@ -342,7 +342,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
         case 'html-test-request':
           void (async () => {
             const reply: Extract<NativeWorkerCommand, { type: 'html-test-result' }> = { type: 'html-test-result', id: data.id }
-            const abort = combineNativeSignals([scope.signal, AbortSignal.timeout(9_500)])
+            const abort = combineNativeSignals([scope.signal, AbortSignal.timeout(14_500)])
             const assertScope = () => {
               abort.throwIfAborted()
               if (worker !== current || auth.user?.id !== input.userId || sessionId.value !== input.sessionId ||

@@ -21,11 +21,11 @@ const officeWorkerCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval
 const isolatedWorkerCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; base-uri 'none'; object-src 'none'"
 
 // 浏览器原生 HTML 交互预览与自动化测试沙箱宿主：
-// 1. 服务端响应头强制 sandbox allow-scripts（不含 allow-same-origin），无论通过 iframe 还是直接访问都处于 null Opaque Origin，无法读取主站 Cookie/凭证/DOM；
-// 2. connect-src/frame-src/form-action/base-uri 全部置为 'none'，img/media/font 仅限 data:/blob:，彻底封死外联与数据外泄；
-// 3. 放行内联脚本、ES Module Blob 与内联样式，释放原生浏览器 DOM/CSS/Dialog/Form/WebAudio/Canvas 完整能力。
+// 1. 服务端响应头强制 sandbox allow-scripts allow-forms（绝不含 allow-same-origin），无论通过 iframe 还是直接访问都处于 null Opaque Origin，无法读取主站 Cookie/凭证/DOM；
+// 2. connect-src/frame-src/form-action/base-uri 全部置为 'none'，img/media/font 仅限 data:/blob:，彻底封死外联、真实表单提交与数据外泄；
+// 3. 放行内联脚本、ES Module Blob、内联样式与 JS 表单 submit 事件，释放原生浏览器 DOM/CSS/Dialog/Form/WebAudio/Canvas 完整能力。
 const workbenchSandboxPath = "workbench-sandbox.html"
-const workbenchSandboxCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+const workbenchSandboxCSP = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 var officeRuntimeAssetPath = regexp.MustCompile(`^assets/native-office-[0-9a-f]{16}/[^/]+\.(mjs|wasm|zip|whl|json|txt)$`)
 var officeWorkerAssetPath = regexp.MustCompile(`^assets/native-office\.worker-[A-Za-z0-9_-]{8}\.js$`)
