@@ -6,7 +6,7 @@ import type { NativeContextState } from './context'
 import type { NativeConnectorCall, NativeConnectorCallResult, NativeExtensionEvent, NativeExtensionGrant, NativeExtensionResource, NativeExtensionSelection } from './extensions/definitions'
 import type { NativeDirectoryAction, NativeDirectoryGrant } from './workspace/directoryProtocol'
 import type { NativeGoalRef, NativeGoalReport } from './workspace/goal'
-import type { HtmlInteractionReport, HtmlInteractionStep } from '@/components/workbench/chat/htmlPreviewProtocol'
+import type { HtmlInteractionReport, HtmlInteractionStep } from './htmlPreviewProtocol'
 
 export interface NativeRunPolicy {
   model: ChatModel

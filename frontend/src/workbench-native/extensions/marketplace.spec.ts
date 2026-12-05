@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, expect, it } from 'vitest'
 import {
   importNativeSkills, installNativePlugin, isNativeExtensionGrantActive, listBuiltinExtensions,
   listNativeMarketplaceExtensions, readNativeExtensionCatalog, selectNativeExtensions, setNativePluginEnabled, setNativePluginScope,
@@ -6,8 +6,6 @@ import {
 import type { NativeExtensionGrant } from './definitions'
 import { nativeServiceConnectorId } from './presets'
 import { createNativeExtensionsRuntime } from './runtime'
-
-vi.mock('@/standalone-agent/mode', () => ({ standaloneAgent: true }))
 
 const account = 72
 const session = 'old-conversation'

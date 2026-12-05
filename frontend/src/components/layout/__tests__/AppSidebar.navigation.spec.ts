@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { workbenchRoutes } from '@/router/workbenchRoutes'
 import { withWorkspaceMeta } from '@/router/workspace'
+import { resetSharedNativeWorkspacesForTesting } from '@/workbench-native/workspace/shared'
 import AppSidebar from '../AppSidebar.vue'
 
 const { getStatus } = vi.hoisted(() => ({ getStatus: vi.fn() }))
@@ -37,7 +38,23 @@ vi.mock('@/stores', () => ({
   useOnboardingStore: () => ({ isCurrentStep: () => false }),
   useTicketStore: () => ticketCounts,
 }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { status: getStatus } }))
+vi.mock('@/workbench-native/workspace', () => ({
+  openNativeWorkspace: vi.fn().mockResolvedValue({
+    listSessions: vi.fn().mockResolvedValue([]),
+    listProjects: vi.fn().mockResolvedValue([]),
+    observe: vi.fn().mockReturnValue(() => {}),
+    close: vi.fn(),
+  }),
+}))
+vi.mock('@/workbench-native/workspace/conversationSync', () => ({
+  createNativeConversationSync: () => ({ list: vi.fn().mockResolvedValue({ more: false }), close: vi.fn() }),
+}))
+vi.mock('@/workbench-native/workspace/projectCloudSync', () => ({
+  createNativeProjectCloudSync: () => ({ refresh: vi.fn().mockResolvedValue([]), close: vi.fn() }),
+}))
 vi.mock('@/utils/featureFlags', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/featureFlags')>(),
   makeSidebarFlag: () => () => true,
@@ -52,7 +69,7 @@ async function setup(path: string) {
   const router = createRouter({ history: createMemoryHistory(), routes: withWorkspaceMeta([
     ...workbenchRoutes.map(route => ({ ...route, component })),
     { path: '/admin/dashboard', component, meta: { requiresAdmin: true } },
-    ...['/dashboard', '/keys', '/usage', '/profile', '/tickets'].map(path => ({ path, component })),
+    ...['/dashboard', '/keys', '/usage', '/profile', '/tickets'].map(p => ({ path: p, component })),
     { path: '/:pathMatch(.*)*', component },
   ]) })
   await router.push(path)
@@ -83,61 +100,69 @@ describe('workspace sidebar navigation', () => {
   afterEach(() => {
     wrapper?.unmount()
     wrapper = undefined
+    resetSharedNativeWorkspacesForTesting()
     vi.unstubAllGlobals()
   })
 
-  it('opens management from the admin console and the personal assistant from the creations section', async () => {
+  it('将工作台管理收拢为顶部可折叠分组，并在个人对话页默认折叠', async () => {
     const { sidebar, router } = await setup('/admin/dashboard')
     await sidebar.get('.user-area-switcher a[aria-label="nav.workbench"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/admin/workbench')
 
-    const [management, personal] = sidebar.findAll('.sidebar-section')
-    expect(management.text()).toContain('nav.workbenchManagement')
-    expect(personal.text()).toContain('nav.myCreations')
-    expect(personal.get('a[href="/workbench/native"]').text()).toBe('nav.workbenchChat')
-    expect(personal.find('a[href="/workbench/files"]').exists()).toBe(false)
-    expect(sidebar.find('a[href="/workbench/image"]').exists()).toBe(false)
+    // 在管理路由下，「工作台管理」分组自动展开
+    const adminGroupBtn = sidebar.get('.wb-admin-section button.sidebar-link')
+    expect(adminGroupBtn.text()).toContain('nav.workbenchManagement')
+    expect(adminGroupBtn.attributes('aria-expanded')).toBe('true')
+    expect(sidebar.get('.wb-admin-section a[href="/admin/workbench"]').classes()).toContain('sidebar-link-active')
 
-    expect(management.get('a[href="/admin/workbench"]').classes()).toContain('sidebar-link-active')
-    await management.get('a[href="/admin/workbench/chat"]').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/admin/workbench/chat')
-    await personal.get('a[href="/workbench/native"]').trigger('click')
+    // 单层侧栏内直接提供新建对话、我的文件、扩展入口
+    expect(sidebar.get('button.wb-new-chat-btn').text()).toContain('workbench.sidebar.newChat')
+    expect(sidebar.get('a[href="/workbench/files"]').text()).toContain('nav.workbenchFiles')
+    expect(sidebar.get('a[href^="/workbench/extensions"]').text()).toContain('nav.workbenchExtensions')
+
+    // 点击新建对话进入个人对话页后，管理分组默认折叠，释放纵向空间
+    await sidebar.get('button.wb-new-chat-btn').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/workbench/native')
+    expect(sidebar.get('.wb-admin-section button.sidebar-link').attributes('aria-expanded')).toBe('false')
+    expect(sidebar.find('a[href="/admin/workbench"]').exists()).toBe(false)
   })
 
-  it('keeps personal destinations and excludes management links for regular users', async () => {
+  it('普通用户工作台侧栏直接展示单层创作入口且不含管理分组', async () => {
     auth.isAdmin = false
     const { sidebar, router } = await setup('/usage?period=month')
     await sidebar.get('.user-area-switcher a[aria-label="nav.workbench"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/workbench/native')
+    expect(sidebar.find('.wb-admin-section').exists()).toBe(false)
     expect(sidebar.find('a[href^="/admin/workbench"]').exists()).toBe(false)
-    expect(sidebar.get('.sidebar-nav a[href="/workbench/native"]').text()).toBe('nav.workbenchChat')
-    expect(sidebar.find('a[href="/workbench/files"]').exists()).toBe(false)
+    expect(sidebar.get('button.wb-new-chat-btn').exists()).toBe(true)
+    expect(sidebar.get('a[href="/workbench/files"]').exists()).toBe(true)
+    expect(sidebar.get('a[href^="/workbench/extensions"]').exists()).toBe(true)
+
     await sidebar.get('.user-area-switcher a[aria-label="nav.console"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/usage?period=month')
   })
 
-  it('refreshes personal access without hiding the management links after a settings save', async () => {
+  it('设置刷新后动态更新工作台入口权限而不影响管理分组', async () => {
     const { sidebar } = await setup('/admin/workbench/settings')
     getStatus.mockResolvedValue({ browser_native_enabled: false, files_enabled: true })
     app.cachedPublicSettings = { custom_menu_items: [] }
     await flushPromises()
-    expect(sidebar.find('a[href="/workbench/native"]').exists()).toBe(false)
+    expect(sidebar.find('button.wb-new-chat-btn').exists()).toBe(false)
     expect(sidebar.find('a[href="/workbench/files"]').exists()).toBe(true)
     expect(sidebar.find('.sidebar-nav a[href="/admin/workbench/settings"]').exists()).toBe(true)
   })
 
-  it('keeps the desktop collapse preference while showing full labels in the mobile drawer', async () => {
+  it('桌面收起态保留图标动作并在移动端抽屉展开完整标签', async () => {
     app.sidebarCollapsed = true
-    const { sidebar } = await setup('/admin/workbench')
+    const { sidebar } = await setup('/workbench/native')
     expect(sidebar.get('aside').classes()).toContain('w-[106px]')
     expect(sidebar.find('.user-area-switcher a span').exists()).toBe(false)
-    expect(sidebar.get('a[href="/workbench/native"]').attributes('aria-label')).toBe('nav.workbenchChat')
+    expect(sidebar.get('button.wb-new-chat-btn').attributes('aria-label')).toBe('workbench.sidebar.newChat')
+    expect(sidebar.get('button[aria-label="workbench.sidebar.expandHistory"]').exists()).toBe(true)
 
     desktopQuery.matches = false
     desktopQuery.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
@@ -145,11 +170,11 @@ describe('workspace sidebar navigation', () => {
     await flushPromises()
     expect(sidebar.get('aside').classes()).toContain('w-[280px]')
     expect(sidebar.find('.user-area-switcher a span').exists()).toBe(true)
-    expect(sidebar.get('a[href="/workbench/native"] .sidebar-label').attributes('aria-hidden')).toBe('false')
+    expect(sidebar.get('a[href="/workbench/files"] .sidebar-label').attributes('aria-hidden')).toBe('false')
     expect(app.sidebarCollapsed).toBe(true)
   })
 
-  it('restores keyboard focus on dismissal and closes the mobile drawer after an account link', async () => {
+  it('移动端抽屉支持 Esc 关闭并恢复焦点，点击账户链接自动关闭', async () => {
     desktopQuery.matches = false
     const { sidebar, router } = await setup('/workbench/native')
     const trigger = document.createElement('button')
@@ -178,7 +203,7 @@ describe('workspace sidebar navigation', () => {
     }
   })
 
-  it('keeps workbench tickets and unread counts in the shared account menu without GitHub', async () => {
+  it('工作台区域内底部账户菜单保留工单未读数', async () => {
     ticketCounts.userUnreadCount = 3
     const { sidebar } = await setup('/workbench/native')
     await sidebar.get('.account-menu > button').trigger('click')

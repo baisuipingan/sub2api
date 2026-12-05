@@ -211,42 +211,140 @@ function safeHref(raw: string) {
 </script>
 
 <style scoped>
-.native-activity { display: grid; gap: 2px; min-width: 0; margin: 4px 0 10px; padding-inline-start: 12px; border-inline-start: 1px solid var(--bc-border); list-style: none; }
-.native-activity-row { position: relative; display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
-.native-activity-row::before { position: absolute; inset-inline-start: -15px; top: 12px; width: 5px; height: 5px; border-radius: 100%; background: var(--bc-border); content: ''; }
-.native-activity-running::before { background: var(--bc-blue); }
+.native-activity {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 6px 0 10px;
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid var(--bc-border);
+  list-style: none;
+}
+.native-activity-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.native-activity-row::before {
+  position: absolute;
+  inset-inline-start: -17px;
+  top: 12px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bc-muted);
+  opacity: 0.4;
+  content: '';
+}
+.native-activity-running::before {
+  background: var(--bc-ink);
+  opacity: 1;
+}
 .native-activity-disclosure { flex: 1; min-width: 0; }
-.native-activity-line, .native-activity-step-line { display: flex; align-items: center; gap: 7px; color: var(--bc-muted); min-width: 0; min-height: 29px; font-size: 13px; }
-summary:is(.native-activity-line, .native-activity-step-line) { list-style: none; cursor: pointer; border-radius: 5px; }
+.native-activity-line, .native-activity-step-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--bc-muted);
+  min-width: 0;
+  min-height: 29px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+summary:is(.native-activity-line, .native-activity-step-line) { list-style: none; cursor: pointer; }
 summary:is(.native-activity-line, .native-activity-step-line)::-webkit-details-marker { display: none; }
-summary.native-activity-line:hover .native-activity-label { color: var(--bc-blue); }
-.native-activity-line:focus-visible, .native-activity-step-line:focus-visible, .native-activity-action:focus-visible { outline: 2px solid var(--bc-blue); outline-offset: 2px; }
-.native-activity-chevron, .native-activity-spacer { flex: none; width: 12px; }
+summary:is(.native-activity-line, .native-activity-step-line):hover {
+  background: var(--bc-fill);
+}
+summary.native-activity-line:hover .native-activity-label { color: var(--bc-ink); }
+.native-activity-line:focus-visible, .native-activity-step-line:focus-visible, .native-activity-action:focus-visible { outline: 2px solid var(--bc-ink); outline-offset: 2px; }
+.native-activity-chevron, .native-activity-spacer { flex: none; width: 12px; transition: transform 150ms ease; }
 .native-activity :is(.native-activity-disclosure, .native-activity-step)[open] > summary > .native-activity-chevron { transform: rotate(90deg); }
 .native-activity-label, .native-activity-excerpt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.native-activity-label { flex: 0 1 auto; color: var(--bc-ink); }
-.native-activity-excerpt { flex: 1; }
-.native-activity-count, .native-activity-status, .native-activity-time { color: var(--bc-muted); font-size: 12px; }
-.native-activity-count, .native-activity-status { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
-.native-activity-active-status { color: var(--bc-blue); }
-.native-activity-failed { color: var(--bc-warning); }
+.native-activity-label { flex: 0 1 auto; font-weight: 500; color: var(--bc-ink); }
+.native-activity-excerpt { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; opacity: 0.78; }
+.native-activity-count {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bc-fill-2);
+  color: var(--bc-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.native-activity-status, .native-activity-time { color: var(--bc-muted); font-size: 11.5px; }
+.native-activity-status { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-inline-start: auto; white-space: nowrap; }
+.native-activity-active-status { color: var(--bc-ink); font-weight: 500; }
+.native-activity-failed { color: var(--bc-warning); font-weight: 500; }
 .native-activity-spin { animation: bs-chat-spin 1.3s linear infinite; }
-.native-activity-detail { display: grid; gap: 6px; margin: 2px 0 5px 18px; padding: 3px 8px 3px 10px; border-inline-start: 1px solid var(--bc-border); color: var(--bc-muted); font-size: 13px; line-height: 20px; }
-.native-activity-step { display: grid; gap: 4px; min-width: 0; }
-.native-activity-batch > .native-activity-step + .native-activity-step { padding-top: 5px; border-top: 1px solid var(--bc-border); }
+.native-activity-detail {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 8px 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-fill);
+  color: var(--bc-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.native-activity-step { display: grid; gap: 6px; min-width: 0; }
+.native-activity-batch > .native-activity-step + .native-activity-step { padding-top: 8px; border-top: 1px solid var(--bc-border); }
 .native-activity-detail p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.native-activity-invocation { display: grid; gap: 4px; min-width: 0; margin: 0; }
-.native-activity-invocation > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px; }
-.native-activity-invocation dt { color: var(--bc-muted); }
+.native-activity-invocation {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bc-page);
+  border: 1px solid var(--bc-border);
+}
+.native-activity-invocation > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
+.native-activity-invocation dt { color: var(--bc-muted); font-size: 11.5px; font-weight: 500; }
 .native-activity-invocation dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.native-activity-invocation pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.native-activity-invocation pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; }
 .native-activity-invocation code { color: var(--bc-ink); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
-.native-activity-sources { display: grid; gap: 5px; min-width: 0; }
-.native-activity-sources a { overflow-wrap: anywhere; color: var(--bc-blue); }
+.native-activity-sources { display: grid; gap: 6px; min-width: 0; list-style: none; padding: 0; margin: 0; }
+.native-activity-sources li {
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--bc-page);
+  border: 1px solid var(--bc-border);
+}
+.native-activity-sources a { overflow-wrap: anywhere; color: var(--bc-ink); font-weight: 500; text-decoration: underline; text-decoration-color: var(--bc-muted); text-underline-offset: 3px; }
 .native-activity-sources svg { display: inline; margin-inline-start: 4px; vertical-align: middle; }
-.native-activity-sources small { display: block; overflow-wrap: anywhere; }
+.native-activity-sources small { display: block; margin-top: 2px; overflow-wrap: anywhere; color: var(--bc-muted); }
 .native-activity-files { display: flex; flex-wrap: wrap; gap: 6px; }
-.native-activity-action { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 29px; padding-inline: 3px; border-radius: 4px; color: var(--bc-blue); font-size: 12px; white-space: nowrap; }
-.native-activity-action:hover { text-decoration: underline; }
+.native-activity-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-page);
+  color: var(--bc-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.native-activity-action:hover {
+  background: var(--bc-fill-2);
+}
 @media (prefers-reduced-motion: reduce) { .native-activity-spin { animation: none; } }
 </style>

@@ -2,16 +2,26 @@
  * Linsight/Execution and Linsight/Artifacts. Apache-2.0.
  * Kept local to the workbench; inherited colors also support its preview portal. */
 .bso-task-turn { min-width:0; }
-.bs-chat-process.bs-chat-turn-process > summary { padding:2px 0; background:transparent; }
-.bs-chat-turn-process > summary:hover { color:var(--bc-ink); }
-.bs-chat-turn-process-body { margin-top:6px; }
-.bs-chat-step-commentary { margin:12px 0 6px; color:var(--bc-ink); white-space:pre-wrap; }
-.bso-breathing { display:flex; align-items:center; gap:8px; min-height:24px; margin:10px 0 4px; color:var(--bc-muted,#999); font-size:13px; line-height:20px; }
-.bso-breathing svg { flex:none; color:var(--bc-blue,#4176e6); }
-.bso-file-type-icon { display:inline-flex; flex:0 0 32px; align-items:center; justify-content:center; width:32px; height:36px; position:relative; color:#5287df; }
-.bso-file-type-icon>svg { width:30px; height:34px; opacity:.3; }
-.bso-file-type-icon>span { position:absolute; left:2px; top:14px; min-width:18px; padding:0 2px; border-radius:2px; background:var(--bc-page,#fff); color:currentColor; font-size:9px; font-weight:700; line-height:13px; text-align:center; }
-.bso-file-sheet { color:#35a777; }.bso-file-slides { color:#dd8855; }.bso-file-pdf { color:#dc7474; }.bso-file-image { color:#9679cf; }.bso-file-text { color:#828a98; }
+.bs-chat-turn-process-body { margin-top:4px; }
+.bs-chat-step-commentary { margin:8px 0 6px; color:var(--bc-ink); white-space:pre-wrap; }
+.bso-breathing { display:inline-flex; align-items:center; gap:7px; min-height:24px; margin:6px 0 4px; color:var(--bc-muted,#7a7f94); font-size:12.5px; line-height:18px; }
+.bso-breathing svg { flex:none; color:var(--bc-ink,#121537); opacity:.7; }
+.bso-file-type-icon { display:inline-flex; flex:0 0 36px; align-items:center; justify-content:center; width:36px; height:36px; position:relative; border-radius:10px; background:#f2f3f6; color:#374151; }
+.dark .bso-file-type-icon { background:rgba(255,255,255,0.07); color:#d1d5db; }
+.bso-file-type-icon>svg { width:24px; height:24px; opacity:.16; }
+.bso-file-type-icon>span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:currentColor; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:9px; font-weight:700; letter-spacing:0.03em; line-height:1; text-align:center; }
+.bso-file-sheet { color:#047857; }
+.dark .bso-file-sheet { color:#6ee7b7; }
+.bso-file-slides { color:#b45309; }
+.dark .bso-file-slides { color:#fcd34d; }
+.bso-file-pdf { color:#b91c1c; }
+.dark .bso-file-pdf { color:#fca5a5; }
+.bso-file-image { color:#6d28d9; }
+.dark .bso-file-image { color:#c4b5fd; }
+.bso-file-text { color:#374151; }
+.dark .bso-file-text { color:#d1d5db; }
+.wb-artifact-open-cue { display:inline-flex; align-items:center; gap:2px; flex:none; padding:2px 4px; color:var(--bc-muted,#7a7f94); font-size:12px; font-weight:500; white-space:nowrap; transition:color 140ms ease; }
+.bs-chat-deliverable:hover .wb-artifact-open-cue { color:var(--bc-ink,#121537); }
 .bso-workspace.bs-chat-workspace { min-width:0; }
 .bs-chat-docx-preview { width:100%; flex:1; min-height:0; border:0; background:var(--bc-fill,#eef1f5); }
 .bso-workspace .bso-workspace-toolbar { display:flex; height:48px; min-height:48px; padding:0 16px; gap:8px; border-bottom:1px solid var(--bc-border,#eef2f6); }
@@ -27,10 +37,10 @@
 .bso-workspace-file-row { display:flex; align-items:center; gap:8px; padding:8px; border-radius:8px; min-width:0; }
 .bso-workspace-file-row+.bso-workspace-file-row { margin-top:4px; }
 .bso-workspace-file-row:hover { background:var(--bc-fill,#f8f9fa); }
-.bso-file-open { flex:1; display:flex; align-items:center; gap:8px; min-width:0; border:0; padding:0; text-align:left; background:transparent; color:var(--bc-ink,#1a1a1a); cursor:pointer; }
+.bso-file-open { flex:1; display:flex; align-items:center; gap:10px; min-width:0; border:0; padding:0; text-align:left; background:transparent; color:var(--bc-ink,#1a1a1a); cursor:pointer; }
 .bso-file-info { flex:1; min-width:0; }
-.bso-file-info>strong { display:block; font-size:14px; line-height:22px; font-weight:500; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.bso-file-info>small { display:flex; align-items:center; gap:6px; color:var(--bc-muted,#999); font-size:12px; line-height:18px; }
+.bso-file-info>strong { display:block; font-size:13.5px; line-height:20px; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.bso-file-info>small { display:flex; align-items:center; gap:6px; color:var(--bc-muted,#999); font-size:11.5px; line-height:17px; font-variant-numeric:tabular-nums; }
 .bso-file-save { flex:none; display:flex; align-items:center; gap:4px; border:0; background:transparent; color:var(--bc-muted,#999); padding:4px; border-radius:6px; font-size:12px; cursor:pointer; }
 .bso-file-save:hover { color:var(--bc-blue,#4176e6); background:var(--bc-fill-2,#f2f2f4); }
 .bso-workspace-empty { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:240px; height:100%; gap:16px; padding:24px 12px; text-align:center; color:var(--bc-muted,#999); }

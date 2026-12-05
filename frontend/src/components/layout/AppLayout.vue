@@ -38,7 +38,7 @@ import { pageStateKey } from '@/router/pageStateKey'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
 import MediaRail from './MediaRail.vue'
-import { appShellKey, personalWorkbenchAccessKey } from './shell'
+import { appShellKey, personalWorkbenchAccessKey, workbenchTopbarTargetKey } from './shell'
 
 const props = defineProps<{ immersive?: boolean }>()
 
@@ -55,6 +55,8 @@ const onConsolePage = computed(() => route.meta.shell !== 'immersive' && route.m
 provide(appShellKey, true)
 const personalWorkbenchAccess = ref(false)
 provide(personalWorkbenchAccessKey, personalWorkbenchAccess)
+const workbenchTopbarTarget = ref<HTMLElement | null>(null)
+provide(workbenchTopbarTargetKey, workbenchTopbarTarget)
 
 const { replayTour, startTour, hasSeen } = useOnboardingTour({
   storageKey: isAdmin.value ? 'admin_guide' : 'user_guide',
@@ -109,10 +111,13 @@ defineExpose({ replayTour })
 }
 .workbench-immersive-main {
   position: relative;
+  display: flex;
   flex: 1 1 0;
+  flex-direction: column;
   height: 0;
   min-height: 0;
   overflow: hidden;
+  padding: 0 16px max(12px, env(safe-area-inset-bottom));
 }
 @media (max-width: 1023px) {
   .workbench-media-rail {
@@ -121,8 +126,11 @@ defineExpose({ replayTour })
 }
 @media (min-width: 1024px) {
   .app-frame.is-immersive {
-    top: 32px;
-    bottom: 32px;
+    top: 18px;
+    bottom: 18px;
+  }
+  .workbench-immersive-main {
+    padding: 6px 28px 0;
   }
 }
 </style>

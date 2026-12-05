@@ -81,6 +81,31 @@ func (h *OfficeAgentHandler) AdminStorageUsage(c *gin.Context) {
 	response.Success(c, result)
 }
 
+// AdminWorkbenchStats 返回工作台管理端指定天数内的真实运营聚合统计
+func (h *OfficeAgentHandler) AdminWorkbenchStats(c *gin.Context) {
+	if !officeFullAdmin(c) {
+		return
+	}
+	days := 7
+	if raw, ok := c.GetQuery("days"); ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 90 {
+			officeHandlerError(c, service.ErrOfficeInvalid)
+			return
+		}
+		days = parsed
+	}
+	repo, e := h.service.AdminRepository()
+	if officeHandlerError(c, e) {
+		return
+	}
+	result, e := repo.AdminWorkbenchStats(c.Request.Context(), days)
+	if officeHandlerError(c, e) {
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *OfficeAgentHandler) AdminRuns(c *gin.Context) {
 	if !officeFullAdmin(c) {
 		return

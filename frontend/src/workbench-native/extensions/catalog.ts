@@ -4,7 +4,6 @@ import {
 import type { NativeConnectorResource, NativeConnectorTool, NativeExtensionGrant, NativeExtensionSelection, NativePlugin } from './definitions'
 import { piBrowserExtensions } from './pi/registry'
 import { legacyDefaultExtensionIds, legacyWorkflowIds, nativeServiceConnectorId, legacyNativeExtensions } from './presets'
-import { standaloneAgent } from '@/standalone-agent/mode'
 
 export type { NativeExtensionGrant, NativeExtensionSelection } from './definitions'
 
@@ -188,12 +187,10 @@ function readStoredCatalog(userId: number): NativeExtensionCatalog {
         }
         const skillRevision = entry.skillRevision === undefined ? undefined : boundedText(entry.skillRevision, 128, '技能授权版本')
         const skillsOnly = legacyWorkflowIds.has(plugin.id) && !!plugin.skills.length || (entry.skillsOnly !== false && isStandaloneSkill(plugin))
-        // Older standalone builds implicitly seeded the retired workflows.
-        const bundledLegacy = entry.scope === undefined && standaloneAgent && isRetired(plugin.id) && legacyDefaultExtensionIds.has(plugin.id)
         catalog.plugins.push({
           plugin, sessions, revision: boundedText(entry.revision, 128, '授权版本'),
-          enabled: !skillsOnly && (entry.enabled === true || bundledLegacy),
-          skillsOnly, scope: bundledLegacy ? { kind: 'global' } : readScope(entry.scope, sessions, skillsOnly),
+          enabled: !skillsOnly && entry.enabled === true,
+          skillsOnly, scope: readScope(entry.scope, sessions, skillsOnly),
           skillEnabled: !!skillRevision && !!plugin.skills.length && entry.skillEnabled === true,
           skillRevision,
         })
@@ -411,13 +408,6 @@ export function selectNativeExtensions(userId: number, sessionId: string, projec
 export function isNativeExtensionGrantActive(grant: NativeExtensionGrant, projectId?: string): boolean {
   if (!validAccount(grant.userId) || !validSessionId(grant.sessionId)) return false
   const catalog = isRetired(grant.id) ? readStoredCatalog(grant.userId) : readNativeExtensionCatalog(grant.userId)
-  if (standaloneAgent && isRetired(grant.id) && legacyDefaultExtensionIds.has(grant.id) &&
-      grant.revision === 'bundled-v1' && !grant.projectId && !catalog.removedDefaults.includes(grant.id) &&
-      !catalog.plugins.some(entry => entry.plugin.id === grant.id)) {
-    // Only recovery of an already captured turn can present this old grant.
-    const historic = builtins.find(plugin => plugin.id === grant.id)
-    return grant.kind === (historic?.skills.length ? 'skill' : 'plugin')
-  }
   const scopeIsCurrent = (entry: InstalledPlugin) => scopeMatches(entry.scope, grant.sessionId, projectId) &&
     grant.projectId === (entry.scope.kind === 'projects' ? projectId : undefined)
   const enabled = catalog.plugins.filter(entry => entry.enabled && !entry.skillsOnly && scopeIsCurrent(entry))

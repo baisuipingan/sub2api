@@ -1,4 +1,4 @@
-import { maxPreviewCanvasDimension } from '@/components/workbench/chat/htmlPreviewProtocol'
+import { maxPreviewCanvasDimension } from './htmlPreviewProtocol'
 
 const methods = new Set(['clearRect', 'fillRect', 'strokeRect', 'beginPath', 'closePath', 'stroke', 'fill', 'clip',
   'moveTo', 'lineTo', 'arc', 'arcTo', 'rect', 'ellipse', 'roundRect', 'quadraticCurveTo', 'bezierCurveTo',

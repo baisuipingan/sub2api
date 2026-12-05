@@ -90,10 +90,18 @@ async function closeReferences() {
 </script>
 
 <style scoped>
-.native-reply-actions { margin-top: 7px; }
-.native-reply-actions time { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
+.native-reply-actions {
+  margin-top: 6px;
+  gap: 2px;
+}
+.native-reply-actions time {
+  margin-inline-start: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
 .native-reply-references { margin-block: 8px 14px; }
-.native-reply-references :deep(.bs-chat-references) { min-width: 0; max-height: min(320px, 48dvh); height: auto; }
+.native-reply-references :deep(.bs-chat-references) { min-width: 0; max-height: min(320px, 48dvh); height: auto; border-radius: 12px; }
 .native-reply-references :deep(.bs-chat-reference) { padding-block: 10px; }
 .native-reply-references :deep(.bs-chat-reference:last-child) { border-bottom: 0; }
 .native-reply-references :deep(.bs-chat-references-list) { padding-bottom: 4px; }

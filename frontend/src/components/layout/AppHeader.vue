@@ -1,8 +1,8 @@
 <template>
-  <header class="app-topbar sticky top-0 z-30 backdrop-blur-md" :class="{ 'is-embedded': embeddedTitle }">
-    <div class="app-topbar-row flex h-14 items-center justify-between gap-3 px-3 md:px-5">
-      <!-- Left: Mobile Menu Toggle + Page Title -->
-      <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
+  <header class="app-topbar sticky top-0 z-30 backdrop-blur-md" :class="{ 'is-embedded': embeddedTitle, 'is-immersive-chat': isImmersiveChat }">
+    <div class="app-topbar-row flex items-center justify-between gap-3 px-3 md:px-5" :class="isImmersiveChat ? 'h-12 md:px-7' : 'h-14'">
+      <!-- Left: Mobile Menu Toggle + Page Title (or unified immersive chat header portal) -->
+      <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
         <button
           type="button"
           @click="toggleMobileSidebar"
@@ -14,7 +14,11 @@
           <Icon name="menu" size="md" />
         </button>
 
-        <h1 v-if="embeddedTitle" class="sr-only">{{ pageTitle }}</h1>
+        <template v-if="isImmersiveChat">
+          <h1 class="sr-only">{{ pageTitle }}</h1>
+          <div :ref="bindWorkbenchTopbarSlot" class="wb-topbar-portal flex min-w-0 flex-1 items-center justify-between gap-3" />
+        </template>
+        <h1 v-else-if="embeddedTitle" class="sr-only">{{ pageTitle }}</h1>
         <div v-else class="min-w-0">
           <p v-if="route.meta.workspaceArea === 'workbench'" class="oxa-page-sub">
             {{ t(route.meta.requiresAdmin ? 'nav.workbenchManagement' : 'nav.workbench') }}
@@ -29,11 +33,12 @@
       </div>
 
       <!-- Right: language, announcements, theme -->
-      <div class="oxa-top-tools flex shrink-0 items-center gap-3">
+      <div class="oxa-top-tools flex shrink-0 items-center" :class="isImmersiveChat ? 'gap-2' : 'gap-3'">
+        <span v-if="isImmersiveChat" class="hidden h-4 w-px bg-gray-200 dark:bg-white/10 sm:block" aria-hidden="true" />
 
-        <!-- Docs Link -->
+        <!-- Docs Link (hidden on immersive chat to preserve single-bar focus) -->
         <a
-          v-if="docUrl"
+          v-if="docUrl && !isImmersiveChat"
           :href="docUrl"
           target="_blank"
           rel="noopener noreferrer"
@@ -43,9 +48,9 @@
           <span class="hidden sm:inline">{{ t('nav.docs') }}</span>
         </a>
 
-        <!-- Model Plaza Entry (icon only below sm) -->
+        <!-- Model Plaza Entry (hidden on immersive chat to preserve single-bar focus) -->
         <router-link
-          v-if="user && modelPlazaEnabled"
+          v-if="user && modelPlazaEnabled && !isImmersiveChat"
           :to="{ path: '/model-plaza', query: { embedded: '1' } }"
           :title="t('nav.modelPlaza')"
           :aria-label="t('nav.modelPlaza')"
@@ -60,19 +65,30 @@
         <AnnouncementBell v-if="user" appearance="oxa" />
 
         <div v-if="user" ref="themeRef" class="oxa-tool-menu" @keydown.esc="escapeTheme" @focusout="leaveTheme">
-          <button ref="themeTrigger" type="button" class="oxa-tool is-icon" :aria-label="t(isDark ? 'nav.lightMode' : 'nav.darkMode')" :aria-expanded="themeOpen" :aria-controls="themeOpen ? themeMenuId : undefined" @click="themeOpen = !themeOpen">
-            <Icon :name="isDark ? 'moon' : 'sun'" size="sm" />
+          <button
+            ref="themeTrigger"
+            type="button"
+            class="oxa-tool is-icon"
+            :title="themeTriggerLabel"
+            :aria-label="themeTriggerLabel"
+            :aria-expanded="themeOpen"
+            :aria-controls="themeOpen ? themeMenuId : undefined"
+            @click="themeOpen = !themeOpen"
+          >
+            <Icon :name="themeIcon" size="sm" />
           </button>
           <div v-if="themeOpen" :id="themeMenuId" class="oxa-pop">
-            <button type="button" :aria-pressed="!isDark" :class="{ 'is-on': !isDark }" @click="setTheme(false)">
-              <Icon name="sun" size="sm" />
-              <span>{{ t('nav.lightMode') }}</span>
-              <Icon v-if="!isDark" name="check" size="sm" class="ml-auto" aria-hidden="true" />
-            </button>
-            <button type="button" :aria-pressed="isDark" :class="{ 'is-on': isDark }" @click="setTheme(true)">
-              <Icon name="moon" size="sm" />
-              <span>{{ t('nav.darkMode') }}</span>
-              <Icon v-if="isDark" name="check" size="sm" class="ml-auto" aria-hidden="true" />
+            <button
+              v-for="option in themeOptions"
+              :key="option.value"
+              type="button"
+              :aria-pressed="themePreference === option.value"
+              :class="{ 'is-on': themePreference === option.value }"
+              @click="selectTheme(option.value)"
+            >
+              <Icon :name="option.icon" size="sm" />
+              <span>{{ option.label }}</span>
+              <Icon v-if="themePreference === option.value" name="check" size="sm" class="ml-auto" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -82,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, useId, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -95,29 +111,57 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
-import { appSidebarId } from './shell'
-import { useIsDark } from '@/composables/useIsDark'
+import { appSidebarId, workbenchTopbarTargetKey } from './shell'
+import {
+  useTheme,
+  resolvedThemeIconName,
+  themeModeI18nKey,
+  type ThemePreference,
+  type ThemeIconName,
+} from '@/composables/useTheme'
 
 const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
+const isImmersiveChat = computed(() => route.name === 'NativeWorkbenchChat')
+const workbenchTopbarTarget = inject(workbenchTopbarTargetKey, null)
+
+function bindWorkbenchTopbarSlot(el: Element | ComponentPublicInstance | null) {
+  if (!workbenchTopbarTarget) return
+  workbenchTopbarTarget.value = el instanceof HTMLElement ? el : null
+}
+
+onBeforeUnmount(() => {
+  if (workbenchTopbarTarget) workbenchTopbarTarget.value = null
+})
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
 
 const user = computed(() => authStore.user)
 const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
-const isDark = useIsDark()
+const { themePreference, isDark, setThemePreference } = useTheme()
 const themeOpen = ref(false)
 const themeRef = ref<HTMLElement | null>(null)
 const themeTrigger = ref<HTMLButtonElement | null>(null)
 const themeMenuId = `theme-options-${useId()}`
 
-function setTheme(dark: boolean) {
-  isDark.value = dark
-  document.documentElement.classList.toggle('dark', dark)
-  try { localStorage.setItem('theme', dark ? 'dark' : 'light') }
-  catch { /* Keep the current theme when browser storage is unavailable. */ }
+const themeIcon = computed(() => resolvedThemeIconName(isDark.value))
+const themeTriggerLabel = computed(() => {
+  if (themePreference.value === 'system') {
+    const resolved = t(isDark.value ? 'nav.darkMode' : 'nav.lightMode')
+    return `${t('nav.theme')}: ${t('nav.systemMode')} (${resolved})`
+  }
+  return `${t('nav.theme')}: ${t(themeModeI18nKey(themePreference.value))}`
+})
+const themeOptions = computed<Array<{ value: ThemePreference; icon: ThemeIconName; label: string }>>(() => [
+  { value: 'light', icon: 'sun', label: t('nav.lightMode') },
+  { value: 'dark', icon: 'moon', label: t('nav.darkMode') },
+  { value: 'system', icon: 'monitor', label: t('nav.systemMode') },
+])
+
+function selectTheme(preference: ThemePreference) {
+  setThemePreference(preference)
   themeOpen.value = false
   themeTrigger.value?.focus()
 }

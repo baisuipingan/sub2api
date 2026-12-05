@@ -41,6 +41,7 @@ func TestWorkbenchExposesFileAndModelCatalogRoutesWithoutLegacyConversations(t *
 		http.MethodGet + " /api/v1/workbench/chat/resources/:version_id/access",
 		http.MethodDelete + " /api/v1/workbench/chat/resources/:resource_id",
 		http.MethodGet + " /api/v1/admin/workbench/storage-usage",
+		http.MethodGet + " /api/v1/admin/workbench/stats",
 		http.MethodGet + " /api/v1/admin/workbench/chat/resources",
 		http.MethodGet + " /api/v1/admin/workbench/chat/conversations",
 		http.MethodGet + " /api/v1/admin/workbench/chat/conversations/:id",

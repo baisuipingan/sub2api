@@ -1,122 +1,250 @@
 <template>
-  <WorkbenchChatLayout :files-enabled="filesEnabled" mobile-title="扩展" @new-conversation="router.push(workbenchConversationRoute())">
-    <div class="bs-chat market">
-      <section class="market-content" aria-labelledby="extensions-title">
-        <header class="market-header">
-          <h1 id="extensions-title">扩展</h1>
-          <details v-if="policy?.allow_imports" ref="importMenu" class="market-import">
-            <summary class="btn btn-secondary btn-sm">
-              <Icon name="plus" size="sm" aria-hidden="true" />{{ category === 'skill' ? '导入技能' : '导入插件' }}
-            </summary>
-            <div v-if="category === 'skill'">
-              <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="skillInput?.click()">SKILL.md 或 ZIP</button>
-              <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="folderInput?.click()">技能文件夹</button>
-            </div>
-            <div v-else>
-              <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="manifestInput?.click()">插件清单（JSON）</button>
-            </div>
-            <input ref="skillInput" type="file" hidden accept=".md,.zip" @change="importSkills" />
-            <input ref="folderInput" type="file" hidden webkitdirectory multiple @change="importSkills" />
-            <input ref="manifestInput" type="file" hidden accept=".json" @change="importManifest" />
-          </details>
-        </header>
+  <div class="wb-page-surface bs-chat market">
+    <!-- 顶部控制栏：OxaPay 分段切换 + 搜索 + 导入 -->
+    <header class="market-topbar">
+      <div role="group" :aria-label="t('workbench.extensions.categoryLabel')" class="market-seg">
+        <button
+          v-for="tab in tabs"
+          :key="tab.id"
+          type="button"
+          class="market-seg-btn"
+          :aria-pressed="category === tab.category"
+          @click="router.replace({ query: { ...route.query, tab: tab.id } })"
+        >
+          <span>{{ tab.label }}</span>
+          <span class="market-seg-count">{{ tab.count }}</span>
+        </button>
+      </div>
 
-        <div class="market-controls">
-          <div role="group" aria-label="扩展分类" class="market-tabs">
-            <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="category === tab.category"
-              @click="router.replace({ query: { ...route.query, tab: tab.id } })">{{ tab.label }}</button>
+      <div class="market-topbar-right">
+        <label class="market-search">
+          <Icon name="search" size="sm" aria-hidden="true" />
+          <input v-model="query" type="search" class="input h-9 text-sm" :placeholder="searchLabel" :aria-label="searchLabel" />
+        </label>
+
+        <details v-if="policy?.allow_imports" ref="importMenu" class="market-import">
+          <summary class="btn btn-primary btn-sm">
+            <Icon name="plus" size="sm" aria-hidden="true" />
+            <span>{{ category === 'skill' ? t('workbench.extensions.importSkill') : t('workbench.extensions.importPlugin') }}</span>
+          </summary>
+          <div v-if="category === 'skill'">
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="skillInput?.click()">
+              {{ t('workbench.extensions.importSkillFile') }}
+            </button>
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="folderInput?.click()">
+              {{ t('workbench.extensions.importSkillFolder') }}
+            </button>
           </div>
-          <label class="market-search">
-            <Icon name="search" size="sm" aria-hidden="true" />
-            <input v-model="query" type="search" class="input" :placeholder="searchLabel" :aria-label="searchLabel" />
-          </label>
-        </div>
+          <div v-else>
+            <button class="btn btn-ghost btn-sm" type="button" :disabled="busy" @click="manifestInput?.click()">
+              {{ t('workbench.extensions.importPluginManifest') }}
+            </button>
+          </div>
+          <input ref="skillInput" type="file" hidden accept=".md,.zip" @change="importSkills" />
+          <input ref="folderInput" type="file" hidden webkitdirectory multiple @change="importSkills" />
+          <input ref="manifestInput" type="file" hidden accept=".json" @change="importManifest" />
+        </details>
+      </div>
+    </header>
 
-        <p v-if="error" class="bs-chat-small-error" role="alert">{{ error }}</p>
-        <p v-if="notice" class="market-message" role="status">{{ notice }}</p>
-        <p v-if="loading" class="market-message" role="status">正在加载扩展…</p>
+    <section class="market-content" :aria-label="t('nav.workbenchExtensions')">
+      <p v-if="error" class="market-banner is-error" role="alert">{{ error }}</p>
+      <p v-if="notice" class="market-banner is-notice" role="status">{{ notice }}</p>
+      <p v-if="loading" class="market-message" role="status">{{ t('workbench.extensions.loading') }}</p>
 
-        <section v-else-if="category === 'skill'" class="market-list" aria-label="技能列表">
-          <article v-for="{ item, skill } in visibleSkills" :key="item.plugin.id + '/' + skill.name" class="market-row">
-            <span class="market-icon skill"><Icon name="book" size="md" aria-hidden="true" /></span>
-            <div class="market-row-main">
-              <h2>{{ skill.name }}</h2>
-              <p>{{ skill.description }}</p>
+      <!-- 技能卡片网格 -->
+      <section v-else-if="category === 'skill'" class="market-grid" :aria-label="t('workbench.extensions.skillsList')">
+        <article v-for="{ item, skill } in visibleSkills" :key="item.plugin.id + '/' + skill.name" class="market-card">
+          <div class="market-card-top">
+            <span class="market-icon skill" aria-hidden="true"><Icon name="book" size="md" /></span>
+            <div class="market-card-badges">
+              <span class="market-scope-tag">{{ scopeLabel(item) }}</span>
+              <span v-if="!item.allowed" class="market-pill is-warn">{{ t('workbench.extensions.platformRestricted') }}</span>
+              <span v-else-if="skillEnabled(item)" class="market-pill is-on">{{ t('workbench.extensions.enabled') }}</span>
+              <span v-else class="market-pill is-off">{{ t('workbench.extensions.disabled') }}</span>
             </div>
-            <div class="market-row-actions">
-              <span v-if="!item.allowed" class="market-status">平台已限制</span>
-              <span v-else-if="!skillEnabled(item)" class="market-status">已停用</span>
-              <button v-else type="button" class="btn btn-secondary btn-sm" :disabled="busy || targetRunning || !availableInTarget(item)"
-                :title="!availableInTarget(item) ? '请在适用项目中打开对话' : undefined" :aria-label="'使用 ' + skill.name"
-                @click="useSkill(item, skill)">使用</button>
-              <button type="button" class="bs-chat-icon market-settings" :aria-label="'管理技能 ' + skill.name" title="管理技能"
-                @click="manage(item, skill)"><Icon name="more" size="sm" aria-hidden="true" /></button>
-            </div>
-          </article>
-          <p v-if="!visibleSkills.length" class="market-empty">
-            {{ query.trim() ? '没有符合条件的技能。' : policy?.allow_imports ? '暂无技能。导入 SKILL.md、ZIP 或技能文件夹即可开始。' : '暂无可用技能。' }}
+          </div>
+
+          <div class="market-card-body">
+            <h2>{{ skill.name }}</h2>
+            <p>{{ skill.description }}</p>
+            <code class="market-trigger-code">{{ skillMention(item, skill) }}</code>
+          </div>
+
+          <div class="market-card-footer">
+            <button
+              v-if="item.allowed && skillEnabled(item)"
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="busy || targetRunning || !availableInTarget(item)"
+              :title="!availableInTarget(item) ? t('workbench.extensions.useUnavailableHint') : undefined"
+              :aria-label="`${t('workbench.extensions.use')} ${skill.name}`"
+              @click="useSkill(item, skill)"
+            >
+              {{ t('workbench.extensions.use') }}
+            </button>
+            <button
+              v-else-if="item.entry && item.allowed"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="busy"
+              @click="toggle(item)"
+            >
+              {{ t('workbench.extensions.enable') }}
+            </button>
+            <button
+              type="button"
+              class="bs-chat-icon market-settings ml-auto"
+              :aria-label="`${t('workbench.extensions.manageSkill')} ${skill.name}`"
+              :title="t('workbench.extensions.manageSkill')"
+              @click="manage(item, skill)"
+            >
+              <Icon name="cog" size="sm" aria-hidden="true" />
+            </button>
+          </div>
+        </article>
+
+        <div v-if="!visibleSkills.length" class="market-empty-card">
+          <div class="market-empty-icon" aria-hidden="true"><Icon name="book" size="lg" /></div>
+          <h3>{{ query.trim() ? t('workbench.extensions.emptySkillsSearch') : t('workbench.extensions.emptySkillsTitle') }}</h3>
+          <p v-if="!query.trim()">
+            {{ policy?.allow_imports ? t('workbench.extensions.emptySkillsDescImport') : t('workbench.extensions.emptySkillsDescReadonly') }}
           </p>
-        </section>
+          <button
+            v-if="policy?.allow_imports && !query.trim()"
+            type="button"
+            class="btn btn-primary btn-sm mt-2"
+            :disabled="busy"
+            @click="skillInput?.click()"
+          >
+            <Icon name="plus" size="sm" />
+            <span>{{ t('workbench.extensions.importSkill') }}</span>
+          </button>
+        </div>
+      </section>
 
-        <section v-else class="market-list" aria-label="插件列表">
-          <article v-for="item in visiblePlugins" :key="item.plugin.id" class="market-row">
-            <span class="market-icon"><Icon :name="item.plugin.id === connectorId ? 'link' : 'plugin'" size="md" aria-hidden="true" /></span>
-            <div class="market-row-main">
-              <h2>{{ pluginTitle(item) }}</h2>
-              <p>{{ item.plugin.description }}</p>
-              <span v-if="item.plugin.id === connectorId && catalog?.connector" class="market-status">
-                {{ catalog.connector.name }} · {{ connectorLive ? '已保存授权' : '需重新连接' }}
+      <!-- 插件卡片网格 -->
+      <section v-else class="market-grid" :aria-label="t('workbench.extensions.pluginsList')">
+        <article v-for="item in visiblePlugins" :key="item.plugin.id" class="market-card">
+          <div class="market-card-top">
+            <span class="market-icon plugin" aria-hidden="true">
+              <Icon :name="item.plugin.id === connectorId ? 'link' : 'plugin'" size="md" />
+            </span>
+            <div class="market-card-badges">
+              <span v-if="item.entry" class="market-scope-tag">{{ scopeLabel(item) }}</span>
+              <span v-if="!item.allowed" class="market-pill is-warn">{{ t('workbench.extensions.platformRestricted') }}</span>
+              <span v-else-if="item.plugin.id === connectorId && catalog?.connector" class="market-pill" :class="connectorLive ? 'is-on' : 'is-warn'">
+                {{ connectorLive ? t('workbench.extensions.connectorSaved') : t('workbench.extensions.connectorReconnect') }}
+              </span>
+              <span v-else-if="item.entry" class="market-pill" :class="item.enabled ? 'is-on' : 'is-off'">
+                {{ item.enabled ? t('workbench.extensions.enabled') : t('workbench.extensions.disabled') }}
               </span>
             </div>
-            <div class="market-row-actions">
-              <span v-if="!item.allowed" class="market-status">平台已限制</span>
-              <button v-else-if="item.plugin.id === connectorId" type="button" class="btn btn-secondary btn-sm" :disabled="busy"
-                @click="openConnector(item)">{{ catalog?.connector ? '管理连接' : '连接' }}</button>
-              <span v-else-if="item.entry" class="market-status">{{ item.enabled ? '已启用' : '已停用' }}</span>
-              <button v-if="item.entry" type="button" class="bs-chat-icon market-settings" :aria-label="'管理插件 ' + pluginTitle(item)" title="管理插件"
-                @click="manage(item)"><Icon name="more" size="sm" aria-hidden="true" /></button>
-            </div>
-          </article>
-          <p v-if="!visiblePlugins.length" class="market-empty">{{ query.trim() ? '没有符合条件的插件。' : '暂无可用插件。' }}</p>
-        </section>
-      </section>
-    </div>
+          </div>
 
-    <BaseDialog :show="connectorOpen && Boolean(policy && userId && connectorAvailable)" :title="catalog?.connector ? '管理连接' : '连接服务'"
-      width="reading" @close="connectorOpen = false">
+          <div class="market-card-body">
+            <h2>{{ pluginTitle(item) }}</h2>
+            <p>{{ item.plugin.description }}</p>
+            <span v-if="item.plugin.id === connectorId && catalog?.connector" class="market-connector-meta">
+              {{ catalog.connector.name }}
+            </span>
+          </div>
+
+          <div class="market-card-footer">
+            <button
+              v-if="item.allowed && item.plugin.id === connectorId"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="busy"
+              @click="openConnector(item)"
+            >
+              {{ catalog?.connector ? t('workbench.extensions.manageConnection') : t('workbench.extensions.connect') }}
+            </button>
+            <button
+              v-else-if="item.entry && item.allowed"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="busy"
+              @click="toggle(item)"
+            >
+              {{ item.enabled ? t('workbench.extensions.disable') : t('workbench.extensions.enable') }}
+            </button>
+            <button
+              v-if="item.entry"
+              type="button"
+              class="bs-chat-icon market-settings ml-auto"
+              :aria-label="`${t('workbench.extensions.managePlugin')} ${pluginTitle(item)}`"
+              :title="t('workbench.extensions.managePlugin')"
+              @click="manage(item)"
+            >
+              <Icon name="cog" size="sm" aria-hidden="true" />
+            </button>
+          </div>
+        </article>
+
+        <div v-if="!visiblePlugins.length" class="market-empty-card">
+          <div class="market-empty-icon" aria-hidden="true"><Icon name="plugin" size="lg" /></div>
+          <h3>{{ query.trim() ? t('workbench.extensions.emptyPluginsSearch') : t('workbench.extensions.emptyPluginsTitle') }}</h3>
+          <p v-if="!query.trim()">{{ t('workbench.extensions.emptyPluginsDesc') }}</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- 连接外部服务弹窗 -->
+    <BaseDialog
+      :show="connectorOpen && Boolean(policy && userId && connectorAvailable)"
+      :title="catalog?.connector ? t('workbench.extensions.connectorDialogManage') : t('workbench.extensions.connectorDialogCreate')"
+      width="reading"
+      @close="connectorOpen = false"
+    >
       <div v-if="connectorSessions.length" class="market-session">
-        <label for="market-connector-session">授权对话</label>
-        <Select id="market-connector-session" v-model="connectorSessionId" :options="connectionOptions" placeholder="选择已有对话" />
-        <p class="market-status">所选资源和工具只对这条对话开放。</p>
+        <label for="market-connector-session">{{ t('workbench.extensions.connectorSessionLabel') }}</label>
+        <Select id="market-connector-session" v-model="connectorSessionId" :options="connectionOptions" :placeholder="t('workbench.extensions.connectorSessionPlaceholder')" />
+        <p class="market-status">{{ t('workbench.extensions.connectorSessionHint') }}</p>
       </div>
-      <p v-else class="text-sm">先在插件生效范围内创建一条对话，再连接服务。</p>
-      <NativeExtensionsPanel v-if="selectedConnectorSession && userId && policy" :user-id="userId"
-        :session-id="selectedConnectorSession.id" :project-id="selectedConnectorSession.projectId"
-        :policy="policy" :connector="catalog?.connector" @change="refreshCatalog" />
+      <p v-else class="text-sm">{{ t('workbench.extensions.connectorNeedSession') }}</p>
+      <NativeExtensionsPanel
+        v-if="selectedConnectorSession && userId && policy"
+        :user-id="userId"
+        :session-id="selectedConnectorSession.id"
+        :project-id="selectedConnectorSession.projectId"
+        :policy="policy"
+        :connector="catalog?.connector"
+        @change="refreshCatalog"
+      />
     </BaseDialog>
 
-    <BaseDialog :show="Boolean(managedItem)" :title="managedSkill?.name ?? (managedItem ? pluginTitle(managedItem) : '管理扩展')"
-      width="reading" @close="managed = undefined">
+    <!-- 管理扩展详情弹窗 -->
+    <BaseDialog
+      :show="Boolean(managedItem)"
+      :title="managedSkill?.name ?? (managedItem ? pluginTitle(managedItem) : t('workbench.extensions.manageTitle'))"
+      width="reading"
+      @close="managed = undefined"
+    >
       <template v-if="managedItem">
         <div class="market-manage">
           <p>{{ managedSkill?.description || managedItem.plugin.description }}</p>
           <div v-if="managedSkill" class="market-skill-details">
-            <button type="button" class="btn btn-secondary btn-sm" @click="copyToClipboard(skillMention(managedItem, managedSkill))">复制调用名</button>
+            <button type="button" class="btn btn-secondary btn-sm" @click="copyToClipboard(skillMention(managedItem, managedSkill))">
+              {{ t('workbench.extensions.copyTrigger') }}
+            </button>
             <code>{{ skillMention(managedItem, managedSkill) }}</code>
           </div>
           <div v-if="managedItem.entry" class="market-manage-controls">
             <div>
-              <strong>生效范围</strong>
+              <strong>{{ t('workbench.extensions.scopeTitle') }}</strong>
               <span>{{ scopeLabel(managedItem) }}</span>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || !managedItem.allowed" @click="editScope(managedItem)">修改范围</button>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || !managedItem.allowed" @click="editScope(managedItem)">
+              {{ t('workbench.extensions.editScope') }}
+            </button>
           </div>
           <template v-if="managedSkill">
             <p v-if="managedSkill.source" class="text-sm text-gray-500 dark:text-gray-400">
-              来源 {{ managedSkill.source.packageName }} {{ managedSkill.source.packageVersion ?? '' }} · {{ managedSkill.source.path }}
+              {{ t('workbench.extensions.sourceLabel') }} {{ managedSkill.source.packageName }} {{ managedSkill.source.packageVersion ?? '' }} · {{ managedSkill.source.path }}
             </p>
             <details>
-              <summary>技能内容</summary>
+              <summary>{{ t('workbench.extensions.skillContent') }}</summary>
               <pre>{{ managedSkill.instructions }}</pre>
               <details v-for="(content, path) in managedSkill.files" :key="path">
                 <summary>{{ path }}</summary>
@@ -128,53 +256,66 @@
         </div>
       </template>
       <template v-if="managedItem?.entry" #footer>
-        <button type="button" class="btn btn-ghost market-uninstall" :disabled="busy" @click="askUninstall(managedItem)">卸载</button>
-        <button type="button" class="btn btn-secondary" :disabled="busy || (!managedItem.allowed && !managedItem.enabled)"
-          @click="toggle(managedItem)">{{ managedItem.enabled ? '停用' : '启用' }}</button>
+        <button type="button" class="btn btn-ghost market-uninstall" :disabled="busy" @click="askUninstall(managedItem)">
+          {{ t('workbench.extensions.uninstall') }}
+        </button>
+        <button type="button" class="btn btn-secondary" :disabled="busy || (!managedItem.allowed && !managedItem.enabled)" @click="toggle(managedItem)">
+          {{ managedItem.enabled ? t('workbench.extensions.disable') : t('workbench.extensions.enable') }}
+        </button>
       </template>
     </BaseDialog>
 
-    <BaseDialog :show="scopeItem !== undefined" title="扩展生效范围" width="narrow" @close="scopeItem = undefined">
+    <!-- 生效范围弹窗 -->
+    <BaseDialog :show="scopeItem !== undefined" :title="t('workbench.extensions.scopeDialogTitle')" width="narrow" @close="scopeItem = undefined">
       <fieldset v-if="scopeItem" class="market-scope-form">
         <legend>{{ scopeItem.plugin.name }}</legend>
-        <label v-if="scopeItem.entry?.scope.kind === 'legacy'"><input v-model="scopeKind" type="radio" name="extension-scope" value="legacy" /> 保留原有会话范围</label>
-        <label><input v-model="scopeKind" type="radio" name="extension-scope" value="global" /> 全局 · 所有项目和独立对话</label>
-        <label><input v-model="scopeKind" type="radio" name="extension-scope" value="projects" /> 指定项目 · 这些项目下的全部对话</label>
+        <label v-if="scopeItem.entry?.scope.kind === 'legacy'">
+          <input v-model="scopeKind" type="radio" name="extension-scope" value="legacy" /> {{ t('workbench.extensions.scopeLegacyOption') }}
+        </label>
+        <label>
+          <input v-model="scopeKind" type="radio" name="extension-scope" value="global" /> {{ t('workbench.extensions.scopeGlobalOption') }}
+        </label>
+        <label>
+          <input v-model="scopeKind" type="radio" name="extension-scope" value="projects" /> {{ t('workbench.extensions.scopeProjectsOption') }}
+        </label>
         <div v-if="scopeKind === 'projects'" class="market-project-list">
           <label v-for="project in projects" :key="project.id">
             <input v-model="scopeProjectIds" type="checkbox" :value="project.id" /> {{ project.name }}
           </label>
-          <p v-if="!projects.length">先在侧栏创建项目，再设置指定项目范围。</p>
+          <p v-if="!projects.length">{{ t('workbench.extensions.scopeNoProjects') }}</p>
         </div>
         <p v-if="scopeError" role="alert" class="text-sm text-red-700 dark:text-red-400">{{ scopeError }}</p>
       </fieldset>
       <template #footer>
-        <button type="button" class="btn btn-secondary" :disabled="busy" @click="scopeItem = undefined">取消</button>
-        <button type="button" class="btn btn-primary" :disabled="busy || (scopeKind === 'projects' && !scopeProjectIds.length)" @click="saveScope">保存</button>
+        <button type="button" class="btn btn-secondary" :disabled="busy" @click="scopeItem = undefined">{{ t('common.cancel') }}</button>
+        <button type="button" class="btn btn-primary" :disabled="busy || (scopeKind === 'projects' && !scopeProjectIds.length)" @click="saveScope">
+          {{ t('common.save') }}
+        </button>
       </template>
     </BaseDialog>
 
-    <BaseDialog :show="removeItem !== undefined" title="卸载扩展" width="narrow" @close="removeItem = undefined">
-      <p v-if="removeItem">卸载「{{ removeItem.plugin.name }}」？</p>
+    <!-- 卸载确认弹窗 -->
+    <BaseDialog :show="removeItem !== undefined" :title="t('workbench.extensions.uninstallTitle')" width="narrow" @close="removeItem = undefined">
+      <p v-if="removeItem">{{ t('workbench.extensions.uninstallConfirm', { name: removeItem.plugin.name }) }}</p>
       <p v-if="error" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ error }}</p>
       <template #footer>
-        <button type="button" class="btn btn-secondary" :disabled="busy" @click="removeItem = undefined">取消</button>
-        <button type="button" class="btn btn-danger" :disabled="busy" @click="uninstall">卸载</button>
+        <button type="button" class="btn btn-secondary" :disabled="busy" @click="removeItem = undefined">{{ t('common.cancel') }}</button>
+        <button type="button" class="btn btn-danger" :disabled="busy" @click="uninstall">{{ t('workbench.extensions.uninstall') }}</button>
       </template>
     </BaseDialog>
-  </WorkbenchChatLayout>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
-import WorkbenchChatLayout from '@/components/layout/WorkbenchChatLayout.vue'
-import { workbenchChatApi } from '@/api/workbenchChat'
 import { useAuthStore } from '@/stores/auth'
 import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
+import { useWorkbenchStore } from '@/stores/workbench'
 import { useClipboard } from '@/composables/useClipboard'
 import { rememberedWorkbenchConversation, workbenchConversationRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
 import NativeExtensionsPanel from '@/workbench-native/extensions/NativeExtensionsPanel.vue'
@@ -187,7 +328,8 @@ import { importNativePlugin, importNativeSkillFiles } from '@/workbench-native/e
 import { closeNativeMCPConnection, nativeMCPAuthorizationLive } from '@/workbench-native/extensions/mcp'
 import { getNativeExtensionPolicy, nativePluginAllowed, type NativeExtensionPolicy } from '@/workbench-native/extensions/policy'
 import { stageNativeSkillDraft } from '@/workbench-native/skillDraft'
-import { openNativeWorkspace, type NativeSession, type NativeWorkspaceProject } from '@/workbench-native/workspace'
+import { withSharedNativeWorkspace } from '@/workbench-native/workspace/shared'
+import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import type { NativeSkill } from '@/workbench-native/extensions/definitions'
 import '@/components/workbench/chat/chat.css'
@@ -200,24 +342,26 @@ type MarketItem = ReturnType<typeof listNativeMarketplaceExtensions>[number] & {
   allowed: boolean
 }
 
-const tabs = [{ id: 'skills', category: 'skill', label: '技能' }, { id: 'plugins', category: 'plugin', label: '插件' }] as const
+const { t } = useI18n()
 const offers = listNativeMarketplaceExtensions()
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 const runtime = useNativeWorkbenchStore()
+const workbenchStore = useWorkbenchStore()
 const { copyToClipboard } = useClipboard()
 const userId = computed(() => auth.user?.id)
 const catalog = shallowRef<NativeExtensionCatalog>()
 const policy = shallowRef<NativeExtensionPolicy>()
-const projects = shallowRef<NativeWorkspaceProject[]>([])
-const sessions = shallowRef<NativeSession[]>([])
+const localProjects = shallowRef<NativeWorkspaceProject[]>([])
+const localSessions = shallowRef<NativeSession[]>([])
+const projects = computed(() => workbenchStore.projects.length ? workbenchStore.projects : localProjects.value)
+const sessions = computed(() => workbenchStore.sessions.length ? workbenchStore.sessions : localSessions.value)
 const category = computed<Category>(() => route.query.tab === 'plugins' ? 'plugin' : 'skill')
-const searchLabel = computed(() => category.value === 'skill' ? '搜索技能' : '搜索插件')
+const searchLabel = computed(() => category.value === 'skill' ? t('workbench.extensions.searchSkills') : t('workbench.extensions.searchPlugins'))
 const query = ref('')
 const busy = ref(false)
 const loading = ref(true)
-const filesEnabled = ref(false)
 const error = ref('')
 const notice = ref('')
 const importMenu = ref<HTMLDetailsElement>()
@@ -262,6 +406,14 @@ const items = computed<MarketItem[]>(() => {
   })
 })
 
+const allSkillsCount = computed(() => items.value.reduce((acc, item) => acc + (item.entry ? item.plugin.skills.length : 0), 0))
+const allPluginsCount = computed(() => items.value.filter(item => item.kind === 'plugin' && (item.entry || item.allowed)).length)
+
+const tabs = computed(() => [
+  { id: 'skills', category: 'skill' as const, label: t('workbench.extensions.tabSkills'), count: allSkillsCount.value },
+  { id: 'plugins', category: 'plugin' as const, label: t('workbench.extensions.tabPlugins'), count: allPluginsCount.value },
+])
+
 const needle = computed(() => query.value.trim().toLowerCase())
 const matchesSearch = (...values: string[]) => !needle.value || values.some(value => value.toLowerCase().includes(needle.value))
 const visibleSkills = computed(() => items.value.flatMap(item => !item.entry ? [] : item.plugin.skills
@@ -296,7 +448,7 @@ watch(category, () => {
 
 function pluginTitle(item: MarketItem) {
   if (item.plugin.id !== connectorId) return item.plugin.name
-  return policy.value?.oauth?.name || '自定义服务（MCP）'
+  return policy.value?.oauth?.name || t('workbench.extensions.customMcpName')
 }
 
 function skillEnabled(item: MarketItem) {
@@ -304,9 +456,9 @@ function skillEnabled(item: MarketItem) {
 }
 
 function scopeLabel(item: MarketItem) {
-  if (item.entry?.scope.kind === 'projects') return '指定项目（' + item.entry.scope.projectIds.length + '）'
-  if (item.entry?.scope.kind === 'legacy') return '旧版会话范围'
-  return '全局生效'
+  if (item.entry?.scope.kind === 'projects') return t('workbench.extensions.scopeProjects', { count: item.entry.scope.projectIds.length })
+  if (item.entry?.scope.kind === 'legacy') return t('workbench.extensions.scopeLegacy')
+  return t('workbench.extensions.scopeGlobal')
 }
 
 function availableInTarget(item: MarketItem) {
@@ -328,8 +480,8 @@ watch(userId, async (id, _, onCleanup) => {
   onCleanup(() => controller.abort())
   catalog.value = undefined
   policy.value = undefined
-  projects.value = []
-  sessions.value = []
+  localProjects.value = []
+  localSessions.value = []
   scopeItem.value = undefined
   removeItem.value = undefined
   managed.value = undefined
@@ -341,11 +493,8 @@ watch(userId, async (id, _, onCleanup) => {
   busy.value = false
   if (!id) return
   refreshCatalog()
-  const status = workbenchChatApi.status().then(result => {
-    if (!signal.aborted) filesEnabled.value = result.files_enabled === true
-  }).catch(() => {})
   try {
-    await Promise.all([status, refreshProjects(id, signal), getNativeExtensionPolicy(signal).then(result => {
+    await Promise.all([workbenchStore.refreshStatus(), refreshProjects(id, signal), getNativeExtensionPolicy(signal).then(result => {
       if (!signal.aborted) policy.value = result
     })])
   } catch (cause) {
@@ -356,15 +505,12 @@ watch(userId, async (id, _, onCleanup) => {
 }, { immediate: true })
 
 async function refreshProjects(id: number, signal?: AbortSignal) {
-  const workspace = await openNativeWorkspace(id)
-  try {
+  await withSharedNativeWorkspace(id, async workspace => {
     const [allProjects, allSessions] = await Promise.all([workspace.listProjects(), workspace.listSessions()])
     if (id !== userId.value || signal?.aborted) return
-    projects.value = allProjects
-    sessions.value = allSessions
-  } finally {
-    workspace.close()
-  }
+    localProjects.value = allProjects
+    localSessions.value = allSessions
+  })
 }
 
 onMounted(() => window.addEventListener('storage', refreshCatalog))
@@ -403,7 +549,7 @@ function manage(item: MarketItem, skill?: NativeSkill) {
 function toggle(item: MarketItem) {
   return apply(async id => {
     await setNativePluginEnabled(id, item.plugin.id, !item.enabled)
-    return item.enabled ? '已停用「' + item.plugin.name + '」。' : '已启用「' + item.plugin.name + '」。'
+    return item.enabled ? `已停用「${item.plugin.name}」。` : `已启用「${item.plugin.name}」。`
   })
 }
 
@@ -414,7 +560,7 @@ function uninstall() {
     if (item.plugin.id === connectorId) closeNativeMCPConnection(id)
     await removeNativePlugin(id, item.plugin.id)
     removeItem.value = undefined
-    return '已卸载「' + item.plugin.name + '」。'
+    return `已卸载「${item.plugin.name}」。`
   })
 }
 
@@ -449,7 +595,7 @@ function saveScope() {
     }
     await setNativePluginScope(id, item.plugin.id, scope)
     scopeItem.value = undefined
-    return '已更新「' + item.plugin.name + '」的生效范围。'
+    return `已更新「${item.plugin.name}」的生效范围。`
   }, message => { scopeError.value = message })
 }
 
@@ -484,7 +630,7 @@ function importManifest(event: Event) {
     assertWorkbenchAccountToken(id)
     await installNativePlugin(id, plugin)
     if (id === userId.value) query.value = ''
-    return '已导入「' + plugin.name + '」。'
+    return `已导入「${plugin.name}」。`
   })
 }
 
@@ -524,51 +670,397 @@ function openConnector(item: MarketItem) {
 </script>
 
 <style scoped>
-.market { height: 100%; overflow: auto; }
-.market-content { max-width: 920px; margin-inline: auto; padding: clamp(20px, 4.2vw, 52px); }
-.market-header, .market-controls, .market-row, .market-row-actions, .market-manage-controls, .market-skill-details { display: flex; align-items: center; gap: 10px; }
-.market-header, .market-controls, .market-manage-controls { justify-content: space-between; }
-.market-header h1 { margin: 0; font-size: clamp(24px, 3vw, 32px); font-weight: 650; }
-.market-import { position: relative; }
-.market-import > summary { list-style: none; cursor: pointer; }
-.market-import > summary::-webkit-details-marker { display: none; }
-.market-import > div { position: absolute; inset-inline-end: 0; top: calc(100% + 6px); z-index: 5; display: grid; min-width: max-content; padding: 4px; border: 1px solid var(--bc-border); border-radius: 9px; background: var(--bc-page); box-shadow: 0 6px 18px rgb(0 0 0 / 8%); }
-.market-import > div > button { justify-content: flex-start; }
-.market-controls { flex-wrap: wrap; gap: 10px; margin: 20px 0 0; border-bottom: 1px solid var(--bc-border); }
-.market-tabs { display: flex; gap: 16px; }
-.market-tabs button { padding: 9px 6px; border-bottom: 2px solid transparent; color: var(--bc-muted); }
-.market-tabs button[aria-pressed="true"] { border-bottom-color: var(--bc-blue); color: var(--bc-ink); font-weight: 600; }
-.market-search { position: relative; width: min(220px, 100%); margin-bottom: 6px; }
-.market-search svg { position: absolute; inset-inline-start: 9px; top: 50%; transform: translateY(-50%); color: var(--bc-muted); pointer-events: none; }
-.market-search input { min-height: 32px; padding-block: 5px; padding-inline-start: 31px; }
-.market-message, .market-empty { padding: 16px 0; font-size: 13px; color: var(--bc-muted); }
-.market-row { min-height: 73px; padding: 12px 2px; border-bottom: 1px solid var(--bc-border); }
-.market-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 8px; background: var(--bc-fill); color: var(--bc-muted); }
-.market-icon.skill { color: var(--bc-blue); }
-.market-row-main { flex: 1; min-width: 0; }
-.market-row h2 { margin: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
-.market-row p { margin-top: 2px; font-size: 13px; line-height: 1.5; color: var(--bc-muted); overflow-wrap: anywhere; }
-.market-row-actions { flex: none; justify-self: end; gap: 5px; }
-.market-status { color: #5e6773; font-size: 12px; }
-:global(html.dark) .market-status { color: #aeb1bb; }
-.market-settings { color: var(--bc-muted); }
+.market {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.market-topbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--bc-border);
+}
+
+.market-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bc-fill);
+  border: 1px solid var(--bc-border);
+}
+
+.market-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--bc-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.market-seg-btn:hover {
+  color: var(--bc-ink);
+}
+
+.market-seg-btn[aria-pressed="true"] {
+  background: var(--bc-page);
+  color: var(--bc-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(18, 21, 55, 0.08);
+}
+
+.dark .market-seg-btn[aria-pressed="true"] {
+  background: #26283b;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.market-seg-count {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--bc-fill-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bc-muted);
+}
+
+.market-topbar-right {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.market-search {
+  position: relative;
+  width: 240px;
+  flex: 0 0 auto;
+}
+
+.market-search svg {
+  position: absolute;
+  inset-inline-start: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--bc-muted);
+  pointer-events: none;
+}
+
+.market-search input {
+  padding-inline-start: 32px;
+}
+
+.market-import {
+  position: relative;
+}
+
+.market-import > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.market-import > summary::-webkit-details-marker {
+  display: none;
+}
+
+.market-import > div {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  z-index: 15;
+  display: grid;
+  min-width: max-content;
+  padding: 6px;
+  border: 1px solid var(--bc-border);
+  border-radius: 12px;
+  background: var(--bc-page);
+  box-shadow: 0 10px 28px rgba(18, 21, 55, 0.14);
+}
+
+.market-import > div > button {
+  justify-content: flex-start;
+}
+
+.market-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 28px;
+}
+
+.market-banner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+.market-banner.is-error {
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+  border: 1px solid rgba(239, 68, 68, 0.2);
+}
+
+.dark .market-banner.is-error {
+  color: #fca5a5;
+}
+
+.market-banner.is-notice {
+  background: rgba(52, 120, 246, 0.08);
+  color: #2563eb;
+  border: 1px solid rgba(52, 120, 246, 0.2);
+}
+
+.dark .market-banner.is-notice {
+  color: #93c5fd;
+}
+
+.market-message {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+
+.market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: 14px;
+}
+
+.market-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--bc-border);
+  border-radius: 14px;
+  background: var(--bc-page);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.market-card:hover {
+  border-color: rgba(52, 120, 246, 0.32);
+  background: color-mix(in srgb, var(--bc-fill) 55%, var(--bc-page));
+  box-shadow: 0 4px 16px rgba(18, 21, 55, 0.04);
+}
+
+.market-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.market-icon {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+}
+
+.market-icon.skill {
+  background: rgba(52, 120, 246, 0.12);
+  color: #2563eb;
+}
+
+.dark .market-icon.skill {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.market-icon.plugin {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
+
+.dark .market-icon.plugin {
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+}
+
+.market-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.market-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bc-fill-2);
+  color: var(--bc-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.market-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.market-pill.is-on { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.market-pill.is-off { background: var(--bc-fill-2); color: var(--bc-muted); }
+.market-pill.is-warn { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+
+.dark .market-pill.is-on { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.dark .market-pill.is-warn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+
+.market-card-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.market-card-body h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--bc-ink);
+  overflow-wrap: anywhere;
+}
+
+.market-card-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--bc-muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.market-trigger-code {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bc-fill);
+  color: var(--bc-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+
+.market-connector-meta {
+  font-size: 12px;
+  color: var(--bc-muted);
+}
+
+.market-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bc-border);
+}
+
+.market-settings {
+  color: var(--bc-muted);
+}
+
+.market-empty-card {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 72px 24px;
+  text-align: center;
+}
+
+.market-empty-icon {
+  display: flex;
+  width: 52px;
+  height: 52px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+  background: var(--bc-fill);
+  border: 1px solid var(--bc-border);
+  color: var(--bc-muted);
+  margin-bottom: 4px;
+}
+
+.market-empty-card h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--bc-ink);
+}
+
+.market-empty-card p {
+  max-width: 460px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--bc-muted);
+}
+
+.market-status { color: var(--bc-muted); font-size: 12px; }
 .market-session { display: grid; gap: 5px; max-width: 370px; margin-bottom: 14px; font-size: 13px; }
 .market-manage { display: grid; gap: 12px; font-size: 14px; overflow-wrap: anywhere; }
+.market-manage-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .market-manage-controls > div { display: grid; gap: 3px; }
-.market-manage-controls span { color: #5e6773; font-size: 12px; }
-:global(html.dark) .market-manage-controls span { color: #aeb1bb; }
-.market-skill-details { flex-wrap: wrap; font-size: 12px; }
+.market-manage-controls span { color: var(--bc-muted); font-size: 12px; }
+.market-skill-details { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12px; }
 .market-manage summary { cursor: pointer; }
-.market-manage pre { max-height: 230px; overflow: auto; margin: 6px 0; padding: 10px; border-radius: 7px; background: rgb(128 128 128 / 9%); white-space: pre-wrap; font-size: 12px; }
+.market-manage pre { max-height: 230px; overflow: auto; margin: 6px 0; padding: 10px; border-radius: 10px; background: var(--bc-fill); white-space: pre-wrap; font-size: 12px; }
 .market-uninstall { margin-inline-end: auto; color: #b42321; }
 :global(html.dark) .market-uninstall { color: #f69491; }
 .market-scope-form, .market-project-list { display: grid; gap: 9px; font-size: 13px; }
 .market-scope-form legend { font-weight: 650; margin-bottom: 10px; }
 .market-scope-form label { display: flex; align-items: center; gap: 7px; }
 .market-project-list { max-height: 210px; overflow: auto; padding-inline-start: 17px; }
-@media (max-width: 480px) {
-  .market-search { width: min(160px, 55%); }
-  .market-row { gap: 7px; }
-  .market-row-actions { gap: 2px; }
+
+@media (max-width: 767px) {
+  .market-topbar,
+  .market-content {
+    padding-inline: 14px;
+  }
+  .market-topbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .market-search {
+    width: 100%;
+    flex: 1 1 180px;
+  }
 }
 </style>

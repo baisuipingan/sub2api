@@ -1,14 +1,26 @@
 <template>
-  
     <div class="space-y-6">
+      <!-- 吸顶分区快捷导航条：一键定位五大配置区块 -->
+      <nav class="wb-settings-nav" aria-label="工作台配置分区">
+        <div class="wb-settings-pills">
+          <a href="#wb-sec-access" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.access') }}</a>
+          <a href="#wb-sec-models" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.models') }}</a>
+          <a href="#workbench-search" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.search') }}</a>
+          <a href="#wb-sec-storage" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.storage') }}</a>
+          <a href="#wb-sec-extensions" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.extensions') }}</a>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm shrink-0" :disabled="busy || profileBusy" @click="load">
+          {{ t('common.refresh') }}
+        </button>
+      </nav>
+
       <form class="space-y-6" @submit.prevent="save">
-        <section class="card p-5 sm:p-6" data-testid="workbench-access-settings" :aria-busy="busy">
+        <section id="wb-sec-access" class="card scroll-mt-24 p-5 sm:p-6" data-testid="workbench-access-settings" :aria-busy="busy">
           <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'accessTitle') }}</h2>
               <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'accessHint') }}</p>
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || profileBusy" @click="load">{{ t('common.refresh') }}</button>
           </div>
           <p v-if="!config && busy" role="status" class="text-sm text-gray-500 dark:text-dark-400">{{ t('common.loading') }}</p>
           <p v-if="!config && error" role="alert" class="break-words text-sm text-red-600 dark:text-red-400">{{ error }}</p>
@@ -20,11 +32,15 @@
             </div>
           </div>
           <fieldset v-if="config" class="min-w-0 space-y-5" :disabled="busy">
+            <!-- 对话助手总开关跨两列置顶，下方 4 项子能力呈对称 2×2 网格，消除 5 卡片孤岛缺口 -->
             <div class="grid gap-3 sm:grid-cols-2">
               <div
                 v-for="feature in features"
                 :key="feature.key"
-                class="flex items-start justify-between gap-3 rounded-xl border border-gray-200 p-4 dark:border-dark-700"
+                class="flex items-start justify-between gap-3 rounded-xl border p-4 transition-colors"
+                :class="[
+                  feature.key === 'chat_enabled' ? 'sm:col-span-2 bg-[#f8faff] border-blue-200/70 dark:bg-[#1b1f33] dark:border-blue-500/25' : 'border-gray-200/90 bg-white/60 dark:border-dark-700 dark:bg-[#191a28]',
+                ]"
               >
                 <div>
                   <label :for="feature.key" class="text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + feature.label) }}</label>
@@ -77,9 +93,9 @@
                 />
               </div>
             </div>
-            <details v-if="config.browser_native_enabled" class="rounded-xl border border-gray-200 dark:border-dark-700">
-              <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'browserRunBudgetTitle') }}</summary>
-              <div class="grid gap-4 border-t border-gray-100 p-4 dark:border-dark-700 sm:grid-cols-2">
+            <details v-if="config.browser_native_enabled" class="rounded-2xl border border-gray-200/85 bg-[#fafbfe] dark:border-white/[0.07] dark:bg-[#191a28]">
+              <summary class="cursor-pointer select-none px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'browserRunBudgetTitle') }}</summary>
+              <div class="grid gap-4 border-t border-gray-200/70 p-4 dark:border-white/[0.06] sm:grid-cols-2">
                 <div>
                   <label for="workbench-browser-model-calls" class="input-label">{{ t(prefix + 'browserMaxModelCalls') }}</label>
                   <input id="workbench-browser-model-calls" v-model.number="config.browser_max_model_calls" type="number" class="input max-w-56" min="1" max="64" step="1" required />
@@ -95,18 +111,18 @@
           </fieldset>
         </section>
 
-        <section v-if="config" class="card" aria-labelledby="workbench-models-title">
+        <section v-if="config" id="wb-sec-models" class="card scroll-mt-24" aria-labelledby="workbench-models-title">
           <fieldset class="min-w-0" :disabled="busy">
             <div class="space-y-4 p-5 sm:p-6">
               <div>
                 <h2 id="workbench-models-title" class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'modelsTitle') }}</h2>
                 <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelsHint') }}</p>
               </div>
-              <details class="rounded-xl border border-gray-200 dark:border-dark-700" :open="config.output_limit_mode === 'custom' ? true : undefined">
-                <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+              <details class="rounded-2xl border border-gray-200/85 bg-[#fafbfe] dark:border-white/[0.07] dark:bg-[#191a28]" :open="config.output_limit_mode === 'custom' ? true : undefined">
+                <summary class="cursor-pointer select-none px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
                   {{ t(prefix + (config.output_limit_mode === 'custom' ? 'customOutputSummary' : 'providerOutputSummary')) }}
                 </summary>
-                <div class="space-y-3 border-t border-gray-100 p-4 dark:border-dark-700">
+                <div class="space-y-3 border-t border-gray-200/70 p-4 dark:border-white/[0.06]">
                   <div class="max-w-sm">
                     <label for="workbench-output-mode" class="input-label">{{ t(prefix + 'outputMode') }}</label>
                     <Select
@@ -182,7 +198,7 @@
               </div>
             </div>
             <p v-if="!config.models.length" class="px-5 pb-5 text-sm text-gray-500 dark:text-dark-400 sm:px-6 sm:pb-6">{{ t(prefix + 'noModels') }}</p>
-            <div class="divide-y divide-gray-100 dark:divide-dark-700">
+            <div class="pb-3">
               <WorkbenchModelSettingsCard
                 v-for="(model, index) in config.models"
                 :key="index"
@@ -208,21 +224,24 @@
       </form>
 
       <WorkbenchSearchSettings @configured="searchConfigured = $event" />
-      <OfficeStorageSettings />
-      <WorkbenchExtensionSettings :step-up="stepUp" />
+      <div id="wb-sec-storage" class="scroll-mt-24">
+        <OfficeStorageSettings />
+      </div>
+      <div id="wb-sec-extensions" class="scroll-mt-24 space-y-6">
+        <WorkbenchExtensionSettings :step-up="stepUp" />
 
-      <section class="rounded-xl border border-gray-200 p-5 dark:border-dark-700">
-        <h2 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'routingTitle') }}</h2>
-        <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'routingHint') }}</p>
-        <div class="mt-3 flex flex-wrap gap-3">
-          <router-link to="/admin/groups" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageGroups') }}</router-link>
-          <router-link to="/admin/accounts" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageAccounts') }}</router-link>
-          <router-link to="/admin/channels" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageChannels') }}</router-link>
-        </div>
-      </section>
+        <section class="card p-5 sm:p-6">
+          <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t(prefix + 'routingTitle') }}</h2>
+          <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t(prefix + 'routingHint') }}</p>
+          <div class="mt-4 flex flex-wrap gap-3">
+            <router-link to="/admin/groups" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageGroups') }}</router-link>
+            <router-link to="/admin/accounts" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageAccounts') }}</router-link>
+            <router-link to="/admin/channels" class="btn btn-secondary btn-sm">{{ t(prefix + 'manageChannels') }}</router-link>
+          </div>
+        </section>
+      </div>
       <TotpStepUpDialog :controller="stepUp" />
     </div>
-  
 </template>
 
 <script setup lang="ts">
@@ -533,3 +552,60 @@ onBeforeUnmount(() => {
   catalogRequest?.abort()
 })
 </script>
+
+<style scoped>
+.wb-settings-nav {
+  position: sticky;
+  top: 64px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid #eceef4;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(10px);
+}
+
+.dark .wb-settings-nav {
+  border-color: #262638;
+  background: rgba(21, 21, 32, 0.88);
+}
+
+.wb-settings-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-settings-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #5f6276;
+  text-decoration: none;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.wb-settings-pill:hover {
+  background: #f4f6fa;
+  color: #121537;
+}
+
+.dark .wb-settings-pill {
+  color: #989cb0;
+}
+
+.dark .wb-settings-pill:hover {
+  background: #262636;
+  color: #fff;
+}
+</style>

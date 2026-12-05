@@ -1,18 +1,36 @@
 <template>
-  <section v-if="showProjects || sessions.length || more" class="bs-chat-history workbench-conversation-history"
-    :aria-label="showProjects ? '项目与对话' : '对话记录'">
+  <section
+    v-if="showProjects || sessions.length || more"
+    class="bs-chat-history workbench-conversation-history"
+    :aria-label="showProjects ? t('workbench.sidebar.projectsAndChats') : t('workbench.sidebar.conversations')"
+  >
     <div class="bs-chat-history-scroll">
-      <section v-if="showProjects" class="workbench-projects" aria-label="项目">
+      <section v-if="showProjects" class="workbench-projects" :aria-label="t('workbench.sidebar.projects')">
         <div class="bs-chat-history-heading workbench-project-heading">
-          <span>项目 <small v-if="standaloneAgent" class="workbench-project-scope">仅此浏览器</small></span>
-          <button type="button" class="bs-chat-icon" aria-label="创建项目" title="创建项目" @click="openProjectSettings()">
+          <span>{{ t('workbench.sidebar.projects') }}</span>
+          <button
+            type="button"
+            class="bs-chat-icon"
+            :aria-label="t('workbench.project.createTitle')"
+            :title="t('workbench.project.createTitle')"
+            @click="openProjectSettings()"
+          >
             <Icon name="plus" size="sm" aria-hidden="true" />
           </button>
         </div>
         <div v-for="project in projects" :key="project.id" class="workbench-project">
-          <div class="workbench-project-row" :class="{ 'workbench-project-current': currentProjectId === project.id, 'workbench-project-expanded': expanded.has(project.id) }">
-            <button type="button" class="workbench-project-title" :title="project.name" :aria-expanded="expanded.has(project.id)"
-              :aria-controls="expanded.has(project.id) ? `project-chats-${project.id}` : undefined" @click="toggleProject(project.id)">
+          <div
+            class="workbench-project-row"
+            :class="{ 'workbench-project-current': currentProjectId === project.id, 'workbench-project-expanded': expanded.has(project.id) }"
+          >
+            <button
+              type="button"
+              class="workbench-project-title"
+              :title="project.name"
+              :aria-expanded="expanded.has(project.id)"
+              :aria-controls="expanded.has(project.id) ? `project-chats-${project.id}` : undefined"
+              @click="toggleProject(project.id)"
+            >
               <span class="workbench-project-glyph" aria-hidden="true">
                 <Icon v-if="expanded.has(project.id)" name="chevronDown" size="sm" />
                 <template v-else>
@@ -22,86 +40,135 @@
               </span>
               <span>{{ project.name }}</span>
             </button>
-            <WorkbenchActionMenu :label="'项目操作：' + project.name" trigger-class="bs-chat-icon workbench-project-settings"
-              :items="[{ id: 'settings', label: '项目设置', icon: 'cog' }]" @select="openProjectSettings(project)" />
-            <RouterLink class="bs-chat-icon workbench-project-new" :to="workbenchProjectRoute(project.id)"
-              :aria-label="'在项目中新建对话：' + project.name" title="在项目中新建对话" @click="visitProject(project.id)">
+            <WorkbenchActionMenu
+              :label="t('workbench.project.actionsFor', { name: project.name })"
+              trigger-class="bs-chat-icon workbench-project-settings"
+              :items="[{ id: 'settings', label: t('workbench.project.settingsTitle'), icon: 'cog' }]"
+              @select="openProjectSettings(project)"
+            />
+            <RouterLink
+              class="bs-chat-icon workbench-project-new"
+              :to="workbenchProjectRoute(project.id)"
+              :aria-label="t('workbench.project.newChatIn', { name: project.name })"
+              :title="t('workbench.project.newChatTooltip')"
+              @click="visitProject(project.id)"
+            >
               <Icon name="plus" size="sm" aria-hidden="true" />
             </RouterLink>
           </div>
           <div v-if="expanded.has(project.id)" :id="`project-chats-${project.id}`" class="workbench-project-chats">
-            <div v-for="session in activeByProject[project.id] ?? []" :key="session.id" class="bs-chat-history-row workbench-project-chat"
-              :class="{ active: session.id === currentId }">
+            <div
+              v-for="session in activeByProject[project.id] ?? []"
+              :key="session.id"
+              class="bs-chat-history-row workbench-project-chat"
+              :class="{ active: session.id === currentId }"
+            >
               <RouterLink class="workbench-project-chat-link" :to="workbenchConversationRoute(session.id)" @click="emit('navigate')">
                 <span class="workbench-project-chat-dot" :class="{ 'workbench-history-running': runningId === session.id }" aria-hidden="true" />
                 <span class="workbench-project-chat-title" :title="session.title">{{ session.title }}</span>
-                <span v-if="runningId === session.id" class="sr-only">正在运行</span>
+                <span v-if="runningId === session.id" class="sr-only">{{ t('workbench.sidebar.running') }}</span>
                 <time class="workbench-project-chat-time" :datetime="session.updatedAt" :title="formatDateTime(session.updatedAt)">{{ formatRelativeTime(session.updatedAt) }}</time>
               </RouterLink>
               <div v-if="$slots.actions" class="workbench-project-chat-actions"><slot name="actions" :session="session" /></div>
             </div>
-            <p v-if="!activeByProject[project.id]?.length" class="workbench-project-empty">暂无对话</p>
+            <p v-if="!activeByProject[project.id]?.length" class="workbench-project-empty">{{ t('workbench.project.emptyChats') }}</p>
           </div>
         </div>
-        <p v-if="projectError" class="px-2 py-1 text-xs text-red-600" role="alert">{{ projectError }}</p>
+        <p v-if="projectError" class="px-2 py-1 text-xs text-red-600 dark:text-red-400" role="alert">{{ projectError }}</p>
       </section>
-      <div v-if="activeSessions.length || archivedSessions.length || more" class="bs-chat-history-heading workbench-threads-heading">对话记录</div>
-      <div v-for="session in activeSessions" :key="session.id" class="bs-chat-history-row" :class="{ active: session.id === currentId }">
-        <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">{{ session.title }}</RouterLink>
-        <span v-if="runningId === session.id" class="workbench-history-running" aria-label="正在运行" />
+
+      <div v-if="activeSessions.length || archivedSessions.length || more" class="bs-chat-history-heading workbench-threads-heading">
+        {{ t('workbench.sidebar.conversations') }}
+      </div>
+      <div
+        v-for="session in activeSessions"
+        :key="session.id"
+        class="bs-chat-history-row"
+        :class="{ active: session.id === currentId }"
+      >
+        <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
+          {{ session.title }}
+        </RouterLink>
+        <span v-if="runningId === session.id" class="workbench-history-running" :aria-label="t('workbench.sidebar.running')" />
         <slot name="actions" :session="session" />
       </div>
+
       <details v-if="archivedSessions.length" ref="archive" class="workbench-history-archive">
-        <summary>已归档</summary>
-        <div v-for="session in archivedSessions" :key="session.id" class="bs-chat-history-row" :class="{ active: session.id === currentId }">
-          <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">{{ session.title }}</RouterLink>
-          <span v-if="runningId === session.id" class="workbench-history-running" aria-label="正在运行" />
+        <summary>{{ t('workbench.sidebar.archived') }}</summary>
+        <div
+          v-for="session in archivedSessions"
+          :key="session.id"
+          class="bs-chat-history-row"
+          :class="{ active: session.id === currentId }"
+        >
+          <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
+            {{ session.title }}
+          </RouterLink>
+          <span v-if="runningId === session.id" class="workbench-history-running" :aria-label="t('workbench.sidebar.running')" />
           <slot name="actions" :session="session" />
         </div>
       </details>
-      <button v-if="more" type="button" class="bs-chat-text-button" :disabled="loading" @click="emit('loadMore')">更多对话</button>
+
+      <button v-if="more" type="button" class="bs-chat-text-button" :disabled="loading" @click="emit('loadMore')">
+        {{ t('workbench.sidebar.loadMore') }}
+      </button>
     </div>
-    <WorkbenchProjectDialog v-if="settingsOpen && showProjects && ownerId" :key="editingProject?.id ?? 'new'"
-      :user-id="ownerId" :project="editingProject" @close="settingsOpen = false" @saved="projectSaved" />
+
+    <WorkbenchProjectDialog
+      v-if="settingsOpen && showProjects && ownerId"
+      :key="editingProject?.id ?? 'new'"
+      :user-id="ownerId"
+      :project="editingProject"
+      @close="settingsOpen = false"
+      @saved="projectSaved"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch, watchEffect } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import WorkbenchActionMenu from '@/components/workbench/chat/WorkbenchActionMenu.vue'
 import WorkbenchProjectDialog from './WorkbenchProjectDialog.vue'
 import { useAuthStore } from '@/stores/auth'
-import { openNativeWorkspace, type NativeSession, type NativeWorkspaceProject } from '@/workbench-native/workspace'
+import { useWorkbenchStore } from '@/stores/workbench'
+import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { workbenchConversationRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
-import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
-import { standaloneAgent } from '@/standalone-agent/mode'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import '@/components/workbench/chat/chat.css'
 
+const { t } = useI18n()
 const props = withDefaults(defineProps<{
   sessions?: NativeSession[]
+  projects?: NativeWorkspaceProject[]
+  projectError?: string
   currentId?: string
   runningId?: string
   more?: boolean
   loading?: boolean
-  parentSyncsProjects?: boolean
 }>(), { sessions: () => [] })
 const emit = defineEmits<{ loadMore: []; navigate: [] }>()
 defineSlots<{ actions?(props: { session: NativeSession }): unknown }>()
+
 const auth = useAuthStore()
+const workbenchStore = useWorkbenchStore()
 const route = useRoute()
 const router = useRouter()
+
 const ownerId = computed(() => auth.user?.id)
 const showProjects = computed(() => !!ownerId.value)
-const projects = shallowRef<NativeWorkspaceProject[]>([])
+const projects = computed(() => props.projects ?? workbenchStore.projects)
+const projectError = computed(() => props.projectError ?? workbenchStore.projectError)
 const settingsOpen = ref(false)
 const editingProject = shallowRef<NativeWorkspaceProject>()
 const expanded = ref(new Set<string>())
-const projectError = ref('')
-const draftProjectId = computed(() => route.name === 'NativeWorkbenchChat' && !route.params.conversationId &&
-  typeof route.query.project === 'string' ? route.query.project : undefined)
+const draftProjectId = computed(() =>
+  route.name === 'NativeWorkbenchChat' && !route.params.conversationId && typeof route.query.project === 'string'
+    ? route.query.project
+    : undefined,
+)
 const currentProjectId = computed(() => draftProjectId.value ?? props.sessions.find(session => session.id === props.currentId)?.projectId)
 const activeByProject = computed(() => {
   const groups: Record<string, NativeSession[]> = Object.create(null)
@@ -116,45 +183,10 @@ const activeSessions = computed(() => props.sessions.filter(session =>
 const archivedSessions = computed(() => props.sessions.filter(session => session.archived))
 const archive = ref<HTMLDetailsElement>()
 
-watch(ownerId, (id, _previous, onCleanup) => {
-  projects.value = []
+watch(ownerId, () => {
   expanded.value = new Set()
   settingsOpen.value = false
-  projectError.value = ''
-  if (!id) return
-  let stopped = false
-  let revision = 0
-  let workspace: Awaited<ReturnType<typeof openNativeWorkspace>> | undefined
-  let projectSync: NativeProjectCloudSync | undefined
-  let unobserve: (() => void) | undefined
-  onCleanup(() => { stopped = true; unobserve?.(); projectSync?.close(); workspace?.close() })
-  async function refresh(opened: Awaited<ReturnType<typeof openNativeWorkspace>>) {
-    const generation = ++revision
-    try {
-      const current = await opened.listProjects()
-      if (!stopped && generation === revision) {
-        projects.value = current
-        projectError.value = ''
-      }
-    } catch (cause) {
-      if (!stopped && generation === revision) projectError.value = cause instanceof Error ? cause.message : '无法读取项目。'
-    }
-  }
-  void openNativeWorkspace(id).then(opened => {
-    if (stopped) { opened.close(); return }
-    workspace = opened
-    unobserve = opened.observe(event => {
-      if (event.type === 'project' || (event.type === 'files' && event.projectId)) void refresh(opened)
-    })
-    if (!standaloneAgent && !props.parentSyncsProjects) {
-      projectSync = createNativeProjectCloudSync(id, opened)
-      void projectSync.refresh().catch(() => {
-        if (!stopped) projectError.value = '暂时无法同步项目。'
-      })
-    }
-    return refresh(opened)
-  }).catch(cause => { if (!stopped) projectError.value = cause instanceof Error ? cause.message : '无法打开项目。' })
-}, { immediate: true })
+})
 watch(currentProjectId, id => { if (id) expanded.value.add(id) }, { immediate: true })
 
 function toggleProject(id: string) {
@@ -172,7 +204,6 @@ function openProjectSettings(project?: NativeWorkspaceProject) {
 function projectSaved(project: NativeWorkspaceProject) {
   const editing = editingProject.value !== undefined
   settingsOpen.value = false
-  projects.value = [project, ...projects.value.filter(item => item.id !== project.id)]
   if (!editing) {
     visitProject(project.id)
     void router.push(workbenchProjectRoute(project.id))
@@ -186,31 +217,43 @@ watchEffect(() => {
 
 <style scoped>
 .workbench-conversation-history { height: 100%; }
-.workbench-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-bottom: 16px; }
-.workbench-project-heading { min-height: 32px; }
-.workbench-project-scope { margin-inline-start: 4px; color: var(--bc-muted); font-size: 11px; font-weight: 400; }
-.workbench-project-row { display: flex; align-items: center; min-width: 0; min-height: 34px; padding-inline-end: 3px; border-radius: 8px; }
-.workbench-project-row:hover, .workbench-project-row:focus-within { background: rgb(128 128 128 / 9%); }
-.workbench-project-current { background: rgb(128 128 128 / 11%); }
-.workbench-project-row > .bs-chat-icon { width: 26px; height: 28px; flex: none; color: var(--chat-nav-secondary, var(--bc-muted)); }
-.workbench-project-title { display: flex; min-width: 0; min-height: 34px; align-items: center; flex: 1; gap: 8px; padding: 4px 3px 4px 9px; border-radius: 8px; text-align: start; font-size: 14px; color: inherit; cursor: pointer; }
+.workbench-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-bottom: 12px; }
+.workbench-project-heading { min-height: 28px; }
+.workbench-project-row { display: flex; align-items: center; min-width: 0; min-height: 34px; padding-inline-end: 3px; border-radius: 10px; transition: background-color 150ms ease; }
+.workbench-project-row:hover, .workbench-project-row:focus-within { background: #f4f6fa; }
+.dark .workbench-project-row:hover, .dark .workbench-project-row:focus-within { background: #262633; }
+.workbench-project-current { background: #eef3ff; color: #3478f6; }
+.dark .workbench-project-current { background: rgba(52, 120, 246, 0.16); color: #8ab4ff; }
+.workbench-project-row > .bs-chat-icon { width: 26px; height: 28px; flex: none; color: var(--chat-nav-secondary, #7f8297); }
+.workbench-project-title { display: flex; min-width: 0; min-height: 34px; align-items: center; flex: 1; gap: 8px; padding: 4px 3px 4px 9px; border-radius: 10px; text-align: start; font-size: 13.5px; font-weight: 500; color: inherit; cursor: pointer; }
 .workbench-project-title > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workbench-project-glyph { display: grid; width: 17px; flex: none; place-items: center; color: var(--chat-nav-secondary, var(--bc-muted)); }
+.workbench-project-glyph { display: grid; width: 17px; flex: none; place-items: center; color: var(--chat-nav-secondary, #7f8297); }
 .workbench-project-chevron { display: none; }
 .workbench-project-title:focus-visible .workbench-project-folder { display: none; }
 .workbench-project-title:focus-visible .workbench-project-chevron { display: block; }
-.workbench-project-chats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; margin: 2px 0 5px 10px; }
-.workbench-project-chat.bs-chat-history-row { min-height: 32px; margin: 0; padding: 0; gap: 0; color: var(--chat-nav-secondary, var(--bc-muted)); }
-.workbench-project-chat.active { color: inherit; background: rgb(128 128 128 / 14%); }
+.workbench-project-chats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 2px 0 6px 10px; padding-left: 8px; border-left: 1px solid #eceef4; }
+.dark .workbench-project-chats { border-left-color: #2a2a3c; }
+.workbench-project-chat.bs-chat-history-row { min-height: 32px; margin: 0; padding: 0; gap: 0; color: var(--chat-nav-secondary, #7f8297); }
+.workbench-project-chat.active { color: #121537; background: #eef3ff; }
+.dark .workbench-project-chat.active { color: #fff; background: rgba(52, 120, 246, 0.18); }
 .workbench-project-chat-link { display: flex; min-width: 0; min-height: 32px; flex: 1; align-items: center; gap: 8px; padding: 4px 7px 4px 8px; border-radius: inherit; color: inherit; }
-.workbench-project-chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workbench-project-chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .workbench-project-chat-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; opacity: .44; }
 .workbench-project-chat-dot.workbench-history-running { background: #22a875; opacity: 1; }
 .workbench-project-chat-time { flex: 0 1 auto; min-width: 29px; max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: end; font-size: 11px; color: var(--bc-muted); }
 .workbench-project-chat-actions { position: absolute; inset-inline-end: 3px; display: flex; pointer-events: none; }
 .workbench-project-chat-actions :deep(.workbench-history-trigger) { width: 26px; height: 26px; pointer-events: auto; }
 .workbench-project-empty { margin: 0; padding: 5px 8px 5px 21px; font-size: 12px; color: var(--bc-muted); }
-.workbench-project-title:focus-visible, .workbench-project-chat-link:focus-visible, .workbench-project-row > .bs-chat-icon:focus-visible { outline: 2px solid #2b7fff; outline-offset: -2px; }
+.workbench-project-title:focus-visible, .workbench-project-chat-link:focus-visible, .workbench-project-row > .bs-chat-icon:focus-visible { outline: 2px solid #3478f6; outline-offset: -2px; }
+.workbench-conversation-history :deep(.workbench-history-trigger) {
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.bs-chat-history-row.active :deep(.workbench-history-trigger),
+.bs-chat-history-row:hover :deep(.workbench-history-trigger),
+.bs-chat-history-row:focus-within :deep(.workbench-history-trigger),
+:deep(.workbench-history-trigger[aria-expanded="true"]) { opacity: 1; }
 @media (hover: hover) and (pointer: fine) {
   .workbench-project-title:hover .workbench-project-folder { display: none; }
   .workbench-project-title:hover .workbench-project-chevron { display: block; }
@@ -221,10 +264,11 @@ watchEffect(() => {
 }
 @media (hover: none), (pointer: coarse) {
   .workbench-project-chat-actions { position: static; margin-inline-end: 3px; }
-  .workbench-project-chat-actions :deep(.workbench-history-trigger) { opacity: 1; }
+  .workbench-project-chat-actions :deep(.workbench-history-trigger),
+  .bs-chat-history-row :deep(.workbench-history-trigger) { opacity: 1; }
   .workbench-project-title, .workbench-project-chat-link { min-height: 40px; }
 }
-.workbench-threads-heading { padding-bottom: 5px; }
+.workbench-threads-heading { padding-bottom: 4px; }
 .workbench-history-archive { margin: 8px 0; }
 .workbench-history-archive > summary { cursor: pointer; color: var(--bc-muted); padding: 6px 10px; font-size: 12px; }
 .workbench-history-running { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #22a875; }

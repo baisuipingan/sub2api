@@ -81,6 +81,254 @@ func (r *officeAgentRepository) AdminStorageUsage(ctx context.Context) (service.
 	return adminStorageUsage(ctx, r.db)
 }
 
+// AdminWorkbenchStats 聚合工作台指定时间窗口内的真实运营数据（活跃用户、云端对话、模型/搜索调用、Token 与费用、按日趋势及模型排行）
+func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days int) (*service.WorkbenchAdminStats, error) {
+	if days < 1 || days > 90 {
+		return nil, service.ErrOfficeInvalid
+	}
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	since := todayStart.AddDate(0, 0, -(days - 1))
+
+	stats := &service.WorkbenchAdminStats{
+		Days:       days,
+		Since:      since,
+		Until:      now,
+		DailyTrend: make([]service.WorkbenchDailyTrendPoint, days),
+		TopModels:  []service.WorkbenchModelStat{},
+	}
+	trendIndex := make(map[string]int, days)
+	for i := 0; i < days; i++ {
+		dayKey := since.AddDate(0, 0, i).Format("2006-01-02")
+		stats.DailyTrend[i] = service.WorkbenchDailyTrendPoint{Date: dayKey}
+		trendIndex[dayKey] = i
+	}
+
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var usageModelCalls int64
+	var opModelCalls int64
+	err = tx.QueryRowContext(ctx, `WITH conv_stats AS (
+		SELECT COUNT(*) AS total_conv,
+		       COUNT(*) FILTER (WHERE c.updated_at >= $1) AS period_conv
+		FROM hahacode_browser_conversations c
+		JOIN users u ON u.id = c.user_id
+		WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL
+	), model_ops AS (
+		SELECT COUNT(*) AS total_ops,
+		       COUNT(*) FILTER (WHERE m.status = 'succeeded') AS succeeded_ops,
+		       COUNT(*) FILTER (WHERE m.status IN ('failed', 'unknown')) AS failed_ops
+		FROM hahacode_browser_model_operations m
+		JOIN users u ON u.id = m.user_id
+		WHERE u.deleted_at IS NULL AND m.created_at >= $1
+	), search_ops AS (
+		SELECT COUNT(*) FILTER (WHERE s.status = 'succeeded') AS succeeded_searches,
+		       COUNT(*) FILTER (WHERE s.status IN ('failed', 'expired')) AS failed_searches
+		FROM hahacode_search_operations s
+		JOIN users u ON u.id = s.user_id
+		WHERE u.deleted_at IS NULL AND s.created_at >= $1
+	), usage_agg AS (
+		SELECT COUNT(*) FILTER (WHERE ul.search_provider IS NULL) AS model_usage_calls,
+		       COALESCE(SUM(ul.input_tokens), 0) AS input_tokens,
+		       COALESCE(SUM(ul.output_tokens), 0) AS output_tokens,
+		       COALESCE(SUM(ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS cache_tokens,
+		       COALESCE(SUM(ul.actual_cost), 0) AS total_cost,
+		       COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.search_provider IS NOT NULL), 0) AS search_cost
+		FROM usage_logs ul
+		JOIN api_keys k ON k.id = ul.api_key_id
+		JOIN users u ON u.id = ul.user_id
+		WHERE k.purpose = 'workbench' AND u.deleted_at IS NULL AND ul.created_at >= $1
+	), active_u AS (
+		SELECT COUNT(DISTINCT uid) AS cnt FROM (
+			SELECT c.user_id AS uid FROM hahacode_browser_conversations c
+			JOIN users u ON u.id = c.user_id
+			WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL AND c.updated_at >= $1
+			UNION
+			SELECT m.user_id AS uid FROM hahacode_browser_model_operations m
+			JOIN users u ON u.id = m.user_id
+			WHERE u.deleted_at IS NULL AND m.created_at >= $1
+			UNION
+			SELECT ul.user_id AS uid FROM usage_logs ul
+			JOIN api_keys k ON k.id = ul.api_key_id
+			JOIN users u ON u.id = ul.user_id
+			WHERE k.purpose = 'workbench' AND u.deleted_at IS NULL AND ul.created_at >= $1
+		) combined
+	)
+	SELECT active_u.cnt, conv_stats.total_conv, conv_stats.period_conv,
+	       model_ops.total_ops, model_ops.succeeded_ops, model_ops.failed_ops,
+	       search_ops.succeeded_searches, search_ops.failed_searches,
+	       usage_agg.model_usage_calls, usage_agg.input_tokens, usage_agg.output_tokens,
+	       usage_agg.cache_tokens, usage_agg.total_cost, usage_agg.search_cost
+	FROM active_u
+	CROSS JOIN conv_stats
+	CROSS JOIN model_ops
+	CROSS JOIN search_ops
+	CROSS JOIN usage_agg`, since).Scan(
+		&stats.ActiveUsers, &stats.TotalConversations, &stats.PeriodConversations,
+		&opModelCalls, &stats.ModelSucceeded, &stats.ModelFailed,
+		&stats.SearchCalls, &stats.SearchFailed,
+		&usageModelCalls, &stats.InputTokens, &stats.OutputTokens,
+		&stats.CacheTokens, &stats.TotalCostUSD, &stats.SearchCostUSD,
+	)
+	if err != nil {
+		return nil, err
+	}
+	stats.ModelCalls = opModelCalls
+	if usageModelCalls > stats.ModelCalls {
+		stats.ModelCalls = usageModelCalls
+	}
+	if stats.ModelSucceeded == 0 && usageModelCalls > 0 {
+		stats.ModelSucceeded = max(0, usageModelCalls-stats.ModelFailed)
+	}
+	stats.TotalTokens = stats.InputTokens + stats.OutputTokens + stats.CacheTokens
+
+	// 按日统计对话活跃数
+	convRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(c.updated_at, 'YYYY-MM-DD') AS day, COUNT(*)
+		FROM hahacode_browser_conversations c
+		JOIN users u ON u.id = c.user_id
+		WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL AND c.updated_at >= $1
+		GROUP BY day`, since)
+	if err != nil {
+		return nil, err
+	}
+	for convRows.Next() {
+		var day string
+		var cnt int64
+		if err = convRows.Scan(&day, &cnt); err != nil {
+			_ = convRows.Close()
+			return nil, err
+		}
+		if idx, ok := trendIndex[day]; ok {
+			stats.DailyTrend[idx].Conversations = cnt
+		}
+	}
+	if err = convRows.Err(); err != nil {
+		_ = convRows.Close()
+		return nil, err
+	}
+	_ = convRows.Close()
+
+	// 按日统计模型调用与失败次数
+	opRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(m.created_at, 'YYYY-MM-DD') AS day,
+		COUNT(*) AS total,
+		COUNT(*) FILTER (WHERE m.status IN ('failed', 'unknown')) AS failed
+		FROM hahacode_browser_model_operations m
+		JOIN users u ON u.id = m.user_id
+		WHERE u.deleted_at IS NULL AND m.created_at >= $1
+		GROUP BY day`, since)
+	if err != nil {
+		return nil, err
+	}
+	for opRows.Next() {
+		var day string
+		var total, failed int64
+		if err = opRows.Scan(&day, &total, &failed); err != nil {
+			_ = opRows.Close()
+			return nil, err
+		}
+		if idx, ok := trendIndex[day]; ok {
+			stats.DailyTrend[idx].ModelCalls = total
+			stats.DailyTrend[idx].FailedCalls = failed
+		}
+	}
+	if err = opRows.Err(); err != nil {
+		_ = opRows.Close()
+		return nil, err
+	}
+	_ = opRows.Close()
+
+	// 按日统计工作台 Token、费用与搜索次数
+	usageRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(ul.created_at, 'YYYY-MM-DD') AS day,
+		COUNT(*) FILTER (WHERE ul.search_provider IS NULL) AS model_calls,
+		COUNT(*) FILTER (WHERE ul.search_provider IS NOT NULL) AS search_calls,
+		COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS tokens,
+		COALESCE(SUM(ul.actual_cost), 0) AS cost_usd
+		FROM usage_logs ul
+		JOIN api_keys k ON k.id = ul.api_key_id
+		JOIN users u ON u.id = ul.user_id
+		WHERE k.purpose = 'workbench' AND u.deleted_at IS NULL AND ul.created_at >= $1
+		GROUP BY day`, since)
+	if err != nil {
+		return nil, err
+	}
+	for usageRows.Next() {
+		var day string
+		var mCalls, sCalls, tokens int64
+		var cost float64
+		if err = usageRows.Scan(&day, &mCalls, &sCalls, &tokens, &cost); err != nil {
+			_ = usageRows.Close()
+			return nil, err
+		}
+		if idx, ok := trendIndex[day]; ok {
+			if mCalls > stats.DailyTrend[idx].ModelCalls {
+				stats.DailyTrend[idx].ModelCalls = mCalls
+			}
+			stats.DailyTrend[idx].SearchCalls = sCalls
+			stats.DailyTrend[idx].Tokens = tokens
+			stats.DailyTrend[idx].CostUSD = cost
+		}
+	}
+	if err = usageRows.Err(); err != nil {
+		_ = usageRows.Close()
+		return nil, err
+	}
+	_ = usageRows.Close()
+
+	// 模型分布 Top 8（仅统计工作台模型调用，排除联网搜索占位记录）
+	modelRows, err := tx.QueryContext(ctx, `SELECT ul.model,
+		COUNT(*) AS requests,
+		COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS tokens,
+		COALESCE(SUM(ul.actual_cost), 0) AS cost_usd
+		FROM usage_logs ul
+		JOIN api_keys k ON k.id = ul.api_key_id
+		JOIN users u ON u.id = ul.user_id
+		WHERE k.purpose = 'workbench' AND ul.search_provider IS NULL AND u.deleted_at IS NULL AND ul.created_at >= $1
+		GROUP BY ul.model
+		ORDER BY requests DESC, cost_usd DESC
+		LIMIT 8`, since)
+	if err != nil {
+		return nil, err
+	}
+	var totalTopRequests int64
+	for modelRows.Next() {
+		var item service.WorkbenchModelStat
+		if err = modelRows.Scan(&item.Model, &item.Requests, &item.Tokens, &item.CostUSD); err != nil {
+			_ = modelRows.Close()
+			return nil, err
+		}
+		totalTopRequests += item.Requests
+		stats.TopModels = append(stats.TopModels, item)
+	}
+	if err = modelRows.Err(); err != nil {
+		_ = modelRows.Close()
+		return nil, err
+	}
+	_ = modelRows.Close()
+
+	denom := usageModelCalls
+	if denom < totalTopRequests {
+		denom = totalTopRequests
+	}
+	if denom > 0 {
+		for i := range stats.TopModels {
+			stats.TopModels[i].Share = float64(stats.TopModels[i].Requests) * 100.0 / float64(denom)
+		}
+	}
+
+	storage, err := adminStorageUsage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	stats.ResourceCount = storage.ResourceCount
+	stats.UsedBytes = storage.UsedBytes
+
+	return stats, tx.Commit()
+}
+
 func adminStorageUsage(ctx context.Context, queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (service.OfficeAdminStorageUsage, error) {

@@ -1,151 +1,203 @@
 <template>
-  <article class="min-w-0 border-gray-100 p-5 first:border-t sm:p-6 dark:border-dark-700">
-    <div class="grid min-w-0 items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_auto]">
-      <Input :id="'workbench-model-id-' + index" :model-value="modelValue.id" :label="t(prefix + 'modelId')" required @update:model-value="update('id', $event)" @change="syncProfileBinding" />
-      <Input :id="'workbench-model-name-' + index" :model-value="modelValue.display_name" :label="t(prefix + 'modelName')" @update:model-value="update('display_name', $event)" />
-      <div class="min-w-0">
-        <label :for="'workbench-reasoning-' + index" class="input-label">{{ t(prefix + 'reasoning') }}</label>
-        <Select
-          :id="'workbench-reasoning-' + index"
-          :model-value="modelValue.default_reasoning ?? ''"
-          :options="reasoningOptions"
-          :aria-label="t(prefix + 'reasoning')"
-          :disabled="disabled"
-          :searchable="false"
-          @update:model-value="update('default_reasoning', String($event ?? ''))"
-        />
+  <article class="min-w-0 px-5 py-4 sm:px-6">
+    <div class="rounded-2xl border border-gray-200/85 bg-[#fafbfe] p-4 transition-colors sm:p-5 dark:border-white/[0.07] dark:bg-[#191a28]">
+      <!-- 顶部序号与状态胶囊栏 -->
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 pb-3 dark:border-white/[0.06]">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-blue-500/10 px-1.5 font-mono text-xs font-semibold text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+            {{ String(index + 1).padStart(2, '0') }}
+          </span>
+          <strong class="truncate text-sm font-semibold text-gray-900 dark:text-white">
+            {{ modelValue.display_name?.trim() || modelValue.id.trim() || `#${index + 1}` }}
+          </strong>
+          <span
+            v-if="unavailable"
+            class="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            {{ t(prefix + 'modelUnavailable') }}
+          </span>
+          <span
+            v-else-if="modelOption?.protocol === 'responses'"
+            class="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            Responses
+          </span>
+          <span
+            v-else-if="modelOption?.protocol"
+            class="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+          >
+            {{ routeProtocol }}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-gray-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 dark:text-dark-400 dark:hover:border-red-500/30 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+          :aria-label="t(prefix + 'removeModel', { id: modelValue.display_name?.trim() || modelValue.id.trim() || index + 1 })"
+          @click="$emit('remove')"
+        >
+          <Icon name="trash" size="sm" />
+        </button>
       </div>
-      <button
-        type="button"
-        class="btn btn-secondary justify-self-start text-red-600 dark:text-red-400"
-        :aria-label="t(prefix + 'removeModel', { id: modelValue.display_name?.trim() || modelValue.id.trim() || index + 1 })"
-        @click="$emit('remove')"
-      >
-        <Icon name="trash" size="sm" />
-      </button>
-    </div>
 
-    <div :id="'workbench-effective-output-' + index" class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
-      <p class="font-medium text-gray-900 dark:text-white">
-        {{ budgetLabel }}
-      </p>
-      <p v-if="outputClamped" class="text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'outputClamped') }}</p>
-    </div>
-    <p v-if="unavailable" class="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'modelUnavailable') }}</p>
-    <p v-else-if="modelOption?.protocol === 'responses'" class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelBrowserResponses') }}</p>
-    <p v-else-if="modelOption?.protocol" class="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'modelBrowserUnsupported', { protocol: routeProtocol }) }}</p>
-
-    <div v-if="profiles && modelValue.id.trim()" class="mt-4 space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800/60">
-      <div class="max-w-lg">
-        <label :for="'workbench-model-profile-' + index" class="input-label">{{ t(prefix + 'profile') }}</label>
-        <Select
-          :id="'workbench-model-profile-' + index"
-          :model-value="publicProfile?.id ?? modelValue.profile_id ?? ''"
-          :options="profileOptions"
-          :disabled="disabled || !!publicProfile"
-          :aria-label="t(prefix + 'profile')"
-          :searchable="true"
-          @update:model-value="changeProfile"
-        />
-      </div>
-      <p v-if="!publicProfile && profile" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'profileBindingHint') }}</p>
-
-      <template v-if="profile">
-        <p class="text-xs leading-5 text-gray-500 dark:text-dark-400">
-          <a :href="profile.source_url" target="_blank" rel="noopener noreferrer" class="text-primary-600 underline dark:text-primary-400">{{ t(prefix + 'profileDocumentation', { vendor: vendorName }) }}</a>
-          <span> · {{ t(prefix + 'profileReviewed', { date: profile.reviewed_at, revision: profile.revision }) }}</span>
-        </p>
-        <dl class="grid min-w-0 gap-3 rounded-lg border border-gray-200 bg-white p-3 text-sm sm:grid-cols-3 dark:border-dark-700 dark:bg-dark-900">
-          <div>
-            <dt class="text-xs text-gray-500 dark:text-dark-400">{{ t(prefix + 'officialContext') }}</dt>
-            <dd class="mt-1 font-medium text-gray-900 dark:text-white">{{ limitText(profile.official_context_window) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-gray-500 dark:text-dark-400">{{ t(prefix + 'officialInput') }}</dt>
-            <dd class="mt-1 font-medium text-gray-900 dark:text-white">{{ limitText(profile.max_input_tokens) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-gray-500 dark:text-dark-400">{{ t(prefix + 'officialOutput') }}</dt>
-            <dd class="mt-1 font-medium text-gray-900 dark:text-white">{{ officialOutputText }}</dd>
-          </div>
-        </dl>
-        <p v-if="capabilities.length" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ capabilities.join(' · ') }}</p>
-        <details v-if="profileNotes.length" class="text-xs leading-5 text-gray-500 dark:text-dark-400">
-          <summary class="cursor-pointer font-medium">{{ t(prefix + 'profileNotesTitle') }}</summary>
-          <ul class="mt-1 list-inside list-disc space-y-1">
-            <li v-for="note in profileNotes" :key="note">{{ t(prefix + 'profileNotes.' + note) }}</li>
-          </ul>
-        </details>
-      </template>
-      <p v-else class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'profileUnmatched') }}</p>
-    </div>
-
-    <details class="mt-4 rounded-xl border border-gray-200 dark:border-dark-700" :open="overrides ? true : undefined">
-      <summary class="cursor-pointer px-4 py-3 text-sm font-medium">{{ t(prefix + 'advanced') }}</summary>
-      <div class="space-y-4 border-t border-gray-100 p-4 dark:border-dark-700">
-        <div class="max-w-xs">
-          <label :for="'workbench-output-tokens-' + index" class="input-label">{{ t(prefix + 'outputTokens') }}</label>
-          <input
-            :id="'workbench-output-tokens-' + index"
-            :value="modelValue.default_max_output_tokens"
-            type="number"
-            min="0"
-            :max="maxOutputTokens"
-            step="1"
-            class="input"
-            :placeholder="t(prefix + 'outputTokensPlaceholder')"
-            :aria-describedby="'workbench-effective-output-' + index + ' workbench-output-tokens-hint-' + index"
-            @input="update('default_max_output_tokens', numberValue($event))"
+      <!-- 主表单三列：模型 ID / 展示名 / 默认思考强度 -->
+      <div class="grid min-w-0 items-end gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <Input :id="'workbench-model-id-' + index" :model-value="modelValue.id" :label="t(prefix + 'modelId')" required @update:model-value="update('id', $event)" @change="syncProfileBinding" />
+        <Input :id="'workbench-model-name-' + index" :model-value="modelValue.display_name" :label="t(prefix + 'modelName')" @update:model-value="update('display_name', $event)" />
+        <div class="min-w-0 sm:col-span-2 xl:col-span-1">
+          <label :for="'workbench-reasoning-' + index" class="input-label">{{ t(prefix + 'reasoning') }}</label>
+          <Select
+            :id="'workbench-reasoning-' + index"
+            :model-value="modelValue.default_reasoning ?? ''"
+            :options="reasoningOptions"
+            :aria-label="t(prefix + 'reasoning')"
+            :disabled="disabled"
+            :searchable="false"
+            @update:model-value="update('default_reasoning', String($event ?? ''))"
           />
-          <p :id="'workbench-output-tokens-hint-' + index" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelOutputHint') }}</p>
         </div>
-        <div v-if="profile || overrides" class="flex flex-wrap items-center gap-3">
-          <label class="flex items-center gap-2 text-sm">
-            <input :checked="!!overrides" type="checkbox" :disabled="disabled || !profile" @change="setOverride(checked($event))" />
-            {{ t(prefix + 'enableOverrides') }}
-          </label>
-          <button v-if="overrides" type="button" class="btn btn-secondary btn-sm" :disabled="disabled" @click="setOverride(false)">{{ t(prefix + 'restoreProfile') }}</button>
+      </div>
+
+      <!-- 生效输出预算与协议提示 -->
+      <div :id="'workbench-effective-output-' + index" class="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+        <span class="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 font-medium text-gray-800 shadow-sm ring-1 ring-gray-200/80 dark:bg-[#131420] dark:text-gray-100 dark:ring-white/[0.08]">
+          {{ budgetLabel }}
+        </span>
+        <span v-if="outputClamped" class="text-amber-700 dark:text-amber-300">{{ t(prefix + 'outputClamped') }}</span>
+        <span v-if="!unavailable && modelOption?.protocol === 'responses'" class="text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelBrowserResponses') }}</span>
+        <span v-else-if="!unavailable && modelOption?.protocol" class="text-amber-700 dark:text-amber-300">{{ t(prefix + 'modelBrowserUnsupported', { protocol: routeProtocol }) }}</span>
+      </div>
+
+      <!-- 能力配置档位（凹槽卡片） -->
+      <div v-if="profiles && modelValue.id.trim()" class="mt-4 space-y-3 rounded-xl border border-gray-200/75 bg-white p-4 dark:border-white/[0.06] dark:bg-[#131420]">
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div class="min-w-0 flex-1 sm:max-w-md">
+            <label :for="'workbench-model-profile-' + index" class="input-label">{{ t(prefix + 'profile') }}</label>
+            <Select
+              :id="'workbench-model-profile-' + index"
+              :model-value="publicProfile?.id ?? modelValue.profile_id ?? ''"
+              :options="profileOptions"
+              :disabled="disabled || !!publicProfile"
+              :aria-label="t(prefix + 'profile')"
+              :searchable="true"
+              @update:model-value="changeProfile"
+            />
+          </div>
+          <p v-if="profile" class="text-xs leading-5 text-gray-500 dark:text-dark-400">
+            <a :href="profile.source_url" target="_blank" rel="noopener noreferrer" class="font-medium text-primary-600 hover:underline dark:text-primary-400">{{ t(prefix + 'profileDocumentation', { vendor: vendorName }) }}</a>
+            <span> · {{ t(prefix + 'profileReviewed', { date: profile.reviewed_at, revision: profile.revision }) }}</span>
+          </p>
         </div>
-        <p v-if="profile || overrides" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'overridesHint') }}</p>
-        <template v-if="overrides && profile">
-          <div class="grid min-w-0 gap-4 sm:grid-cols-3">
-            <div v-for="field in limitFields" :key="field.key">
-              <label :for="'workbench-profile-' + field.key + '-' + index" class="input-label">{{ t(prefix + field.label) }}</label>
-              <input
-                :id="'workbench-profile-' + field.key + '-' + index"
-                :value="overrides[field.key]"
-                type="number"
-                min="1"
-                :max="field.max"
-                step="1"
-                class="input"
-                :placeholder="limitText(field.official)"
-                @input="updateOverride(field.key, numberValue($event))"
-              />
+
+        <p v-if="!publicProfile && profile" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'profileBindingHint') }}</p>
+
+        <template v-if="profile">
+          <dl class="grid min-w-0 gap-2.5 sm:grid-cols-3">
+            <div class="rounded-xl bg-gray-50/90 px-3.5 py-2.5 dark:bg-[#1a1b28]">
+              <dt class="text-[11px] font-medium text-gray-500 dark:text-dark-400">{{ t(prefix + 'officialContext') }}</dt>
+              <dd class="mt-1 font-mono text-sm font-semibold text-gray-900 dark:text-white">{{ limitText(profile.official_context_window) }}</dd>
             </div>
+            <div class="rounded-xl bg-gray-50/90 px-3.5 py-2.5 dark:bg-[#1a1b28]">
+              <dt class="text-[11px] font-medium text-gray-500 dark:text-dark-400">{{ t(prefix + 'officialInput') }}</dt>
+              <dd class="mt-1 font-mono text-sm font-semibold text-gray-900 dark:text-white">{{ limitText(profile.max_input_tokens) }}</dd>
+            </div>
+            <div class="rounded-xl bg-gray-50/90 px-3.5 py-2.5 dark:bg-[#1a1b28]">
+              <dt class="text-[11px] font-medium text-gray-500 dark:text-dark-400">{{ t(prefix + 'officialOutput') }}</dt>
+              <dd class="mt-1 font-mono text-sm font-semibold text-gray-900 dark:text-white">{{ officialOutputText }}</dd>
+            </div>
+          </dl>
+          <div v-if="capabilities.length" class="flex flex-wrap gap-1.5">
+            <span
+              v-for="cap in capabilities"
+              :key="String(cap)"
+              class="inline-flex items-center rounded-full bg-blue-500/8 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300"
+            >
+              {{ cap }}
+            </span>
           </div>
-          <div v-if="profile.model.supports_tool_call || profile.model.input?.image" class="flex flex-wrap gap-4">
-            <label v-if="profile.model.supports_tool_call" class="flex items-center gap-2 text-sm">
-              <input :checked="overrides.supports_tools !== false" type="checkbox" @change="updateOverride('supports_tools', checked($event) ? undefined : false)" />
-              {{ t(prefix + 'modelSupportsTools') }}
-            </label>
-            <label v-if="profile.model.input?.image" class="flex items-center gap-2 text-sm">
-              <input :checked="overrides.supports_vision !== false" type="checkbox" @change="updateOverride('supports_vision', checked($event) ? undefined : false)" />
-              {{ t(prefix + 'modelSupportsVision') }}
-            </label>
+          <details v-if="profileNotes.length" class="text-xs leading-5 text-gray-500 dark:text-dark-400">
+            <summary class="cursor-pointer font-medium hover:text-gray-700 dark:hover:text-dark-200">{{ t(prefix + 'profileNotesTitle') }}</summary>
+            <ul class="mt-1.5 list-inside list-disc space-y-1">
+              <li v-for="note in profileNotes" :key="note">{{ t(prefix + 'profileNotes.' + note) }}</li>
+            </ul>
+          </details>
+        </template>
+        <p v-else class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'profileUnmatched') }}</p>
+      </div>
+
+      <!-- 高级覆写折叠区 -->
+      <details class="mt-4 rounded-xl border border-gray-200/80 bg-white/70 dark:border-white/[0.06] dark:bg-[#131420]/80" :open="overrides ? true : undefined">
+        <summary class="cursor-pointer select-none px-4 py-2.5 text-xs font-semibold text-gray-700 hover:text-gray-900 dark:text-dark-200 dark:hover:text-white">{{ t(prefix + 'advanced') }}</summary>
+        <div class="space-y-4 border-t border-gray-100 p-4 dark:border-white/[0.06]">
+          <div class="max-w-xs">
+            <label :for="'workbench-output-tokens-' + index" class="input-label">{{ t(prefix + 'outputTokens') }}</label>
+            <input
+              :id="'workbench-output-tokens-' + index"
+              :value="modelValue.default_max_output_tokens"
+              type="number"
+              min="0"
+              :max="maxOutputTokens"
+              step="1"
+              class="input"
+              :placeholder="t(prefix + 'outputTokensPlaceholder')"
+              :aria-describedby="'workbench-effective-output-' + index + ' workbench-output-tokens-hint-' + index"
+              @input="update('default_max_output_tokens', numberValue($event))"
+            />
+            <p :id="'workbench-output-tokens-hint-' + index" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'modelOutputHint') }}</p>
           </div>
-          <fieldset v-if="profileReasoning.length" class="space-y-2">
-            <legend class="input-label">{{ t(prefix + 'restrictReasoning') }}</legend>
-            <div class="flex flex-wrap gap-x-4 gap-y-2">
-              <label v-for="level in profileReasoning" :key="level" class="flex items-center gap-2 text-sm">
-                <input :checked="reasoningLevels.includes(level)" type="checkbox" @change="setReasoningLevel(level, checked($event))" />
-                {{ reasoningLabel(level) }}
+          <div v-if="profile || overrides" class="flex flex-wrap items-center gap-3">
+            <label class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-gray-50 px-3 py-1.5 text-sm text-gray-800 dark:bg-[#1a1b28] dark:text-gray-200">
+              <input :checked="!!overrides" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-600" :disabled="disabled || !profile" @change="setOverride(checked($event))" />
+              {{ t(prefix + 'enableOverrides') }}
+            </label>
+            <button v-if="overrides" type="button" class="btn btn-secondary btn-sm" :disabled="disabled" @click="setOverride(false)">{{ t(prefix + 'restoreProfile') }}</button>
+          </div>
+          <p v-if="profile || overrides" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'overridesHint') }}</p>
+          <template v-if="overrides && profile">
+            <div class="grid min-w-0 gap-4 sm:grid-cols-3">
+              <div v-for="field in limitFields" :key="field.key">
+                <label :for="'workbench-profile-' + field.key + '-' + index" class="input-label">{{ t(prefix + field.label) }}</label>
+                <input
+                  :id="'workbench-profile-' + field.key + '-' + index"
+                  :value="overrides[field.key]"
+                  type="number"
+                  min="1"
+                  :max="field.max"
+                  step="1"
+                  class="input"
+                  :placeholder="limitText(field.official)"
+                  @input="updateOverride(field.key, numberValue($event))"
+                />
+              </div>
+            </div>
+            <div v-if="profile.model.supports_tool_call || profile.model.input?.image" class="flex flex-wrap gap-3">
+              <label v-if="profile.model.supports_tool_call" class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-200/80 px-3 py-1.5 text-sm dark:border-white/[0.08]">
+                <input :checked="overrides.supports_tools !== false" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" @change="updateOverride('supports_tools', checked($event) ? undefined : false)" />
+                {{ t(prefix + 'modelSupportsTools') }}
+              </label>
+              <label v-if="profile.model.input?.image" class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-200/80 px-3 py-1.5 text-sm dark:border-white/[0.08]">
+                <input :checked="overrides.supports_vision !== false" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" @change="updateOverride('supports_vision', checked($event) ? undefined : false)" />
+                {{ t(prefix + 'modelSupportsVision') }}
               </label>
             </div>
-          </fieldset>
-        </template>
-      </div>
-    </details>
+            <fieldset v-if="profileReasoning.length" class="space-y-2">
+              <legend class="input-label">{{ t(prefix + 'restrictReasoning') }}</legend>
+              <div class="flex flex-wrap gap-2">
+                <label
+                  v-for="level in profileReasoning"
+                  :key="level"
+                  class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-200/80 px-3 py-1.5 text-xs font-medium dark:border-white/[0.08]"
+                >
+                  <input :checked="reasoningLevels.includes(level)" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" @change="setReasoningLevel(level, checked($event))" />
+                  {{ reasoningLabel(level) }}
+                </label>
+              </div>
+            </fieldset>
+          </template>
+        </div>
+      </details>
+    </div>
   </article>
 </template>
 

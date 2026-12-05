@@ -224,7 +224,7 @@ describe('browser-native model transport', () => {
     })
 
     const promise = createModelFetch(transport)('', { body: '{"model":"m"}' }).then(response => response.text())
-    const check = expect(promise).rejects.toMatchObject({ failure: { kind: 'unknown', code: 'MODEL_OPERATION_INTERRUPTED' } })
+    const check = expect(promise).rejects.toMatchObject({ failure: { kind: 'unknown', code: 'MODEL_OPERATION_INTERRUPTED', terminal: true } })
     await vi.runAllTimersAsync()
     await check
 

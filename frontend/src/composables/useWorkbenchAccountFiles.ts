@@ -1,7 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { workbenchChatApi, type AccountFile, type AccountFileQuota } from '@/api/workbenchChat'
 import { chatError } from '@/utils/workbenchChatError'
-import { standaloneAgent } from '@/standalone-agent/mode'
 
 export function useWorkbenchAccountFiles(enabled: Ref<boolean>) {
   const files = ref<AccountFile[]>([])
@@ -37,9 +36,7 @@ export function useWorkbenchAccountFiles(enabled: Ref<boolean>) {
     error.value = ''
     try {
       const start = append ? cursor.value : undefined
-      const page = standaloneAgent
-        ? await (await import('@/standalone-agent/library')).standaloneFiles(start, filters.value, signal)
-        : await workbenchChatApi.resources(start, filters.value, signal)
+      const page = await workbenchChatApi.resources(start, filters.value, signal)
       if (signal.aborted) return
       const unique = new Map((append ? files.value : []).map(file => [file.version_id, file]))
       for (const file of page.items) unique.set(file.version_id, file)

@@ -1,77 +1,64 @@
 <template>
-  <WorkbenchChatLayout :files-enabled="status?.files_enabled" @new-conversation="newConversation">
-    <template #history="{ close }">
-      <WorkbenchConversationHistory :sessions="sessions" :current-id="sessionId" :more="moreSessions" :loading="listLoading" parent-syncs-projects
-        :running-id="runtime.busy ? runtime.sessionId : undefined" @navigate="close" @load-more="loadConversationList(true)">
-        <template #actions="{ session }">
-          <WorkbenchSessionMenu :session="session" v-bind="sessionMenuOptions(session.id)" row @navigate="close" />
-        </template>
-      </WorkbenchConversationHistory>
-    </template>
-
-    <div class="bs-chat native-workbench">
-      <div v-if="loading" class="bs-chat-startup" role="status">正在打开工作区…</div>
+  <div class="wb-page-surface bs-chat native-workbench">
+      <div v-if="loading" class="bs-chat-startup" role="status">{{ t('workbench.chat.openingWorkspace') }}</div>
       <div v-else-if="startupError" class="bs-chat-startup">
         <p role="alert">{{ startupError }}</p>
-        <button type="button" class="bs-chat-text-button" @click="initialize">重新加载</button>
+        <button type="button" class="bs-chat-text-button" @click="initialize">{{ t('workbench.chat.reload') }}</button>
       </div>
       <template v-else>
-        <header class="bs-chat-header native-header">
+        <!-- 单顶栏沉浸模式：同步完成时保持极简静谧，仅在同步中/异常/本地暂存时轻度提示 -->
+        <Teleport v-if="workbenchTopbarTarget" :to="workbenchTopbarTarget">
+          <div class="wb-topbar-content" :class="{ 'is-landing': landing && !projectDetails }">
+            <div class="native-title">
+              <h1 v-if="currentSession || projectDetails" :title="currentSession?.title || projectDetails?.name">{{ currentSession?.title || projectDetails?.name }}</h1>
+              <span v-else class="wb-topbar-landing-label">{{ t('nav.workbenchChat') }}</span>
+              <span v-if="currentSession?.archived" class="wb-archived-tag">{{ t('workbench.chat.archivedTag') }}</span>
+              <RouterLink v-if="currentSession && projectDetails" :to="workbenchProjectRoute(projectDetails.id)" class="wb-project-crumb">
+                <Icon name="folder" size="xs" aria-hidden="true" />
+                <span>{{ projectDetails.name }}</span>
+              </RouterLink>
+              <span v-if="currentSession && showSyncBadge" class="wb-sync-pill" :class="`is-${conversationSyncStatus}`" role="status">{{ conversationSyncLabel }}</span>
+              <span v-else-if="currentSession && conversationSyncLabel" class="sr-only" role="status">{{ conversationSyncLabel }}</span>
+            </div>
+            <div class="native-header-actions">
+              <WorkbenchSessionMenu v-if="currentSession" :session="currentSession" v-bind="sessionMenuOptions(currentSession.id)" />
+              <button v-if="projectDetails" ref="projectFileToggle" type="button" class="wb-header-pill native-file-toggle"
+                :aria-label="t('workbench.chat.projectFiles')" :title="t('workbench.chat.projectFiles')" :aria-expanded="projectFilesOpen" :aria-controls="projectFilesOpen ? projectFilesPanelId : undefined"
+                @click="projectFilesOpen ? closeProjectFiles() : openProjectFiles()">
+                <Icon name="folder" size="sm" /><span class="native-file-toggle-label">{{ t('workbench.chat.projectFiles') }}</span>
+              </button>
+              <button ref="fileToggle" type="button" class="wb-header-pill native-file-toggle" :aria-label="t('workbench.chat.conversationFiles')" :title="t('workbench.chat.conversationFiles')" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : openFiles()">
+                <Icon name="document" size="sm" /><span class="native-file-toggle-label">{{ t('workbench.chat.conversationFiles') }}</span><span v-if="conversationFileCount" class="bs-chat-file-count">{{ conversationFileCount }}</span>
+              </button>
+            </div>
+          </div>
+        </Teleport>
+        <header v-else class="bs-chat-header native-header" :class="{ 'is-landing': landing && !projectDetails }">
           <div class="native-title">
             <h1 v-if="currentSession || projectDetails" :title="currentSession?.title || projectDetails?.name">{{ currentSession?.title || projectDetails?.name }}</h1>
-            <span v-if="currentSession?.archived">已归档</span>
-            <RouterLink v-if="currentSession && projectDetails" :to="workbenchProjectRoute(projectDetails.id)" class="bs-chat-text-button">
-              {{ projectDetails.name }}
+            <span v-if="currentSession?.archived" class="wb-archived-tag">{{ t('workbench.chat.archivedTag') }}</span>
+            <RouterLink v-if="currentSession && projectDetails" :to="workbenchProjectRoute(projectDetails.id)" class="wb-project-crumb">
+              <Icon name="folder" size="xs" aria-hidden="true" />
+              <span>{{ projectDetails.name }}</span>
             </RouterLink>
-            <span v-if="currentSession" role="status">{{ conversationSyncLabel }}</span>
+            <span v-if="currentSession && showSyncBadge" class="wb-sync-pill" :class="`is-${conversationSyncStatus}`" role="status">{{ conversationSyncLabel }}</span>
+            <span v-else-if="currentSession && conversationSyncLabel" class="sr-only" role="status">{{ conversationSyncLabel }}</span>
           </div>
           <div class="native-header-actions">
             <WorkbenchSessionMenu v-if="currentSession" :session="currentSession" v-bind="sessionMenuOptions(currentSession.id)" />
-            <button v-if="projectDetails" ref="projectFileToggle" type="button" class="bs-chat-text-button native-file-toggle"
-              aria-label="项目文件" title="项目文件" :aria-expanded="projectFilesOpen" :aria-controls="projectFilesOpen ? projectFilesPanelId : undefined"
+            <button v-if="projectDetails" ref="projectFileToggle" type="button" class="wb-header-pill native-file-toggle"
+              :aria-label="t('workbench.chat.projectFiles')" :title="t('workbench.chat.projectFiles')" :aria-expanded="projectFilesOpen" :aria-controls="projectFilesOpen ? projectFilesPanelId : undefined"
               @click="projectFilesOpen ? closeProjectFiles() : openProjectFiles()">
-              <Icon name="folder" size="sm" /><span class="native-file-toggle-label">项目文件</span>
+              <Icon name="folder" size="sm" /><span class="native-file-toggle-label">{{ t('workbench.chat.projectFiles') }}</span>
             </button>
-            <button ref="fileToggle" type="button" class="bs-chat-text-button native-file-toggle" aria-label="对话文件" title="对话文件" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : openFiles()">
-              <Icon name="document" size="sm" /><span class="native-file-toggle-label">对话文件</span><span v-if="conversationFileCount" class="bs-chat-file-count">{{ conversationFileCount }}</span>
+            <button ref="fileToggle" type="button" class="wb-header-pill native-file-toggle" :aria-label="t('workbench.chat.conversationFiles')" :title="t('workbench.chat.conversationFiles')" :aria-expanded="filesOpen" :aria-controls="filesOpen ? filePanelId : undefined" @click="filesOpen ? closeFiles() : openFiles()">
+              <Icon name="document" size="sm" /><span class="native-file-toggle-label">{{ t('workbench.chat.conversationFiles') }}</span><span v-if="conversationFileCount" class="bs-chat-file-count">{{ conversationFileCount }}</span>
             </button>
           </div>
         </header>
-        <div v-for="approval in active ? runtime.approvals.filter(item => item.uri !== undefined) : []" :key="approval.itemId" class="native-header" role="group" aria-label="读取资源授权">
-          <span class="break-all">允许读取已连接资源 {{ approval.uri }}？</span>
-          <button type="button" class="bs-chat-text-button" @click="runtime.decideApproval(approval, false)">拒绝</button>
-          <button type="button" class="bs-chat-text-button" @click="runtime.decideApproval(approval, true)">允许本次</button>
-        </div>
-        <BaseDialog v-if="activeMCPApproval?.connector" :show="true" title="外部工具授权" width="reading"
-          @close="runtime.decideApproval(activeMCPApproval, false)">
-          <p class="break-all text-sm">允许向 {{ activeMCPApproval.connector.endpoint }} 提交 {{ activeMCPApproval.connector.name }} 这次调用？</p>
-          <pre class="my-3 max-h-[45vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800">{{ activeMCPApproval.connector.arguments }}</pre>
-          <div class="flex justify-end gap-2">
-            <button type="button" class="btn btn-secondary" @click="runtime.decideApproval(activeMCPApproval, false)">拒绝</button>
-            <button type="button" class="btn btn-primary" @click="runtime.decideApproval(activeMCPApproval, true)">允许本次</button>
-          </div>
-        </BaseDialog>
-        <BaseDialog v-if="activeDelegatedEdit?.delegatedEdit" :show="true" title="确认合并子任务补丁" width="reading"
-          @close="runtime.decideApproval(activeDelegatedEdit, false)">
-          <p class="break-all text-sm">子任务「{{ activeDelegatedEdit.delegatedEdit.childLabel }}」拟修改 {{ activeDelegatedEdit.delegatedEdit.file }}。</p>
-          <p class="break-all text-sm">原文件版本 <code>{{ activeDelegatedEdit.delegatedEdit.versionId }}</code></p>
-          <pre class="my-3 max-h-[45vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800">{{ activeDelegatedEdit.delegatedEdit.patch }}</pre>
-          <div class="flex justify-end gap-2">
-            <button type="button" class="btn btn-secondary" @click="runtime.decideApproval(activeDelegatedEdit, false)">拒绝</button>
-            <button type="button" class="btn btn-primary" @click="runtime.decideApproval(activeDelegatedEdit, true)">合并补丁</button>
-          </div>
-        </BaseDialog>
+        <NativeApprovalDialogs :active="active" />
         <NativeDirectoryDialog v-if="directoryOpen && !activeProjectId && auth.user?.id" :show="directoryOpen" :user-id="auth.user.id"
           :session-id="sessionId" :busy="active" @close="directoryOpen = false" />
-        <BaseDialog v-if="active && runtime.directoryApproval" :show="true" title="确认写回本机文件" width="reading"
-          @close="runtime.decideDirectoryApproval(runtime.directoryApproval.id, false)">
-          <p class="break-all text-sm">{{ runtime.directoryApproval.directory }}/{{ runtime.directoryApproval.path }}</p>
-          <pre class="my-3 max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800">{{ runtime.directoryApproval.patch }}</pre>
-          <div class="flex justify-end gap-2">
-            <button type="button" class="btn btn-secondary" @click="runtime.decideDirectoryApproval(runtime.directoryApproval.id, false)">拒绝</button>
-            <button type="button" class="btn btn-primary" @click="runtime.decideDirectoryApproval(runtime.directoryApproval.id, true)">写回文件</button>
-          </div>
-        </BaseDialog>
 
         <div class="native-body">
           <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="(filesOpen && (compactFiles || previewExpanded)) || (projectFilesOpen && compactFiles)">
@@ -95,70 +82,100 @@
                       <code v-for="skill in turn.loadedSkills" :key="skill.pluginId + '/' + skill.name" :title="skill.pluginId + '/' + skill.name">${{ skill.name }}</code>
                     </div>
 
-                    <TurnProcess
+                    <!-- 无头像极简编辑风回复流（对齐 Grok 网页端），含直出任务清单 -->
+                    <div
                       v-if="part.running || part.process.length || part.text || part.files.length || part.citations.length || part.elapsedMs !== undefined || part.canBranch"
-                      class="native-turn-response"
-                      :has-process="part.process.length > 0"
-                      :running="part.running"
-                      :started-at="part.running ? turn.user.timestamp || runtime.startedAt : undefined"
-                      :elapsed-ms="part.elapsedMs"
-                      :progress-label="liveProgressLabel"
+                      class="wb-assistant-turn"
+                      :class="{ 'is-latest': turnIndex === turnViews.length - 1 && index === turn.parts.length - 1, 'is-running': part.running }"
                     >
-                      <template #process>
-                        <template v-for="block in part.process" :key="block.id">
-                          <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" :previewable-file-ids="previewableFileIds"
-                            :can-stop-child="part.running && !!turn.runId && runtime.phase?.kind !== 'stopping'"
-                            @stop-child="turn.runId && runtime.stopChild(turn.runId, $event)"
-                            :local-patch-file-ids="localPatchFileIds" :load-patch-diff="loadPatchDiff" @preview="showVersion($event)" />
-                          <div v-else class="bs-chat-step-commentary">
-                            <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
-                          </div>
+                      <TurnProcess
+                        class="native-turn-response wb-assistant-body"
+                        :has-process="part.process.length > 0"
+                        :running="part.running"
+                        :started-at="part.running ? turn.user.timestamp || runtime.startedAt : undefined"
+                        :elapsed-ms="part.elapsedMs"
+                        :progress-label="liveProgressLabel"
+                      >
+                        <template #process>
+                          <template v-for="block in part.process" :key="block.id">
+                            <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" :previewable-file-ids="previewableFileIds"
+                              :can-stop-child="part.running && !!turn.runId && runtime.phase?.kind !== 'stopping'"
+                              @stop-child="turn.runId && runtime.stopChild(turn.runId, $event)"
+                              :local-patch-file-ids="localPatchFileIds" :load-patch-diff="loadPatchDiff" @preview="showVersion($event)" />
+                            <div v-else class="bs-chat-step-commentary">
+                              <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                            </div>
+                          </template>
                         </template>
-                      </template>
-                      <template #live>
-                        <ol v-if="part.running && turn.plan?.length" aria-label="任务计划" class="bs-chat-step-commentary">
-                          <li v-for="(item, step) in turn.plan" :key="step">{{ item.description }}
-                            <span> · {{ item.status === 'completed' ? '完成' : item.status === 'in_progress' ? '进行中' : '待做' }}</span>
-                          </li>
-                        </ol>
-                        <ChatMarkdown v-if="runtime.commentary" class="bs-chat-step-commentary" :content="runtime.commentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
-                      </template>
-                      <ResultSection
-                        v-if="part.text || part.files.length || (part.running && runtime.output)"
-                        class="bs-chat-assistant-message native-message"
-                        :text="part.running && runtime.output ? [part.text, runtime.output].filter(Boolean).join('\n\n') : part.text"
-                        :files="part.files"
-                        :linked-files="fileLinks"
-                        :citations="part.running ? undefined : part.citations"
-                        @preview="showVersion($event.version_id)"
-                        @download="downloadById($event.version_id)"
-                        @reference="replyActions.get(part.id)?.showReference($event.id)"
-                      />
-                      <NativeReplyActions
-                        v-if="!part.running && (part.text || part.citations.length || part.canBranch)"
-                        :ref="instance => assignReplyActions(part.id, instance)"
-                        :text="part.text"
-                        :timestamp="part.timestamp"
-                        :title="currentSession?.title || '对话'"
-                        :citations="part.citations"
-                        :can-branch="part.canBranch"
-                        :branch-disabled="active || pending || checkingSession"
-                        @branch="turn.runId && forkConversation(turn.runId)"
-                      />
-                    </TurnProcess>
+                        <template #live>
+                          <ChatMarkdown v-if="runtime.commentary" class="bs-chat-step-commentary" :content="runtime.commentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                        </template>
+
+                        <!-- 直出任务计划清单：运行中或中断待继续时无需翻 JSON 即可一目了然看到当前步骤 -->
+                        <div
+                          v-if="turn.plan?.length && index === turn.parts.length - 1 && (part.running || (resumable && turnIndex === turnViews.length - 1))"
+                          class="wb-plan-inline"
+                        >
+                          <div class="wb-plan-head">
+                            <span>执行计划</span>
+                            <span class="wb-plan-progress">{{ turn.plan.filter(p => p.status === 'completed').length }}/{{ turn.plan.length }}</span>
+                          </div>
+                          <ol aria-label="任务计划" class="wb-plan-list">
+                            <li v-for="(item, step) in turn.plan" :key="step" class="wb-plan-step" :class="`is-${item.status}`">
+                              <span class="wb-plan-indicator" aria-hidden="true">
+                                <Icon v-if="item.status === 'completed'" name="check" size="xs" />
+                                <Icon v-else-if="item.status === 'in_progress'" name="refresh" size="xs" class="bs-chat-spin" />
+                                <span v-else class="wb-plan-dot" />
+                              </span>
+                              <span class="wb-plan-desc">{{ item.description }}</span>
+                            </li>
+                          </ol>
+                        </div>
+
+                        <ResultSection
+                          v-if="part.text || part.files.length || (part.running && runtime.output)"
+                          class="bs-chat-assistant-message native-message"
+                          :text="part.running && runtime.output ? [part.text, runtime.output].filter(Boolean).join('\n\n') : part.text"
+                          :files="part.files"
+                          :linked-files="fileLinks"
+                          :citations="part.running ? undefined : part.citations"
+                          @preview="showVersion($event.version_id)"
+                          @download="downloadById($event.version_id)"
+                          @reference="replyActions.get(part.id)?.showReference($event.id)"
+                        />
+                        <NativeReplyActions
+                          v-if="!part.running && (part.text || part.citations.length || part.canBranch)"
+                          :ref="instance => assignReplyActions(part.id, instance)"
+                          :text="part.text"
+                          :timestamp="part.timestamp"
+                          :title="currentSession?.title || '对话'"
+                          :citations="part.citations"
+                          :can-branch="part.canBranch"
+                          :branch-disabled="active || pending || checkingSession"
+                          @branch="turn.runId && forkConversation(turn.runId)"
+                        />
+                      </TurnProcess>
+                    </div>
                   </div>
                 </section>
-                <TurnProcess v-if="active && !hasLiveTurn" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
-                <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容。你可以继续追问。</p>
+                <div v-if="active && !hasLiveTurn" class="wb-assistant-turn is-latest is-running">
+                  <TurnProcess class="native-turn-response wb-assistant-body" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
+                </div>
+                <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容，你可以继续追问。</p>
                 <p v-else-if="checkpoint?.status === 'stopped' && !checkpoint.stopRequested" class="native-subtle">已停止这轮任务。</p>
-                <div v-if="!active && resumable" class="native-resume">
-                  <p>{{ checkpoint?.stopRequested ? '远端停止状态待确认。' : pausedGoalTurn
-                    ? '当前目标已暂停，可从对话框上方恢复。' : '有一条未完成的任务。可以从本机检查点继续。' }}</p>
-                  <div class="native-actions">
-                    <button v-if="checkpoint?.stopRequested" type="button" class="btn btn-primary btn-sm" :disabled="pending || runtime.busy" @click="resume(true)">确认停止状态</button>
+                <!-- 轻量内联恢复条（替代原有突兀大灰块与冲突色按钮） -->
+                <div v-if="!active && resumable" class="wb-resume-strip native-resume" role="status">
+                  <div class="wb-resume-copy">
+                    <span class="wb-resume-dot" aria-hidden="true" />
+                    <p>{{ resumeStripMessage }}</p>
+                  </div>
+                  <div class="wb-resume-actions">
+                    <button v-if="checkpoint?.stopRequested" type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="resume(true)">确认停止状态</button>
                     <template v-else>
-                      <button v-if="!pausedGoalTurn" type="button" class="btn btn-primary btn-sm" :disabled="pending || runtime.busy" @click="resume()">继续任务</button>
-                      <button type="button" class="btn btn-secondary btn-sm" :disabled="pending || runtime.busy" @click="resume(true)">结束这轮</button>
+                      <button v-if="!pausedGoalTurn" type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="resume()">
+                        {{ checkpoint?.pending ? '继续任务' : '重试当前步骤' }}
+                      </button>
+                      <button type="button" class="wb-mono-btn is-ghost" :disabled="pending || runtime.busy" @click="resume(true)">结束这轮</button>
                     </template>
                   </div>
                 </div>
@@ -167,21 +184,21 @@
 
             <div class="bs-chat-composer-seat native-composer-seat">
               <button v-if="!landing && !follow" type="button" class="bs-chat-return-bottom" @click="returnToBottom">
-                <Icon name="arrowDown" size="sm" />回到底部
+                <Icon name="arrowDown" size="sm" />{{ t('workbench.chat.backToBottom') }}
               </button>
-              <div v-if="landing" class="bs-chat-welcome native-welcome">
-                <img :src="siteLogo" alt="" class="bs-chat-hero-mark" width="44" height="44" />
-                <h2>今天想做什么？</h2>
-                <p v-if="draftProjectUnavailable" class="native-subtle" role="status">
-                  此项目在当前浏览器不可用。<RouterLink :to="sessionRoute()" class="underline underline-offset-2">打开新对话</RouterLink>
-                </p>
-              </div>
+              <NativeWelcomeHero
+                v-if="landing"
+                section="header"
+                :site-logo="siteLogo"
+                :draft-project-unavailable="draftProjectUnavailable"
+                :new-chat-route="sessionRoute()"
+                :disabled="pending || runtime.busy || checkingSession"
+                @pick-prompt="applyQuickPrompt"
+                @start-goal="startQuickGoal"
+              />
               <div v-if="runtime.recoverableSteering.has(sessionId)" class="native-actions native-steering">
-                <button type="button" class="bs-chat-text-button" @click="restoreSteeringDraft">恢复未发送的补充</button>
+                <button type="button" class="bs-chat-text-button" @click="restoreSteeringDraft">{{ t('workbench.chat.restoreSteering') }}</button>
               </div>
-              <p v-if="standaloneAgent && !model" class="native-subtle mb-2">
-                请先<RouterLink class="underline underline-offset-2" to="/workbench/model-settings">配置真实模型</RouterLink>再发送消息。
-              </p>
               <NativeGoalControls v-if="goal" ref="goalControls" :key="sessionId"
                 :goal="goal" :locked="runtime.busy || pending || checkingSession"
                 :own-run="goalRunning" :incomplete-turn="resumable"
@@ -200,7 +217,9 @@
                 :steering-pending="runtime.steeringPending"
                 :steering-disabled="!runtime.checkpoint?.runId || runtime.phase?.kind === 'stopping' || draft.trim().length > 16_000"
                 :commands="composerCommands"
-                :placeholder-override="draftGoal ? '描述要持续推进的目标，可另起一行填写「验收条件：…」' : undefined"
+                :command-menu-placement="landing ? 'below' : 'above'"
+                :context-usage="landing ? undefined : contextUsage"
+                :placeholder-override="draftGoal ? t('workbench.chat.goalModePlaceholder') : undefined"
                 :search-enabled="searchEnabled"
                 :search-unavailable-reason="searchUnavailableReason"
                 :search-price-per1000-usd="status?.search_price_per_1000_usd"
@@ -210,7 +229,7 @@
                 :max-files="maxFiles"
                 :attachment-extensions="extensions"
                 :attachment-availability="attachmentUnavailableReason"
-                :error="errorMessage"
+                :error="composerErrorMessage"
                 @send="submit"
                 @steer="steer"
                 @command="selectComposerCommand"
@@ -218,153 +237,138 @@
                 @files="stageFiles"
                 @select-resources="stageAccountFiles"
                 @remove-attachment="removeAttachment"
+                @compact-context="compactIntoNewConversation"
               >
                 <template v-if="draftGoal" #mode>
-                  <button type="button" class="bs-chat-text-button native-goal-mode" aria-label="退出目标模式" title="退出目标模式"
+                  <button type="button" class="bs-chat-text-button native-goal-mode" :aria-label="t('workbench.chat.exitGoalMode')" :title="t('workbench.chat.exitGoalMode')"
                     :disabled="pending || active" @click="leaveGoalMode">
-                    <Icon name="target" size="sm" aria-hidden="true" />目标<Icon name="x" size="xs" aria-hidden="true" />
+                    <Icon name="target" size="sm" aria-hidden="true" />{{ t('workbench.chat.goalBadge') }}<Icon name="x" size="xs" aria-hidden="true" />
                   </button>
                 </template>
               </ChatComposer>
+              <NativeWelcomeHero
+                v-if="landing"
+                section="suggestions"
+                :draft-project-unavailable="draftProjectUnavailable"
+                :new-chat-route="sessionRoute()"
+                :disabled="pending || runtime.busy || checkingSession"
+                @pick-prompt="applyQuickPrompt"
+                @start-goal="startQuickGoal"
+              />
             </div>
           </div>
 
           <ProjectFilesDrawer v-if="projectFilesOpen && projectDetails && workspace" :id="projectFilesPanelId"
             class="native-files native-project-files" :project="projectDetails" :workspace="workspace"
             :sync="projectSync" :can-enable-sync="status?.files_enabled === true" @close="closeProjectFiles" />
-          <aside
+          <NativeConversationFilesDrawer
             v-if="filesOpen"
-            :id="filePanelId"
-            class="native-files"
-            :class="{ 'native-files-previewing': previewVersionId, 'native-files-expanded': previewExpanded }"
-            aria-label="对话文件"
-            @keydown.esc.stop="onFilePanelEscape"
-          >
-            <header class="native-file-header">
-              <div v-if="previewVersionId" class="native-file-heading">
-                <button ref="previewBack" type="button" class="bs-chat-icon" aria-label="返回文件列表" title="返回文件列表" @click="backToFiles">
-                  <Icon name="arrowLeft" size="sm" />
-                </button>
-                <h2 :title="previewName">{{ previewName || '文件预览' }}</h2>
-              </div>
-              <h2 v-else>对话文件</h2>
-              <div class="native-file-header-actions">
-                <button v-if="previewVersionId && !compactFiles" ref="previewResize" type="button" class="bs-chat-text-button native-preview-resize" @click="previewExpanded = !previewExpanded">
-                  <Icon :name="previewExpanded ? 'arrowRight' : 'arrowsUpDown'" size="sm" :class="{ 'native-expand-icon': !previewExpanded }" />
-                  {{ previewExpanded ? '恢复分栏' : '扩大预览' }}
-                </button>
-                <button ref="fileClose" type="button" class="bs-chat-icon" aria-label="关闭文件面板" title="关闭文件面板" @click="closeFiles"><Icon name="x" size="sm" /></button>
-              </div>
-            </header>
-            <div v-if="previewVersionId" class="native-file-preview">
-              <div v-if="filePreview" class="native-actions native-preview-actions">
-                <button type="button" class="bs-chat-text-button" @click="downloadVersion(filePreview)">下载</button>
-                <button v-if="previewParentId" type="button" class="bs-chat-text-button" :aria-pressed="diffOpen" @click="toggleFileDiff">
-                  {{ diffOpen ? '返回预览' : '查看差异' }}
-                </button>
-                <button v-if="(status?.uploads_enabled || standaloneAgent) && localDraftIds.has(filePreview.id) && !filePreview.cloud && (!standaloneAgent || !filePreview.inLibrary)" type="button" class="bs-chat-text-button" :disabled="!!savingDraft" @click="saveDraft(filePreview)">{{ savingDraft === filePreview.id ? '正在保存…' : '保存到我的文件' }}</button>
-                <span class="native-subtle">{{ fileSyncLabel(filePreview.id) }}</span>
-                <button v-if="deliveryFailures[filePreview.id]" type="button" class="bs-chat-text-button" :disabled="retryingSync" @click="retrySync">重试上传</button>
-              </div>
-              <div class="native-preview-content">
-                <template v-if="diffOpen">
-                  <NativeFileDiff v-if="fileDiff" :diff="fileDiff" />
-                  <p v-else-if="diffError" class="bs-chat-small-error native-file-error" role="alert">{{ diffError }}</p>
-                  <p v-else class="native-subtle native-preview-note" role="status">正在比较两个文件版本…</p>
-                </template>
-                <iframe v-else-if="previewMarkup" class="native-preview-document" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
-                <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="previewName" />
-                <div v-else-if="previewImage" class="native-preview-image"><img :src="previewImage" :alt="previewName" /></div>
-                <pre v-else-if="previewText" class="native-preview-text">{{ previewText }}</pre>
-                <p v-else-if="!fileError" class="native-subtle native-preview-note" role="status">{{ previewNote }}</p>
-              </div>
-            </div>
-            <div v-show="!previewVersionId" class="native-file-lists">
-              <p v-if="!conversationFileCount && !localDrafts.length" class="native-subtle">发送的附件与生成的成果会显示在这里。</p>
-              <section v-for="group in conversationFileGroups" :key="group.title">
-                <h3>{{ group.title }}</h3>
-                <div v-for="file in group.files" :key="file.version_id" class="native-file-row">
-                  <button type="button" class="native-file-button" :title="file.name" :disabled="revokedFileIds.has(file.version_id)" @click="showVersion(file.version_id)">{{ file.name }}</button>
-                  <span class="native-subtle">{{ fileSyncLabel(file.version_id) }}</span>
-                  <button v-if="deliveryFailures[file.version_id] && !file.revoked" type="button" class="bs-chat-text-button native-file-failed" :title="deliveryFailures[file.version_id]" :aria-label="`重试上传 ${file.name}`" :disabled="retryingSync" @click="retrySync">重试</button>
-                </div>
-              </section>
-              <details v-if="localDrafts.length" class="native-local-drafts">
-                <summary>本机草稿 <span class="native-subtle">{{ localDrafts.length }}</span></summary>
-                <div v-for="file in localDrafts" :key="file.id" class="native-file-row">
-                  <button type="button" class="native-file-button" :title="file.name" @click="showVersion(file.id)">{{ file.name }}</button>
-                </div>
-              </details>
-            </div>
-            <p v-if="fileError" class="bs-chat-small-error native-file-error" role="alert">{{ fileError }}</p>
-          </aside>
+            ref="drawerControls"
+            :panel-id="filePanelId"
+            :preview-version-id="previewVersionId"
+            :preview-expanded="previewExpanded"
+            :preview-name="previewName"
+            :preview-parent-id="previewParentId"
+            :compact-files="compactFiles"
+            :file-preview="filePreview"
+            :uploads-enabled="status?.uploads_enabled"
+            :local-draft-ids="localDraftIds"
+            :saving-draft="savingDraft"
+            :delivery-failures="deliveryFailures"
+            :retrying-sync="retryingSync"
+            :diff-open="diffOpen"
+            :file-diff="fileDiff"
+            :diff-error="diffError"
+            :preview-markup="previewMarkup"
+            :preview-h-t-m-l="previewHTML"
+            :preview-image="previewImage"
+            :preview-text="previewText"
+            :preview-note="previewNote"
+            :file-error="fileError"
+            :conversation-file-count="conversationFileCount"
+            :conversation-file-groups="conversationFileGroups"
+            :local-drafts="localDrafts"
+            :revoked-file-ids="revokedFileIds"
+            :file-sync-label="fileSyncLabel"
+            @escape="onFilePanelEscape"
+            @back="backToFiles"
+            @close="closeFiles"
+            @update:preview-expanded="previewExpanded = $event"
+            @download="downloadVersion"
+            @toggle-diff="toggleFileDiff"
+            @save-draft="saveDraft"
+            @retry-sync="retrySync"
+            @select-version="showVersion"
+          />
         </div>
       </template>
-    </div>
 
-    <BaseDialog :show="deleteOpen" title="删除对话" width="narrow" @close="cancelDelete">
+    <BaseDialog :show="deleteOpen" :title="t('workbench.chat.deleteTitle')" width="narrow" @close="cancelDelete">
       <div class="space-y-3 text-sm">
-        <p>将删除这条对话及本机草稿。使用记录和费用记录会保留。</p>
-        <p v-if="deletePreviewLoading" class="native-subtle" role="status">正在检查文件引用…</p>
+        <p>{{ t('workbench.chat.deleteDesc') }}</p>
+        <p v-if="deletePreviewLoading" class="native-subtle" role="status">{{ t('workbench.chat.checkingFiles') }}</p>
         <label v-else-if="exclusiveFiles !== 0" class="flex items-center gap-2">
           <input v-model="keepFiles" type="checkbox" :disabled="pending" />
-          {{ standaloneAgent ? '在「我的文件」中保留此对话的文件' : exclusiveFiles === undefined ? '在「我的文件」中保留此对话已上传的文件' : `在「我的文件」中保留这 ${exclusiveFiles} 个仅由本对话使用的文件` }}
+          {{ exclusiveFiles === undefined ? t('workbench.chat.keepUploadedFiles') : t('workbench.chat.keepExclusiveFiles', { count: exclusiveFiles }) }}
         </label>
         <p v-if="deleteError" class="bs-chat-small-error" role="alert">{{ deleteError }}</p>
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <button type="button" class="btn btn-secondary" :disabled="pending" @click="cancelDelete">取消</button>
-          <button type="button" class="btn btn-danger" :disabled="pending || deletePreviewLoading" @click="removeConversation">{{ pending ? '正在删除…' : '删除' }}</button>
+          <button type="button" class="btn btn-secondary" :disabled="pending" @click="cancelDelete">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn btn-danger" :disabled="pending || deletePreviewLoading" @click="removeConversation">{{ pending ? t('workbench.chat.deleting') : t('common.delete') }}</button>
         </div>
       </template>
     </BaseDialog>
     <ChatExportDialog v-if="chatExportOpen" :show="chatExportOpen" :title="currentSession?.title" :messages="exportMessages" @close="chatExportOpen = false" />
-    <BaseDialog :show="renameOpen" title="重命名对话" @close="renameOpen = false">
+    <BaseDialog :show="renameOpen" :title="t('workbench.chat.renameTitle')" @close="renameOpen = false">
       <form class="native-actions" @submit.prevent="renameConversation">
-        <input v-model="newTitle" class="input" maxlength="100" aria-label="对话名称" required />
-        <button type="submit" class="btn btn-primary btn-sm" :disabled="pending || !newTitle.trim()">保存</button>
+        <input v-model="newTitle" class="input" maxlength="100" :aria-label="t('workbench.chat.renameLabel')" required />
+        <button type="submit" class="btn btn-primary btn-sm" :disabled="pending || !newTitle.trim()">{{ t('common.save') }}</button>
       </form>
     </BaseDialog>
-  </WorkbenchChatLayout>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId, watch, type ComponentPublicInstance } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId, watch, type ComponentPublicInstance } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { useMediaQuery } from '@vueuse/core'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
 import { workbenchChatApi, type AccountFile } from '@/api/workbenchChat'
-import WorkbenchChatLayout from '@/components/layout/WorkbenchChatLayout.vue'
-import WorkbenchConversationHistory from '@/components/layout/WorkbenchConversationHistory.vue'
 import { forgetWorkbenchConversation, workbenchConversationRoute as sessionRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import type { ComposerCommand } from '@/components/workbench/chat/composerCommands'
+import { buildContextHandoffPrompt, computeNativeContextUsage } from '@/components/workbench/chat/contextUsage'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
-import HtmlPreview from '@/components/workbench/chat/HtmlPreview.vue'
-import NativeFileDiff from '@/components/workbench/chat/NativeFileDiff.vue'
+import NativeApprovalDialogs from '@/components/workbench/chat/NativeApprovalDialogs.vue'
+import NativeConversationFilesDrawer from '@/components/workbench/chat/NativeConversationFilesDrawer.vue'
+import NativeWelcomeHero from '@/components/workbench/chat/NativeWelcomeHero.vue'
 import ProjectFilesDrawer from '@/components/workbench/chat/ProjectFilesDrawer.vue'
-import { assertFileDiffSize, compareFileVersions, isFileDiffText, type FileDiffResult } from '@/components/workbench/chat/fileDiff'
 import ChatExportDialog from '@/components/workbench/chat/ChatExportDialog.vue'
 import ResultSection from '@/components/workbench/chat/ResultSection.vue'
 import NativeTurnActivity from '@/components/workbench/chat/NativeTurnActivity.vue'
 import NativeReplyActions from '@/components/workbench/chat/NativeReplyActions.vue'
 import NativeUserMessage from '@/components/workbench/chat/NativeUserMessage.vue'
 import TurnProcess from '@/components/workbench/chat/TurnProcess.vue'
+import { workbenchTopbarTargetKey } from '@/components/layout/shell'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
+import { useWorkbenchStore } from '@/stores/workbench'
+import { useNativeFilePreview } from '@/composables/useNativeFilePreview'
 import { chatError } from '@/utils/workbenchChatError'
-import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
 import { sanitizeUrl } from '@/utils/url'
 import { acceptsChatAttachment, type ChatArtifact, type ChatCitation, type ChatMessage, type ChatModel, type ChatResource, type ChatStatus } from '@/types/workbenchChat'
 import { deleteModelOperation } from '@/workbench-native/modelTransport'
-import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn, type NativePatchFileChange,
+import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn,
   type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy, NativeRunInput } from '@/workbench-native/protocol'
 import { imageInputEnabled, maxWorkbenchImageCount } from '@/workbench-native/images'
-import { openNativeWorkspace, type NativeFileVersion, type NativeSession, type NativeWorkspace, type NativeWorkspaceProject } from '@/workbench-native/workspace'
+import type { NativeFileVersion, NativeSession, NativeWorkspace, NativeWorkspaceProject } from '@/workbench-native/workspace'
+import { acquireSharedNativeWorkspace, type SharedNativeWorkspaceLease } from '@/workbench-native/workspace/shared'
 import { assertWorkbenchAccountToken, createNativeCloudFiles, createWorkbenchAccountRequest, type NativeCloudResource } from '@/workbench-native/workspace/cloud'
 import { createNativeConversationSync, selectedConversationTurns, syncTurnPresentation, type NativeConversationFile, type NativeConversationSyncStatus } from '@/workbench-native/workspace/conversationSync'
 import { createNativeDeliveries } from '@/workbench-native/workspace/deliveries'
@@ -372,22 +376,24 @@ import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/wor
 import WorkbenchSessionMenu from '@/components/workbench/chat/WorkbenchSessionMenu.vue'
 import NativeGoalControls from '@/components/workbench/chat/NativeGoalControls.vue'
 import { goalTextLimit, type NativeGoalChange, type NativeGoalRef, type NativeWorkspaceGoal } from '@/workbench-native/workspace/goal'
-import { requestedSessionAction } from '@/workbench-native/sessionActions'
 import { preserveNativeSkillDraft, takeNativeSkillDraft, type NativeSkillDraftAttachment } from '@/workbench-native/skillDraft'
 import { selectNativeExtensions } from '@/workbench-native/extensions/catalog'
 import { getNativeExtensionPolicy, nativeGrantAllowed, type NativeExtensionPolicy } from '@/workbench-native/extensions/policy'
 import NativeDirectoryDialog from '@/components/workbench/chat/NativeDirectoryDialog.vue'
 import type { NativeConversationChange } from '@/workbench-native/workspace/conversationRecord'
-import { standaloneAgent } from '@/standalone-agent/mode'
 import { workbenchTextExtensions } from '@/utils/workbenchTextFiles'
 import '@/components/workbench/chat/chat.css'
 
+const { t } = useI18n()
+const workbenchTopbarTarget = inject(workbenchTopbarTargetKey, ref<HTMLElement | null>(null))
 const app = useAppStore()
 const auth = useAuthStore()
 const runtime = useNativeWorkbenchStore()
+const workbenchStore = useWorkbenchStore()
 const route = useRoute()
 const router = useRouter()
 const workspace = shallowRef<NativeWorkspace>()
+let workspaceLease: SharedNativeWorkspaceLease | undefined
 const projectSync = shallowRef<NativeProjectCloudSync>()
 const conversationSync = shallowRef<ReturnType<typeof createNativeConversationSync>>()
 const deliveries = shallowRef<ReturnType<typeof createNativeDeliveries>>()
@@ -413,34 +419,16 @@ const draft = ref('')
 const sessionFiles = ref<NativeFileVersion[]>([])
 const staged = shallowRef(new Map<string, NativeSkillDraftAttachment>())
 const preparingAttachments = ref(false)
-const savingDraft = ref('')
 const diskCheckpoint = shallowRef<NativePresentedCheckPoint>()
 const goal = shallowRef<NativeWorkspaceGoal>()
 let autoGoalTimer: ReturnType<typeof setTimeout> | undefined
 let autoGoalSession = ''
-const localForkableTurns = shallowRef(new Set<string>())
-const filesOpen = ref(false)
 const projectFilesOpen = ref(false)
 const compactFiles = useMediaQuery('(max-width: 820px)')
 const filePanelId = useId()
 const projectFilesPanelId = useId()
 const fileToggle = ref<HTMLButtonElement>()
 const projectFileToggle = ref<HTMLButtonElement>()
-const fileClose = ref<HTMLButtonElement>()
-const previewBack = ref<HTMLButtonElement>()
-const previewResize = ref<HTMLButtonElement>()
-const previewVersionId = ref('')
-const previewExpanded = ref(false)
-const filePreview = shallowRef<NativeFileVersion>()
-const previewMarkup = ref('')
-const previewHTML = ref('')
-const previewText = ref('')
-const previewImage = ref('')
-const previewNote = ref('')
-const fileError = ref('')
-const diffOpen = ref(false)
-const fileDiff = shallowRef<FileDiffResult>()
-const diffError = ref('')
 const deleteOpen = ref(false)
 const keepFiles = ref(false)
 const exclusiveFiles = ref<number>()
@@ -467,10 +455,6 @@ const follow = ref(true)
 let refreshNumber = 0
 let refreshProjectNumber = 0
 let accountScope: AbortController | undefined
-let previewScope: AbortController | undefined
-let diffScope: AbortController | undefined
-let filePanelTrigger: HTMLElement | undefined
-let previewTrigger: HTMLElement | undefined
 let unobserve: (() => void) | undefined
 let initializeRevision = 0
 let selectionScope: AbortController | undefined
@@ -483,28 +467,31 @@ const projectDetails = shallowRef<NativeWorkspaceProject>()
 const checkedProjectId = ref<string>()
 const draftProjectUnavailable = computed(() => !!draftProjectId.value &&
   checkedProjectId.value === draftProjectId.value && !projectDetails.value)
-const committedTurnIds = computed(() => standaloneAgent ? localForkableTurns.value : new Set(conversationChanges.value.flatMap(change => change.kind === 'turn' ? [change.turn.id] : [])))
+const committedTurnIds = computed(() => new Set(conversationChanges.value.flatMap(change => change.kind === 'turn' ? [change.turn.id] : [])))
 const conversationSyncStatus = computed(() => conversationSyncStates.value[sessionId.value] ?? 'local_only')
-const canArchive = computed(() => standaloneAgent || conversationSyncStatus.value === 'synced')
+const canArchive = computed(() => conversationSyncStatus.value === 'synced')
 const canRetrySync = computed(() => conversationSyncStatus.value === 'pending' || conversationSyncStatus.value === 'offline' ||
   !!deliveryError.value || Object.keys(deliveryFailures.value).length > 0 ||
   cloudConversationFiles.value.some(file => file.state === 'pending' && sessionFiles.value.some(local => local.id === file.version_id)))
+const showSyncBadge = computed(() =>
+  checkingSession.value || retryingSync.value || !!deliveryError.value ||
+  Object.keys(deliveryFailures.value).length > 0 ||
+  cloudConversationFiles.value.some(file => file.state === 'pending') ||
+  conversationSyncStatus.value !== 'synced',
+)
 const conversationSyncLabel = computed(() => {
-  if (standaloneAgent) return '保存在此浏览器'
-  if (checkingSession.value) return '正在检查同步…'
-  if (retryingSync.value) return '正在重试同步…'
-  if (deliveryError.value || Object.keys(deliveryFailures.value).length) return '文件上传失败'
-  if (cloudConversationFiles.value.some(file => file.state === 'pending')) return uploadInProgress.value ? '正在上传文件…' : '文件待上传'
+  if (checkingSession.value) return t('workbench.sync.checking')
+  if (retryingSync.value) return t('workbench.sync.retrying')
+  if (deliveryError.value || Object.keys(deliveryFailures.value).length) return t('workbench.sync.uploadFailed')
+  if (cloudConversationFiles.value.some(file => file.state === 'pending')) return uploadInProgress.value ? t('workbench.sync.uploadingFiles') : t('workbench.sync.pendingUpload')
   switch (conversationSyncStatus.value) {
-    case 'synced': return '已同步到账号'
-    case 'pending': return '本机已保存，待同步'
-    case 'offline': return '尚未检查云端更新'
-    default: return '暂存于本机'
+    case 'synced': return t('workbench.sync.synced')
+    case 'pending': return t('workbench.sync.pendingLocal')
+    case 'offline': return t('workbench.sync.offline')
+    default: return t('workbench.sync.localTemp')
   }
 })
 const active = computed(() => runtime.busy && runtime.sessionId === sessionId.value)
-const activeMCPApproval = computed(() => active.value ? runtime.approvals.find(item => item.connector) : undefined)
-const activeDelegatedEdit = computed(() => active.value ? runtime.approvals.find(item => item.delegatedEdit) : undefined)
 const landing = computed(() => !currentSession.value && !active.value)
 const siteLogo = computed(() => sanitizeUrl(app.siteLogo || '', { allowRelative: true, allowDataUrl: true }) || '/logo.svg')
 const checkpoint = computed(() => active.value && runtime.checkpoint ? runtime.checkpoint : diskCheckpoint.value)
@@ -617,7 +604,26 @@ const composerCommands = computed<ComposerCommand[]>(() => {
 const canContinueGoal = computed(() => !runtime.busy && !pending.value && !checkingSession.value &&
   !checkpoint.value?.stopRequested &&
   (resumable.value ? !!goal.value?.lastRunId && checkpoint.value?.runId === goal.value.lastRunId : !!model.value))
-const errorMessage = computed(() => actionError.value || (runtime.sessionId === sessionId.value ? runtime.error : '') || checkpoint.value?.error || '')
+// 恢复状态条已承接 checkpoint.error 时不再在输入框底部重复显示第二遍报错
+const resumeStripMessage = computed(() => {
+  if (checkpoint.value?.stopRequested) return '远端停止状态待确认。'
+  if (pausedGoalTurn.value) return '当前目标已暂停，可从输入框上方恢复。'
+  if (checkpoint.value?.error) return checkpoint.value.error
+  return '上一轮任务在检查点处中断，可继续执行或结束本轮。'
+})
+const composerErrorMessage = computed(() => {
+  if (actionError.value) return actionError.value
+  if (runtime.sessionId === sessionId.value && runtime.error && !resumable.value) return runtime.error
+  if (!resumable.value && checkpoint.value?.error) return checkpoint.value.error
+  return ''
+})
+const contextUsage = computed(() => computeNativeContextUsage({
+  model: model.value,
+  messages: checkpoint.value?.messages,
+  turns: turns.value,
+  draft: draft.value,
+  canCompact: turns.value.length > 0 && !active.value && !pending.value,
+}))
 const searchEnabled = computed(() => Boolean(status.value?.search_enabled && model.value?.supports_tools))
 const searchUnavailableReason = computed(() => {
   if (!model.value) return ''
@@ -658,23 +664,6 @@ const previewableFileIds = computed(() => {
   }
   return ids
 })
-const previewName = computed(() => filePreview.value?.name ||
-  fileLinks.value.find(file => file.version_id === previewVersionId.value)?.name || '')
-const previewParentId = computed(() => {
-  const file = filePreview.value
-  if (!file || !isFileDiffText(file.name)) return ''
-  const manifest = cloudFilesByVersion.value.get(file.id)
-  const id = file.parentVersionId ?? manifest?.parent_local_version_id ?? (manifest?.parent_version_id
-    ? cloudConversationFiles.value.find(parent => parent.cloud_version_id === manifest.parent_version_id)?.version_id
-    : undefined)
-  if (!id || id === file.id || revokedFileIds.value.has(id)) return ''
-  const parent = cloudFilesByVersion.value.get(id)
-  const local = sessionFiles.value.find(candidate => candidate.id === id)
-  if ((local || parent?.state === 'synced') && isFileDiffText(local?.name ?? parent?.name ?? '') &&
-    !revokedFileIds.value.has(local?.cloud?.versionId ?? '')) return id
-  return ''
-})
-watch(previewParentId, closeFileDiff)
 const conversationFileGroups = computed(() => {
   const input = new Set<string>()
   const output = new Set<string>()
@@ -702,6 +691,32 @@ const localDrafts = computed(() => {
   return sessionFiles.value.filter(file => !cloudOrSent.has(file.id) && !revokedFileIds.value.has(file.id) && !revokedFileIds.value.has(file.cloud?.versionId ?? ''))
 })
 const localDraftIds = computed(() => new Set(localDrafts.value.map(file => file.id)))
+const {
+  filesOpen, previewVersionId, previewExpanded, filePreview, previewName, previewParentId,
+  previewMarkup, previewHTML, previewText, previewImage, previewNote, fileError,
+  diffOpen, fileDiff, diffError, savingDraft, drawerControls,
+  clearPreview, openFiles, closeFiles, backToFiles, resetPanelTrigger, onFilePanelEscape,
+  showVersion, loadPatchDiff, toggleFileDiff, downloadVersion, downloadById, saveDraft,
+  reconcileAfterRefresh,
+} = useNativeFilePreview({
+  workspace,
+  deliveries,
+  sessionId,
+  accountId: computed(() => auth.user?.id),
+  getAccountSignal: () => accountScope?.signal,
+  sessionFiles,
+  cloudConversationFiles,
+  cloudFilesByVersion,
+  fileLinks,
+  revokedFileIds,
+  localDraftIds,
+  localPatchFileIds,
+  compactFiles,
+  fileToggle,
+  projectFilesOpen,
+  onRefresh: () => refresh(),
+  onReportError: report,
+})
 const maxFiles = computed(() => status.value?.max_files || 8)
 const officeExtensions = ['.docx', '.xlsx', '.pptx', '.zip']
 const imageExtensions = ['.png', '.jpg', '.jpeg']
@@ -775,7 +790,8 @@ async function initialize() {
   unobserve?.()
   projectSync.value?.close()
   projectSync.value = undefined
-  workspace.value?.close()
+  workspaceLease?.release()
+  workspaceLease = undefined
   conversationSync.value?.close()
   conversationSync.value = undefined
   deliveries.value = undefined
@@ -818,10 +834,12 @@ async function initialize() {
   }).catch(() => { /* A policy is required before listing extensions. */ })
   loading.value = true
   try {
-    const opened = await openNativeWorkspace(account)
-    if (signal.aborted) { opened.close(); return }
+    const lease = await acquireSharedNativeWorkspace(account)
+    if (signal.aborted) { lease.release(); return }
+    workspaceLease = lease
+    const opened = lease.workspace
     workspace.value = opened
-    if (!standaloneAgent) projectSync.value = createNativeProjectCloudSync(account, opened)
+    projectSync.value = createNativeProjectCloudSync(account, opened)
     await refresh()
     const [config, catalog] = await Promise.all([workbenchChatApi.status(), workbenchChatApi.models()]).catch(error => {
       if (sessions.value.length && (navigator.onLine === false || (error as { status?: number })?.status === undefined)) {
@@ -837,7 +855,7 @@ async function initialize() {
     status.value = config
     models.value = catalog?.models.filter(m => m.protocol === 'responses') ?? []
     modelId.value = models.value.find(m => m.id === catalog?.default_model)?.id ?? models.value[0]?.id ?? ''
-    const sync = standaloneAgent ? undefined : createNativeConversationSync(account, opened, {
+    const sync = createNativeConversationSync(account, opened, {
       policy, beforeDelete: cleanupModelOperations,
       async onDeleted(id) {
         forgetWorkbenchConversation(account, id)
@@ -852,7 +870,7 @@ async function initialize() {
       },
     })
     conversationSync.value = sync
-    deliveries.value = standaloneAgent ? undefined : createNativeDeliveries(account, opened)
+    deliveries.value = createNativeDeliveries(account, opened)
     unobserve = opened.observe(event => {
       if (event.type === 'project') {
         void refreshProject().catch(report)
@@ -871,7 +889,7 @@ async function initialize() {
       if (!earlierLoading.value) void refresh().catch(error => { if (!signal.aborted) report(error) })
       if (event.type === 'conversation-outbox' || event.type === 'conversation-sync') void pumpSync()
     })
-    if (!standaloneAgent && catalog && !models.value.length) actionError.value = '工作台暂无可用的 Responses 模型，请检查工作台分组和模型路由。'
+    if (catalog && !models.value.length) actionError.value = '工作台暂无可用的 Responses 模型，请检查工作台分组和模型路由。'
     void loadConversationList()
     void openConversation()
     void pumpSync()
@@ -913,18 +931,9 @@ async function refresh() {
     conversationSyncStates.value = { ...conversationSyncStates.value, [id]: 'synced' }
   }
   diskCheckpoint.value = data ? projectCheckpoint(data, files) : undefined
-  if (standaloneAgent) {
-    localForkableTurns.value = new Set(Object.values(data?.turnsByMessage ?? {})
-      .flatMap(turn => turn.completedAt && turn.localWorkspace && turn.runId ? [turn.runId] : []))
-  }
   const blocked = queue.find(item => item.blockedReason)
   if (blocked?.blockedReason) actionError.value = `对话保存在本机。同步失败：${blocked.blockedReason}`
-  if (revokedFileIds.value.has(previewVersionId.value) || revokedFileIds.value.has(filePreview.value?.cloud?.versionId ?? '')) {
-    void backToFiles()
-    fileError.value = '此文件已彻底删除。'
-  } else if (filePreview.value) {
-    filePreview.value = files.find(file => file.id === filePreview.value?.id) ?? filePreview.value
-  }
+  reconcileAfterRefresh(files)
 }
 
 async function refreshProject() {
@@ -969,6 +978,7 @@ watch(() => auth.user?.id, initialize, { immediate: true })
 watch(modelId, () => {
   effort.value = model.value?.default_reasoning_effort ?? ''
 }, { flush: 'sync' })
+let pendingHandoffDraft = ''
 watch(sessionId, () => {
   autoGoalSession = ''
   draftGoal.value = undefined
@@ -977,7 +987,9 @@ watch(sessionId, () => {
   directoryOpen.value = false
   chatExportOpen.value = false
   staged.value = new Map()
-  draft.value = ''
+  const handoff = pendingHandoffDraft
+  pendingHandoffDraft = ''
+  draft.value = handoff
   diskCheckpoint.value = undefined
   goal.value = undefined
   sessionFiles.value = []
@@ -1044,12 +1056,19 @@ function scheduleAutomaticGoal() {
     void continueGoal(current, true).catch(report)
   }, 200)
 }
-watch([requestedSessionAction, currentSession, checkingSession, loading], ([request, session, checking, opening]) => {
+const unregisterChatHost = workbenchStore.registerChatHost({
+  sessionMenuOptions: session => sessionMenuOptions(session.id),
+  loadMore: () => loadConversationList(true),
+  onNewConversation: newConversation,
+  moreSessions: () => moreSessions.value,
+  listLoading: () => listLoading.value,
+})
+watch([() => workbenchStore.pendingSessionAction, currentSession, checkingSession, loading], ([request, session, checking, opening]) => {
   if (!request || request.sessionId !== sessionId.value || checking || opening) return
-  requestedSessionAction.value = undefined
+  workbenchStore.clearSessionAction(request)
   if (request.userId !== auth.user?.id || !session || startupError.value) return
   if (request.action === 'directory') {
-    if (!standaloneAgent && !session.projectId) directoryOpen.value = true
+    if (!session.projectId) directoryOpen.value = true
     return
   }
   if (request.action === 'export') {
@@ -1076,11 +1095,6 @@ watch(renameOpen, open => { if (open) newTitle.value = currentSession.value?.tit
 watch(deleteOpen, open => {
   if (open) void loadDeletePreview()
 })
-watch([filesOpen, compactFiles], async ([open, compact]) => {
-  if (!open || !compact) return
-  await nextTick()
-  if (filesOpen.value && compactFiles.value) (previewBack.value ?? fileClose.value)?.focus({ preventScroll: true })
-})
 function onConnection() { void pumpSync(); void openConversation(false); void loadConversationList() }
 function onForeground() {
   if (document.visibilityState === 'visible') {
@@ -1100,10 +1114,12 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onForeground)
   selectionScope?.abort()
   accountScope?.abort()
+  unregisterChatHost()
   unobserve?.()
   conversationSync.value?.close()
   projectSync.value?.close()
-  workspace.value?.close()
+  workspaceLease?.release()
+  workspaceLease = undefined
   clearPreview()
 })
 
@@ -1128,7 +1144,6 @@ function policy(modelOverride?: string): NativeRunPolicy | undefined {
   return {
     model: structuredClone(toRaw(chosen)), reasoning: effort.value,
     webSearch: webSearch.value,
-    ...(standaloneAgent && { webRead: status.value?.web_read_enabled === true }),
     searchPrice: typeof status.value?.search_price_per_1000_usd === 'number' ? status.value.search_price_per_1000_usd / 1000 : undefined,
     office: status.value?.office_enabled === true,
     maxModelCalls: status.value?.browser_max_model_calls ?? 24,
@@ -1410,11 +1425,6 @@ async function submit() {
     for (const { accountFile } of files) {
       if (!accountFile) continue
       signal?.throwIfAborted()
-      if (standaloneAgent) {
-        if (!await current.getFileVersion(accountFile.version_id)) throw new Error('此本机文件已删除。')
-        accountVersions.set(accountFile.version_id, accountFile.version_id)
-        continue
-      }
       if (!account || !accountFile.sha256) throw new Error('账号文件缺少校验信息，请重新选择。')
       const remote: NativeCloudResource = {
         resourceId: accountFile.id, versionId: accountFile.version_id, sha256: accountFile.sha256,
@@ -1490,11 +1500,42 @@ function restoreSteeringDraft() {
   if (text) draft.value = [draft.value, text].filter(Boolean).join('\n')
 }
 function newConversation() {
+  pendingHandoffDraft = ''
   void router.push(sessionRoute())
   actionError.value = ''
   draft.value = ''
   draftGoal.value = undefined
   staged.value = new Map()
+}
+async function compactIntoNewConversation() {
+  if (active.value || pending.value || !turns.value.length) return
+  const summary = buildContextHandoffPrompt({
+    title: currentSession.value?.title,
+    goal: goal.value,
+    turns: turns.value,
+    fileNames: sessionFiles.value.map(file => file.name),
+  })
+  actionError.value = ''
+  draftGoal.value = undefined
+  staged.value = new Map()
+  const targetProject = activeProjectId.value
+  const destination = targetProject ? { path: '/workbench/native', query: { project: targetProject } } : sessionRoute()
+  if (sessionId.value) {
+    pendingHandoffDraft = summary
+    await router.push(destination)
+  } else {
+    draft.value = summary
+  }
+  await nextTick()
+  composer.value?.focus()
+}
+function applyQuickPrompt(promptText: string) {
+  draft.value = promptText
+  void nextTick(() => composer.value?.focus())
+}
+function startQuickGoal() {
+  draftGoal.value = {}
+  void nextTick(() => composer.value?.focus())
 }
 async function loadDeletePreview() {
   keepFiles.value = false
@@ -1530,9 +1571,6 @@ async function removeConversation() {
   try {
     if (conversationSync.value) await conversationSync.value.delete(id, { keepFiles: keepFiles.value })
     else {
-      if (standaloneAgent && keepFiles.value) {
-        for (const file of await current.listFiles(id)) await current.saveToLibrary(file.id)
-      }
       await current.deleteSession(id, cleanupModelOperations)
     }
     if (auth.user?.id) forgetWorkbenchConversation(auth.user.id, id)
@@ -1552,13 +1590,11 @@ async function renameConversation() {
 async function setConversationArchive(archived: boolean) {
   const sync = conversationSync.value
   const id = sessionId.value
-  const current = workspace.value
-  if ((!sync && (!standaloneAgent || !current)) || !id || active.value || pending.value) return
+  if (!sync || !id || active.value || pending.value) return
   pending.value = true
   actionError.value = ''
   try {
-    if (sync) await sync.archive(id, archived)
-    else await current!.archiveLocalConversation(id, archived)
+    await sync.archive(id, archived)
     if (sync !== conversationSync.value || sessionId.value !== id) return
     if (archived) await router.replace(sessionRoute())
     await refresh()
@@ -1571,15 +1607,10 @@ async function forkConversation(turnId: string) {
   const sync = conversationSync.value
   const current = workspace.value
   const id = sessionId.value
-  if ((!sync && !standaloneAgent) || !current || !id || active.value || pending.value) return
+  if (!sync || !current || !id || active.value || pending.value) return
   pending.value = true
   actionError.value = ''
   try {
-    if (!sync) {
-      const branch = await current.forkLocalConversation(id, turnId)
-      if (workspace.value === current && sessionId.value === id) await router.push(sessionRoute(branch.id))
-      return
-    }
     const prefix = selectedConversationTurns(conversationChanges.value)
     const boundary = prefix.findIndex(turn => turn.id === turnId)
     if (boundary < 0) return
@@ -1643,82 +1674,9 @@ function removeAttachment(id: string) {
   next.delete(id)
   staged.value = next
 }
-function clearPreview() {
-  closeFileDiff()
-  previewScope?.abort()
-  previewScope = undefined
-  if (previewImage.value) URL.revokeObjectURL(previewImage.value)
-  previewVersionId.value = ''
-  previewExpanded.value = false
-  previewTrigger = undefined
-  filePreview.value = undefined
-  previewText.value = ''
-  previewMarkup.value = ''
-  previewHTML.value = ''
-  previewImage.value = ''
-  previewNote.value = ''
-  fileError.value = ''
-}
-function closeFileDiff() {
-  diffScope?.abort()
-  diffScope = undefined
-  diffOpen.value = false
-  diffError.value = ''
-  fileDiff.value = undefined
-}
-async function loadPatchDiff(change: NativePatchFileChange, signal: AbortSignal): Promise<FileDiffResult> {
-  const current = workspace.value
-  const session = sessionId.value
-  if (!current || !session) throw new Error('会话已关闭。')
-  const ids = [change.beforeId, change.afterId] as const
-  for (const id of ids) {
-    if (!id) continue
-    const version = sessionFiles.value.find(file => file.id === id)
-    if (!version || !localPatchFileIds.value.has(id)) throw new Error('此文件版本已不在当前会话的本机工作区。')
-    assertFileDiffSize(version)
-  }
-  const [before, after] = await Promise.all(ids.map(id => id ? current.readConversationFile(session, id, signal) : undefined))
-  const diff = await compareFileVersions(before, after)
-  signal.throwIfAborted()
-  if (current !== workspace.value || session !== sessionId.value || ids.some(id => id && !localPatchFileIds.value.has(id))) {
-    throw new Error('文件版本已不可用。')
-  }
-  return diff
-}
-async function toggleFileDiff() {
-  if (diffOpen.value) {
-    closeFileDiff()
-    return
-  }
-  const current = workspace.value
-  const version = filePreview.value
-  const parentId = previewParentId.value
-  if (!current || !version || !parentId) return
-  diffScope = new AbortController()
-  const { signal } = diffScope
-  diffOpen.value = true
-  try {
-    assertFileDiffSize(version)
-    const metadata = sessionFiles.value.find(file => file.id === parentId) ?? cloudFilesByVersion.value.get(parentId)
-    if (metadata?.bytes !== undefined) assertFileDiffSize({ bytes: metadata.bytes })
-    const parent = await ensureVersion(parentId, signal)
-    assertFileDiffSize(parent)
-    signal.throwIfAborted()
-    const [before, after] = await Promise.all([current.readFile(parent.id, signal), current.readFile(version.id, signal)])
-    const result = await compareFileVersions(before, after)
-    if (!signal.aborted) fileDiff.value = result
-  } catch (error) {
-    if (!signal.aborted) diffError.value = chatError(error)
-  }
-}
-function openFiles() {
-  projectFilesOpen.value = false
-  if (!filesOpen.value) filePanelTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-  filesOpen.value = true
-}
 function openProjectFiles() {
   if (!projectDetails.value || projectDetails.value.id !== activeProjectId.value) return
-  filePanelTrigger = undefined
+  resetPanelTrigger()
   clearPreview()
   filesOpen.value = false
   projectFilesOpen.value = true
@@ -1727,140 +1685,6 @@ async function closeProjectFiles() {
   projectFilesOpen.value = false
   await nextTick()
   if (!projectFilesOpen.value && !filesOpen.value) projectFileToggle.value?.focus({ preventScroll: true })
-}
-async function closeFiles() {
-  const trigger = filePanelTrigger
-  filePanelTrigger = undefined
-  clearPreview()
-  filesOpen.value = false
-  await nextTick()
-  if (filesOpen.value) return
-  if (trigger?.isConnected && trigger !== document.body) trigger.focus({ preventScroll: true })
-  if (!trigger || document.activeElement !== trigger) fileToggle.value?.focus({ preventScroll: true })
-}
-async function backToFiles() {
-  const trigger = previewTrigger
-  clearPreview()
-  await nextTick()
-  if (!filesOpen.value || previewVersionId.value) return
-  if (trigger?.isConnected && trigger.closest('.native-file-lists')) trigger.focus({ preventScroll: true })
-  if (!trigger || document.activeElement !== trigger) fileClose.value?.focus({ preventScroll: true })
-}
-function onFilePanelEscape() {
-  if (!compactFiles.value && previewExpanded.value) {
-    previewExpanded.value = false
-    previewResize.value?.focus({ preventScroll: true })
-  } else {
-    void closeFiles()
-  }
-}
-async function showVersion(id: string) {
-  const current = workspace.value
-  if (!current) return
-  const trigger = document.activeElement
-  clearPreview()
-  previewTrigger = trigger instanceof HTMLElement ? trigger : undefined
-  openFiles()
-  previewVersionId.value = id
-  previewNote.value = '正在读取文件…'
-  const controller = new AbortController()
-  const { signal } = controller
-  previewScope = controller
-  void nextTick(() => {
-    if (!signal.aborted) previewBack.value?.focus({ preventScroll: true })
-  })
-  try {
-    const version = await ensureVersion(id, signal)
-    signal.throwIfAborted()
-    filePreview.value = version
-    previewNote.value = '正在读取本机文件…'
-    const file = await current.readFile(id, signal)
-    if (isWorkbenchHTML(file.name)) {
-      if (file.size > maxWorkbenchHTMLPreviewBytes) {
-        previewNote.value = '预览文件超过 2 MB，请下载原文件查看。'
-        return
-      }
-      const html = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
-      signal.throwIfAborted()
-      previewHTML.value = html
-    } else if (/\.docx$/i.test(file.name)) {
-      const { renderDOCXPreview } = await import('@/components/workbench/chat/docxPreview')
-      const html = await renderDOCXPreview(new Uint8Array(await file.arrayBuffer()), signal)
-      signal.throwIfAborted()
-      previewMarkup.value = html
-    } else if (/\.(txt|md|json|csv)$/i.test(file.name)) {
-      const text = await file.slice(0, 128 * 1024).text()
-      signal.throwIfAborted()
-      previewText.value = text + (file.size > 128 * 1024 ? '\n…' : '')
-      previewNote.value = '文件内容为空。'
-    } else if (/\.(png|jpe?g|webp)$/i.test(file.name)) {
-      signal.throwIfAborted()
-      const mime = /\.png$/i.test(file.name) ? 'image/png' : /\.webp$/i.test(file.name) ? 'image/webp' : 'image/jpeg'
-      previewImage.value = URL.createObjectURL(file.slice(0, file.size, mime))
-    } else if (/\.(xlsx|pptx)$/i.test(file.name)) {
-      const { BrowserOfficeClient } = await import('@/workbench-native/office/client')
-      signal.throwIfAborted()
-      const reader = new BrowserOfficeClient()
-      try {
-        const action = /\.xlsx$/i.test(file.name) ? 'read_xlsx' : 'read_pptx'
-        const result = await reader.run({ action, args: {}, source: { name: file.name, bytes: await file.arrayBuffer() } }, signal)
-        signal.throwIfAborted()
-        previewText.value = JSON.stringify(result.summary, null, 2)
-      } finally { reader.dispose() }
-    } else {
-      previewNote.value = '下载原件查看此格式。'
-    }
-  } catch (error) {
-    if (!signal.aborted) fileError.value = chatError(error)
-  }
-}
-async function ensureVersion(id: string, signal?: AbortSignal): Promise<NativeFileVersion> {
-  const manifest = cloudFilesByVersion.value.get(id)
-  if (manifest?.state === 'revoked') throw new Error('此文件已彻底删除。')
-  const local = await workspace.value?.getFileVersion(id)
-  if (local?.cloud && revokedFileIds.value.has(local.cloud.versionId)) throw new Error('此文件已彻底删除。')
-  if (local) return local
-  if (manifest?.state === 'pending') throw new Error('请等待原浏览器上传此文件。')
-  if (manifest?.state === 'local_unavailable') throw new Error('此文件仅保存在原浏览器。')
-  if (!manifest || !sessionId.value || !deliveries.value) throw new Error('这个文件版本已删除。')
-  return deliveries.value.hydrate(sessionId.value, manifest, signal ?? accountScope?.signal)
-}
-function download(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-async function downloadVersion(file: NativeFileVersion) {
-  fileError.value = ''
-  try {
-    const blob = await workspace.value?.readFile(file.id)
-    if (blob) download(blob, file.name)
-  } catch (error) { fileError.value = chatError(error) }
-}
-async function saveDraft(version: NativeFileVersion) {
-  const current = workspace.value
-  const account = auth.user?.id
-  const signal = accountScope?.signal
-  if (!current || !account || !signal || savingDraft.value || version.cloud || (standaloneAgent && version.inLibrary) || !localDraftIds.value.has(version.id)) return
-  savingDraft.value = version.id
-  fileError.value = ''
-  try {
-    if (standaloneAgent) await current.saveToLibrary(version.id)
-    else {
-      const file = await current.readFile(version.id, signal)
-      const uploaded = await createNativeCloudFiles(account).upload(file, version.id, signal)
-      signal.throwIfAborted()
-      await current.rememberAccountFile(version.id, uploaded)
-    }
-    await refresh()
-  } catch (error) {
-    if (!signal.aborted && filePreview.value?.id === version.id) fileError.value = chatError(error)
-  } finally {
-    if (!signal.aborted) savingDraft.value = ''
-  }
 }
 function onScroll() {
   const el = scroll.value
@@ -1889,32 +1713,28 @@ function userText(message: Extract<NativeCheckPoint['messages'][number], { role:
   return typeof message.content === 'string' ? message.content : message.content
     .filter(part => part.type === 'text').map(part => part.text).join('')
 }
-async function downloadById(id: string) {
-  try { await downloadVersion(await ensureVersion(id)) }
-  catch (error) { report(error) }
-}
 </script>
 
 <style scoped>
 .native-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .native-header {
-  height: 50px;
+  height: 48px;
   justify-content: space-between;
   gap: 12px;
   padding: 0 clamp(14px, 2.5vw, 28px);
   border-bottom: 1px solid var(--bc-border);
 }
-.native-title, .native-header-actions { display: flex; align-items: center; }
-.native-title { min-width: 0; gap: 10px; }
-.native-title span, .native-subtle { color: var(--bc-muted); font-size: 12px; }
-.native-title span, .native-header-actions { flex: none; }
-.native-header-actions { gap: 4px; }
-.native-file-toggle[aria-expanded='true'] { background: var(--bc-bubble); }
+.native-header.is-landing {
+  border-bottom-color: transparent;
+}
 .native-body { position: relative; display: flex; min-height: 0; flex: 1; }
 .native-landing { overflow-y: auto; overscroll-behavior: contain; }
 .native-landing .native-composer-seat {
   margin-block: auto;
   padding-block: 24px max(24px, min(10dvh, 110px));
+}
+.native-landing .native-composer-seat::before {
+  display: none;
 }
 .native-welcome {
   flex-direction: column;
@@ -1924,10 +1744,8 @@ async function downloadById(id: string) {
 }
 .native-welcome img { width: 44px; height: 44px; }
 .native-welcome h2 { margin: 0; font-size: clamp(22px, 4cqw, 30px); font-weight: 600; line-height: 1.25; }
-.native-turn { margin: 16px 0 30px; }
+.native-turn { margin: 12px 0 28px; }
 .native-turn + .native-turn { margin-top: 32px; }
-/* Keep loaded text, focusable controls and tool disclosures in the DOM. The
-   browser skips layout/paint of offscreen turns and remembers measured sizes. */
 @media screen {
   .native-turn-deferred:not(:focus-within) {
     content-visibility: auto;
@@ -1935,87 +1753,221 @@ async function downloadById(id: string) {
     overflow-clip-margin: 8px;
   }
 }
-.native-loaded-skills { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 7px; color: var(--bc-muted); font-size: 12px; margin: 0 0 8px; }
-.native-loaded-skills code { overflow-wrap: anywhere; }
-.native-turn-response { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.native-turn .bs-chat-user-files button { min-width: 0; padding: 6px 10px; font-size: 13px; }
+
+/* 无头像极简编辑风回复流 */
+.wb-assistant-turn {
+  min-width: 0;
+}
+.wb-assistant-body {
+  min-width: 0;
+}
+.wb-assistant-turn :deep(.native-reply-actions) {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.wb-assistant-turn.is-latest :deep(.native-reply-actions),
+.wb-assistant-turn:hover :deep(.native-reply-actions),
+.wb-assistant-turn:focus-within :deep(.native-reply-actions) {
+  opacity: 1;
+}
+
+/* 直出任务计划清单（克制单色编辑风，不再需要翻两层 JSON） */
+.wb-plan-inline {
+  margin: 6px 0 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-fill);
+}
+.wb-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bc-muted);
+  letter-spacing: 0.02em;
+}
+.wb-plan-progress {
+  font-variant-numeric: tabular-nums;
+}
+.wb-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wb-plan-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--bc-ink);
+}
+.wb-plan-step.is-completed .wb-plan-desc {
+  color: var(--bc-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--bc-muted) 45%, transparent);
+}
+.wb-plan-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  color: var(--bc-muted);
+}
+.wb-plan-step.is-completed .wb-plan-indicator {
+  color: #10b981;
+}
+.wb-plan-step.is-in_progress .wb-plan-indicator {
+  color: var(--bc-ink);
+}
+.wb-plan-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bc-muted);
+  opacity: 0.4;
+}
+.wb-plan-desc {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 轻量内联恢复条（单色极简，替代大块灰框 + 突兀蓝钮） */
+.wb-resume-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 16px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-fill);
+}
+.wb-resume-copy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.wb-resume-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #d97706;
+  flex-shrink: 0;
+}
+.wb-resume-copy p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--bc-ink);
+}
+.wb-resume-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.wb-mono-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+.wb-mono-btn.is-primary {
+  border: 0;
+  background: var(--bc-ink);
+  color: var(--bc-page);
+}
+.wb-mono-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.86;
+}
+.wb-mono-btn.is-ghost {
+  border: 1px solid var(--bc-border);
+  background: var(--bc-page);
+  color: var(--bc-ink);
+}
+.wb-mono-btn.is-ghost:hover:not(:disabled) {
+  background: var(--bc-fill-2);
+}
+
+.native-loaded-skills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--bc-muted);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+.native-loaded-skills code {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bc-fill);
+  border: 1px solid var(--bc-border);
+  color: var(--bc-ink);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.native-turn-response { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.native-turn .bs-chat-user-files button { min-width: 0; padding: 6px 11px; font-size: 12.5px; }
 .native-turn .bs-chat-user-files button > svg { flex: none; }
 .native-turn .bs-chat-user-files button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .native-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .native-steering { margin-bottom: 6px; }
-.native-goal-mode { color: var(--bc-blue); gap: 5px; white-space: nowrap; }
-.native-resume { padding: 14px; border-radius: 12px; background: var(--bc-fill); }
-.native-resume p { margin-bottom: 8px; }
-.native-turn-part + .native-turn-part { margin-top: 18px; }
-.native-files {
+.native-goal-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bc-fill-2);
+  color: var(--bc-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.native-subtle { color: var(--bc-muted); font-size: 12px; }
+.native-turn-part + .native-turn-part { margin-top: 22px; }
+.native-project-files {
   display: flex;
   flex-direction: column;
-  flex: 0 0 clamp(280px, 28vw, 400px);
+  flex: 0 0 min(44%, clamp(290px, 32vw, 480px));
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   border-inline-start: 1px solid var(--bc-border);
   background: var(--bc-page);
 }
-.native-files-previewing { flex-basis: clamp(360px, 48%, 760px); }
-.native-project-files { flex-basis: min(44%, clamp(290px, 32vw, 480px)); }
-.native-files-expanded { flex-basis: 100%; border-inline-start: 0; }
-.native-file-header, .native-file-heading, .native-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.native-file-header {
-  flex: none;
-  justify-content: space-between;
-  min-height: 48px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--bc-border);
-  background: var(--bc-page);
+@media (hover: none) {
+  .wb-assistant-turn :deep(.native-reply-actions) { opacity: 1; }
 }
-.native-file-header h2, .native-file-lists h3 { font-weight: 600; }
-.native-file-header-actions { display: flex; align-items: center; flex: none; gap: 4px; }
-.native-preview-resize { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
-.native-expand-icon { transform: rotate(90deg); }
-.native-file-lists { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; }
-.native-file-lists section + section, .native-local-drafts { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bc-border); }
-.native-file-lists h3 { margin: 0 0 6px; }
-.native-local-drafts summary { margin-bottom: 6px; cursor: pointer; }
-.native-file-row h3 { flex: 1; margin: 0; }
-.native-file-heading h2, .native-file-button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.native-file-heading > button, .native-file-row > .bs-chat-text-button { flex: none; }
-.native-file-row .native-file-button { flex: 1; }
-.native-file-button { display: block; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: start; }
-.native-file-button:not(:disabled):hover { background: var(--bc-fill-2); }
-.native-file-button:disabled { opacity: .6; cursor: default; }
-.native-file-failed { color: var(--bc-warning, #b45309); }
-.native-file-preview { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.native-preview-actions {
-  flex: none;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--bc-border);
-}
-.native-preview-content { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; background: var(--bc-fill); }
-.native-file-lists, .native-preview-content { overscroll-behavior: contain; scrollbar-width: thin; }
-.native-preview-document { display: block; flex: 1; width: 100%; min-height: 0; border: 0; }
-.native-preview-content :deep(.bso-html-preview iframe) { min-height: 0; }
-.native-preview-text { margin: 0; padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
-.native-preview-image { display: grid; place-items: center; min-height: 100%; padding: 16px; }
-.native-preview-image img { display: block; max-width: 100%; height: auto; }
-.native-preview-note, .native-file-error { padding: 12px 16px; }
 @media (max-width: 820px) {
-  .native-files { position: absolute; z-index: 10; inset: 0; border-inline-start: 0; }
+  .native-project-files { position: absolute; z-index: 10; inset: 0; border-inline-start: 0; }
 }
 @media (max-width: 767px) {
   .native-header { height: 44px; padding-inline: 12px; }
-  .native-title span { display: none; }
 }
 @media (max-height: 400px) {
   .native-landing .native-composer-seat { padding-block: 12px; }
-  .native-welcome { gap: 6px; margin-bottom: 10px; }
-  .native-welcome img { width: 28px; height: 28px; }
-}
-@media (max-width: 460px) {
-  .native-file-toggle { min-width: 32px; height: 32px; }
-  .native-file-toggle-label { display: none; }
-}
-@media (max-width: 460px) and (min-height: 401px) {
-  .native-welcome img { width: 38px; height: 38px; }
 }
 </style>

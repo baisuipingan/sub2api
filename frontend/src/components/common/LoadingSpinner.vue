@@ -1,6 +1,6 @@
 <template>
   <div
-    :class="['spinner', sizeClasses, colorClass]"
+    :class="['loading-spinner', sizeClasses, colorClass]"
     role="status"
     :aria-label="t('common.loading')"
   >
@@ -29,10 +29,10 @@ const props = withDefaults(defineProps<Props>(), {
 
 const sizeClasses = computed(() => {
   const sizes: Record<SpinnerSize, string> = {
-    sm: 'w-4 h-4 border-2',
-    md: 'w-8 h-8 border-2',
-    lg: 'w-12 h-12 border-[3px]',
-    xl: 'w-16 h-16 border-4'
+    sm: 'loading-spinner-sm border-2',
+    md: 'loading-spinner-md border-2',
+    lg: 'loading-spinner-lg border-[3px]',
+    xl: 'loading-spinner-xl border-4'
   }
   return sizes[props.size]
 })
@@ -49,12 +49,56 @@ const colorClass = computed(() => {
 </script>
 
 <style scoped>
-.spinner {
-  @apply inline-block rounded-full border-solid border-current border-r-transparent;
-  animation: spin 0.75s linear infinite;
+/* 使用专属类名，避免与全局 .spinner 样式冲突；锁死宽高与 1:1 比例防止被 flex/grid 拉伸变形 */
+.loading-spinner {
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  aspect-ratio: 1 / 1;
+  border-radius: 9999px;
+  border-style: solid;
+  border-color: currentColor;
+  border-right-color: transparent;
+  animation: loading-spinner-spin 0.75s linear infinite;
 }
 
-@keyframes spin {
+.loading-spinner-sm {
+  width: 1rem;
+  height: 1rem;
+  min-width: 1rem;
+  min-height: 1rem;
+  max-width: 1rem;
+  max-height: 1rem;
+}
+
+.loading-spinner-md {
+  width: 2rem;
+  height: 2rem;
+  min-width: 2rem;
+  min-height: 2rem;
+  max-width: 2rem;
+  max-height: 2rem;
+}
+
+.loading-spinner-lg {
+  width: 3rem;
+  height: 3rem;
+  min-width: 3rem;
+  min-height: 3rem;
+  max-width: 3rem;
+  max-height: 3rem;
+}
+
+.loading-spinner-xl {
+  width: 4rem;
+  height: 4rem;
+  min-width: 4rem;
+  min-height: 4rem;
+  max-width: 4rem;
+  max-height: 4rem;
+}
+
+@keyframes loading-spinner-spin {
   from {
     transform: rotate(0deg);
   }

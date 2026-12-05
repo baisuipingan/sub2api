@@ -1,20 +1,25 @@
 <template>
-  <details class="rounded-xl border border-gray-200 dark:border-dark-700">
-    <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'title') }}</summary>
-    <div class="space-y-3 border-t border-gray-100 p-4 dark:border-dark-700">
+  <details class="rounded-2xl border border-gray-200/85 bg-[#fafbfe] dark:border-white/[0.07] dark:bg-[#191a28]">
+    <summary class="flex cursor-pointer select-none flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+      <span>{{ t(prefix + 'title') }}</span>
+      <span class="inline-flex items-center rounded-full bg-gray-200/70 px-2.5 py-0.5 font-mono text-xs font-medium text-gray-600 dark:bg-white/[0.07] dark:text-dark-300">
+        {{ catalog.revision }} · {{ n(catalog.profile_count) }}
+      </span>
+    </summary>
+    <div class="space-y-3 border-t border-gray-200/70 p-4 dark:border-white/[0.06]">
       <p class="text-sm text-gray-600 dark:text-dark-300">
         {{ t(prefix + (catalog.source === 'imported' ? 'imported' : 'builtin'), { revision: catalog.revision, count: n(catalog.profile_count) }) }}
       </p>
-      <p v-if="catalog.invalid_import" role="status" class="text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t(prefix + 'invalidStored') }}</p>
+      <p v-if="catalog.invalid_import" role="status" class="rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{{ t(prefix + 'invalidStored') }}</p>
       <p id="workbench-catalog-import-hint" class="text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'hint') }}</p>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2 pt-1">
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || disabled" @click="download">{{ t(prefix + 'download') }}</button>
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || disabled" aria-describedby="workbench-catalog-import-hint" @click="fileInput?.click()">{{ t(prefix + 'chooseFile') }}</button>
         <input ref="fileInput" hidden type="file" accept=".json,application/json" @change="selectFile" />
         <button v-if="catalog.source === 'imported' || catalog.invalid_import" type="button" class="btn btn-ghost btn-sm" :disabled="busy || disabled" @click="confirmReset = true">{{ t(prefix + 'reset') }}</button>
       </div>
-      <div v-if="selectedFile" class="flex flex-wrap items-center gap-2">
-        <span class="max-w-full break-all text-sm text-gray-700 dark:text-dark-200">{{ selectedFile.name }}</span>
+      <div v-if="selectedFile" class="flex flex-wrap items-center gap-2 rounded-xl bg-white p-3 ring-1 ring-gray-200/80 dark:bg-[#131420] dark:ring-white/[0.08]">
+        <span class="max-w-full break-all font-mono text-xs text-gray-700 dark:text-dark-200">{{ selectedFile.name }}</span>
         <button type="button" class="btn btn-primary btn-sm" :disabled="busy || disabled" @click="upload">{{ t(prefix + 'apply') }}</button>
         <button type="button" class="btn btn-ghost btn-sm" :disabled="busy || disabled" @click="clearFile">{{ t('common.cancel') }}</button>
       </div>

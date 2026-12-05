@@ -57,14 +57,69 @@
       :workbench-to="workbenchDestination"
       @navigate="handleMenuItemClick"
     />
-    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
-      <!-- Admin View: Admin menu first, then personal menu -->
-      <template v-if="isAdmin">
+    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :class="{ 'sidebar-nav-workbench': workspace.area === 'workbench' }">
+      <!-- Workbench Area: 融合后的单层 AI 工作台侧栏 -->
+      <template v-if="workspace.area === 'workbench'">
+        <!-- 管理员：收拢在顶部的默认折叠「工作台管理」分组 -->
+        <div v-if="isAdmin && adminNavItems.length" class="sidebar-section wb-admin-section">
+          <template v-for="item in adminNavItems" :key="item.path">
+            <template v-if="item.children?.length">
+              <button
+                type="button"
+                class="sidebar-link mb-1"
+                :class="{
+                  'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
+                  'sidebar-link-collapsed': sidebarCollapsed
+                }"
+                :aria-label="sidebarCollapsed ? item.label : undefined"
+                :title="sidebarCollapsed ? item.label : undefined"
+                :aria-expanded="sidebarCollapsed ? undefined : isGroupExpanded(item)"
+                @click="handleGroupClick(item)"
+              >
+                <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                <span v-if="!sidebarCollapsed" class="sidebar-label sidebar-label-flex">
+                  <span class="min-w-0 truncate">{{ item.label }}</span>
+                  <ChevronDownIcon
+                    class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
+                    :class="isGroupExpanded(item) ? 'rotate-180' : ''"
+                  />
+                </span>
+              </button>
+              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-2 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600">
+                <router-link
+                  v-for="child in item.children"
+                  :key="child.path"
+                  :to="child.path"
+                  class="sidebar-link mb-0.5 py-1.5 text-sm"
+                  :class="{ 'sidebar-link-active': isActive(child.path) }"
+                  @click="handleMenuItemClick(child.path)"
+                >
+                  <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
+                  <span>{{ child.label }}</span>
+                </router-link>
+              </div>
+            </template>
+          </template>
+        </div>
+
+        <!-- 个人创作区：新建对话 / 我的文件 / 扩展 / 项目与对话记录 -->
+        <WorkbenchSidebarSection
+          v-if="canUsePersonalWorkbench"
+          :collapsed="sidebarCollapsed"
+          :chat-enabled="Boolean(canOpenWorkbenchChat)"
+          :files-enabled="Boolean(workbenchStatus?.files_enabled)"
+          @navigate="handleMenuItemClick($event || '')"
+          @expand-sidebar="toggleSidebar"
+        />
+      </template>
+
+      <!-- Console Area · Admin View: Admin menu first, then personal menu -->
+      <template v-else-if="isAdmin">
         <!-- Admin Section -->
         <div class="sidebar-section">
           <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed">
             <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
-              {{ t(workspace.area === 'workbench' ? 'nav.workbenchManagement' : 'nav.platformManagement') }}
+              {{ t('nav.platformManagement') }}
             </span>
           </div>
           <template v-for="item in adminNavItems" :key="item.path">
@@ -133,11 +188,11 @@
           </template>
         </div>
 
-        <!-- Personal links for the selected workspace -->
-        <div v-if="personalNavItems.length && (workspace.area === 'workbench' || !authStore.isSimpleMode)" class="sidebar-section">
+        <!-- Personal links for the console workspace -->
+        <div v-if="personalNavItems.length && !authStore.isSimpleMode" class="sidebar-section">
           <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
             <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
-              {{ t(workspace.area === 'workbench' ? 'nav.myCreations' : 'nav.myAccount') }}
+              {{ t('nav.myAccount') }}
             </span>
           </div>
 
@@ -230,11 +285,12 @@ import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useTicketStore } from '@/stores'
-import { workbenchChatApi } from '@/api/workbenchChat'
+import { useWorkbenchStore } from '@/stores/workbench'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
 import { workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea } from '@/router/workspace'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
 import AccountMenu from './AccountMenu.vue'
+import WorkbenchSidebarSection from './WorkbenchSidebarSection.vue'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatUSD } from '@/utils/format'
@@ -294,6 +350,7 @@ const ticketStore = useTicketStore()
 const workspaceNavigation = useWorkspaceNavigationStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
+const workbenchStore = useWorkbenchStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 
 const desktopQuery = window.matchMedia('(min-width: 1024px)')
@@ -304,7 +361,7 @@ const isAdmin = computed(() => authStore.isAdmin)
 const sidebarRef = ref<HTMLElement | null>(null)
 const mobileCloseRef = ref<HTMLButtonElement | null>(null)
 const sidebarNavRef = ref<HTMLElement | null>(null)
-const workbenchStatus = ref<{ files_enabled: boolean; browser_native_enabled: boolean } | null>(null)
+const workbenchStatus = computed(() => workbenchStore.status)
 const badgeClass = computed(() => [
   'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
   sidebarCollapsed.value && 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0',
@@ -314,7 +371,31 @@ function formatBadge(count: number): string {
   return count > 99 ? '99+' : String(count)
 }
 
-const TicketSupportIcon = { render: () => h(Icon, { name: 'chat' }) }
+import {
+  BatchImageIcon,
+  BellIcon,
+  ChannelIcon,
+  ChartIcon,
+  CogIcon,
+  CreditCardIcon,
+  DashboardIcon,
+  FolderIcon,
+  GiftIcon,
+  GlobeIcon,
+  KeyIcon,
+  OrderIcon,
+  OrderListIcon,
+  PluginIcon,
+  PriceTagIcon,
+  RechargeSubscriptionIcon,
+  ServerIcon,
+  ShieldIcon,
+  SignalIcon,
+  TicketIcon,
+  TicketSupportIcon,
+  UserIcon,
+  UsersIcon,
+} from '@/components/icons/OxaDuotoneIcons'
 
 const adminCustomIds = computed(() => isAdmin.value
   ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => String(item.id))
@@ -360,20 +441,9 @@ watch(() => [authStore.user?.id ?? null, scrollKey.value] as const, ([userId, ke
   void restoreSidebarScroll(key)
 })
 
-watch([() => authStore.user?.id, () => appStore.cachedPublicSettings], async ([userId], [previousUserId], onCleanup) => {
-  if (userId !== previousUserId) workbenchStatus.value = null
+watch(() => authStore.user?.id, (userId) => {
   if (!userId || !router.hasRoute('NativeWorkbenchChat')) return
-  let stale = false
-  onCleanup(() => { stale = true })
-  try {
-    const status = await workbenchChatApi.status()
-    if (!stale && userId === authStore.user?.id) workbenchStatus.value = {
-      files_enabled: !!status.files_enabled,
-      browser_native_enabled: !!status.browser_native_enabled,
-    }
-  } catch {
-    // Keep the last known availability during a transient refresh failure.
-  }
+  void workbenchStore.refreshStatus()
 }, { immediate: true })
 
 const homePath = computed(() => workspaceDefault(workspace.value.area, workspace.value.context, isAdmin.value))
@@ -391,175 +461,9 @@ const docUrl = computed(() => sanitizeUrl(appStore.docUrl || ''))
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 
-// Filled two-tone menu marks. Inactive links desaturate them in CSS.
-const ACCENT = '#1a34c2'
-const SOFT = '#bcc4eb'
-
-function oxaIcon(children: ReturnType<typeof h>[]) {
-  return {
-    render: () =>
-      h(
-        'svg',
-        {
-          class: 'oxa-duo',
-          xmlns: 'http://www.w3.org/2000/svg',
-          viewBox: '0 0 24 24',
-          fill: 'none'
-        },
-        children
-      )
-  }
-}
-
-const box = (x: number, y: number, w: number, height: number, fill: string, rx = 2) =>
-  h('rect', { x, y, width: w, height, rx, fill })
-const dot = (cx: number, cy: number, radius: number, fill: string) =>
-  h('circle', { cx, cy, r: radius, fill })
-const shape = (d: string, fill: string) => h('path', { d, fill })
-
-const DashboardIcon = oxaIcon([
-  box(2, 2, 9, 9, ACCENT, 2.4),
-  box(13, 2, 9, 9, SOFT, 2.4),
-  box(2, 13, 9, 9, SOFT, 2.4),
-  box(13, 13, 9, 9, SOFT, 2.4)
-])
-
-const KeyIcon = oxaIcon([
-  dot(8.2, 9, 4.6, ACCENT),
-  dot(8.2, 9, 1.8, SOFT),
-  box(11, 7.8, 10, 2.6, SOFT, 1.3),
-  box(16.4, 10.2, 2.2, 3.2, ACCENT, 0.7)
-])
-
-const BatchImageIcon = oxaIcon([
-  box(7.4, 4.2, 9.2, 3.2, ACCENT, 1.4),
-  box(3, 7.2, 18, 12.2, SOFT, 3),
-  dot(12, 13.2, 3.1, ACCENT),
-  dot(12, 13.2, 1.3, SOFT)
-])
-
-const ChartIcon = oxaIcon([
-  box(3.2, 13, 4.6, 7.6, SOFT, 1.6),
-  box(9.7, 7.4, 4.6, 13.2, ACCENT, 1.6),
-  box(16.2, 4, 4.6, 16.6, SOFT, 1.6)
-])
-
-const GiftIcon = oxaIcon([
-  box(3, 11, 18, 9.4, SOFT, 2.2),
-  box(2.2, 7.4, 19.6, 4, ACCENT, 1.4),
-  box(10.7, 7.4, 2.6, 13, ACCENT, 0.8),
-  dot(8.2, 6.2, 2, SOFT),
-  dot(15.8, 6.2, 2, SOFT)
-])
-
-const UserIcon = oxaIcon([
-  dot(12, 8, 3.6, ACCENT),
-  shape('M5.2 19.8c1.1-3.5 3.6-5.2 6.8-5.2s5.7 1.7 6.8 5.2c.3.8-.3 1.6-1.1 1.6H6.3c-.8 0-1.4-.8-1.1-1.6Z', SOFT)
-])
-
-const UsersIcon = oxaIcon([
-  dot(9, 8.2, 3.1, ACCENT),
-  dot(16.2, 9, 2.5, SOFT),
-  shape('M3.8 19.4c.9-3 3-4.5 5.6-4.5 2.4 0 4.3 1.3 5.3 3.6.2.5 0 1-.5 1.1H4.4c-.6 0-.9-.6-.6-1.2Z', SOFT),
-  shape('M13.2 18.6c.4-1.6 1.5-2.7 3.2-2.7 1.5 0 2.6.8 3.2 2.2.2.4 0 .9-.5.9h-5.4c-.2 0-.4-.2-.5-.4Z', ACCENT)
-])
-
-const FolderIcon = oxaIcon([
-  box(3, 8.4, 18, 11.2, SOFT, 2.4),
-  shape('M3 9.2V8A2 2 0 0 1 5 6h3.3L10 8.4H5.2A2.2 2.2 0 0 0 3 9.2Z', ACCENT)
-])
-
-const ChannelIcon = oxaIcon([
-  box(3.5, 4, 17, 4.4, ACCENT, 1.8),
-  box(3.5, 9.8, 17, 4.4, SOFT, 1.8),
-  box(3.5, 15.6, 17, 4.4, SOFT, 1.8)
-])
-
-const CreditCardIcon = oxaIcon([
-  box(2.2, 5.2, 19.6, 13.6, SOFT, 2.8),
-  box(2.2, 9, 19.6, 3.2, ACCENT, 0),
-  dot(7.2, 15.2, 1.3, ACCENT)
-])
-
-const RechargeSubscriptionIcon = oxaIcon([
-  box(3, 6.2, 18, 12.4, SOFT, 2.6),
-  box(3, 6.2, 18, 4.2, ACCENT, 2),
-  dot(16.2, 14.2, 1.5, ACCENT)
-])
-
-const GlobeIcon = oxaIcon([
-  dot(12, 12, 8, SOFT),
-  shape('M12 4.2c2 2.3 3.1 5 3.1 7.8s-1.1 5.5-3.1 7.8c-2-2.3-3.1-5-3.1-7.8s1.1-5.5 3.1-7.8Z', ACCENT),
-  box(5, 11, 14, 2, ACCENT, 1)
-])
-
-const ServerIcon = oxaIcon([
-  box(4, 3, 16, 5, ACCENT, 1.8),
-  box(4, 9.5, 16, 5, SOFT, 1.8),
-  box(4, 16, 16, 5, SOFT, 1.8),
-  dot(7.2, 5.5, 0.9, SOFT),
-  dot(7.2, 12, 0.9, ACCENT),
-  dot(7.2, 18.5, 0.9, ACCENT)
-])
-
-const PluginIcon = oxaIcon([
-  shape('M12 3.2 20 7.6 12 12 4 7.6Z', ACCENT),
-  shape('M4 9.2V16.4L12 20.8V13.6Z', SOFT),
-  shape('M20 9.2V16.4L12 20.8V13.6Z', '#9aabeb')
-])
-
 const MCPIcon = {
   render: () => h(Icon, { name: 'mcp' })
 }
-
-const BellIcon = oxaIcon([
-  shape('M12 3.4a1.5 1.5 0 0 1 1.5 1.4c2.6.5 4.5 2.8 4.5 5.6v3.2l1.3 2.2a1 1 0 0 1-.8 1.5H5.5a1 1 0 0 1-.8-1.5l1.3-2.2V10.4c0-2.8 1.9-5.1 4.5-5.6A1.5 1.5 0 0 1 12 3.4Z', ACCENT),
-  dot(12, 19.4, 1.6, SOFT)
-])
-
-const TicketIcon = oxaIcon([
-  box(3, 7, 6.2, 10, ACCENT, 2),
-  box(8.2, 7, 12.8, 10, SOFT, 2),
-  dot(6, 12, 1.1, SOFT)
-])
-
-const CogIcon = oxaIcon([
-  h('path', {
-    d: 'M10.35 4.84 L10.51 2.57 A9.55 9.55 0 0 1 13.49 2.57 L13.65 4.84 A7.35 7.35 0 0 1 15.89 5.77 L17.61 4.27 A9.55 9.55 0 0 1 19.73 6.39 L18.23 8.11 A7.35 7.35 0 0 1 19.16 10.35 L21.43 10.51 A9.55 9.55 0 0 1 21.43 13.49 L19.16 13.65 A7.35 7.35 0 0 1 18.23 15.89 L19.73 17.61 A9.55 9.55 0 0 1 17.61 19.73 L15.89 18.23 A7.35 7.35 0 0 1 13.65 19.16 L13.49 21.43 A9.55 9.55 0 0 1 10.51 21.43 L10.35 19.16 A7.35 7.35 0 0 1 8.11 18.23 L6.39 19.73 A9.55 9.55 0 0 1 4.27 17.61 L5.77 15.89 A7.35 7.35 0 0 1 4.84 13.65 L2.57 13.49 A9.55 9.55 0 0 1 2.57 10.51 L4.84 10.35 A7.35 7.35 0 0 1 5.77 8.11 L4.27 6.39 A9.55 9.55 0 0 1 6.39 4.27 L8.11 5.77 A7.35 7.35 0 0 1 10.35 4.84 Z M9.25 12.00 a2.75 2.75 0 1 1 5.50 0 a2.75 2.75 0 1 1 -5.50 0 Z',
-    fill: ACCENT,
-    'fill-rule': 'evenodd'
-  })
-])
-
-const OrderIcon = oxaIcon([
-  shape('M7 3.4h6.6L19 8.8V20a1.6 1.6 0 0 1-1.6 1.6H7A1.6 1.6 0 0 1 5.4 20V5A1.6 1.6 0 0 1 7 3.4Z', SOFT),
-  shape('M13.4 3.6V8.6H18.6Z', ACCENT),
-  box(8.2, 12, 7.2, 1.6, ACCENT, 0.8),
-  box(8.2, 15.4, 5.2, 1.6, ACCENT, 0.8)
-])
-
-const OrderListIcon = oxaIcon([
-  box(4, 4, 16, 16, SOFT, 2.4),
-  box(7, 8, 10, 1.7, ACCENT, 0.8),
-  box(7, 11.2, 8, 1.7, ACCENT, 0.8),
-  box(7, 14.4, 6, 1.7, ACCENT, 0.8)
-])
-
-const SignalIcon = oxaIcon([
-  h('path', { d: 'M5.8 13.2a8.6 8.6 0 0 1 12.4 0', fill: 'none', stroke: SOFT, 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
-  h('path', { d: 'M8.6 15.6a4.8 4.8 0 0 1 6.8 0', fill: 'none', stroke: ACCENT, 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
-  dot(12, 18.4, 1.6, ACCENT)
-])
-
-const ShieldIcon = oxaIcon([
-  shape('M12 3 19.2 6v5.6c0 4.3-2.9 7.3-7.2 9.2C7.7 18.9 4.8 15.9 4.8 11.6V6Z', SOFT),
-  shape('M12 6.6 16.2 8.2v3.2c0 2.5-1.7 4.2-4.2 5.3-2.5-1.1-4.2-2.8-4.2-5.3V8.2Z', ACCENT)
-])
-
-const PriceTagIcon = oxaIcon([
-  shape('M12.2 4.2 20 4.2 20 12 11.2 20.6 3.6 13Z', SOFT),
-  dot(16.4, 7.6, 1.4, ACCENT)
-])
 
 const ChevronDownIcon = {
   render: () =>
@@ -614,8 +518,8 @@ function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem
   if (area === 'workbench') {
     return [
       ...(canOpenWorkbenchChat.value ? [{ path: '/workbench/native', label: t('nav.workbenchChat'), icon: TicketSupportIcon }] : []),
-      // 对话助手里已经有「我的文件」。侧栏只在没有对话入口时保留它，避免同一页出现两个入口。
-      ...(!canOpenWorkbenchChat.value && workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
+      ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
+      ...(canOpenWorkbenchChat.value ? [{ path: '/workbench/extensions', label: t('nav.workbenchExtensions'), icon: PluginIcon }] : []),
     ]
   }
   const items: NavItem[] = []
@@ -680,10 +584,18 @@ const adminNavItems = computed(() => buildAdminNavItems(workspace.value.area))
 function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
   if (area === 'workbench') {
     return [
-      { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
-      { path: '/admin/workbench/chat', label: t('nav.workbenchAdminConversations'), icon: TicketSupportIcon },
-      { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: FolderIcon },
-      { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
+      {
+        path: '/admin/workbench-management',
+        label: t('nav.workbenchManagement'),
+        icon: CogIcon,
+        expandOnly: true,
+        children: [
+          { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
+          { path: '/admin/workbench/chat', label: t('nav.workbenchAdminConversations'), icon: TicketSupportIcon },
+          { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: FolderIcon },
+          { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
+        ],
+      },
     ]
   }
   const baseItems: NavItem[] = [
@@ -878,7 +790,7 @@ function isActive(path: string): boolean {
 
 function isGroupActive(item: NavItem): boolean {
   if (!item.children) return false
-  return item.children.some(child => route.path === child.path)
+  return item.children.some(child => isActive(child.path))
 }
 
 function isGroupExpanded(item: NavItem): boolean {
@@ -899,7 +811,13 @@ function toggleGroup(item: NavItem) {
  *   (router-link semantics) and ensure the group is expanded.
  */
 function handleGroupClick(item: NavItem) {
-  if (sidebarCollapsed.value) return
+  if (sidebarCollapsed.value) {
+    if (item.expandOnly) {
+      appStore.toggleSidebar()
+      groupExpandOverrides.value.set(item.path, true)
+    }
+    return
+  }
   if (item.expandOnly) {
     toggleGroup(item)
     return
@@ -1061,6 +979,7 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 
 .sidebar-label-flex {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
@@ -1083,5 +1002,38 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
   display: block;
   width: 1.25rem;
   height: 1.25rem;
+}
+
+.sidebar-nav-workbench {
+  display: flex;
+  flex-direction: column;
+  margin-top: 14px;
+  margin-bottom: 12px;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.wb-admin-section {
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.wb-admin-section .sidebar-link:not(.sidebar-link-collapsed) {
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 10px;
+  gap: 11px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.wb-admin-section .sidebar-link:not(.sidebar-link-collapsed):hover {
+  background: #f4f6fa;
+}
+
+.dark .wb-admin-section .sidebar-link:not(.sidebar-link-collapsed):hover {
+  background: #262633;
 }
 </style>

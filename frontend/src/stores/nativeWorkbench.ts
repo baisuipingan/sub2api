@@ -11,11 +11,10 @@ import { callNativeExtensionTool, closeNativeMCPConnection, nativeMCPAuthorizati
 import { getNativeExtensionPolicy, nativeGrantAllowed } from '@/workbench-native/extensions/policy'
 import type { NativeExtensionEvent } from '@/workbench-native/extensions/definitions'
 import { currentNativeDirectory, disconnectNativeDirectory, runNativeDirectoryAction } from '@/workbench-native/workspace/directory'
-import { standaloneAgent } from '@/standalone-agent/mode'
 import type { NativeDirectoryApproval } from '@/workbench-native/workspace/directoryProtocol'
-import { canRunIsolatedHTML } from '@/components/workbench/chat/htmlPreviewProtocol'
+import { canRunIsolatedHTML } from '@/workbench-native/htmlPreviewProtocol'
 import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
-import { openNativeWorkspace } from '@/workbench-native/workspace'
+import { withSharedNativeWorkspace } from '@/workbench-native/workspace/shared'
 import { combineNativeSignals } from '@/workbench-native/abort'
 
 export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
@@ -132,7 +131,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
 
   watch(() => auth.user?.id, (userId, previousUserId) => {
     if (previousUserId !== undefined && previousUserId !== userId) closeNativeAccountOutbox(previousUserId)
-    outbox = userId && !standaloneAgent ? getNativeAccountOutbox(userId) : undefined
+    outbox = userId ? getNativeAccountOutbox(userId) : undefined
     void outbox?.flush()
     if (previousUserId !== undefined && userId !== previousUserId) {
       closeNativeMCPConnection(previousUserId)
@@ -156,7 +155,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     if (extensions?.connector && !nativeMCPAuthorizationLive(input.userId, extensions.connector.grant.revision)) {
       delete extensions.connector
     }
-    const directoryGrant = standaloneAgent || project ? undefined : currentNativeDirectory(input.userId, input.sessionId)
+    const directoryGrant = project ? undefined : currentNativeDirectory(input.userId, input.sessionId)
     worker ??= new Worker(new URL('../workbench-native/agent.worker.ts', import.meta.url), { type: 'module' })
     const current = worker
     const scope = new AbortController()
@@ -289,9 +288,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
             try {
               const currentProjectId = async () => {
                 if (!project) return undefined
-                const workspace = await openNativeWorkspace(input.userId)
-                try { return (await workspace.getSession(input.sessionId))?.projectId }
-                finally { workspace.close() }
+                return withSharedNativeWorkspace(input.userId, async workspace => (await workspace.getSession(input.sessionId))?.projectId)
               }
               const projectId = await currentProjectId()
               if (scope.signal.aborted || data.grant.userId !== auth.user?.id || data.grant.sessionId !== input.sessionId ||
@@ -354,15 +351,13 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
             }
             try {
               assertScope()
-              const workspace = await openNativeWorkspace(input.userId)
-              let html: string
-              try {
+              const html = await withSharedNativeWorkspace(input.userId, async workspace => {
                 const file = await workspace.readConversationFile(input.sessionId, data.versionId, abort)
                 if (!isWorkbenchHTML(file.name) || !file.size || file.size > maxWorkbenchHTMLPreviewBytes) {
                   throw new Error('请选择当前对话中的有效 HTML 文件。')
                 }
-                html = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
-              } finally { workspace.close() }
+                return new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+              })
               const { testHtmlInteraction } = await import('@/components/workbench/chat/testHtmlInteraction')
               assertScope()
               reply.report = await testHtmlInteraction(html, data.steps, abort)
@@ -421,8 +416,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     extensionEvents.value = []
     error.value = ''
     send({ type: 'run', input: { ...input, workspaceProjectId: project?.id ?? null, commandId: input.commandId ?? crypto.randomUUID(),
-      extensions, directoryGrant, htmlInteraction: canRunIsolatedHTML() ? true : undefined,
-      ...(standaloneAgent ? { localOnly: true } : {}) } })
+      extensions, directoryGrant, htmlInteraction: canRunIsolatedHTML() ? true : undefined } })
   }
 
   function askDirectoryApproval(approval: NativeDirectoryApproval, signal: AbortSignal): Promise<boolean> {

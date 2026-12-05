@@ -102,10 +102,33 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 <style scoped>
 .oxa-seg2 .oxa-seg2-btn {
   color: #656b82;
+  cursor: pointer;
+  border-radius: 5px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.oxa-seg2 .oxa-seg2-btn:not([aria-selected='true']):not([aria-checked='true']):hover {
+  background: #f4f6fa;
+  color: #121537;
+}
+
+.oxa-seg2 .oxa-seg2-btn:not([aria-selected='true']):not([aria-checked='true']):active {
+  background: #e9edf5;
+  color: #121537;
 }
 
 .dark .oxa-seg2 .oxa-seg2-btn {
   color: #a2a5b5;
+}
+
+.dark .oxa-seg2 .oxa-seg2-btn:not([aria-selected='true']):not([aria-checked='true']):hover {
+  background: #262633;
+  color: #fff;
+}
+
+.dark .oxa-seg2 .oxa-seg2-btn:not([aria-selected='true']):not([aria-checked='true']):active {
+  background: #2f3040;
+  color: #fff;
 }
 
 .oxa-seg2-btn[aria-selected='true'],

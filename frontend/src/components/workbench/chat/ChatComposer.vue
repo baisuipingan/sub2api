@@ -13,6 +13,14 @@
       <div class="bs-chat-composer-toolbar">
         <div class="bs-chat-composer-leading">
           <ComposerResourceMenu v-if="uploadsEnabled || resourcesEnabled || workspaceFilesEnabled" :disabled="disabled || busy || waiting" :uploading="uploading" :uploads-enabled="uploadsEnabled" :resources-enabled="resourcesEnabled || workspaceFilesEnabled" @upload="fileInput?.click()" @resources="openResources" @focus-editor="editor?.focus()" />
+          <button
+            v-if="commandsEnabled"
+            type="button"
+            class="bs-composer-slash-btn"
+            aria-label="快捷指令与技能"
+            title="输入 / 呼出目标模式与已装技能"
+            @click="triggerSlashCommand"
+          >/</button>
           <slot name="mode" />
           <ComposerToolTag
             v-if="webSearch || searchEnabled || searchUnavailableReason"
@@ -32,6 +40,35 @@
           <Select v-if="effortOptions.length" class="bs-chat-effort-select" :model-value="effort" :options="effortOptions" :disabled="busy" compact chevron-follows-placement aria-label="推理强度" @update:model-value="emit('update:effort', String($event))">
             <template #selected>{{ labels[effort] || effort || '模型默认' }}</template>
           </Select>
+          <button
+            v-if="contextUsage && contextUsage.limitTokens > 0"
+            ref="contextTrigger"
+            type="button"
+            class="bs-composer-ctx"
+            :class="[contextTone, { 'is-open': contextOpen }]"
+            :title="contextTooltip"
+            :aria-label="contextTooltip"
+            :aria-expanded="contextOpen"
+            aria-haspopup="dialog"
+            :aria-controls="contextOpen ? contextPopoverId : undefined"
+            @click="toggleContextPopover"
+          >
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2" />
+              <circle
+                cx="10"
+                cy="10"
+                r="7.5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                :stroke-dasharray="contextCircumference"
+                :stroke-dashoffset="contextDashOffset"
+                transform="rotate(-90 10 10)"
+              />
+            </svg>
+          </button>
           <button type="button" class="bs-chat-submit" :title="submitTitle" :aria-label="submitLabel" :disabled="!showStop && !canSend" @click="pressAction">
             <span v-if="showStop" class="bs-chat-stop-square" aria-hidden="true"></span>
             <Icon v-else name="arrowUp" size="md" />
@@ -40,7 +77,56 @@
       </div>
     </div>
     <ComposerCommandMenu v-if="commandAnchor && commandChoices.length" :id="commandMenuId" :anchor="commandAnchor"
-      :commands="commandChoices" :active-index="activeCommand" @highlight="activeCommand = $event" @select="selectCommand" />
+      :commands="commandChoices" :active-index="activeCommand" :placement="commandMenuPlacement" @highlight="activeCommand = $event" @select="selectCommand" />
+    <div
+      v-if="contextOpen && contextUsage && contextUsage.limitTokens > 0"
+      :id="contextPopoverId"
+      ref="contextPopover"
+      class="bs-composer-ctx-popover"
+      role="dialog"
+      aria-label="上下文占用详情"
+      @keydown.esc.stop="closeContextPopover(true)"
+    >
+      <div class="bs-composer-ctx-head">
+        <div class="bs-composer-ctx-title">
+          <span>上下文占用</span>
+          <span class="bs-composer-ctx-badge">{{ contextUsage.source === 'usage' ? '实测' : '估算' }}</span>
+        </div>
+        <strong class="bs-composer-ctx-pct" :class="contextTone">{{ Math.round(contextUsage.percent) }}%</strong>
+      </div>
+      <div class="bs-composer-ctx-bar" aria-hidden="true">
+        <span class="bs-composer-ctx-bar-fill" :class="contextTone" :style="{ width: `${Math.max(contextUsage.percent > 0 ? 3 : 0, Math.min(100, contextUsage.percent))}%` }" />
+      </div>
+      <dl class="bs-composer-ctx-metrics">
+        <div>
+          <dt>当前占用 / 窗口</dt>
+          <dd>{{ formatTokenShort(contextUsage.usedTokens) }} / {{ formatTokenShort(contextUsage.limitTokens) }}</dd>
+        </div>
+        <div v-if="contextUsage.source === 'usage' && contextUsage.cacheReadTokens && contextUsage.inputTokens">
+          <dt>提示缓存命中</dt>
+          <dd>{{ formatTokenShort(contextUsage.cacheReadTokens) }}（{{ Math.round((contextUsage.cacheReadTokens / contextUsage.inputTokens) * 100) }}%）</dd>
+        </div>
+        <div v-else-if="contextUsage.source === 'usage' && contextUsage.outputTokens">
+          <dt>最近输出</dt>
+          <dd>{{ formatTokenShort(contextUsage.outputTokens) }}</dd>
+        </div>
+      </dl>
+      <p class="bs-composer-ctx-hint" :class="contextTone">
+        {{ contextUsage.percent >= 75
+          ? '上下文已较满，建议提炼当前进展并开启新对话继续，避免变慢或费用升高。'
+          : '上下文空间充足；需要轻装继续时，也可随时提炼进展并开新对话。' }}
+      </p>
+      <button
+        v-if="contextUsage.canCompact"
+        type="button"
+        class="bs-composer-ctx-action"
+        :class="{ 'is-emphasized': contextUsage.percent >= 75 }"
+        :disabled="busy || disabled"
+        @click="triggerCompactContext"
+      >
+        提炼状态并开新对话
+      </button>
+    </div>
     <p v-if="error" class="bs-chat-small-error" role="alert">{{ error }}</p>
     <p v-if="!webSearch && searchUnavailableReason" :id="searchReasonId" :class="showSearchReason ? 'bs-composer-tool-reason' : 'sr-only'">{{ searchUnavailableReason }}</p>
     <input ref="fileInput" type="file" multiple hidden :accept="accept" @change="pickFiles" />
@@ -49,7 +135,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ComposerEditor from './ComposerEditor.vue'
@@ -59,13 +145,14 @@ import ComposerFilePicker from './ComposerFilePicker.vue'
 import ComposerToolTag from './ComposerToolTag.vue'
 import ComposerCommandMenu from './ComposerCommandMenu.vue'
 import { applyComposerCommand, filterComposerCommands, findComposerCommandToken, type ComposerCommand } from './composerCommands'
+import type { ContextUsageInfo } from './contextUsage'
 import type { ChatModel, ChatResource } from '@/types/workbenchChat'
 import type { AccountFile } from '@/api/workbenchChat'
 import { formatScaled } from '@/utils/pricing'
 import './composer.css'
 
-const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; steeringPending?: boolean; steeringDisabled?: boolean; elevated?: boolean; uploading?: boolean; preparingAttachments?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[]; attachmentAvailability?: (file: ChatResource) => string; commands?: ComposerCommand[]; placeholderOverride?: string }>(), { maxFiles: 10 })
-const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; steer: []; stop: []; files: [files: File[]]; selectResources: [files: AccountFile[]]; removeAttachment: [id: string]; clearEdit: []; openWorkspaceFiles: []; command: [id: string] }>()
+const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; steeringPending?: boolean; steeringDisabled?: boolean; elevated?: boolean; uploading?: boolean; preparingAttachments?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[]; attachmentAvailability?: (file: ChatResource) => string; commands?: ComposerCommand[]; commandMenuPlacement?: 'above' | 'below'; placeholderOverride?: string; contextUsage?: ContextUsageInfo }>(), { maxFiles: 10 })
+const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; steer: []; stop: []; files: [files: File[]]; selectResources: [files: AccountFile[]]; removeAttachment: [id: string]; clearEdit: []; openWorkspaceFiles: []; command: [id: string]; compactContext: [] }>()
 const editor = ref<InstanceType<typeof ComposerEditor> | null>(null), fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false), pickerOpen = ref(false)
 const searchReasonId = `bs-composer-search-${useId()}`
@@ -191,6 +278,77 @@ function onCommandKeydown(event: KeyboardEvent) {
   else return
   event.preventDefault()
   event.stopPropagation()
+}
+
+const contextTrigger = ref<HTMLButtonElement | null>(null)
+const contextPopover = ref<HTMLElement | null>(null)
+const contextOpen = ref(false)
+const contextPopoverId = `bs-composer-ctx-${useId()}`
+
+const contextCircumference = 2 * Math.PI * 7.5
+const contextDashOffset = computed(() => {
+  const pct = Math.max(0, Math.min(100, props.contextUsage?.percent ?? 0))
+  const visualPct = pct > 0 ? Math.max(5, pct) : 0
+  return contextCircumference * (1 - visualPct / 100)
+})
+const contextTone = computed(() => {
+  const pct = props.contextUsage?.percent ?? 0
+  if (pct >= 90) return 'is-danger'
+  if (pct >= 75) return 'is-warn'
+  return ''
+})
+function formatTokenShort(tokens: number) {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`
+  return String(tokens)
+}
+const contextTooltip = computed(() => {
+  const u = props.contextUsage
+  if (!u || !u.limitTokens) return ''
+  const prefix = u.source === 'usage' ? '上下文占用' : '上下文占用约'
+  return `${prefix} ${formatTokenShort(u.usedTokens)} / ${formatTokenShort(u.limitTokens)}（${Math.round(u.percent)}%）`
+})
+
+function onContextOutsidePointerDown(event: PointerEvent) {
+  const target = event.target as Node | null
+  if (!target) return
+  if (contextPopover.value?.contains(target) || contextTrigger.value?.contains(target)) return
+  closeContextPopover(false)
+}
+function closeContextPopover(restoreFocus: boolean) {
+  if (!contextOpen.value) return
+  contextOpen.value = false
+  if (restoreFocus) contextTrigger.value?.focus()
+}
+function toggleContextPopover() {
+  contextOpen.value = !contextOpen.value
+}
+function triggerCompactContext() {
+  contextOpen.value = false
+  emit('compactContext')
+}
+watch(contextOpen, open => {
+  if (open) document.addEventListener('pointerdown', onContextOutsidePointerDown, true)
+  else document.removeEventListener('pointerdown', onContextOutsidePointerDown, true)
+})
+watch(() => props.contextUsage?.limitTokens, limit => {
+  if (!limit) contextOpen.value = false
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onContextOutsidePointerDown, true)
+})
+
+function triggerSlashCommand() {
+  if (!commandsEnabled.value) return
+  const current = props.modelValue
+  const needsSpace = current.length > 0 && !/\s$/.test(current)
+  const next = current.endsWith('/') ? current : `${current}${needsSpace ? ' ' : ''}/`
+  emit('update:modelValue', next)
+  commandCaret.value = next.length
+  dismissedCommand.value = ''
+  void nextTick(() => {
+    editor.value?.focusAt(next.length)
+  })
 }
 
 watch(commandKey, () => { dismissedCommand.value = '' })

@@ -30,7 +30,7 @@ import { createDelegatedModels } from './delegatedModels'
 import { createReadonlyDelegationTool, readonlyDelegationToolName, type NativeDelegationReceipt } from './readonlyDelegation'
 import { checkDelegatedWorkspace, createMergeChildPatchTool, mergeChildPatchToolName } from './delegatedEdits'
 import { createHtmlInteractionTool } from './htmlInteractionTool'
-import { htmlInteractionToolName, type HtmlInteractionStep } from '@/components/workbench/chat/htmlPreviewProtocol'
+import { htmlInteractionToolName, type HtmlInteractionStep } from './htmlPreviewProtocol'
 import { createWebProjectBuildTool, createWebProjectValidationTool, webProjectBuildToolName, webProjectValidationToolName } from './webProjectValidation'
 
 const post = (event: NativeWorkerEvent) => self.postMessage(event)
@@ -910,12 +910,17 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     if (signal.aborted) return
     const failure = modelFailure?.operationId === checkpoint.pending?.id ? modelFailure : undefined
     const rejected = failure?.kind === 'permanent' && (failure.phase === 'admission' || failure.phase === 'receipt')
-    if (rejected || failure?.kind === 'cancelled' || failure?.code === 'MODEL_RETRY_LIMIT_REACHED') {
+    // 后端已明确终结为 unknown / replay_expired 的操作无法通过原 operationId 恢复：
+    // 清空 checkpoint.pending 并记为 unknown，保留 interrupted 状态，让用户手动点「重试当前步骤」时签发新 operationId 接着已完成步骤继续，避免死循环锁死。
+    const settledUnknown = failure?.kind === 'unknown' && failure.terminal === true
+    if (rejected || settledUnknown || failure?.kind === 'cancelled' || failure?.code === 'MODEL_RETRY_LIMIT_REACHED') {
       if (checkpoint.pending) recordExecution({ kind: 'model', id: checkpoint.pending.id,
-        state: failure?.kind === 'cancelled' ? 'stopped' : 'failed' })
+        state: failure?.kind === 'cancelled' ? 'stopped' : settledUnknown ? 'unknown' : 'failed' })
       checkpoint.pending = undefined
     }
-    checkpoint.status = failure?.kind === 'cancelled' ? 'stopped' : checkpoint.pending ? 'interrupted' : 'failed'
+    checkpoint.status = failure?.kind === 'cancelled'
+      ? 'stopped'
+      : (checkpoint.pending || settledUnknown) ? 'interrupted' : 'failed'
     checkpoint.error = failure?.message || error
   }
 

@@ -1,7 +1,11 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import zh from '@/i18n/locales/zh'
 import { workbenchChatApi, type AccountFile } from '@/api/workbenchChat'
+import { resetSharedNativeWorkspacesForTesting } from '@/workbench-native/workspace/shared'
 import WorkbenchFilesView from '../WorkbenchFilesView.vue'
 
 const revoke = vi.hoisted(() => vi.fn())
@@ -30,11 +34,11 @@ async function setup() {
     { path: '/workbench/native/:conversationId?', name: 'NativeWorkbenchChat', component: { template: '<div />' } },
   ] })
   await router.push('/workbench/files')
+  const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh } })
   wrapper = mount(WorkbenchFilesView, {
     global: {
-      plugins: [router],
+      plugins: [router, createPinia(), i18n],
       stubs: {
-        WorkbenchChatLayout: { template: '<div data-testid="workbench-layout"><slot /></div>' },
         BaseDialog: { props: ['show', 'title'], template: '<section v-if="show" :aria-label="title"><slot /><slot name="footer" /></section>' },
         AccountFileFilters: true,
         ResourcePreview: { props: ['file'], template: '<div data-testid="preview">{{ file.version_id }}</div>' },
@@ -53,12 +57,15 @@ beforeEach(() => {
   vi.mocked(workbenchChatApi.resourceVersions).mockResolvedValue({ items: [file, firstVersion] })
   vi.mocked(workbenchChatApi.setResourceInLibrary).mockResolvedValue(file)
 })
-afterEach(() => wrapper?.unmount())
+afterEach(() => {
+  wrapper?.unmount()
+  resetSharedNativeWorkspacesForTesting()
+})
 
 describe('account workbench files', () => {
   it('shows account quota, live conversation count, and opens the exact historical version', async () => {
     const view = await setup()
-    expect(view.get('[data-testid="workbench-layout"]').exists()).toBe(true)
+    expect(view.get('.wb-page-surface').exists()).toBe(true)
     expect(view.text()).toContain('2 KB / 1 MB')
     expect(view.text()).toContain('2 个对话引用')
     expect(view.get('[aria-label="查看来源对话 工作计划.docx"]').attributes('href')).toBe('/workbench/native/conversation-1')

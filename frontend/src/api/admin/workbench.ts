@@ -186,6 +186,45 @@ export interface WorkbenchStorageUsage {
   used_bytes: number
   resource_count: number
 }
+export interface WorkbenchDailyTrendPoint {
+  date: string
+  conversations: number
+  model_calls: number
+  failed_calls: number
+  search_calls: number
+  tokens: number
+  cost_usd: number
+}
+export interface WorkbenchModelStat {
+  model: string
+  requests: number
+  tokens: number
+  cost_usd: number
+  share: number
+}
+export interface WorkbenchAdminStats {
+  days: number
+  since: string
+  until: string
+  active_users: number
+  total_conversations: number
+  period_conversations: number
+  model_calls: number
+  model_succeeded: number
+  model_failed: number
+  search_calls: number
+  search_failed: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  total_cost_usd: number
+  search_cost_usd: number
+  resource_count: number
+  used_bytes: number
+  daily_trend: WorkbenchDailyTrendPoint[]
+  top_models: WorkbenchModelStat[]
+}
 export interface WorkbenchAdminPage<T> { items: T[]; total: number; page: number; page_size: number; pages: number }
 export interface WorkbenchAdminResource extends ChatArtifact {
   user_id: number
@@ -196,6 +235,10 @@ export interface WorkbenchAdminResource extends ChatArtifact {
 }
 export async function getWorkbenchStorageUsage(signal?: AbortSignal): Promise<WorkbenchStorageUsage> {
   const { data } = await apiClient.get<WorkbenchStorageUsage>('/admin/workbench/storage-usage', { signal })
+  return data
+}
+export async function getWorkbenchStats(days = 7, signal?: AbortSignal): Promise<WorkbenchAdminStats> {
+  const { data } = await apiClient.get<WorkbenchAdminStats>('/admin/workbench/stats', { params: { days }, signal })
   return data
 }
 export async function listWorkbenchChatResources(params: { page?: number; page_size?: number; user_id?: number }, signal?: AbortSignal): Promise<WorkbenchAdminPage<WorkbenchAdminResource>> {

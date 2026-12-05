@@ -29,7 +29,7 @@
                   {{ t('admin.dashboard.batchImageDesc') }}
                 </span>
               </span>
-              <Icon name="chevronRight" size="sm" class="text-gray-400 group-hover:text-sky-500" />
+              <Icon name="chevronRight" size="sm" class="qa-tile-arrow" :stroke-width="1.9" />
             </button>
             <button
               type="button"
@@ -47,7 +47,7 @@
                   {{ t('admin.dashboard.groupPricingDesc') }}
                 </span>
               </span>
-              <Icon name="chevronRight" size="sm" class="text-gray-400 group-hover:text-emerald-500" />
+              <Icon name="chevronRight" size="sm" class="qa-tile-arrow" :stroke-width="1.9" />
             </button>
           </div>
         </div>

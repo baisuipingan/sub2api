@@ -1,5 +1,5 @@
 import { EvalFlags, JSException, QuickJS, type JSValueHandle } from 'quickjs-wasi'
-import { maxPreviewCanvasDimension, previewStyleProperties, type PreviewCommand, type PreviewDOMUpdate, type PreviewReply } from '@/components/workbench/chat/htmlPreviewProtocol'
+import { maxPreviewCanvasDimension, previewStyleProperties, type PreviewCommand, type PreviewDOMUpdate, type PreviewReply } from './htmlPreviewProtocol'
 import { createPreviewPainter } from './htmlPreviewCanvas'
 import bootstrap from './html-preview-runtime.js?raw'
 

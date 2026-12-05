@@ -43,6 +43,7 @@ func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, s
 	workbench.PUT("/office-storage", verify, h.Admin.Workbench.UpdateStorage)
 	workbench.POST("/office-storage/test", limiter.Heavy(), verify, h.Admin.Workbench.TestStorage)
 	workbench.GET("/storage-usage", limiter.Heavy(), h.OfficeAgent.AdminStorageUsage)
+	workbench.GET("/stats", limiter.Heavy(), h.OfficeAgent.AdminWorkbenchStats)
 
 	chat := workbench.Group("/chat")
 	if h.NativeConversationSync != nil {

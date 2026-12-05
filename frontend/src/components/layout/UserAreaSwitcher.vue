@@ -1,5 +1,13 @@
 <template>
-  <nav class="user-area-switcher area-switch" :class="{ 'is-collapsed': collapsed }" :aria-label="t('nav.switchAreaLabel')">
+  <nav
+    class="user-area-switcher area-switch"
+    :class="[
+      { 'is-collapsed': collapsed },
+      area === 'workbench' ? 'is-second' : 'is-first',
+    ]"
+    :aria-label="t('nav.switchAreaLabel')"
+  >
+    <span class="area-switch-pill" aria-hidden="true"></span>
     <RouterLink
       v-for="option in options"
       :key="option.value"
@@ -11,8 +19,11 @@
       :title="collapsed ? option.label : undefined"
       @click="emit('navigate', option.path)"
     >
-      <Icon :name="option.value === 'workbench' ? 'cube' : 'grid'" size="md" aria-hidden="true" />
-      <span v-if="!collapsed">{{ option.label }}</span>
+      <component
+        :is="option.value === 'workbench' ? WorkbenchSwitchIcon : ConsoleSwitchIcon"
+        class="area-switch-icon"
+      />
+      <span v-if="!collapsed" class="area-switch-label">{{ option.label }}</span>
     </RouterLink>
   </nav>
 </template>
@@ -21,7 +32,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import Icon from '@/components/icons/Icon.vue'
+import { ConsoleSwitchIcon, WorkbenchSwitchIcon } from '@/components/icons/OxaDuotoneIcons'
 import type { WorkspaceArea } from '@/router/workspace'
 
 const props = defineProps<{ area: WorkspaceArea; collapsed: boolean; consoleTo: string; workbenchTo: string }>()

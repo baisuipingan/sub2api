@@ -294,4 +294,34 @@ describe('Workbench composer controls', () => {
     await wrapper.find('.bs-native-composer').trigger('drop', { dataTransfer: { files: [file] } })
     expect(wrapper.emitted('files')).toEqual([[[file]]])
   })
+
+  it('opens the context usage guardrail popover and emits compactContext on click', async () => {
+    const wrapper = composer({
+      contextUsage: {
+        usedTokens: 96_000,
+        limitTokens: 120_000,
+        percent: 80,
+        source: 'usage',
+        inputTokens: 92_000,
+        cacheReadTokens: 70_000,
+        outputTokens: 4_000,
+        canCompact: true,
+      },
+    })
+    const ring = wrapper.get('.bs-composer-ctx')
+    expect(ring.classes()).toContain('is-warn')
+    expect(wrapper.find('.bs-composer-ctx-popover').exists()).toBe(false)
+
+    await ring.trigger('click')
+    const popover = wrapper.get('.bs-composer-ctx-popover')
+    expect(popover.text()).toContain('实测')
+    expect(popover.text()).toContain('80%')
+    expect(popover.text()).toContain('提示缓存命中')
+    const action = popover.get('.bs-composer-ctx-action')
+    expect(action.classes()).toContain('is-emphasized')
+
+    await action.trigger('click')
+    expect(wrapper.emitted('compactContext')).toHaveLength(1)
+    expect(wrapper.find('.bs-composer-ctx-popover').exists()).toBe(false)
+  })
 })

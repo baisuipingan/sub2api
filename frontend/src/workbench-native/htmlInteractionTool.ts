@@ -1,6 +1,6 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { arr, int, lit, obj, opt, str, union } from '@earendil-works/pi-schema'
-import { htmlInteractionToolName, type HtmlInteractionReport, type HtmlInteractionStep } from '@/components/workbench/chat/htmlPreviewProtocol'
+import { htmlInteractionToolName, type HtmlInteractionReport, type HtmlInteractionStep } from './htmlPreviewProtocol'
 import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
 import { combineNativeSignals } from './abort'
 import type { NativeSessionLease } from './workspace'

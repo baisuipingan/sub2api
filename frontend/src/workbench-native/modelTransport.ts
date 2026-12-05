@@ -18,6 +18,8 @@ export interface NativeModelFailure {
   operationId: string
   attempts: number
   phase: 'admission' | 'stream' | 'receipt' | 'authentication'
+  /** 后端回执已处于终态（如 status='unknown' 或 replay_expired），原 operationId 不可能再恢复 */
+  terminal?: boolean
 }
 
 export class NativeModelOperationError extends Error {
@@ -143,9 +145,34 @@ function failure(
   operation: NativeModelOperation,
   phase: NativeModelFailure['phase'],
   transientRead = false,
+  terminal = false,
 ): NativeModelOperationError {
-  return new NativeModelOperationError({ kind, code, message, operationId: operation.id,
-    attempts: operation.attempts, phase }, transientRead)
+  return new NativeModelOperationError({
+    kind, code, message, operationId: operation.id,
+    attempts: operation.attempts, phase,
+    ...(terminal ? { terminal: true } : {}),
+  }, transientRead)
+}
+
+/** 将后端终态 unknown / replay_expired 错误码映射为清晰可读的中文原因 */
+function unknownOperationMessage(code?: string, replayExpired?: boolean): string {
+  if (replayExpired) return '原请求回放已过期，可点击「重试当前步骤」继续。'
+  switch (code) {
+    case 'MODEL_STREAM_TIMEOUT':
+      return '上游模型响应超时，本步未完成，可点击「重试当前步骤」继续。'
+    case 'MODEL_OPERATION_INTERRUPTED':
+      return '模型请求中途被中断，本步未完成，可点击「重试当前步骤」继续。'
+    case 'MODEL_STREAM_FINISH_MISSING':
+      return '上游流式响应提前断开，本步未完成，可点击「重试当前步骤」继续。'
+    case 'MODEL_OPERATION_UPSTREAM_UNCONFIRMED':
+      return '上游模型异常中断，结果未确认，可点击「重试当前步骤」继续。'
+    case 'MODEL_RESPONSE_TOO_LARGE':
+      return '单步输出体积超出上限，未能完整保存。'
+    case 'MODEL_OPERATION_SETTLEMENT_UNCONFIRMED':
+      return '模型响应状态未确认，未自动重试，可手动继续或结束本轮。'
+    default:
+      return '原请求的完整结果无法恢复，未自动重发，可点击「重试当前步骤」继续。'
+  }
 }
 
 function transientReadStatus(status: number) {
@@ -275,7 +302,8 @@ function operationFailureForReceipt(
   fallbackStatus = 0,
 ): NativeModelOperationError {
   if (receipt?.status === 'unknown' || receipt?.replay_expired) {
-    return failure('unknown', receipt.error_code || 'MODEL_OPERATION_RESULT_UNKNOWN', '原请求的完整结果无法恢复，系统没有重新发送它。', operation, 'receipt')
+    const code = receipt.error_code || (receipt.replay_expired ? 'MODEL_OPERATION_REPLAY_EXPIRED' : 'MODEL_OPERATION_RESULT_UNKNOWN')
+    return failure('unknown', code, unknownOperationMessage(receipt.error_code, receipt.replay_expired), operation, 'receipt', false, true)
   }
   if (receipt?.status === 'cancelled' || receipt?.cancel_requested) {
     return failure('cancelled', receipt.error_code || 'MODEL_OPERATION_CANCELLED', '模型调用已取消。', operation, 'receipt')
@@ -639,7 +667,8 @@ async function* recoverableResponseFrames(
         throw failure('cancelled', receipt.error_code || 'MODEL_OPERATION_CANCELLED', '模型调用已取消。', operation, 'stream')
       }
       if (receipt?.status === 'unknown' || receipt?.replay_expired) {
-        throw failure('unknown', receipt.error_code || 'MODEL_OPERATION_RESULT_UNKNOWN', '原请求的完整结果无法恢复，系统没有重新发送它。', operation, 'stream')
+        const code = receipt.error_code || (receipt.replay_expired ? 'MODEL_OPERATION_REPLAY_EXPIRED' : 'MODEL_OPERATION_RESULT_UNKNOWN')
+        throw failure('unknown', code, unknownOperationMessage(receipt.error_code, receipt.replay_expired), operation, 'stream', false, true)
       }
       if (receipt?.status === 'failed' && receipt.retryable && !semanticOutputDelivered && operation.attempts < maxSafeModelRetries) {
         reportRetry(transport, operation)
@@ -919,6 +948,11 @@ function modelFailure(code?: string) {
     case 'MODEL_OPERATION_KEY_UNAVAILABLE': return '暂时无法使用系统分配的 Agent专用 Key，请联系管理员。'
     case 'MODEL_OPERATION_CANCELLED': return '模型调用已取消。'
     case 'MODEL_OPERATION_CAPACITY': return '当前模型请求较多，稍后会自动重试。'
+    case 'MODEL_UPSTREAM_ACCESS_DENIED': return '模型上游拒绝访问或触发风控拦截，请切换模型或检查上游账号配置。'
+    case 'MODEL_UPSTREAM_RATE_LIMITED': return '当前模型上游请求已达频率上限，请稍后重试或切换模型。'
+    case 'MODEL_UPSTREAM_UNAVAILABLE': return '当前模型暂时没有可用上游，请稍后重试或切换模型。'
+    case 'MODEL_QUOTA_EXHAUSTED': return '当前模型调用额度已用完，请稍后重试或切换模型。'
+    case 'MODEL_CONTEXT_TOO_LARGE': return '对话内容超出模型上下文上限，可点击右下角上下文圆环提炼状态并开启新对话。'
     default: return code ? `模型调用未完成（${code}）。` : '模型调用未完成。'
   }
 }

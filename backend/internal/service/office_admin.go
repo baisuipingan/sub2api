@@ -35,6 +35,51 @@ type OfficeAdminStorageUsage struct {
 	UsedBytes     int64 `json:"used_bytes"`
 	ResourceCount int64 `json:"resource_count"`
 }
+
+// WorkbenchDailyTrendPoint 工作台按日聚合趋势点
+type WorkbenchDailyTrendPoint struct {
+	Date          string  `json:"date"`
+	Conversations int64   `json:"conversations"`
+	ModelCalls    int64   `json:"model_calls"`
+	FailedCalls   int64   `json:"failed_calls"`
+	SearchCalls   int64   `json:"search_calls"`
+	Tokens        int64   `json:"tokens"`
+	CostUSD       float64 `json:"cost_usd"`
+}
+
+// WorkbenchModelStat 工作台模型调用分布项
+type WorkbenchModelStat struct {
+	Model    string  `json:"model"`
+	Requests int64   `json:"requests"`
+	Tokens   int64   `json:"tokens"`
+	CostUSD  float64 `json:"cost_usd"`
+	Share    float64 `json:"share"`
+}
+
+// WorkbenchAdminStats 工作台管理端真实运营统计概览
+type WorkbenchAdminStats struct {
+	Days                int                        `json:"days"`
+	Since               time.Time                  `json:"since"`
+	Until               time.Time                  `json:"until"`
+	ActiveUsers         int64                      `json:"active_users"`
+	TotalConversations  int64                      `json:"total_conversations"`
+	PeriodConversations int64                      `json:"period_conversations"`
+	ModelCalls          int64                      `json:"model_calls"`
+	ModelSucceeded      int64                      `json:"model_succeeded"`
+	ModelFailed         int64                      `json:"model_failed"`
+	SearchCalls         int64                      `json:"search_calls"`
+	SearchFailed        int64                      `json:"search_failed"`
+	InputTokens         int64                      `json:"input_tokens"`
+	OutputTokens        int64                      `json:"output_tokens"`
+	CacheTokens         int64                      `json:"cache_tokens"`
+	TotalTokens         int64                      `json:"total_tokens"`
+	TotalCostUSD        float64                    `json:"total_cost_usd"`
+	SearchCostUSD       float64                    `json:"search_cost_usd"`
+	ResourceCount       int64                      `json:"resource_count"`
+	UsedBytes           int64                      `json:"used_bytes"`
+	DailyTrend          []WorkbenchDailyTrendPoint `json:"daily_trend"`
+	TopModels           []WorkbenchModelStat       `json:"top_models"`
+}
 type OfficeAdminRun struct {
 	OfficeRun
 	UserEmail    string  `json:"user_email"`
@@ -102,6 +147,7 @@ type OfficeAdminResourcePage struct {
 type OfficeAdminRepository interface {
 	AdminOverview(context.Context, int) (*OfficeAdminOverview, error)
 	AdminStorageUsage(context.Context) (OfficeAdminStorageUsage, error)
+	AdminWorkbenchStats(context.Context, int) (*WorkbenchAdminStats, error)
 	AdminRuns(context.Context, OfficeAdminFilter) (*OfficeAdminRunPage, error)
 	AdminRun(context.Context, string) (*OfficeAdminRunDetail, error)
 	AdminRunMessages(context.Context, string, int64) (*OfficeAdminRunMessages, error)

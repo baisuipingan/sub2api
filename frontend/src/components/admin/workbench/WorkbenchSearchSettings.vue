@@ -1,15 +1,37 @@
 <template>
-  <section id="workbench-search" class="card p-5 sm:p-6" :aria-busy="busy">
+  <section id="workbench-search" class="card scroll-mt-24 p-5 sm:p-6" :aria-busy="busy">
     <div class="mb-5 flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.workbenchSettings.searchProviders.title') }}</h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('admin.workbenchSettings.searchProviders.hint') }}</p>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.workbenchSettings.searchProviders.title') }}</h2>
+          <span
+            v-if="saved"
+            class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold"
+            :class="saved.ready
+              ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+              : 'bg-gray-100 text-gray-600 dark:bg-white/[0.07] dark:text-dark-300'"
+          >
+            <span class="h-1.5 w-1.5 rounded-full" :class="saved.ready ? 'bg-emerald-500' : 'bg-gray-400'" />
+            {{ saved.ready ? t('admin.workbench.overview.searchStatusReady') : t('admin.workbench.overview.searchStatusNotReady') }}
+          </span>
+        </div>
+        <p class="mt-1 text-sm leading-6 text-gray-500 dark:text-dark-400">{{ t('admin.workbenchSettings.searchProviders.hint') }}</p>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="load">{{ t('common.refresh') }}</button>
+      <button type="button" class="btn btn-ghost btn-sm shrink-0" :disabled="busy" @click="load">{{ t('common.refresh') }}</button>
     </div>
-    <fieldset class="min-w-0 space-y-4" :disabled="busy || !saved">
-      <div class="grid max-w-3xl items-start gap-4 sm:grid-cols-2">
-        <div>
+
+    <fieldset class="min-w-0 space-y-5" :disabled="busy || !saved">
+      <!-- 主开关行（凹槽卡片） -->
+      <div class="flex items-center justify-between gap-4 rounded-2xl border border-gray-200/85 bg-[#fafbfe] px-4 py-3.5 dark:border-white/[0.07] dark:bg-[#191a28]">
+        <label for="workbench-search-enabled" class="cursor-pointer text-sm font-medium text-gray-900 dark:text-white">
+          {{ t('admin.workbenchSettings.searchProviders.enabled') }}
+        </label>
+        <Toggle id="workbench-search-enabled" v-model="enabled" :disabled="!provider" :aria-label="t('admin.workbenchSettings.searchProviders.enabled')" />
+      </div>
+
+      <!-- 供应商、密钥与计费网格 -->
+      <div class="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div class="min-w-0">
           <label for="workbench-search-provider" class="input-label mb-1.5 block">{{ t('admin.workbenchSettings.searchProviders.provider') }}</label>
           <Select id="workbench-search-provider" :model-value="provider" :options="providers" :aria-label="t('admin.workbenchSettings.searchProviders.provider')" :disabled="busy || !saved" @update:model-value="selectProvider" />
         </div>
@@ -26,27 +48,29 @@
           :error="priceInput && price === undefined ? t('admin.workbenchSettings.searchProviders.invalidPrice') : undefined"
         />
       </div>
-      <p v-if="saved?.enabled && saved.api_key_configured && !saved.ready" class="text-sm text-amber-700 dark:text-amber-300">
+
+      <p v-if="saved?.enabled && saved.api_key_configured && !saved.ready" class="rounded-xl border border-amber-300/70 bg-amber-50/80 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
         {{ t('admin.workbenchSettings.searchProviders.keyUnreadable') }}
       </p>
-      <div class="flex items-center gap-3">
-        <Toggle id="workbench-search-enabled" v-model="enabled" :disabled="!provider" :aria-label="t('admin.workbenchSettings.searchProviders.enabled')" />
-        <label for="workbench-search-enabled" class="text-sm">{{ t('admin.workbenchSettings.searchProviders.enabled') }}</label>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-primary btn-sm" :disabled="!canSave" @click="save">{{ t('common.save') }}</button>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" :disabled="!canSave" @click="save">{{ t('common.save') }}</button>
-      <div v-if="saved?.api_key_configured && !dirty" class="border-t border-gray-100 pt-4 dark:border-dark-700">
-        <div class="flex max-w-3xl flex-wrap items-end gap-3">
+
+      <!-- 在线检索连通性测试区 -->
+      <div v-if="saved?.api_key_configured && !dirty" class="rounded-2xl border border-gray-200/80 bg-[#fafbfe] p-4 dark:border-white/[0.06] dark:bg-[#191a28]">
+        <div class="flex flex-wrap items-end gap-3">
           <div class="min-w-44 flex-1">
             <Input id="workbench-search-query" v-model="query" :maxlength="128" :label="t('admin.workbenchSettings.searchProviders.testQuery')" :placeholder="t('admin.workbenchSettings.searchProviders.sampleQuery')" @enter="runTest" />
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="runTest">{{ t('admin.workbenchSettings.searchProviders.test') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm shrink-0" :disabled="busy" @click="runTest">{{ t('admin.workbenchSettings.searchProviders.test') }}</button>
         </div>
-        <p v-if="result" role="status" class="mt-3 text-sm text-gray-600 dark:text-dark-300">{{ t('admin.workbenchSettings.searchProviders.result', { count: result.results.length }) }}</p>
-        <ul v-if="result?.results.length" class="mt-2 space-y-3 text-sm">
-          <li v-for="(source, index) in result.results" :key="index" class="break-words">
+        <p v-if="result" role="status" class="mt-3 text-xs font-medium text-gray-600 dark:text-dark-300">{{ t('admin.workbenchSettings.searchProviders.result', { count: result.results.length }) }}</p>
+        <ul v-if="result?.results.length" class="mt-3 space-y-2.5 text-sm">
+          <li v-for="(source, index) in result.results" :key="index" class="break-words rounded-xl border border-gray-200/75 bg-white p-3 dark:border-white/[0.06] dark:bg-[#131420]">
             <a v-if="safeLink(source.url)" :href="safeLink(source.url)" target="_blank" rel="noopener noreferrer" class="font-medium text-primary-600 hover:underline dark:text-primary-400">{{ source.title || source.url }}</a>
-            <span v-else>{{ source.title }}</span>
-            <p v-if="source.snippet" class="mt-0.5 text-gray-500 dark:text-dark-400">{{ source.snippet }}</p>
+            <span v-else class="font-medium text-gray-900 dark:text-white">{{ source.title }}</span>
+            <p v-if="source.snippet" class="mt-1 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ source.snippet }}</p>
           </li>
         </ul>
       </div>

@@ -50,12 +50,13 @@
             <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
           </router-link>
           <button
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-dark-400 dark:hover:bg-dark-800"
-            :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
-            @click="toggleTheme"
+            type="button"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 transition-colors duration-150 hover:bg-[#f4f6fa] hover:text-gray-700 active:bg-[#e9edf5] dark:text-dark-400 dark:hover:bg-[#262633] dark:hover:text-white dark:active:bg-[#2f3040]"
+            :title="themeToggleLabel"
+            :aria-label="themeToggleLabel"
+            @click="cycleThemePreference"
           >
-            <Icon v-if="isDark" name="sun" size="md" />
-            <Icon v-else name="moon" size="md" />
+            <Icon :name="themeIcon" size="md" />
           </button>
           <router-link
             :to="isAuthenticated ? dashboardPath : '/login'"
@@ -154,12 +155,13 @@
 
           <!-- Theme Toggle -->
           <button
-            @click="toggleTheme"
-            class="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
-            :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
+            type="button"
+            @click="cycleThemePreference"
+            class="rounded-lg p-2 text-gray-500 transition-colors duration-150 hover:bg-[#f4f6fa] hover:text-gray-700 active:bg-[#e9edf5] dark:text-dark-400 dark:hover:bg-[#262633] dark:hover:text-white dark:active:bg-[#2f3040]"
+            :title="themeToggleLabel"
+            :aria-label="themeToggleLabel"
           >
-            <Icon v-if="isDark" name="sun" size="md" />
-            <Icon v-else name="moon" size="md" />
+            <Icon :name="themeIcon" size="md" />
           </button>
 
           <!-- Login / Dashboard Button -->
@@ -494,13 +496,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import {
+  useTheme,
+  resolvedThemeIconName,
+  themeModeI18nKey,
+  nextThemeSwitchI18nKey,
+} from '@/composables/useTheme'
 
 const { t } = useI18n()
 
@@ -523,8 +531,12 @@ const isHomeContentUrl = computed(() => {
   return content.startsWith('http://') || content.startsWith('https://')
 })
 
-// Theme
-const isDark = ref(document.documentElement.classList.contains('dark'))
+// 主题三态循环（跟随系统 → 浅色 → 深色）
+const { themePreference, isDark, cycleThemePreference, initTheme } = useTheme()
+const themeIcon = computed(() => resolvedThemeIconName(isDark.value))
+const themeToggleLabel = computed(
+  () => `${t(themeModeI18nKey(themePreference.value))} · ${t(nextThemeSwitchI18nKey(themePreference.value))}`,
+)
 
 // GitHub URL
 const githubUrl = 'https://github.com/Wei-Shaw/sub2api'
@@ -547,25 +559,6 @@ const userInitial = computed(() => {
 
 // Current year for footer
 const currentYear = computed(() => new Date().getFullYear())
-
-// Toggle theme
-function toggleTheme() {
-  isDark.value = !isDark.value
-  document.documentElement.classList.toggle('dark', isDark.value)
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
-}
-
-// Initialize theme
-function initTheme() {
-  const savedTheme = localStorage.getItem('theme')
-  if (
-    savedTheme === 'dark' ||
-    (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  ) {
-    isDark.value = true
-    document.documentElement.classList.add('dark')
-  }
-}
 
 onMounted(() => {
   initTheme()

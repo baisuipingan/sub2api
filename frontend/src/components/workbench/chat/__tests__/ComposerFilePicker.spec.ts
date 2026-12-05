@@ -1,15 +1,21 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import zhWorkbench from '@/i18n/locales/zh/workbench'
 import ComposerFilePicker from '../ComposerFilePicker.vue'
 import { workbenchChatApi } from '@/api/workbenchChat'
 import type { ChatArtifact } from '@/types/workbenchChat'
 
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { resources: vi.fn(), access: vi.fn() } }))
+const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: zhWorkbench } })
 const first: ChatArtifact = { id: 'resource-1', version_id: 'version-1', name: '说明.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: 1024 }
 const second: ChatArtifact = { id: 'resource-2', version_id: 'version-2', name: '图片.png', mime: 'image/png', bytes: 2000 }
 const third: ChatArtifact = { id: 'resource-3', version_id: 'version-3', name: '数据.xlsx', mime: 'application/octet-stream', bytes: 3000 }
 let wrapper: ReturnType<typeof mount> | undefined
-const global = { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }, Select: true } }
+const global = {
+  plugins: [i18n],
+  stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }, Select: true },
+}
 beforeEach(() => { vi.mocked(workbenchChatApi.resources).mockResolvedValue({ items: [first, second, third] }) })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.clearAllMocks() })
 

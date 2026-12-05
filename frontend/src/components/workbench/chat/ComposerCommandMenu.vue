@@ -18,7 +18,7 @@ import { onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { ComposerCommand } from './composerCommands'
 
-const props = defineProps<{ id: string; anchor: HTMLElement; commands: ComposerCommand[]; activeIndex: number }>()
+const props = defineProps<{ id: string; anchor: HTMLElement; commands: ComposerCommand[]; activeIndex: number; placement?: 'above' | 'below' }>()
 const emit = defineEmits<{ highlight: [index: number]; select: [command: ComposerCommand] }>()
 const menu = ref<HTMLElement | null>(null)
 const position = ref<CSSProperties>({ visibility: 'hidden' })
@@ -33,7 +33,11 @@ function measure() {
   const gap = 6
   const availableAbove = rect.top - viewportTop - gutter - gap
   const availableBelow = viewportBottom - rect.bottom - gutter - gap
-  const above = availableAbove >= Math.min(180, props.commands.length * 34 + 10) || availableAbove >= availableBelow
+  const minNeeded = Math.min(180, props.commands.length * 34 + 10)
+  // 落地页居中胶囊优先向下展开，避免压住上方主标题；会话底部保持向上展开
+  const above = props.placement === 'below'
+    ? availableBelow < minNeeded && availableAbove > availableBelow
+    : availableAbove >= minNeeded || availableAbove >= availableBelow
   const width = Math.min(rect.width, window.innerWidth - 2 * gutter)
   position.value = {
     left: `${Math.max(gutter, Math.min(rect.left, window.innerWidth - width - gutter))}px`,

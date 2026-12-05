@@ -1,11 +1,15 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { createI18n } from 'vue-i18n'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import zhWorkbench from '@/i18n/locales/zh/workbench'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
 import type { NativeCheckPoint, NativeRunPhase } from '@/workbench-native/protocol'
 import type { NativeFileVersion } from '@/workbench-native/workspace'
+import { resetSharedNativeWorkspacesForTesting } from '@/workbench-native/workspace/shared'
 import type { NativeConversationFile } from '@/workbench-native/workspace/conversationSync'
-import { requestedSessionAction } from '@/workbench-native/sessionActions'
+import { useWorkbenchStore } from '@/stores/workbench'
 import NativeWorkbenchChatView from '../NativeWorkbenchChatView.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -95,6 +99,7 @@ const remote: NativeConversationFile = {
 }
 
 let wrapper: VueWrapper | undefined
+let pinia = createPinia()
 const compact = ref(false)
 const runtime = reactive({
   approvals: [],
@@ -103,11 +108,13 @@ const runtime = reactive({
 })
 
 async function setup() {
+  pinia = createPinia()
+  const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: zhWorkbench } })
   const view = mount(NativeWorkbenchChatView, {
     attachTo: document.body,
     global: {
+      plugins: [pinia, i18n],
       stubs: {
-        WorkbenchChatLayout: { template: '<div><slot /></div>' },
         BaseDialog: true, ChatComposer: true, ChatExportDialog: true, Icon: true, RouterLink: true, WorkbenchSessionMenu: true,
         ProjectFilesDrawer: true, NativeDirectoryDialog: true,
       },
@@ -167,7 +174,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
-  requestedSessionAction.value = undefined
+  resetSharedNativeWorkspacesForTesting()
   document.body.replaceChildren()
 })
 
@@ -184,7 +191,7 @@ it('opens a browser project in hosted chat and supplies the project to the accou
   await view.get('button[aria-label="项目文件"]').trigger('click')
   expect(view.getComponent({ name: 'ProjectFilesDrawer' }).props('project')).toEqual(project)
 
-  requestedSessionAction.value = { userId: 42, sessionId: session.id, action: 'directory' }
+  useWorkbenchStore(pinia).requestSessionAction({ userId: 42, sessionId: session.id, action: 'directory' })
   await flushPromises()
   expect(view.findComponent({ name: 'NativeDirectoryDialog' }).exists()).toBe(false)
 

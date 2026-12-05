@@ -1,7 +1,7 @@
 <template>
   <div class="native-patch-file">
     <div class="native-patch-file-header">
-      <span class="native-patch-file-kind">{{ statusLabels[change.status] }}</span>
+      <span class="native-patch-file-kind" :class="`is-${change.status}`">{{ statusLabels[change.status] }}</span>
       <bdi class="native-patch-file-name">{{ name }}</bdi>
       <button type="button" class="native-patch-file-action" :aria-label="`${open ? '收起' : '查看'} ${name} 的差异`"
         :aria-controls="panelId" :aria-expanded="open" @click="toggle">
@@ -79,12 +79,60 @@ async function toggle() {
 </script>
 
 <style scoped>
-.native-patch-file { min-width: 0; border: 1px solid var(--bc-border); border-radius: 6px; }
-.native-patch-file-header { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 3px 8px; }
-.native-patch-file-kind { flex: none; color: var(--bc-muted); font-size: 12px; }
-.native-patch-file-name { flex: 1; min-width: 0; overflow: hidden; color: var(--bc-ink); text-overflow: ellipsis; white-space: nowrap; }
-.native-patch-file-action { flex: none; min-height: 28px; color: var(--bc-blue); font-size: 12px; }
-.native-patch-file-action:hover { text-decoration: underline; }
+.native-patch-file {
+  min-width: 0;
+  border: 1px solid var(--bc-border);
+  border-radius: 10px;
+  background: var(--bc-page);
+  overflow: hidden;
+}
+.native-patch-file-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.native-patch-file-kind {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bc-fill-2);
+  color: var(--bc-muted);
+}
+.native-patch-file-kind.is-added { background: rgba(16, 185, 129, 0.14); color: var(--bc-patch-added-fg, #059669); }
+.native-patch-file-kind.is-updated { background: rgba(52, 120, 246, 0.14); color: var(--bc-patch-updated-fg, #2563eb); }
+.native-patch-file-kind.is-moved { background: rgba(139, 92, 246, 0.14); color: var(--bc-patch-moved-fg, #7c3aed); }
+.native-patch-file-kind.is-deleted { background: rgba(239, 68, 68, 0.14); color: var(--bc-patch-deleted-fg, #dc2626); }
+.native-patch-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bc-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-patch-file-action {
+  flex: none;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--bc-fill);
+  border: 1px solid var(--bc-border);
+  color: var(--bc-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.native-patch-file-action:hover {
+  background: var(--bc-fill-2);
+  border-color: rgba(52, 120, 246, 0.35);
+}
 .native-patch-file-action:focus-visible { outline: 2px solid var(--bc-blue); outline-offset: 2px; }
-.native-patch-file p { margin: 0; padding: 5px 8px 8px; }
+.native-patch-file p { margin: 0; padding: 6px 10px 10px; font-size: 12px; color: var(--bc-muted); }
 </style>

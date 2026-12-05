@@ -22,12 +22,13 @@
             <Icon name="book" size="md" />
           </a>
           <button
-            @click="toggleTheme"
-            class="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
-            :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
+            type="button"
+            @click="cycleThemePreference"
+            class="rounded-lg p-2 text-gray-500 transition-colors duration-150 hover:bg-[#f4f6fa] hover:text-gray-700 active:bg-[#e9edf5] dark:text-dark-400 dark:hover:bg-[#262633] dark:hover:text-white dark:active:bg-[#2f3040]"
+            :title="themeToggleLabel"
+            :aria-label="themeToggleLabel"
           >
-            <Icon v-if="isDark" name="sun" size="md" />
-            <Icon v-else name="moon" size="md" />
+            <Icon :name="themeIcon" size="md" />
           </button>
         </div>
       </nav>
@@ -426,6 +427,12 @@ import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
 import { sanitizeUrl } from '@/utils/url'
+import {
+  useTheme,
+  resolvedThemeIconName,
+  themeModeI18nKey,
+  nextThemeSwitchI18nKey,
+} from '@/composables/useTheme'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
@@ -438,15 +445,13 @@ const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_
 const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const githubUrl = 'https://github.com/Wei-Shaw/sub2api'
 
-// ==================== Theme (same as HomeView) ====================
+// ==================== 主题三态循环（跟随系统 → 浅色 → 深色） ====================
 
-const isDark = ref(document.documentElement.classList.contains('dark'))
-
-function toggleTheme() {
-  isDark.value = !isDark.value
-  document.documentElement.classList.toggle('dark', isDark.value)
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
-}
+const { themePreference, isDark, cycleThemePreference, initTheme } = useTheme()
+const themeIcon = computed(() => resolvedThemeIconName(isDark.value))
+const themeToggleLabel = computed(
+  () => `${t(themeModeI18nKey(themePreference.value))} · ${t(nextThemeSwitchI18nKey(themePreference.value))}`,
+)
 
 const currentYear = computed(() => new Date().getFullYear())
 
@@ -909,14 +914,6 @@ async function queryKey() {
 }
 
 // ==================== Lifecycle ====================
-
-function initTheme() {
-  const savedTheme = localStorage.getItem('theme')
-  if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-    isDark.value = true
-    document.documentElement.classList.add('dark')
-  }
-}
 
 function formatResetTime(resetAt: string | null | undefined): string {
   if (!resetAt) return ''

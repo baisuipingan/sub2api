@@ -27,10 +27,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { sanitizeUrl } from '@/utils/url'
+import { useIsDark } from '@/composables/useIsDark'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -39,18 +40,11 @@ const siteName = computed(() => appStore.siteName || 'Sub2API')
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
 const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || '')
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
-const isDark = ref(document.documentElement.classList.contains('dark'))
-let themeObserver: MutationObserver | null = null
+const isDark = useIsDark()
 
 onMounted(() => {
   appStore.fetchPublicSettings()
-  themeObserver = new MutationObserver(() => {
-    isDark.value = document.documentElement.classList.contains('dark')
-  })
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
 })
-
-onBeforeUnmount(() => themeObserver?.disconnect())
 </script>
 
 <style scoped>

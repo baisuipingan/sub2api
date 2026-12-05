@@ -38,7 +38,7 @@
         <Doughnut :data="chartData" :options="doughnutOptions" />
       </div>
       <div class="h-48 min-w-0 w-full flex-1 overflow-auto">
-        <table class="w-max min-w-full whitespace-nowrap text-xs">
+        <table class="oxa-dist-table w-max min-w-full whitespace-nowrap text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
               <th class="pb-2 text-left">{{ t('admin.dashboard.model') }}</th>
@@ -124,7 +124,7 @@
         <Doughnut :data="rankingChartData" :options="rankingDoughnutOptions" />
       </div>
       <div class="h-48 min-w-0 w-full flex-1 overflow-auto">
-        <table class="w-max min-w-full whitespace-nowrap text-xs">
+        <table class="oxa-dist-table w-max min-w-full whitespace-nowrap text-xs">
           <thead>
             <tr class="text-gray-500 dark:text-gray-400">
               <th class="pb-2 text-left">{{ t('admin.dashboard.spendingRankingUser') }}</th>

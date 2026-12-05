@@ -141,6 +141,11 @@ const chartData = computed(() => {
 const lineOptions = computed(() => ({
   responsive: true,
   maintainAspectRatio: false,
+  layout: {
+    padding: {
+      bottom: 6
+    }
+  },
   interaction: {
     intersect: false,
     mode: 'index' as const

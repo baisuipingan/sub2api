@@ -1,16 +1,19 @@
 <template>
-  <div v-if="goal" class="native-goal-summary">
-    <button type="button" class="bs-chat-text-button native-goal-title" :title="goal.objective" @click="open">
+  <div v-if="goal" class="native-goal-summary" :class="{ 'is-running': ownRun }">
+    <span class="native-goal-dot" :class="{ 'is-running': ownRun, 'is-done': goal.status === 'completed', 'is-paused': goal.status === 'paused' }" aria-hidden="true" />
+    <button type="button" class="native-goal-title" :title="goal.objective" @click="open">
       <span>{{ goal.objective }}</span>
     </button>
-    <span role="status">{{ status }} · 此浏览器</span>
-    <button v-if="goal.status !== 'completed' && !ownRun" type="button" class="bs-chat-text-button"
-      :disabled="!canContinue || busy" @click="continueGoal">
-      {{ goal.status === 'paused' ? '恢复目标' : '继续目标' }}
-    </button>
-    <button v-if="ownRun" type="button" class="bs-chat-text-button" :disabled="busy || goal.status === 'paused'" @click="pause">
-      {{ busy ? '正在停止…' : '停止并暂停' }}
-    </button>
+    <span class="native-goal-status" role="status">{{ status }} · 此浏览器</span>
+    <div class="native-goal-actions">
+      <button v-if="goal.status !== 'completed' && !ownRun" type="button" class="native-goal-pill is-primary"
+        :disabled="!canContinue || busy" @click="continueGoal">
+        {{ goal.status === 'paused' ? '恢复目标' : '继续目标' }}
+      </button>
+      <button v-if="ownRun" type="button" class="native-goal-pill" :disabled="busy || goal.status === 'paused'" @click="pause">
+        {{ busy ? '正在停止…' : '停止并暂停' }}
+      </button>
+    </div>
   </div>
   <BaseDialog :show="show" title="对话目标" width="reading" @close="close">
     <form :id="formId" class="space-y-4" @submit.prevent="save">
@@ -190,7 +193,86 @@ defineExpose({ open })
 </script>
 
 <style scoped>
-.native-goal-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; margin-bottom: 6px; font-size: 0.75rem; color: var(--bc-muted); }
-.native-goal-title { max-width: min(26rem, 55vw); min-width: 0; }
+.native-goal-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 7px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-fill);
+  font-size: 12px;
+  color: var(--bc-muted);
+}
+.native-goal-summary.is-running {
+  border-color: color-mix(in srgb, var(--bc-ink) 16%, transparent);
+}
+.native-goal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bc-ink);
+  flex-shrink: 0;
+}
+.native-goal-dot.is-done { background: #10b981; }
+.native-goal-dot.is-paused { background: #d97706; }
+.native-goal-dot.is-running {
+  opacity: 0.9;
+}
+.native-goal-title {
+  display: inline-flex;
+  align-items: center;
+  max-width: min(26rem, 50vw);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bc-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+.native-goal-title:hover { opacity: 0.78; }
 .native-goal-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.native-goal-status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bc-page);
+  border: 1px solid var(--bc-border);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.native-goal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.native-goal-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-page);
+  color: var(--bc-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.native-goal-pill:hover:enabled {
+  background: var(--bc-fill-2);
+}
+.native-goal-pill.is-primary {
+  border-color: transparent;
+  background: var(--bc-ink);
+  color: var(--bc-page);
+}
+.native-goal-pill.is-primary:hover:enabled {
+  opacity: 0.86;
+}
 </style>
