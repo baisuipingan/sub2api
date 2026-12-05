@@ -90,6 +90,23 @@ describe('native turn activity', () => {
     expect(wrapper.text()).not.toContain('/Users/example/private')
   })
 
+  it('surfaces script failure reason when execute_code fails after nested reads succeeded', () => {
+    const activity = projectToolActivity('code-fail', { type: 'toolCall', id: 'code-fail', name: 'execute_code', arguments: { code: 'throw new Error("boom")' } }, new Map(), 'failed', {
+      content: [{ type: 'text', text: JSON.stringify({ status: 'failed', error: 'ReferenceError: window is not defined' }) }],
+      details: {
+        code_mode_calls: [
+          { tool_name: 'read_text', state: 'done', duration_ms: 12 },
+          { tool_name: 'read_text', state: 'done', duration_ms: 14 },
+        ],
+        script_error: 'ReferenceError: window is not defined',
+      },
+    })
+    const wrapper = mount(NativeTurnActivity, { props: { items: [activity] } })
+
+    expect(wrapper.get('summary').text()).toContain('调用 2 个工作区工具 · 脚本报错：ReferenceError: window is not defined')
+    expect(wrapper.get('summary').text()).toContain('失败')
+  })
+
   it('labels completed file listings using their reported workspace scope', () => {
     const call = { type: 'toolCall' as const, id: 'list', name: 'list_workspace_files', arguments: {} }
     const activity = (scope?: string) => projectToolActivity('list', call, new Map(), 'done', {

@@ -220,9 +220,30 @@ func TestBrowserModelStreamClassifiesUpstreamSSEErrors(t *testing.T) {
 			_, writer := testBrowserModelWriter()
 			_, err := writer.Write([]byte(tc.frame))
 			require.NoError(t, err)
-			result := writer.result(context.Background(), workbenchGatewayOutcome{})
+			result := writer.result(context.Background(), workbenchGatewayOutcome{upstreamAttempted: true})
 			require.Equal(t, BrowserModelFailed, result.Status)
 			require.Equal(t, tc.want, result.ErrorCode)
+			wantRetryable := tc.want == "MODEL_UPSTREAM_UNAVAILABLE" || tc.want == "MODEL_UPSTREAM_RATE_LIMITED"
+			require.Equal(t, wantRetryable, result.Retryable)
 		})
 	}
+}
+
+func TestBrowserModelStreamExplicitBusyDoesNotRetryAfterOutputOrUsage(t *testing.T) {
+	frame := `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"The service is busy. Please retry later."}}}` + "\n\n"
+
+	// 有用量时绝不自动重试，防止重复扣费
+	_, writerUsage := testBrowserModelWriter()
+	_, _ = writerUsage.Write([]byte(frame))
+	resUsage := writerUsage.result(context.Background(), workbenchGatewayOutcome{upstreamAttempted: true, hasUsage: true})
+	require.Equal(t, "MODEL_UPSTREAM_UNAVAILABLE", resUsage.ErrorCode)
+	require.False(t, resUsage.Retryable)
+
+	// 已有部分语义输出时绝不自动重试
+	_, writerOutput := testBrowserModelWriter()
+	_, _ = writerOutput.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"))
+	_, _ = writerOutput.Write([]byte(frame))
+	resOutput := writerOutput.result(context.Background(), workbenchGatewayOutcome{upstreamAttempted: true})
+	require.Equal(t, "MODEL_UPSTREAM_UNAVAILABLE", resOutput.ErrorCode)
+	require.False(t, resOutput.Retryable)
 }

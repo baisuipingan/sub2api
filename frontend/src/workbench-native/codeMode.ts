@@ -133,8 +133,11 @@ export function createCodeModeTool(options: CodeModeOptions): AgentTool<typeof p
           content: [{ type: 'text', text: output.length <= maxToolOutput ? output : JSON.stringify({
             status: run.ok ? 'completed' : 'failed', excerpt: output.slice(0, 8_000), truncated: true,
           }) }],
-          details: { code_mode_calls: [...calls.filter(Boolean), ...(run.ok ? [...drafts.values()].map(() =>
-            ({ tool_name: 'stage_text', state: 'done' as const })) : [])] },
+          details: {
+            code_mode_calls: [...calls.filter(Boolean), ...(run.ok ? [...drafts.values()].map(() =>
+              ({ tool_name: 'stage_text', state: 'done' as const })) : [])],
+            ...(!run.ok && run.error.message ? { script_error: run.error.message.slice(0, 240) } : {}),
+          },
           isError: !run.ok,
         }
         return run.ok ? await options.commit(parentId, result, [...drafts.values()], signal) : result

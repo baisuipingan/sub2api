@@ -371,9 +371,24 @@ export function projectToolActivity(
       ...(reason && { reason }) }]
   }) : undefined
   const failedCodeCalls = codeModeCalls?.filter(item => item.state === 'failed').length ?? 0
+  // execute_code 失败时提取脚本本身抛出的错误摘要（仅来自受控的 script_error 或结构化 JSON error 字段，绝不泄露原始敏感文本）
+  const codeScriptError = state === 'failed' && call.name === 'execute_code' ? (() => {
+    const fromDetails = line(resultDetails(result).script_error, 200)
+    if (fromDetails) return fromDetails
+    const rawText = result?.content.find(part => part.type === 'text')?.text
+    if (!rawText) return ''
+    try {
+      const parsed = JSON.parse(rawText) as { status?: unknown; error?: unknown }
+      if (parsed && parsed.status === 'failed' && typeof parsed.error === 'string') {
+        return line(parsed.error, 200)
+      }
+    } catch { /* 非结构化文本不透出，维持隐私保护 */ }
+    return ''
+  })() : ''
   const codeSummary = codeModeCalls?.length
-    ? `调用 ${codeModeCalls.length} 个工作区工具${failedCodeCalls ? `，${failedCodeCalls} 项失败` : ''}`
-    : state === 'done' ? '脚本执行完成' : ''
+    ? `调用 ${codeModeCalls.length} 个工作区工具${failedCodeCalls ? `，${failedCodeCalls} 项失败` : ''}${state === 'failed' ? (codeScriptError ? ` · 脚本报错：${codeScriptError}` : ' · 脚本执行失败') : ''}`
+    : state === 'done' ? '脚本执行完成'
+    : state === 'failed' ? (codeScriptError ? `脚本报错：${codeScriptError}` : '脚本执行失败') : ''
   const children = call.name === 'delegate_readonly' ? resultDetails(result).child_runs : undefined
   const childRuns = Array.isArray(children) ? children.slice(0, 2).flatMap<NativeDelegatedRun>(value => {
     const { id, label, status, model_calls, tool_calls, duration_ms, proposal_files } = object(value)

@@ -108,9 +108,10 @@ type browserModelWriter struct {
 }
 
 type browserModelTerminal struct {
-	status BrowserModelStatus
-	code   string
-	frame  string
+	status            BrowserModelStatus
+	code              string
+	frame             string
+	explicitRetryable bool
 }
 
 func newBrowserModelWriter(stream *browserModelStream) *browserModelWriter {
@@ -217,6 +218,7 @@ func (w *browserModelWriter) readFrame() {
 				code = "MODEL_RESPONSE_FAILED"
 			}
 			terminal.status, terminal.code = BrowserModelFailed, code
+			terminal.explicitRetryable = code == "MODEL_UPSTREAM_UNAVAILABLE" || code == "MODEL_UPSTREAM_RATE_LIMITED"
 		case "cancelled", "canceled":
 			terminal.status, terminal.code = BrowserModelCancelled, "MODEL_OPERATION_CANCELLED"
 		default:
@@ -230,6 +232,7 @@ func (w *browserModelWriter) readFrame() {
 			code = "MODEL_RESPONSE_FAILED"
 		}
 		terminal.status, terminal.code = BrowserModelFailed, code
+		terminal.explicitRetryable = code == "MODEL_UPSTREAM_UNAVAILABLE" || code == "MODEL_UPSTREAM_RATE_LIMITED"
 	case "response.cancelled", "response.canceled":
 		terminal.status, terminal.code = BrowserModelCancelled, "MODEL_OPERATION_CANCELLED"
 	case "error":
@@ -239,7 +242,12 @@ func (w *browserModelWriter) readFrame() {
 		if code == "" {
 			code = "MODEL_RESPONSE_FAILED"
 		}
-		w.bareError = browserModelTerminal{status: BrowserModelFailed, code: code, frame: raw}
+		w.bareError = browserModelTerminal{
+			status:            BrowserModelFailed,
+			code:              code,
+			frame:             raw,
+			explicitRetryable: code == "MODEL_UPSTREAM_UNAVAILABLE" || code == "MODEL_UPSTREAM_RATE_LIMITED",
+		}
 		return
 	default:
 		if !w.semanticOutput && (strings.Contains(event, ".delta") || strings.HasPrefix(event, "response.output_item.")) {
@@ -430,9 +438,12 @@ func (w *browserModelWriter) result(ctx context.Context, outcome workbenchGatewa
 	default:
 		result.Status, result.ErrorCode = BrowserModelUnknown, "MODEL_STREAM_FINISH_MISSING"
 	}
+	// 当上游 SSE 明确返回繁忙/限流终态、网关未报未知错误、且尚未产生任何输出或扣费时，
+	// 允许工作台安全自动退避重试，避免瞬时 "service is busy" 直接甩给用户失败。
+	explicitRetryable := terminal.status == BrowserModelFailed && terminal.explicitRetryable && outcome.code == ""
 	if result.Status == BrowserModelFailed {
 		result.Retryable = !outcome.hasUsage && !w.semanticOutput && result.RetryAfterMillis <= workbenchMaxRetryAfter.Milliseconds() &&
-			browserModelMayRetry(result.ErrorCode, result.HTTPStatus, outcome.upstreamAttempted)
+			(explicitRetryable || browserModelMayRetry(result.ErrorCode, result.HTTPStatus, outcome.upstreamAttempted))
 	}
 	result.LastEventID = w.framesWritten
 	result.Events = w.stream.replay() + w.committedTerminal
