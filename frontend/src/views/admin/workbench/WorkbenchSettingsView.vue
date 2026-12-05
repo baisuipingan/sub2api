@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
 .wb-settings-nav {
   position: sticky;
   top: 64px;
-  z-index: 20;
+  z-index: 25;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -566,8 +566,15 @@ onBeforeUnmount(() => {
   padding: 10px 14px;
   border: 1px solid #eceef4;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
+}
+
+/* 桌面端顶部标题栏随页面滚走（position: static），吸顶分区条应贴近视口顶端而非悬空 64px 遮挡下方内容 */
+@media (min-width: 1024px) {
+  .wb-settings-nav {
+    top: 14px;
+  }
 }
 
 .dark .wb-settings-nav {

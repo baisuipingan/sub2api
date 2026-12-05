@@ -45,6 +45,12 @@ describe('AppSidebar scroll position persistence', () => {
     expect(componentSource).toContain("workspaceKey(workspace.value.area, isAdmin.value ? 'admin' : 'personal')")
     expect(componentSource).not.toContain('workspaceKey(workspace.value.area, workspace.value.context)')
   })
+
+  it('prevents sidebar wheel events from scroll-chaining into the main page when no inner scroll space remains', () => {
+    expect(componentSource).toContain('@wheel="handleSidebarWheel"')
+    expect(componentSource).toContain('event.preventDefault()')
+    expect(styleSource).toContain('overscroll-behavior: contain;')
+  })
 })
 
 describe('AppSidebar collapsible groups', () => {

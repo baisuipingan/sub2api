@@ -1472,6 +1472,7 @@
     margin-bottom: 36px;
     gap: 24px;
     padding: 0;
+    overscroll-behavior: contain;
   }
 
   .sidebar-link {

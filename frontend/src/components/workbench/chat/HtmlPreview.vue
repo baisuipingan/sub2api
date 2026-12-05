@@ -9,7 +9,7 @@
     </div>
     <pre v-if="showSource" class="bso-html-preview-source">{{ html }}</pre>
     <PlayableHtmlPreview v-else-if="running && playable" :spec="playable" />
-    <InteractiveHtmlPreview v-else-if="running && interactive" :markup="interactiveMarkup" :scripts="scripts.scripts" :title="title" @stop="running = false" />
+    <InteractiveHtmlPreview v-else-if="running && interactive" :html="html" :title="title" @stop="running = false" />
     <iframe v-else :srcdoc="markup" :title="title" class="bs-chat-docx-preview" sandbox="" referrerpolicy="no-referrer" />
   </div>
 </template>
@@ -38,7 +38,6 @@ const playable = computed(() => readPlayableHtml(documentFragment.value))
 const scripts = computed(() => previewScripts(documentFragment.value))
 const interactive = computed(() => !playable.value && scripts.value.scripts.length > 0 && canRunIsolatedHTML())
 const markup = computed(() => previewMarkup(documentFragment.value))
-const interactiveMarkup = computed(() => previewMarkup(documentFragment.value, true))
 const previewNote = computed(() => {
   if (interactive.value || playable.value) return '静态预览 · 选择运行预览开始交互'
   if (scripts.value.limitation) return scripts.value.limitation

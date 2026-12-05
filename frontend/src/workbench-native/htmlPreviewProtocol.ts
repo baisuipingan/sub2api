@@ -58,6 +58,7 @@ export type PreviewReply =
 
 export const previewNodeAttribute = 'data-hahacode-preview-node'
 export const htmlInteractionToolName = 'test_html_interaction'
+export const workbenchSandboxURL = '/workbench-sandbox.html'
 export const maxPreviewCanvasDimension = 1280
 export const previewStyleProperties = [
   'display', 'visibility', 'opacity', 'background', 'background-color', 'color', 'border-color', 'border-radius',
@@ -68,15 +69,17 @@ export const previewStyleProperties = [
 ] as const
 
 export function canRunIsolatedHTML(): boolean {
-  return typeof Worker === 'function' && typeof WebAssembly === 'object' && typeof OffscreenCanvas === 'function'
+  return typeof window !== 'undefined' && typeof MessageChannel === 'function'
 }
 
-export type PreviewTarget = { id?: string; tag?: 'body' | 'canvas' }
+export type PreviewTarget = { id?: string; selector?: string; tag?: 'body' | 'canvas' }
 export type HtmlInteractionStep =
   | { action: 'click'; target: PreviewTarget }
+  | { action: 'fill'; target: PreviewTarget; value: string }
   | { action: 'press'; target?: PreviewTarget; key: string }
   | { action: 'wait'; milliseconds: number }
-  | { action: 'expect-text'; target: PreviewTarget; expected: string }
+  | { action: 'expect-text'; target: PreviewTarget; expected?: string; contains?: string }
+  | { action: 'expect-visible'; target: PreviewTarget; visible?: boolean }
   | { action: 'expect-pixel'; target?: PreviewTarget; x: number; y: number; expected: string }
 
 export interface HtmlInteractionReport {

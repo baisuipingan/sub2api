@@ -11,6 +11,7 @@
       sidebarCollapsed ? 'w-[106px] lg:w-[106px]' : 'w-[280px]',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
     ]"
+    @wheel="handleSidebarWheel"
   >
     <button
       type="button"
@@ -419,6 +420,33 @@ async function restoreSidebarScroll(key: string) {
     sidebarNavRef.value.scrollTop = workspaceNavigation.scrollPositions[key] ?? 0
   }
   restoringSidebar = false
+}
+
+// 隔离侧栏滚轮事件：当侧栏内无可纵向滚动区域或已滚到边界时阻止滚动穿透到右侧主页面
+function handleSidebarWheel(event: WheelEvent) {
+  if (event.ctrlKey || event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+  const root = sidebarRef.value
+  if (!root) return
+
+  let el = event.target instanceof HTMLElement ? event.target : null
+  while (el && el !== root) {
+    const style = window.getComputedStyle(el)
+    const scrollableY = (style.overflowY === 'auto' || style.overflowY === 'scroll')
+      && el.scrollHeight > el.clientHeight + 1
+    if (scrollableY) {
+      const atTop = el.scrollTop <= 0
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+      if ((event.deltaY < 0 && !atTop) || (event.deltaY > 0 && !atBottom)) {
+        return
+      }
+      event.preventDefault()
+      return
+    }
+    el = el.parentElement
+  }
+
+  // 侧栏当前区域无任何可滚动空间（例如工作台顶部菜单或历史记录未溢出），直接阻断穿透
+  event.preventDefault()
 }
 const canManageWorkbench = computed(() => isAdmin.value && router.hasRoute('AdminWorkbench'))
 const canOpenWorkbenchChat = computed(() => workbenchStatus.value?.browser_native_enabled)

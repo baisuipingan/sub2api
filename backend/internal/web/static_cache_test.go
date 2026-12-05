@@ -69,6 +69,17 @@ func TestApplyRuntimeWorkerHeaders(t *testing.T) {
 	applyRuntimeWorkerHeaders(header, "assets/web-project-validation.worker-AbCd1234.js")
 	assert.Equal(t, isolatedWorkerCSP, header.Get("Content-Security-Policy"))
 	assert.True(t, isBundledRuntimeAsset("assets/esbuild-AbCd1234.wasm"))
+
+	sandboxHeader := make(http.Header)
+	sandboxHeader.Set("X-Frame-Options", "DENY")
+	applyRuntimeWorkerHeaders(sandboxHeader, workbenchSandboxPath)
+	assert.Equal(t, workbenchSandboxCSP, sandboxHeader.Get("Content-Security-Policy"))
+	assert.Equal(t, "SAMEORIGIN", sandboxHeader.Get("X-Frame-Options"))
+	assert.Contains(t, workbenchSandboxCSP, "sandbox allow-scripts;")
+	assert.NotContains(t, workbenchSandboxCSP, "allow-same-origin")
+	assert.Contains(t, workbenchSandboxCSP, "connect-src 'none'")
+	assert.Contains(t, workbenchSandboxCSP, "form-action 'none'")
+	assert.True(t, isBundledRuntimeAsset(workbenchSandboxPath))
 }
 
 func TestServeCompressedOfficeAsset(t *testing.T) {
