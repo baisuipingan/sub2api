@@ -48,6 +48,9 @@ export default {
     },
     chat: {
       openingWorkspace: '正在打开工作区…',
+      resumeTask: '继续任务',
+      retryCurrentStep: '重试当前步骤',
+      newModelCallNotice: '继续可能发起新的模型调用并产生费用。原调用的费用可能仍未确认。',
       reload: '重新加载',
       welcomeTitle: '今天想做什么？',
       welcomeSubtitle: '支持编写并预览交互网页、处理 Word/Excel/PPT 文档、联网调研与多步骤目标执行',

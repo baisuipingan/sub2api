@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -86,8 +87,9 @@ func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days in
 	if days < 1 || days > 90 {
 		return nil, service.ErrOfficeInvalid
 	}
-	now := time.Now()
-	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	loc := timezone.Location()
+	now := time.Now().In(loc)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	since := todayStart.AddDate(0, 0, -(days - 1))
 
 	stats := &service.WorkbenchAdminStats{
@@ -111,26 +113,12 @@ func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days in
 	defer func() { _ = tx.Rollback() }()
 
 	var usageModelCalls int64
-	var opModelCalls int64
 	err = tx.QueryRowContext(ctx, `WITH conv_stats AS (
 		SELECT COUNT(*) AS total_conv,
-		       COUNT(*) FILTER (WHERE c.updated_at >= $1) AS period_conv
+		       COUNT(*) FILTER (WHERE c.updated_at >= $1 AND c.updated_at < $2) AS period_conv
 		FROM hahacode_browser_conversations c
 		JOIN users u ON u.id = c.user_id
 		WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL
-	), model_ops AS (
-		SELECT COUNT(*) AS total_ops,
-		       COUNT(*) FILTER (WHERE m.status = 'succeeded') AS succeeded_ops,
-		       COUNT(*) FILTER (WHERE m.status IN ('failed', 'unknown')) AS failed_ops
-		FROM hahacode_browser_model_operations m
-		JOIN users u ON u.id = m.user_id
-		WHERE u.deleted_at IS NULL AND m.created_at >= $1
-	), search_ops AS (
-		SELECT COUNT(*) FILTER (WHERE s.status = 'succeeded') AS succeeded_searches,
-		       COUNT(*) FILTER (WHERE s.status IN ('failed', 'expired')) AS failed_searches
-		FROM hahacode_search_operations s
-		JOIN users u ON u.id = s.user_id
-		WHERE u.deleted_at IS NULL AND s.created_at >= $1
 	), usage_agg AS (
 		SELECT COUNT(*) FILTER (WHERE ul.search_provider IS NULL) AS model_usage_calls,
 		       COALESCE(SUM(ul.input_tokens), 0) AS input_tokens,
@@ -139,59 +127,51 @@ func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days in
 		       COALESCE(SUM(ul.actual_cost), 0) AS total_cost,
 		       COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.search_provider IS NOT NULL), 0) AS search_cost
 		FROM usage_logs ul
-		JOIN api_keys k ON k.id = ul.api_key_id
+		JOIN api_keys k ON k.id = ul.api_key_id AND k.user_id = ul.user_id
 		JOIN users u ON u.id = ul.user_id
-		WHERE k.purpose = 'workbench' AND u.deleted_at IS NULL AND ul.created_at >= $1
+		WHERE k.purpose = $3 AND u.deleted_at IS NULL AND ul.created_at >= $1 AND ul.created_at < $2
 	), active_u AS (
 		SELECT COUNT(DISTINCT uid) AS cnt FROM (
 			SELECT c.user_id AS uid FROM hahacode_browser_conversations c
 			JOIN users u ON u.id = c.user_id
-			WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL AND c.updated_at >= $1
-			UNION
+			WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL AND c.updated_at >= $1 AND c.updated_at < $2
+			UNION ALL
 			SELECT m.user_id AS uid FROM hahacode_browser_model_operations m
 			JOIN users u ON u.id = m.user_id
-			WHERE u.deleted_at IS NULL AND m.created_at >= $1
-			UNION
+			WHERE u.deleted_at IS NULL AND m.created_at >= $1 AND m.created_at < $2
+			UNION ALL
+			SELECT s.user_id AS uid FROM hahacode_search_operations s
+			JOIN api_keys k ON k.id = s.api_key_id AND k.user_id = s.user_id
+			JOIN users u ON u.id = s.user_id
+			WHERE k.purpose = $3 AND u.deleted_at IS NULL AND s.created_at >= $1 AND s.created_at < $2
+			UNION ALL
 			SELECT ul.user_id AS uid FROM usage_logs ul
-			JOIN api_keys k ON k.id = ul.api_key_id
+			JOIN api_keys k ON k.id = ul.api_key_id AND k.user_id = ul.user_id
 			JOIN users u ON u.id = ul.user_id
-			WHERE k.purpose = 'workbench' AND u.deleted_at IS NULL AND ul.created_at >= $1
+			WHERE k.purpose = $3 AND u.deleted_at IS NULL AND ul.created_at >= $1 AND ul.created_at < $2
 		) combined
 	)
 	SELECT active_u.cnt, conv_stats.total_conv, conv_stats.period_conv,
-	       model_ops.total_ops, model_ops.succeeded_ops, model_ops.failed_ops,
-	       search_ops.succeeded_searches, search_ops.failed_searches,
 	       usage_agg.model_usage_calls, usage_agg.input_tokens, usage_agg.output_tokens,
 	       usage_agg.cache_tokens, usage_agg.total_cost, usage_agg.search_cost
 	FROM active_u
 	CROSS JOIN conv_stats
-	CROSS JOIN model_ops
-	CROSS JOIN search_ops
-	CROSS JOIN usage_agg`, since).Scan(
+	CROSS JOIN usage_agg`, since, now, service.APIKeyPurposeWorkbench).Scan(
 		&stats.ActiveUsers, &stats.TotalConversations, &stats.PeriodConversations,
-		&opModelCalls, &stats.ModelSucceeded, &stats.ModelFailed,
-		&stats.SearchCalls, &stats.SearchFailed,
 		&usageModelCalls, &stats.InputTokens, &stats.OutputTokens,
 		&stats.CacheTokens, &stats.TotalCostUSD, &stats.SearchCostUSD,
 	)
 	if err != nil {
 		return nil, err
 	}
-	stats.ModelCalls = opModelCalls
-	if usageModelCalls > stats.ModelCalls {
-		stats.ModelCalls = usageModelCalls
-	}
-	if stats.ModelSucceeded == 0 && usageModelCalls > 0 {
-		stats.ModelSucceeded = max(0, usageModelCalls-stats.ModelFailed)
-	}
 	stats.TotalTokens = stats.InputTokens + stats.OutputTokens + stats.CacheTokens
 
 	// 按日统计对话活跃数
-	convRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(c.updated_at, 'YYYY-MM-DD') AS day, COUNT(*)
+	convRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(c.updated_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day, COUNT(*)
 		FROM hahacode_browser_conversations c
 		JOIN users u ON u.id = c.user_id
-		WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL AND c.updated_at >= $1
-		GROUP BY day`, since)
+		WHERE c.deleted_at IS NULL AND u.deleted_at IS NULL AND c.updated_at >= $1 AND c.updated_at < $2
+		GROUP BY day`, since, now, loc.String())
 	if err != nil {
 		return nil, err
 	}
@@ -213,23 +193,27 @@ func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days in
 	_ = convRows.Close()
 
 	// 按日统计模型调用与失败次数
-	opRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(m.created_at, 'YYYY-MM-DD') AS day,
+	opRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(m.created_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day,
 		COUNT(*) AS total,
+		COUNT(*) FILTER (WHERE m.status = 'succeeded') AS succeeded,
 		COUNT(*) FILTER (WHERE m.status IN ('failed', 'unknown')) AS failed
 		FROM hahacode_browser_model_operations m
 		JOIN users u ON u.id = m.user_id
-		WHERE u.deleted_at IS NULL AND m.created_at >= $1
-		GROUP BY day`, since)
+		WHERE u.deleted_at IS NULL AND m.created_at >= $1 AND m.created_at < $2
+		GROUP BY day`, since, now, loc.String())
 	if err != nil {
 		return nil, err
 	}
 	for opRows.Next() {
 		var day string
-		var total, failed int64
-		if err = opRows.Scan(&day, &total, &failed); err != nil {
+		var total, succeeded, failed int64
+		if err = opRows.Scan(&day, &total, &succeeded, &failed); err != nil {
 			_ = opRows.Close()
 			return nil, err
 		}
+		stats.ModelCalls += total
+		stats.ModelSucceeded += succeeded
+		stats.ModelFailed += failed
 		if idx, ok := trendIndex[day]; ok {
 			stats.DailyTrend[idx].ModelCalls = total
 			stats.DailyTrend[idx].FailedCalls = failed
@@ -241,33 +225,33 @@ func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days in
 	}
 	_ = opRows.Close()
 
-	// 按日统计工作台 Token、费用与搜索次数
-	usageRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(ul.created_at, 'YYYY-MM-DD') AS day,
-		COUNT(*) FILTER (WHERE ul.search_provider IS NULL) AS model_calls,
-		COUNT(*) FILTER (WHERE ul.search_provider IS NOT NULL) AS search_calls,
+	// Browser operation receipts use client:hahacode-model-* as the usage ID.
+	// Count historical calls without that receipt namespace once, from the ledger.
+	usageRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(ul.created_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day,
+		COUNT(*) FILTER (WHERE ul.search_provider IS NULL AND ul.request_id NOT LIKE 'client:hahacode-model-%'
+			AND (ul.actual_cost > 0 OR ul.input_tokens > 0 OR ul.output_tokens > 0 OR ul.cache_read_tokens > 0 OR ul.cache_creation_tokens > 0)) AS historical_calls,
 		COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS tokens,
 		COALESCE(SUM(ul.actual_cost), 0) AS cost_usd
 		FROM usage_logs ul
-		JOIN api_keys k ON k.id = ul.api_key_id
+		JOIN api_keys k ON k.id = ul.api_key_id AND k.user_id = ul.user_id
 		JOIN users u ON u.id = ul.user_id
-		WHERE k.purpose = 'workbench' AND u.deleted_at IS NULL AND ul.created_at >= $1
-		GROUP BY day`, since)
+		WHERE k.purpose = $4 AND u.deleted_at IS NULL AND ul.created_at >= $1 AND ul.created_at < $2
+		GROUP BY day`, since, now, loc.String(), service.APIKeyPurposeWorkbench)
 	if err != nil {
 		return nil, err
 	}
 	for usageRows.Next() {
 		var day string
-		var mCalls, sCalls, tokens int64
+		var historicalCalls, tokens int64
 		var cost float64
-		if err = usageRows.Scan(&day, &mCalls, &sCalls, &tokens, &cost); err != nil {
+		if err = usageRows.Scan(&day, &historicalCalls, &tokens, &cost); err != nil {
 			_ = usageRows.Close()
 			return nil, err
 		}
+		stats.ModelCalls += historicalCalls
+		stats.ModelSucceeded += historicalCalls
 		if idx, ok := trendIndex[day]; ok {
-			if mCalls > stats.DailyTrend[idx].ModelCalls {
-				stats.DailyTrend[idx].ModelCalls = mCalls
-			}
-			stats.DailyTrend[idx].SearchCalls = sCalls
+			stats.DailyTrend[idx].ModelCalls += historicalCalls
 			stats.DailyTrend[idx].Tokens = tokens
 			stats.DailyTrend[idx].CostUSD = cost
 		}
@@ -278,18 +262,47 @@ func (r *officeAgentRepository) AdminWorkbenchStats(ctx context.Context, days in
 	}
 	_ = usageRows.Close()
 
+	searchRows, err := tx.QueryContext(ctx, `SELECT TO_CHAR(s.created_at AT TIME ZONE $3, 'YYYY-MM-DD') AS day,
+		COUNT(*) FILTER (WHERE s.status = 'succeeded'), COUNT(*) FILTER (WHERE s.status IN ('failed', 'expired'))
+		FROM hahacode_search_operations s
+		JOIN api_keys k ON k.id = s.api_key_id AND k.user_id = s.user_id
+		JOIN users u ON u.id = s.user_id
+		WHERE k.purpose = $4 AND u.deleted_at IS NULL AND s.created_at >= $1 AND s.created_at < $2
+		GROUP BY day`, since, now, loc.String(), service.APIKeyPurposeWorkbench)
+	if err != nil {
+		return nil, err
+	}
+	for searchRows.Next() {
+		var day string
+		var succeeded, failed int64
+		if err = searchRows.Scan(&day, &succeeded, &failed); err != nil {
+			_ = searchRows.Close()
+			return nil, err
+		}
+		stats.SearchCalls += succeeded
+		stats.SearchFailed += failed
+		if idx, ok := trendIndex[day]; ok {
+			stats.DailyTrend[idx].SearchCalls = succeeded
+		}
+	}
+	if err = searchRows.Err(); err != nil {
+		_ = searchRows.Close()
+		return nil, err
+	}
+	_ = searchRows.Close()
+
 	// 模型分布 Top 8（仅统计工作台模型调用，排除联网搜索占位记录）
 	modelRows, err := tx.QueryContext(ctx, `SELECT ul.model,
 		COUNT(*) AS requests,
 		COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS tokens,
 		COALESCE(SUM(ul.actual_cost), 0) AS cost_usd
 		FROM usage_logs ul
-		JOIN api_keys k ON k.id = ul.api_key_id
+		JOIN api_keys k ON k.id = ul.api_key_id AND k.user_id = ul.user_id
 		JOIN users u ON u.id = ul.user_id
-		WHERE k.purpose = 'workbench' AND ul.search_provider IS NULL AND u.deleted_at IS NULL AND ul.created_at >= $1
+		WHERE k.purpose = $3 AND ul.search_provider IS NULL AND u.deleted_at IS NULL AND ul.created_at >= $1 AND ul.created_at < $2
 		GROUP BY ul.model
 		ORDER BY requests DESC, cost_usd DESC
-		LIMIT 8`, since)
+		LIMIT 8`, since, now, service.APIKeyPurposeWorkbench)
 	if err != nil {
 		return nil, err
 	}

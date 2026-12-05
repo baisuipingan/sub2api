@@ -48,6 +48,9 @@ export default {
     },
     chat: {
       openingWorkspace: 'Opening workspace…',
+      resumeTask: 'Resume task',
+      retryCurrentStep: 'Retry this step',
+      newModelCallNotice: 'Continuing may start a new model request and incur charges. The cost of the original request may still be unconfirmed.',
       reload: 'Reload',
       welcomeTitle: 'What would you like to build today?',
       welcomeSubtitle: 'Build interactive web apps with live preview, edit Office documents, search the web, and run multi-step goals',

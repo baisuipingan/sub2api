@@ -167,13 +167,16 @@
                 <div v-if="!active && resumable" class="wb-resume-strip native-resume" role="status">
                   <div class="wb-resume-copy">
                     <span class="wb-resume-dot" aria-hidden="true" />
-                    <p>{{ resumeStripMessage }}</p>
+                    <p>
+                      {{ resumeStripMessage }}
+                      <template v-if="!checkpoint?.stopRequested && !checkpoint?.pending">{{ t('workbench.chat.newModelCallNotice') }}</template>
+                    </p>
                   </div>
                   <div class="wb-resume-actions">
                     <button v-if="checkpoint?.stopRequested" type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="resume(true)">确认停止状态</button>
                     <template v-else>
                       <button v-if="!pausedGoalTurn" type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="resume()">
-                        {{ checkpoint?.pending ? '继续任务' : '重试当前步骤' }}
+                        {{ checkpoint?.pending ? t('workbench.chat.resumeTask') : t('workbench.chat.retryCurrentStep') }}
                       </button>
                       <button type="button" class="wb-mono-btn is-ghost" :disabled="pending || runtime.busy" @click="resume(true)">结束这轮</button>
                     </template>

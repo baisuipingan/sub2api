@@ -53,11 +53,12 @@
             <span class="wb-kpi-label">{{ t('admin.workbench.overview.modelCalls') }}</span>
             <strong class="wb-kpi-value">{{ stats ? stats.model_calls.toLocaleString(locale) : '—' }}</strong>
             <span class="wb-kpi-sub">
-              <template v-if="stats && stats.model_calls > 0">
+              <template v-if="stats && successRate !== null">
                 <span class="wb-dot" :class="successRate >= 95 ? 'is-on' : 'is-warn'" />
                 {{ t('admin.workbench.overview.successRateSub', { rate: successRateText, failed: stats.model_failed }) }}
               </template>
-              <template v-else>{{ t('admin.workbench.overview.noCallsYet') }}</template>
+              <template v-else-if="stats?.model_calls">{{ t('admin.workbench.overview.noFinalCalls') }}</template>
+              <template v-else>{{ stats ? t('admin.workbench.overview.noCallsYet') : '—' }}</template>
             </span>
           </div>
 
@@ -357,14 +358,13 @@ const enabledFeatureCount = computed(() => featureRows.value.filter((f) => f.ena
 
 const successRate = computed(() => {
   const s = stats.value
-  if (!s || s.model_calls <= 0) return 100
-  const ok = Math.max(0, s.model_calls - s.model_failed)
-  return (ok / s.model_calls) * 100
+  if (!s || s.model_succeeded + s.model_failed === 0) return null
+  return (s.model_succeeded / (s.model_succeeded + s.model_failed)) * 100
 })
 
 const successRateText = computed(() => {
   const rate = successRate.value
-  return rate === 100 ? '100' : rate.toFixed(1)
+  return rate === 100 ? '100' : (rate?.toFixed(1) ?? '')
 })
 
 function metricValueOf(point: WorkbenchAdminStats['daily_trend'][number], metric: MetricKey) {
@@ -427,7 +427,7 @@ const hoveredPointSummary = computed(() => {
   if (!bar) return ''
   const p = bar.raw
   const failText = p.failed_calls > 0 ? `（${t('admin.workbench.overview.hoverFailedNote', { failed: p.failed_calls })}）` : ''
-  return `${p.date} · ${p.model_calls} ${t('admin.workbench.overview.colRequests')}${failText} · ${formatCompactTokens(p.tokens)} Token · ${formatUsd(p.cost_usd)}`
+  return `${p.date} · ${p.model_calls + p.search_calls} ${t('admin.workbench.overview.colRequests')}${failText} · ${formatCompactTokens(p.tokens)} Token · ${formatUsd(p.cost_usd)}`
 })
 
 function formatUsd(amount: number) {
@@ -446,6 +446,7 @@ function formatCompactTokens(tokens: number) {
 function selectDays(days: (typeof dayOptions)[number]) {
   if (selectedDays.value === days) return
   selectedDays.value = days
+  stats.value = null
   hoveredIndex.value = -1
   void load()
 }

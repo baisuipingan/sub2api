@@ -73,15 +73,15 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     statusUserId.value = userId
     const request = workbenchChatApi.status()
       .then(result => {
-        if (auth.user?.id === userId) {
-          status.value = result
-          statusLoaded.value = true
-        }
+        if (auth.user?.id !== userId) return null
+        if (statusInflight !== request) return status.value
+        status.value = result
+        statusLoaded.value = true
         return result
       })
       .catch(() => {
         // 保持上次已知状态，防止网络瞬断导致导航闪烁消失
-        return statusUserId.value === userId ? status.value : null
+        return auth.user?.id === userId && statusUserId.value === userId ? status.value : null
       })
       .finally(() => {
         if (statusInflight === request) statusInflight = undefined
@@ -176,6 +176,16 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
   }
 
+  function refreshSidebarHistory(epoch = historyEpoch) {
+    if (chatHost.value || !activeProjectSync || epoch !== historyEpoch) return
+    void activeProjectSync.refresh()
+      .then(() => refreshLocalSnapshot(epoch))
+      .catch(() => {
+        if (epoch === historyEpoch) projectError.value = '暂时无法同步项目。'
+      })
+    void pullRemoteList(false, epoch)
+  }
+
   async function startHistory(userId: number) {
     teardownHistory()
     const epoch = historyEpoch
@@ -211,16 +221,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       }
 
       await refreshLocalSnapshot(epoch)
-      if (epoch !== historyEpoch) return
       // 当对话主视图未接管时，由共享 Store 负责远端项目与对话同步
-      if (!chatHost.value) {
-        void activeProjectSync.refresh()
-          .then(() => refreshLocalSnapshot(epoch))
-          .catch(() => {
-            if (epoch === historyEpoch) projectError.value = '暂时无法同步项目。'
-          })
-        void pullRemoteList(false, epoch)
-      }
+      refreshSidebarHistory(epoch)
     } catch (cause) {
       if (epoch === historyEpoch) {
         projectError.value = cause instanceof Error ? cause.message : '无法打开工作台数据。'
@@ -240,8 +242,13 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         void startHistory(userId)
       }
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
+
+  watch(chatHost, (host, previous) => {
+    // The sidebar remains active when switching from chat to files or extensions.
+    if (!host && previous && historyConsumers.value > 0) refreshSidebarHistory()
+  })
 
   function retainHistory(): () => void {
     historyConsumers.value += 1
@@ -271,14 +278,18 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   async function refreshProjects(userId: number): Promise<NativeWorkspaceProject[]> {
     assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
+      const epoch = historyEpoch
       const list = await activeProjectSync.refresh()
-      await refreshLocalSnapshot(historyEpoch)
+      await refreshLocalSnapshot(epoch)
+      assertWorkbenchAccountToken(userId)
       return list
     }
     const lease = await acquireSharedNativeWorkspace(userId)
     const sync = createNativeProjectCloudSync(userId, lease.workspace)
     try {
-      return await sync.refresh()
+      const list = await sync.refresh()
+      assertWorkbenchAccountToken(userId)
+      return list
     } finally {
       sync.close()
       lease.release()
@@ -294,19 +305,23 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const { userId, name, project, projectId } = input
     assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
+      const epoch = historyEpoch
       const saved = project
         ? await activeProjectSync.rename(project.id, name, project.cloudRevision)
         : await activeProjectSync.create(name, projectId ?? crypto.randomUUID())
-      projects.value = [saved, ...projects.value.filter(item => item.id !== saved.id)]
+      assertWorkbenchAccountToken(userId)
+      if (epoch === historyEpoch) projects.value = [saved, ...projects.value.filter(item => item.id !== saved.id)]
       return saved
     }
     const lease = await acquireSharedNativeWorkspace(userId)
     const sync = createNativeProjectCloudSync(userId, lease.workspace)
     try {
       assertWorkbenchAccountToken(userId)
-      return project
+      const saved = project
         ? await sync.rename(project.id, name, project.cloudRevision)
         : await sync.create(name, projectId ?? crypto.randomUUID())
+      assertWorkbenchAccountToken(userId)
+      return saved
     } finally {
       sync.close()
       lease.release()
@@ -316,8 +331,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   async function moveConversationToProject(userId: number, sessionId: string, projectId?: string) {
     assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
+      const epoch = historyEpoch
       await activeProjectSync.moveConversation(sessionId, projectId)
-      await refreshLocalSnapshot(historyEpoch)
+      await refreshLocalSnapshot(epoch)
+      assertWorkbenchAccountToken(userId)
       return
     }
     const lease = await acquireSharedNativeWorkspace(userId)
@@ -325,6 +342,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     try {
       assertWorkbenchAccountToken(userId)
       await sync.moveConversation(sessionId, projectId)
+      assertWorkbenchAccountToken(userId)
     } finally {
       sync.close()
       lease.release()

@@ -13,7 +13,7 @@
     --oxa-hover: #f0f2f7;
     --oxa-ink: #121537;
     --oxa-text-2: #5f6276;
-    --oxa-text-3: #a2a5b5;
+    --oxa-text-3: #6b7187;
     --oxa-border: #f0f0f2;
     --oxa-border-head: #e5e6ee;
     --oxa-border-ctrl: #ebedf1;
@@ -41,8 +41,8 @@
     --oxa-modal: #1e1e2c;
     --oxa-hover: #262636;
     --oxa-ink: #ffffff;
-    --oxa-text-2: #7f8297;
-    --oxa-text-3: #565772;
+    --oxa-text-2: #a2a5b5;
+    --oxa-text-3: #9399ae;
     --oxa-border: #1e1e2c;
     --oxa-border-head: #1e1e2c;
     --oxa-border-ctrl: #323347;
@@ -3521,6 +3521,7 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  min-width: 0;
   gap: 10px;
   padding: 10px 20px;
   border-right: 1px solid var(--oxa-border);
@@ -3528,6 +3529,14 @@
 
 .oxa-admin-asset-cell:last-child {
   border-right: 0;
+}
+
+@media (max-width: 1119px) {
+  .oxa-admin-asset-cell {
+    flex-direction: column;
+    gap: 4px;
+    padding-inline: 12px;
+  }
 }
 
 @media (max-width: 1023px) {
@@ -3548,7 +3557,9 @@
 .oxa-admin-asset-val {
   display: inline-flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -3852,9 +3863,8 @@
   height: auto;
 }
 
-/* 分布卡头部分层解耦：第一行放主维度 Tabs 与总数，第二行轻量化放指标与来源口径，告别两串药丸粘连 */
 .oxa-usage-dist .dist-panel-head {
-  grid-template: "tabs tabs count" auto "metric source source" auto / max-content minmax(0, 1fr) max-content;
+  grid-template: "tabs metric source count" auto / max-content max-content minmax(0, 1fr) max-content;
   gap: 10px 8px;
   border: 0;
   padding: 20px 28px 10px;

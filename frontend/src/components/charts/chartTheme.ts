@@ -36,7 +36,7 @@ export function oxaChartColor(index: number): string {
 export function oxaChartAxisColors(isDark: boolean) {
   return {
     ink: isDark ? '#ffffff' : '#121537',
-    text: isDark ? '#7f8297' : '#a2a5b5',
+    text: isDark ? '#a2a5b5' : '#656b82',
     grid: isDark ? '#3a3b4b' : '#edeef6',
     sliceBorder: isDark ? '#151520' : '#ffffff',
   }
