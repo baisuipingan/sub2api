@@ -178,3 +178,51 @@ func TestBrowserModelDisallowsUncertainUpstreamFailover(t *testing.T) {
 	require.False(t, BrowserModelMayFailover(ctx, &UpstreamFailoverError{StatusCode: http.StatusBadGateway}))
 	require.True(t, outcome.upstreamUncertain)
 }
+
+func TestBrowserModelStreamClassifiesUpstreamSSEErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		frame string
+		want  string
+	}{
+		{
+			name:  "service busy message",
+			frame: `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"The service is busy. Please retry later."}}}` + "\n\n",
+			want:  "MODEL_UPSTREAM_UNAVAILABLE",
+		},
+		{
+			name:  "busy message without code",
+			frame: `data: {"type":"response.failed","response":{"status":"failed","error":{"message":"The service is busy. Please retry later."}}}` + "\n\n",
+			want:  "MODEL_UPSTREAM_UNAVAILABLE",
+		},
+		{
+			name:  "rate limit error",
+			frame: `data: {"type":"error","error":{"code":"rate_limit_exceeded","message":"Too many requests"}}` + "\n\n",
+			want:  "MODEL_UPSTREAM_RATE_LIMITED",
+		},
+		{
+			name:  "context length exceeded",
+			frame: `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"maximum context length"}}}` + "\n\n",
+			want:  "MODEL_CONTEXT_TOO_LARGE",
+		},
+		{
+			name:  "quota exhausted",
+			frame: `data: {"type":"error","error":{"type":"insufficient_quota","message":"quota exceeded"}}` + "\n\n",
+			want:  "MODEL_QUOTA_EXHAUSTED",
+		},
+		{
+			name:  "unknown failure fallback",
+			frame: `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"weird_unknown","message":"something else"}}}` + "\n\n",
+			want:  "MODEL_RESPONSE_FAILED",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, writer := testBrowserModelWriter()
+			_, err := writer.Write([]byte(tc.frame))
+			require.NoError(t, err)
+			result := writer.result(context.Background(), workbenchGatewayOutcome{})
+			require.Equal(t, BrowserModelFailed, result.Status)
+			require.Equal(t, tc.want, result.ErrorCode)
+		})
+	}
+}

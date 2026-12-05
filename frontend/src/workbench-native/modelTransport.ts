@@ -314,7 +314,7 @@ function operationFailureForReceipt(
       return failure('permanent', 'MODEL_RETRY_LIMIT_REACHED', `已达到 5 次安全重试上限（${code}）。`, operation, 'receipt')
     }
     return failure(receipt.retryable ? 'recoverable' : 'permanent', code,
-      receipt.retryable ? `模型请求暂时失败（${code}）。` : modelFailure(code), operation, 'receipt')
+      modelFailure(code), operation, 'receipt')
   }
   if (receipt?.status === 'running' || receipt?.status === 'succeeded') {
     return failure('recoverable', fallbackCode, fallbackMessage, operation, 'receipt')
@@ -945,14 +945,32 @@ function modelFailure(code?: string) {
     case 'INSUFFICIENT_BALANCE': return '余额不足，请充值后再试。'
     case 'MODEL_ROUTE_CHANGED':
     case 'MODEL_NOT_FOUND': return '工作台当前分组无法调用此模型。'
-    case 'MODEL_OPERATION_KEY_UNAVAILABLE': return '暂时无法使用系统分配的 Agent专用 Key，请联系管理员。'
+    case 'MODEL_OPERATION_KEY_UNAVAILABLE': return '暂时无法使用系统分配的 Agent 专用 Key，请联系管理员。'
     case 'MODEL_OPERATION_CANCELLED': return '模型调用已取消。'
-    case 'MODEL_OPERATION_CAPACITY': return '当前模型请求较多，稍后会自动重试。'
+    case 'MODEL_OPERATION_CAPACITY':
+    case 'GATEWAY_QUEUE_FULL':
+    case 'GATEWAY_CONCURRENCY_LIMIT': return '当前模型请求较多，请稍后重试。'
     case 'MODEL_UPSTREAM_ACCESS_DENIED': return '模型上游拒绝访问或触发风控拦截，请切换模型或检查上游账号配置。'
-    case 'MODEL_UPSTREAM_RATE_LIMITED': return '当前模型上游请求已达频率上限，请稍后重试或切换模型。'
-    case 'MODEL_UPSTREAM_UNAVAILABLE': return '当前模型暂时没有可用上游，请稍后重试或切换模型。'
+    case 'MODEL_UPSTREAM_RATE_LIMITED':
+    case 'RATE_LIMIT_EXCEEDED':
+    case 'HTTP_429': return '当前模型上游请求已达频率上限，请稍后重试或切换模型。'
+    case 'MODEL_UPSTREAM_UNAVAILABLE':
+    case 'HTTP_502':
+    case 'HTTP_503':
+    case 'HTTP_504': return '当前模型上游服务繁忙或暂时不可用，请稍后重试或切换模型。'
     case 'MODEL_QUOTA_EXHAUSTED': return '当前模型调用额度已用完，请稍后重试或切换模型。'
     case 'MODEL_CONTEXT_TOO_LARGE': return '对话内容超出模型上下文上限，可点击右下角上下文圆环提炼状态并开启新对话。'
-    default: return code ? `模型调用未完成（${code}）。` : '模型调用未完成。'
+    case 'MODEL_RESPONSE_FAILED': return '模型上游返回异常，未能生成有效回复，请稍后重试或切换模型。'
+    case 'MODEL_RESPONSE_INCOMPLETE': return '模型输出被中途截断，未能生成完整回答，请重试或缩小单步任务范围。'
+    case 'MODEL_REQUEST_FAILED': return '模型请求发送失败，请稍后重试或切换模型。'
+    case 'MODEL_STREAM_TIMEOUT': return '上游模型响应超时，请稍后重试或切换模型。'
+    case 'MODEL_OPERATION_INTERRUPTED': return '模型请求中途被中断，请重新发送或继续重试。'
+    case 'MODEL_STREAM_FINISH_MISSING': return '上游流式响应提前断开，请重试或切换模型。'
+    case 'MODEL_RESPONSE_TOO_LARGE': return '单步输出体积超出上限，未能完整保存，请重试或拆分需求。'
+    case 'MODEL_OPERATION_NOT_RETRYABLE': return '本次模型调用失败且无法自动重试，请重新发送或切换模型。'
+    case 'MODEL_OPERATION_RESULT_UNKNOWN':
+    case 'MODEL_OPERATION_UPSTREAM_UNCONFIRMED':
+    case 'MODEL_OPERATION_SETTLEMENT_UNCONFIRMED': return '模型响应状态未确认，请重新发送或稍后查看账单记录。'
+    default: return code ? `模型调用失败（${code}），请稍后重试。` : '模型调用失败，请稍后重试。'
   }
 }

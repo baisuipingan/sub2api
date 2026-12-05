@@ -82,9 +82,9 @@
                       <code v-for="skill in turn.loadedSkills" :key="skill.pluginId + '/' + skill.name" :title="skill.pluginId + '/' + skill.name">${{ skill.name }}</code>
                     </div>
 
-                    <!-- 无头像极简编辑风回复流（对齐 Grok 网页端），含直出任务清单 -->
+                    <!-- 无头像极简编辑风回复流（对齐 Grok 网页端），含直出任务清单与内联报错卡片 -->
                     <div
-                      v-if="part.running || part.process.length || part.text || part.files.length || part.citations.length || part.elapsedMs !== undefined || part.canBranch"
+                      v-if="part.running || part.process.length || part.text || part.files.length || part.citations.length || part.error || part.elapsedMs !== undefined || part.canBranch"
                       class="wb-assistant-turn"
                       :class="{ 'is-latest': turnIndex === turnViews.length - 1 && index === turn.parts.length - 1, 'is-running': part.running }"
                     >
@@ -143,6 +143,24 @@
                           @download="downloadById($event.version_id)"
                           @reference="replyActions.get(part.id)?.showReference($event.id)"
                         />
+                        <!-- 模型调用失败时直接在回复槽位展示清晰报错卡片，避免底部空白与误导性省略号 -->
+                        <div v-if="!part.running && part.error" class="wb-reply-error" role="alert">
+                          <div class="wb-reply-error-head">
+                            <span class="wb-reply-error-icon" aria-hidden="true">!</span>
+                            <span class="wb-reply-error-title">模型响应失败</span>
+                          </div>
+                          <p class="wb-reply-error-text">{{ part.error }}</p>
+                          <div v-if="part.canRetryFailed" class="wb-reply-error-actions">
+                            <button
+                              type="button"
+                              class="wb-mono-btn is-primary"
+                              :disabled="active || pending || checkingSession || resumable"
+                              @click="resendFailedTurn(part.user)"
+                            >
+                              重新发送
+                            </button>
+                          </div>
+                        </div>
                         <NativeReplyActions
                           v-if="!part.running && (part.text || part.citations.length || part.canBranch)"
                           :ref="instance => assignReplyActions(part.id, instance)"
@@ -503,11 +521,30 @@ const goalRunning = computed(() => active.value && !!goal.value?.lastRunId && go
 const pausedGoalTurn = computed(() => goal.value?.status === 'paused' && goal.value.lastRunId === checkpoint.value?.runId)
 const turns = computed(() => syncTurnPresentation(active.value && runtime.checkpoint ? runtime.turns : diskCheckpoint.value?.turns ?? [], conversationChanges.value))
 const hasLiveTurn = computed(() => active.value && !!runtime.checkpoint && turns.value.at(-1)?.runId === runtime.checkpoint.runId)
+const syncedFailedErrors = computed(() => {
+  const map = new Map<string, string>()
+  for (const turn of selectedConversationTurns(conversationChanges.value)) {
+    if (turn.status === 'failed' && turn.error_summary) {
+      map.set(turn.id, turn.error_summary)
+    }
+  }
+  return map
+})
+const activeSessionRuntimeError = computed(() => (
+  runtime.sessionId === sessionId.value && runtime.error ? runtime.error : ''
+))
+const latestFailedTurnError = computed(() => {
+  if (active.value || resumable.value) return ''
+  if (activeSessionRuntimeError.value) return activeSessionRuntimeError.value
+  if (checkpoint.value?.status === 'failed') return checkpoint.value.error || '模型调用失败，请稍后重试。'
+  return ''
+})
 const turnViews = computed(() => {
   const legacyTurnsAt = new Map<number, number>()
   return turns.value.map((turn, index, all) => {
     const segments = splitNativeTurn(turn)
     const last = segments.length - 1
+    const isLastTurn = index === all.length - 1
     const deliverySegment = new Map<string, number>()
     for (const [segmentIndex, segment] of segments.entries()) {
       for (const item of segment.items) {
@@ -518,6 +555,15 @@ const turnViews = computed(() => {
     const files = turnArtifacts(turn)
     const legacyIndex = legacyTurnsAt.get(turn.user.timestamp) ?? 0
     if (!turn.runId) legacyTurnsAt.set(turn.user.timestamp, legacyIndex + 1)
+    const turnError = (() => {
+      if (isLastTurn && latestFailedTurnError.value) {
+        if (!checkpoint.value?.runId || !turn.runId || turn.runId === checkpoint.value.runId) {
+          return latestFailedTurnError.value
+        }
+      }
+      if (turn.runId) return syncedFailedErrors.value.get(turn.runId) || ''
+      return ''
+    })()
     return {
       ...turn,
       // Legacy snapshots omit run IDs. Keep mounted turns stable when an
@@ -530,10 +576,14 @@ const turnViews = computed(() => {
         const citations: ChatCitation[] = sources.map((source, sourceIndex) => ({
           id: `${segment.id}-${sourceIndex}`, url: source.url, title: source.title, excerpt: source.snippet,
         }))
+        const running = isLast && hasLiveTurn.value && isLastTurn
+        const partError = isLast && !running ? turnError : ''
         return {
           ...segment, ...nativeSegmentAnswer(segment.items),
           process: groupProcessItems(segment.items), files: partFiles, citations,
-          running: isLast && hasLiveTurn.value && index === all.length - 1,
+          running,
+          error: partError,
+          canRetryFailed: Boolean(partError && isLastTurn && !active.value && !resumable.value && userText(segment.user).trim()),
           elapsedMs: isLast ? turn.durationMs : undefined,
           canBranch: isLast && !!turn.runId && committedTurnIds.value.has(turn.runId),
         }
@@ -541,6 +591,9 @@ const turnViews = computed(() => {
     }
   })
 })
+const latestTurnShowsInlineError = computed(() => Boolean(
+  latestFailedTurnError.value && turnViews.value.at(-1)?.parts.some(part => Boolean(part.error)),
+))
 const liveProgressLabel = computed(() => {
   const phase = runtime.phase
   switch (phase?.kind) {
@@ -616,6 +669,8 @@ const resumeStripMessage = computed(() => {
 })
 const composerErrorMessage = computed(() => {
   if (actionError.value) return actionError.value
+  // 当最新失败轮次已在助手回复位内联展示报错卡片时，不再在底部输入框重复显示第二遍错误
+  if (latestTurnShowsInlineError.value) return ''
   if (runtime.sessionId === sessionId.value && runtime.error && !resumable.value) return runtime.error
   if (!resumable.value && checkpoint.value?.error) return checkpoint.value.error
   return ''
@@ -1368,6 +1423,13 @@ function selectComposerCommand(id: string) {
   if (id === 'goal') enterGoalMode()
 }
 
+async function resendFailedTurn(userMessage: Extract<NativeCheckPoint['messages'][number], { role: 'user' }>) {
+  const prompt = userText(userMessage).trim()
+  if (!prompt || active.value || pending.value || resumable.value || checkingSession.value) return
+  draft.value = prompt
+  await submit()
+}
+
 async function submit() {
   const current = workspace.value
   const selected = policy()
@@ -1842,6 +1904,55 @@ function userText(message: Extract<NativeCheckPoint['messages'][number], { role:
 .wb-plan-desc {
   flex: 1;
   min-width: 0;
+}
+
+/* 失败轮次内联报错卡片：直接展示在模型回复位置，复用 --bc-err-* 主题变量兼容明暗主题 */
+.wb-reply-error {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 560px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--bc-err-border);
+  background: var(--bc-err-bg);
+  color: var(--bc-err-ink);
+}
+.wb-reply-error-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-reply-error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bc-err-icon-bg);
+  color: var(--bc-err-icon-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.wb-reply-error-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bc-err-title);
+}
+.wb-reply-error-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.wb-reply-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 /* 轻量内联恢复条（单色极简，替代大块灰框 + 突兀蓝钮） */

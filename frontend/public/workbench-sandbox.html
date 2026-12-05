@@ -217,6 +217,19 @@
       try { window.onload(new Event('load')) } catch (err) { recordError(err instanceof Error ? err.message : err) }
     }
     await settleFrame(mode === 'test')
+    if (mode === 'test') {
+      // 等待跨源隔离 OOPIF 同步父容器视口尺寸，并强制刷新一次布局，避免刚挂载时误报 0×0
+      await waitForViewport()
+    }
+  }
+
+  async function waitForViewport() {
+    void document.documentElement.offsetHeight
+    const deadline = Date.now() + 240
+    while (window.innerWidth === 0 && window.innerHeight === 0 && Date.now() < deadline) {
+      await delay(16)
+      void document.documentElement.offsetHeight
+    }
   }
 
   function executeScript(spec) {
@@ -287,26 +300,75 @@
     return el
   }
 
-  function isElementVisible(el) {
-    if (!el || !el.isConnected) return false
-    if (el.hidden) return false
-    // 检查是否在未打开的 <dialog> 内部
-    const dialog = el.closest('dialog')
-    if (dialog && !dialog.open) return false
-    const style = window.getComputedStyle(el)
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+  function inspectVisibility(el) {
+    if (!el || !el.isConnected) return { visible: false, reason: '节点未挂载到文档' }
+    // 沿祖先链检查 hidden / inert / 未打开的 <dialog> / display:none / visibility:hidden / opacity:0
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) {
+        return { visible: false, reason: cur === el ? '存在 hidden 属性' : `祖先节点 <${cur.tagName.toLowerCase()}> 存在 hidden 属性` }
+      }
+      if (cur.tagName === 'DIALOG' && !cur.open) {
+        return { visible: false, reason: '位于未打开的 <dialog> 弹窗内' }
+      }
+      const st = window.getComputedStyle(cur)
+      if (st.display === 'none') {
+        return { visible: false, reason: cur === el ? 'display=none' : `祖先节点 <${cur.tagName.toLowerCase()}> display=none` }
+      }
+      if (st.visibility === 'hidden' || st.visibility === 'collapse') {
+        return { visible: false, reason: cur === el ? `visibility=${st.visibility}` : `祖先节点 <${cur.tagName.toLowerCase()}> visibility=${st.visibility}` }
+      }
+      if (parseFloat(st.opacity) === 0) {
+        return { visible: false, reason: cur === el ? 'opacity=0' : `祖先节点 <${cur.tagName.toLowerCase()}> opacity=0` }
+      }
+      cur = cur.parentElement
+    }
+
+    const ownStyle = window.getComputedStyle(el)
+    if (ownStyle.display === 'contents') {
+      // display:contents 自身不生成盒模型，只要存在可见子元素即视为可见
+      const hasVisibleChild = Array.from(el.children).some(child => inspectVisibility(child).visible)
+      return hasVisibleChild ? { visible: true, reason: '' } : { visible: false, reason: 'display=contents 且无可见子元素' }
+    }
+
+    // 后台标签页下 Chromium 可能暂缓向新建跨源 OOPIF 提交视口尺寸（innerWidth/innerHeight 为 0）；
+    // 此时已完成完整 CSS/DOM 可见性校验，不再因宿主视口未同步而误判页面元素为 0×0 不可见。
+    const viewportReady = window.innerWidth > 0 || window.innerHeight > 0
+    if (!viewportReady) {
+      return { visible: true, reason: '' }
+    }
+
     const rects = el.getClientRects()
-    if (!rects.length) return false
     const box = el.getBoundingClientRect()
-    return box.width > 0 || box.height > 0
+    if (!rects.length || (box.width <= 0 && box.height <= 0)) {
+      return {
+        visible: false,
+        reason: `布局尺寸 ${Math.round(box.width)}×${Math.round(box.height)}，视口 ${window.innerWidth}×${window.innerHeight}`,
+      }
+    }
+    return { visible: true, reason: '' }
+  }
+
+  function isElementVisible(el) {
+    return inspectVisibility(el).visible
+  }
+
+  function hasVisibleAssociatedLabel(el) {
+    if (!(el instanceof HTMLInputElement)) return false
+    if (el.type !== 'checkbox' && el.type !== 'radio') return false
+    const labels = el.labels ? Array.from(el.labels) : []
+    const parentLabel = el.closest('label')
+    if (parentLabel && !labels.includes(parentLabel)) labels.push(parentLabel)
+    return labels.some(label => inspectVisibility(label).visible)
   }
 
   function assertInteractable(el, target) {
     if (el.matches(':disabled')) {
       throw new Error(`目标元素当前已禁用（disabled）：${describeTarget(target, 'body')}`)
     }
-    if (!isElementVisible(el)) {
-      throw new Error(`目标元素当前不可见（隐藏或位于未打开的弹窗内）：${describeTarget(target, 'body')}`)
+    const vis = inspectVisibility(el)
+    if (!vis.visible && !hasVisibleAssociatedLabel(el)) {
+      throw new Error(`目标元素当前不可见（${vis.reason || '隐藏或位于未打开的弹窗内'}）：${describeTarget(target, 'body')}`)
     }
   }
 
@@ -325,7 +387,7 @@
       const errCountBefore = runtimeErrors.length
       try {
         if (step.action === 'wait') {
-          await delay(Math.min(2000, Math.max(16, Number(step.milliseconds) || 16)))
+          await delay(Math.min(3000, Math.max(16, Number(step.milliseconds) || 16)))
         } else if (step.action === 'expect-text') {
           const el = resolveTarget(step.target)
           check.actual = readElementValueOrText(el).slice(0, 400)
@@ -340,13 +402,13 @@
           }
         } else if (step.action === 'expect-visible') {
           const el = resolveTarget(step.target)
-          const visible = isElementVisible(el)
+          const vis = inspectVisibility(el)
           const expectedVisible = step.visible !== false
-          check.actual = visible ? 'visible' : 'hidden'
-          check.passed = visible === expectedVisible
+          check.actual = vis.visible ? 'visible' : 'hidden'
+          check.passed = vis.visible === expectedVisible
           if (!check.passed) {
             check.reason = expectedVisible
-              ? `期望元素可见，但 ${describeTarget(step.target, 'body')} 当前不可见`
+              ? `期望元素可见，但 ${describeTarget(step.target, 'body')} 当前不可见（${vis.reason}）`
               : `期望元素隐藏，但 ${describeTarget(step.target, 'body')} 当前仍可见`
           }
         } else if (step.action === 'expect-pixel') {

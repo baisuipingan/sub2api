@@ -212,7 +212,11 @@ func (w *browserModelWriter) readFrame() {
 		case "incomplete":
 			terminal.status, terminal.code = BrowserModelFailed, "MODEL_RESPONSE_INCOMPLETE"
 		case "failed":
-			terminal.status, terminal.code = BrowserModelFailed, "MODEL_RESPONSE_FAILED"
+			code := classifyWorkbenchStreamError([]byte(data))
+			if code == "" {
+				code = "MODEL_RESPONSE_FAILED"
+			}
+			terminal.status, terminal.code = BrowserModelFailed, code
 		case "cancelled", "canceled":
 			terminal.status, terminal.code = BrowserModelCancelled, "MODEL_OPERATION_CANCELLED"
 		default:
@@ -221,13 +225,21 @@ func (w *browserModelWriter) readFrame() {
 	case "response.incomplete":
 		terminal.status, terminal.code = BrowserModelFailed, "MODEL_RESPONSE_INCOMPLETE"
 	case "response.failed":
-		terminal.status, terminal.code = BrowserModelFailed, "MODEL_RESPONSE_FAILED"
+		code := classifyWorkbenchStreamError([]byte(data))
+		if code == "" {
+			code = "MODEL_RESPONSE_FAILED"
+		}
+		terminal.status, terminal.code = BrowserModelFailed, code
 	case "response.cancelled", "response.canceled":
 		terminal.status, terminal.code = BrowserModelCancelled, "MODEL_OPERATION_CANCELLED"
 	case "error":
 		// The gateway can recover after a Codex bare error. Commit this error
 		// only if the gateway produces no later authoritative terminal.
-		w.bareError = browserModelTerminal{status: BrowserModelFailed, code: "MODEL_RESPONSE_FAILED", frame: raw}
+		code := classifyWorkbenchStreamError([]byte(data))
+		if code == "" {
+			code = "MODEL_RESPONSE_FAILED"
+		}
+		w.bareError = browserModelTerminal{status: BrowserModelFailed, code: code, frame: raw}
 		return
 	default:
 		if !w.semanticOutput && (strings.Contains(event, ".delta") || strings.HasPrefix(event, "response.output_item.")) {

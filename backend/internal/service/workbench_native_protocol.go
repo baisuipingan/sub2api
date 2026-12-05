@@ -1011,15 +1011,67 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 
 func workbenchStreamErrorCode(payload []byte, paths ...string) string {
 	for _, path := range paths {
-		code := gjson.GetBytes(payload, path).String()
+		code := strings.TrimSpace(gjson.GetBytes(payload, path).String())
+		if code == "" {
+			continue
+		}
 		if isWorkbenchModelStreamReadError(code) {
 			return strings.ToUpper(code)
 		}
 		switch strings.ToLower(code) {
-		case "rate_limit", "rate_limit_error", "rate_limit_exceeded":
+		case "rate_limit", "rate_limit_error", "rate_limit_exceeded", "too_many_requests":
 			return "MODEL_UPSTREAM_RATE_LIMITED"
-		case "server_error", "overloaded", "overloaded_error", "temporarily_unavailable", "service_unavailable":
+		case "server_error", "overloaded", "overloaded_error", "temporarily_unavailable", "service_unavailable", "bad_gateway", "gateway_timeout", "upstream_error":
 			return "MODEL_UPSTREAM_UNAVAILABLE"
+		case "context_length_exceeded", "string_above_max_length", "max_tokens_exceeded":
+			return "MODEL_CONTEXT_TOO_LARGE"
+		case "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached":
+			return "MODEL_QUOTA_EXHAUSTED"
+		case "permission_denied", "access_denied", "forbidden", "authentication_error":
+			return "MODEL_UPSTREAM_ACCESS_DENIED"
+		}
+	}
+	return ""
+}
+
+// classifyWorkbenchStreamError 仅在工作台层对 SSE response.failed / error 帧做语义归类，
+// 不修改核心 sub2api 网关响应体，将上游常见文案映射为统一的工作台错误码以便前端精准翻译。
+func classifyWorkbenchStreamError(payload []byte) string {
+	if code := workbenchStreamErrorCode(
+		payload,
+		"response.error.code",
+		"response.error.type",
+		"error.code",
+		"error.type",
+		"code",
+	); code != "" {
+		return code
+	}
+	for _, path := range []string{"response.error.message", "error.message", "message"} {
+		msg := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String()))
+		if msg == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(msg, "rate limit") || strings.Contains(msg, "too many requests"):
+			return "MODEL_UPSTREAM_RATE_LIMITED"
+		case strings.Contains(msg, "service is busy") ||
+			strings.Contains(msg, "please retry later") ||
+			strings.Contains(msg, "try again later") ||
+			strings.Contains(msg, "overloaded") ||
+			strings.Contains(msg, "temporarily unavailable") ||
+			strings.Contains(msg, "service unavailable"):
+			return "MODEL_UPSTREAM_UNAVAILABLE"
+		case strings.Contains(msg, "context length") ||
+			strings.Contains(msg, "context_length") ||
+			strings.Contains(msg, "context window") ||
+			strings.Contains(msg, "maximum context") ||
+			strings.Contains(msg, "too many tokens"):
+			return "MODEL_CONTEXT_TOO_LARGE"
+		case strings.Contains(msg, "insufficient quota") || strings.Contains(msg, "quota exceeded"):
+			return "MODEL_QUOTA_EXHAUSTED"
+		case strings.Contains(msg, "access denied") || strings.Contains(msg, "permission denied"):
+			return "MODEL_UPSTREAM_ACCESS_DENIED"
 		}
 	}
 	return ""

@@ -21,11 +21,13 @@ import (
 
 const (
 	BrowserModelMaxRequestBytes = 2 << 20
-	browserModelMaxReplayBytes  = 4 << 20
-	browserModelCallTimeout     = 5 * time.Minute
-	browserModelMaxActive       = 12
-	browserModelHotReplayLimit  = 6
-	browserModelHotReplayTTL    = 90 * time.Second
+	// 推理模型（如 DeepSeek 等）单轮写入长 HTML 文件时，逐 token SSE JSON 包装帧易超 4MiB；
+	// 放宽至 16MiB 避免正常生成被误判为 MODEL_RESPONSE_TOO_LARGE。
+	browserModelMaxReplayBytes = 16 << 20
+	browserModelCallTimeout    = 5 * time.Minute
+	browserModelMaxActive      = 12
+	browserModelHotReplayLimit = 6
+	browserModelHotReplayTTL   = 90 * time.Second
 )
 
 var (

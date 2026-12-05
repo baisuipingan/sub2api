@@ -292,6 +292,10 @@ it.each(['delivery', 'error'] as const)('keeps the branch menu available when a 
   const view = await setup()
 
   expect(view.get('.bs-chat-user-actions time').attributes('datetime')).toBe(new Date(timestamp).toISOString())
+  if (outcome === 'error') {
+    expect(view.get('.wb-reply-error').text()).toContain('模型响应失败')
+    expect(view.get('.wb-reply-error').text()).toContain('重新发送')
+  }
   await view.get('[aria-label="复制问题"]').trigger('click')
   expect(mocks.copyToClipboard).toHaveBeenCalledWith('保存结果')
   const menu = view.get('[aria-label="更多回答操作"]')

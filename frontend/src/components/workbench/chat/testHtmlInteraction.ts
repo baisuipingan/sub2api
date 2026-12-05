@@ -22,24 +22,32 @@ export async function testHtmlInteraction(
 
   const host = document.createElement('div')
   host.setAttribute('aria-hidden', 'true')
-  // 必须保持在视口内且非 opacity:0，防止 Chromium 将跨源隔离 iframe 判定为离屏不可见而冻结其动画帧与定时器
+  // 必须保持在视口内、非 display:none 且非 z-index:-1（避免被主应用遮挡触发 Chromium OOPIF 遮挡裁剪导致 0×0 视口）；
+  // opacity:0.001 + pointer-events:none 对用户不可见且完全不拦截交互。
   Object.assign(host.style, {
     position: 'fixed',
     left: '0',
     top: '0',
+    display: 'block',
+    visibility: 'visible',
     width: '1024px',
     height: '720px',
+    overflow: 'hidden',
+    contain: 'layout style',
     pointerEvents: 'none',
     opacity: '0.001',
-    zIndex: '-1',
+    zIndex: '0',
   })
 
   const iframe = document.createElement('iframe')
   iframe.title = '隔离 HTML 交互验收'
   iframe.tabIndex = -1
+  iframe.width = '1024'
+  iframe.height = '720'
   iframe.setAttribute('sandbox', 'allow-scripts allow-forms')
   iframe.setAttribute('referrerpolicy', 'no-referrer')
   Object.assign(iframe.style, {
+    display: 'block',
     width: '1024px',
     height: '720px',
     border: '0',
@@ -118,9 +126,11 @@ export async function testHtmlInteraction(
     window.addEventListener('message', onWindowMessage)
     iframe.addEventListener('error', () => fail(new Error('隔离 HTML 验收沙箱加载失败。')), { once: true })
 
-    // 先设置 src 再挂入 DOM，避免空 iframe 触发 about:blank 抢跑事件；
+    // 先挂入 DOM 并同步触发布局提交，确保 Chromium 在创建隔离 OOPIF 前已拿到 1024×720 视口尺寸；
     // 严格等待 /workbench-sandbox.html 主动发出 hahacode-sandbox-boot 后再握手发送 init。
-    iframe.src = workbenchSandboxURL
     document.body.append(host)
+    void host.offsetWidth
+    void iframe.offsetWidth
+    iframe.src = workbenchSandboxURL
   })
 }

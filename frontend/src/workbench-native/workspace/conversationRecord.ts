@@ -339,8 +339,9 @@ export function completedConversationTurn(
     plan: checkpoint.turnsByMessage?.[completed.promptIndex]?.plannedItems?.slice(0, 16).map(item => ({
       description: limitedText(item.description, 350), status: item.status,
     })),
-    error_summary: checkpoint.error && checkpoint.status === 'failed' ? '这轮任务执行失败。请查看已完成的步骤。'
-      : checkpoint.error && checkpoint.status === 'partial' ? '这轮任务只完成了一部分。请查看已保存的结果。' : undefined,
+    error_summary: checkpoint.error && (checkpoint.status === 'failed' || checkpoint.status === 'partial')
+      ? limitedText(checkpoint.error, 400)
+      : undefined,
     policy: { model: checkpoint.policy.model.id, reasoning: checkpoint.policy.reasoning, web_search: checkpoint.policy.webSearch },
   })
 }

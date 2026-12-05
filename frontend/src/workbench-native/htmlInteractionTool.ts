@@ -17,7 +17,7 @@ const parameters = obj({
     obj({ action: lit('click'), target: node }),
     obj({ action: lit('fill'), target: node, value: str({ maxLength: 1200 }) }),
     obj({ action: lit('press'), target: opt(node), key: str({ pattern: '^(?:Space|Enter|Escape|Arrow(?:Up|Down|Left|Right)|[a-zA-Z0-9])$' }) }),
-    obj({ action: lit('wait'), milliseconds: int({ minimum: 16, maximum: 2000 }) }),
+    obj({ action: lit('wait'), milliseconds: int({ minimum: 16, maximum: 3000 }) }),
     obj({ action: lit('expect-text'), target: node, expected: opt(str({ maxLength: 400 })), contains: opt(str({ maxLength: 400 })) }),
     obj({ action: lit('expect-visible'), target: node, visible: opt(bool()) }),
     obj({
@@ -37,7 +37,7 @@ export function createHtmlInteractionTool(
   return {
     name: htmlInteractionToolName,
     label: '运行网页交互测试',
-    description: 'Run one self-contained HTML artifact in a real isolated browser sandbox (sandbox="allow-scripts", offline with no network access; full native DOM, CSS, <form>, <dialog>, dynamic elements, Canvas, Web Audio, and in-memory localStorage/sessionStorage are supported) and assert its behavior. Use an exact workspace HTML version. Supported actions (up to 12 steps): click, fill, press, wait (16–2000 ms), expect-text (exact expected or substring contains), expect-visible, and expect-pixel. Target elements by {id}, CSS {selector}, or {tag:"body"|"canvas"}. Include at least one assertion step and verify the core user flows concisely without exploratory probing loops.',
+    description: 'Run one self-contained HTML artifact in a real isolated browser sandbox (sandbox="allow-scripts", offline with no network access; full native DOM, CSS, <form>, <dialog>, dynamic elements, Canvas, Web Audio, and in-memory localStorage/sessionStorage are supported) and assert its behavior. Use an exact workspace HTML version. Supported actions (up to 12 steps): click, fill, press, wait (16–3000 ms), expect-text (exact expected or substring contains), expect-visible, and expect-pixel. Target elements by {id}, CSS {selector}, or {tag:"body"|"canvas"}. Include at least one assertion step and verify the core user flows concisely without exploratory probing loops.',
     parameters,
     replay: 'safe',
     executionMode: 'sequential',
