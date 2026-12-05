@@ -14,6 +14,8 @@
   // 防止重复初始化或被页面内部脚本二次接管
   let initialized = false
   let hostPort = null
+  // 仅在开始执行用户页面脚本后才收集运行期报错，避免被 CDN（如 Cloudflare）或浏览器扩展在宿主加载期注入的脚本报错误伤
+  let collectingErrors = false
   const runtimeErrors = []
   const createdObjectUrls = []
 
@@ -50,6 +52,7 @@
 
   // 收集用户脚本运行期未捕获错误，用于测试诊断与预览异常提示
   function recordError(raw) {
+    if (!collectingErrors) return
     const msg = String(raw || '未知脚本错误').trim().slice(0, 400)
     if (!msg) return
     if (runtimeErrors.length < 16) runtimeErrors.push(msg)
@@ -191,7 +194,9 @@
       }
     })
 
-    // 按顺序执行全部用户脚本
+    // 按顺序执行全部用户脚本（此时才开启用户运行期错误收集）
+    runtimeErrors.length = 0
+    collectingErrors = true
     capturingLifecycle = true
     try {
       for (const spec of scriptSpecs) {

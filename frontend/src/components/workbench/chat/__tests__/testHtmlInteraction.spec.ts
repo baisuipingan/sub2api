@@ -23,6 +23,7 @@ describe('workbench-sandbox.html security & runtime guarantees', () => {
     expect(sandboxHtmlSource).toContain("installStorageShim('localStorage')")
     expect(sandboxHtmlSource).toContain("installStorageShim('sessionStorage')")
     expect(sandboxHtmlSource).toContain('DOMContentLoaded')
+    expect(sandboxHtmlSource).toContain('collectingErrors')
   })
 })
 
