@@ -3863,8 +3863,9 @@
   height: auto;
 }
 
+/* 分布卡头部分层解耦：第一行放主维度 Tabs 与总数，第二行轻量化放指标与来源口径，告别两串药丸粘连 */
 .oxa-usage-dist .dist-panel-head {
-  grid-template: "tabs metric source count" auto / max-content max-content minmax(0, 1fr) max-content;
+  grid-template: "tabs tabs count" auto "metric source source" auto / max-content minmax(0, 1fr) max-content;
   gap: 10px 8px;
   border: 0;
   padding: 20px 28px 10px;
