@@ -222,6 +222,25 @@ describe('native turn activity', () => {
     expect(wrapper.emitted('preview')).toEqual([['two']])
   })
 
+  it('keeps a live batch expanded while the next call is only waiting to start', async () => {
+    // 串行执行时，上一条刚完成、下一条尚未转为 running 的瞬间整批只有 pending，
+    // 此前 open 会被摘掉导致整块折叠再展开，表现为每完成一条就“整页闪一下”。
+    const call = (id: string, state: NativeToolActivity['state']): NativeToolActivity => ({ ...search(id, id), state })
+    const wrapper = mount(NativeTurnActivity, { props: { items: [call('a', 'running'), call('b', 'pending')] } })
+    const batch = () => wrapper.get('.native-activity-disclosure')
+    expect(batch().attributes('open')).toBeDefined()
+
+    await wrapper.setProps({ items: [call('a', 'done'), call('b', 'pending')] })
+    expect(batch().attributes('open')).toBeDefined()
+
+    await wrapper.setProps({ items: [call('a', 'done'), call('b', 'running')] })
+    expect(batch().attributes('open')).toBeDefined()
+
+    // 全部结束后仍交还给用户自己的展开/折叠选择
+    await wrapper.setProps({ items: [call('a', 'done'), call('b', 'done')] })
+    expect(batch().attributes('open')).toBeUndefined()
+  })
+
   it('offers preview for every available file produced by a patch', async () => {
     const wrapper = mount(NativeTurnActivity, { props: { items: [{
       kind: 'tool', id: 'patch', label: '应用文件补丁', state: 'done', preview: '2 个文件',

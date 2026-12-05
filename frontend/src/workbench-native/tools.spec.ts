@@ -51,6 +51,85 @@ describe('metered search recovery', () => {
     expect(gets).toBeGreaterThanOrEqual(1)
     expect(result.details).toMatchObject({ results: [{ title: 'Test' }] })
   })
+
+  it('turns backend failure codes into guidance the user and the model can act on', async () => {
+    const failed = (code: string) => new Response(JSON.stringify({ code: 0, data: { status: 'failed', error_code: code } }),
+      { status: 200, headers: { 'content-type': 'application/json' } })
+    const fetcher = vi.fn(async () => failed('SEARCH_NO_RESULTS'))
+    await expect(searchPublicWeb(fetcher, 'site:example.test pricing', 'operation', undefined, undefined, true))
+      .rejects.toThrow(/没有返回结果.*site:.*SEARCH_NO_RESULTS/)
+
+    const lease = { getReceipt: async () => undefined, getRemoteRequest: async () => undefined,
+      saveRemoteRequest: async () => undefined } as unknown as NativeSessionLease
+    const input = { policy: { webSearch: true, webRead: true, office: false, model: { supports_tools: true } } } as NativeRunInput
+    const read = localTools(lease, input, 'turn', [], {} as BrowserOfficeClient,
+      vi.fn(async () => failed('WEB_READ_ACCESS_DENIED'))).find(tool => tool.name === 'web_read')!
+    await expect(read.execute('read-1', { url: 'https://example.test/' })).rejects.toThrow(/拒绝访问.*WEB_READ_ACCESS_DENIED/)
+  })
+
+  it('does not force a batch of searches to run one after another, yet caps concurrent requests', async () => {
+    let active = 0
+    let peak = 0
+    const release: Array<() => void> = []
+    const fetcher = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        active++
+        peak = Math.max(peak, active)
+        await new Promise<void>(resolve => release.push(resolve))
+        active--
+        return response('succeeded')
+      }
+      return response('succeeded')
+    })
+    const lease = {
+      getReceipt: async () => undefined, getRemoteRequest: async () => undefined,
+      saveRemoteRequest: async () => undefined, saveReceipt: async () => undefined,
+    } as unknown as NativeSessionLease
+    const input = { policy: { webSearch: true, webRead: false, office: false, model: { supports_tools: true } } } as NativeRunInput
+    const search = localTools(lease, input, 'turn', [], {} as BrowserOfficeClient, fetcher).find(tool => tool.name === 'web_search')!
+
+    // 只要带 sequential，pi-agent-core 就会把整批工具退化成串行
+    expect(search.executionMode).not.toBe('sequential')
+    const runs = Array.from({ length: 9 }, (_, index) => search.execute(`call-${index}`, { query: `q${index}` }))
+    await vi.waitFor(() => expect(release.length).toBe(4))
+    expect(peak).toBe(4)
+    // 每完成一个就放进下一个排队中的搜索
+    while (release.length) {
+      release.shift()!()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    await vi.waitFor(() => expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(9))
+    while (release.length) release.shift()!()
+    await Promise.all(runs)
+    expect(peak).toBe(4)
+  })
+
+  it('leaves the queue without holding a slot when a queued search is aborted', async () => {
+    const release: Array<() => void> = []
+    const fetcher = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === 'POST') await new Promise<void>(resolve => release.push(resolve))
+      return response('succeeded')
+    })
+    const lease = {
+      getReceipt: async () => undefined, getRemoteRequest: async () => undefined,
+      saveRemoteRequest: async () => undefined, saveReceipt: async () => undefined,
+    } as unknown as NativeSessionLease
+    const input = { policy: { webSearch: true, webRead: false, office: false, model: { supports_tools: true } } } as NativeRunInput
+    const search = localTools(lease, input, 'turn', [], {} as BrowserOfficeClient, fetcher).find(tool => tool.name === 'web_search')!
+    const running = Array.from({ length: 4 }, (_, index) => search.execute(`run-${index}`, { query: `q${index}` }))
+    await vi.waitFor(() => expect(release.length).toBe(4))
+    const controller = new AbortController()
+    const queued = search.execute('queued', { query: 'later' }, controller.signal)
+    controller.abort(new Error('stopped'))
+    await expect(queued).rejects.toThrow('stopped')
+    release.splice(0).forEach(resolve => resolve())
+    await Promise.all(running)
+    // 被中止的排队项不占名额：之后新的搜索仍能立刻发出
+    const next = search.execute('after', { query: 'next' })
+    await vi.waitFor(() => expect(release.length).toBe(1))
+    release.shift()!()
+    await next
+  })
 })
 
 

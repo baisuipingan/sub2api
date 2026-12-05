@@ -179,7 +179,7 @@
                 <div v-if="active && !hasLiveTurn" class="wb-assistant-turn is-latest is-running">
                   <TurnProcess class="native-turn-response wb-assistant-body" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
                 </div>
-                <p v-if="checkpoint?.status === 'partial'" class="native-subtle">这轮保留了已完成的内容，你可以继续追问。</p>
+                <p v-if="checkpoint?.status === 'partial'" class="native-subtle">{{ checkpoint.error || '这轮保留了已完成的内容，你可以继续追问。' }}</p>
                 <p v-else-if="checkpoint?.status === 'stopped' && !checkpoint.stopRequested" class="native-subtle">已停止这轮任务。</p>
                 <!-- 轻量内联恢复条（替代原有突兀大灰块与冲突色按钮） -->
                 <div v-if="!active && resumable" class="wb-resume-strip native-resume" role="status">
@@ -672,7 +672,8 @@ const composerErrorMessage = computed(() => {
   // 当最新失败轮次已在助手回复位内联展示报错卡片时，不再在底部输入框重复显示第二遍错误
   if (latestTurnShowsInlineError.value) return ''
   if (runtime.sessionId === sessionId.value && runtime.error && !resumable.value) return runtime.error
-  if (!resumable.value && checkpoint.value?.error) return checkpoint.value.error
+  // partial 的原因已在对话区的提示行展示，不再在输入框底部重复
+  if (!resumable.value && checkpoint.value?.status !== 'partial' && checkpoint.value?.error) return checkpoint.value.error
   return ''
 })
 const contextUsage = computed(() => computeNativeContextUsage({

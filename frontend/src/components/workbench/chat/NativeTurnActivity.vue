@@ -14,7 +14,7 @@
         <component
           :is="row.expandable ? 'details' : 'div'"
           class="native-activity-disclosure"
-          :open="row.isBatch && row.state === 'running' ? true : undefined"
+          :open="row.isBatch && (row.state === 'running' || row.state === 'pending') ? true : undefined"
         >
           <component :is="row.expandable ? 'summary' : 'div'" class="native-activity-line" :title="row.excerpt || undefined">
             <Icon v-if="row.expandable" name="chevronRight" size="xs" class="native-activity-chevron" aria-hidden="true" />

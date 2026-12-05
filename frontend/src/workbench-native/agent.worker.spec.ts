@@ -147,6 +147,36 @@ it('ends without another model step after three failed file-read batches, counti
   ]) }))
 })
 
+it('explains why a turn stopped early when the tool-call budget is used up', async () => {
+  const worker = new EventTarget()
+  const events: NativeWorkerEvent[] = []
+  let saved: NativeCheckPoint | undefined
+  vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
+  openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
+    listFiles: async () => [], listHiddenFileIds: async () => [], listConversationFiles: async () => [], listRemoteRequests: async () => [],
+    loadCheckpoint: async () => undefined,
+    saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+  }) })
+
+  let step = 0
+  streamNativeResponses.mockImplementation(() => {
+    const id = String(++step)
+    const stream = createAssistantMessageEventStream()
+    void reply('继续查看。').result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [
+      ...message.content, { type: 'toolCall', id, name: 'list_workspace_files', arguments: {} },
+    ] }))
+    return stream
+  })
+  await import('./agent.worker')
+  worker.dispatchEvent(new MessageEvent<NativeWorkerCommand>('message', { data: { type: 'run', input: {
+    sessionId: 'conversation', sessionToken: 'fixture', userId: 1, prompt: '列出项目文件', localOnly: true,
+    policy: { model: { id: 'fixture', supports_tools: true }, reasoning: '', webSearch: false, office: false, maxModelCalls: 24, maxToolCalls: 2 },
+  } } }))
+  await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
+  // 界面此前只会显示笼统的“保留了已完成的内容”，现在必须写明是工具调用额度用完
+  expect(saved).toMatchObject({ status: 'partial', error: expect.stringContaining('2 次工具调用额度') })
+})
+
 it.each(['unconfirmed', 'denied', 'stopped'] as const)('does not resend a %s MCP call after reloading', async mode => {
   const worker = new EventTarget()
   const events: NativeWorkerEvent[] = []

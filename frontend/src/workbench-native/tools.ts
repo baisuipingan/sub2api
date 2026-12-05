@@ -31,6 +31,37 @@ function assistantOperation(runId: string, toolCallId: string) {
   return `${runId}:${toolCallId}`
 }
 
+// 同一批联网搜索最多同时发出的请求数：既让一批搜索并行，又避免瞬间打满搜索供应商或用户 RPM 限额。
+const WEB_SEARCH_CONCURRENCY = 4
+
+// 简易并发闸：超出上限的任务排队，排队期间收到中止信号会立刻退出，不占用名额。
+function createConcurrencyGate(limit: number) {
+  let active = 0
+  const waiting: Array<() => void> = []
+  const release = () => {
+    const next = waiting.shift()
+    if (next) next()
+    else active--
+  }
+  return async function run<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
+    signal?.throwIfAborted()
+    if (active < limit) active++
+    else {
+      await new Promise<void>((resolve, reject) => {
+        const slot = () => { signal?.removeEventListener('abort', onAbort); resolve() }
+        const onAbort = () => {
+          const index = waiting.indexOf(slot)
+          if (index >= 0) waiting.splice(index, 1)
+          reject(signal?.reason)
+        }
+        waiting.push(slot)
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+    try { return await task() } finally { release() }
+  }
+}
+
 type RemoteOperationKind = 'search' | 'read'
 interface RemoteOperationIdentity { id: string; kind: RemoteOperationKind }
 
@@ -449,17 +480,20 @@ export function localTools(
   }
   if (input.policy.webSearch) {
     const schema = obj({ query: str() })
+    const searchGate = createConcurrencyGate(WEB_SEARCH_CONCURRENCY)
     const search: AgentTool<typeof schema> = {
+      // 不再声明 sequential：批次里只要有一个 sequential 工具，整批都会被退化成串行。
+      // 每次搜索按 toolCallId 派生独立 operation_id，后端幂等预扣，天然可并行。
       name: 'web_search', label: '联网搜索', description: 'Search public online sources and return titles, links and snippets.',
-      parameters: schema, replay: 'safe', executionMode: 'sequential',
+      parameters: schema, replay: 'safe',
       async execute(toolCallId, args, signal) {
         const operation = assistantOperation(runId, toolCallId)
         const cached = await lease.getReceipt<ToolResult>(operation)
         if (cached) return cached
         const existing = await lease.getRemoteRequest(operation)
         try {
-          const result = await searchPublicWeb(request, args.query, await externalID(lease, operation, 'search'),
-            input.policy.searchPrice, signal, existing !== undefined)
+          const result = await searchGate(signal, async () => searchPublicWeb(request, args.query,
+            await externalID(lease, operation, 'search'), input.policy.searchPrice, signal, existing !== undefined))
           await lease.saveReceipt(operation, result)
           return result
         } catch (error) {
@@ -639,6 +673,8 @@ export async function searchPublicWeb(request: WorkbenchFetch, query: string, op
       if (reply.status === 404) {
         await reply.body?.cancel()
         if (!replaySubmitted) await submitSameOperation()
+        // 被限流（408/429/5xx）时没有拿到结果，间隔一下再重试，避免 404→重提交的紧循环
+        if (!result) await new Promise(resolve => setTimeout(resolve, 700))
         continue
       }
       if (reply.ok || (reply.status !== 408 && reply.status !== 429 && reply.status < 500)) {
@@ -654,8 +690,37 @@ export async function searchPublicWeb(request: WorkbenchFetch, query: string, op
   }
   signal?.throwIfAborted()
   if (!result || result.status === 'running') throw new SearchReceiptUnavailable()
-  if (result.status !== 'succeeded') throw new Error(result.error_code ? `搜索未完成（${result.error_code}）。` : '搜索未完成。')
+  if (result.status !== 'succeeded') throw new Error(searchFailureMessage(result.error_code))
   return toolValue({ results: result.results ?? [] })
+}
+
+// 把后端的原因码翻译成人话：同一段文字既显示给用户，也会作为工具结果返回给模型，帮它换思路而不是重复重试。
+const searchFailureHints: Record<string, string> = {
+  SEARCH_NO_RESULTS: '搜索没有返回结果。请换用更宽泛的自然语言关键词，不要使用 site: 等高级语法或过多引号。',
+  SEARCH_TIMEOUT: '搜索供应商响应超时，可以稍后换个关键词重试。',
+  SEARCH_PROVIDER_RATE_LIMITED: '搜索供应商限制了请求频率，请稍后再试。',
+  SEARCH_PROVIDER_UNAVAILABLE: '搜索供应商暂不可用，请稍后重试。',
+  SEARCH_PROVIDER_QUOTA_EXCEEDED: '搜索供应商的额度或计费不可用，请联系管理员。',
+  SEARCH_PROVIDER_AUTH_FAILED: '搜索供应商拒绝了认证，请联系管理员检查配置。',
+  SEARCH_UPSTREAM_ERROR: '搜索供应商未能完成请求。',
+}
+const readFailureHints: Record<string, string> = {
+  WEB_READ_ACCESS_DENIED: '目标网站拒绝访问。不要重试同一网站的同类链接，改用搜索结果里的其他公开来源。',
+  WEB_READ_NOT_FOUND: '网页不存在或已下线。不要猜测链接，只读取搜索结果或用户给出的原始链接。',
+  WEB_READ_UNSUPPORTED_CONTENT: '该链接未返回可读取的网页或纯文本（可能是 PDF、图片或下载文件）。',
+  WEB_READ_RATE_LIMITED: '目标网站或当前账号的网页读取频率已达上限，请稍后再试。',
+  WEB_READ_TIMEOUT: '网页读取超时。',
+  WEB_READ_TOO_LARGE: '网页内容超过读取上限。',
+  WEB_READ_URL_INVALID: '网页地址无效，请使用完整的 HTTP 或 HTTPS 链接。',
+  WEB_READ_UNAVAILABLE: '工作台网页读取暂不可用。',
+  WEB_READ_FAILED: '网页无法访问或返回了暂不支持的内容。',
+}
+function searchFailureMessage(code?: string) {
+  if (!code) return '搜索未完成。'
+  return `${searchFailureHints[code] ?? '搜索未完成。'}（${code}）`
+}
+function readFailureMessage(code: string) {
+  return `${readFailureHints[code] ?? '网页读取未完成。'}（${code}）`
 }
 
 class SearchReceiptUnavailable extends Error {
@@ -677,7 +742,7 @@ async function readPublicPage(request: WorkbenchFetch, url: string, operationId:
     signal?.throwIfAborted()
     result = await readPageReceipt(await request(`${endpoint}/${operationId}`, { signal }))
   }
-  if (result.status !== 'succeeded') throw new Error(result.error_code ? `网页读取未完成（${result.error_code}）。` : '网页读取还在进行，请稍后继续。')
+  if (result.status !== 'succeeded') throw new Error(result.error_code ? readFailureMessage(result.error_code) : '网页读取还在进行，请稍后继续。')
   return toolValue({ url: result.url, text: result.text })
 }
 
