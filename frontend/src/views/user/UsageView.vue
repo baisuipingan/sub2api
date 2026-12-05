@@ -36,144 +36,174 @@
           <SegmentedControl :model-value="activeTab" :options="detailTabOptions" @update:model-value="onDetailTab" />
         </header>
         <div class="oxa-usage-filters">
-        <div class="flex flex-wrap items-end justify-between gap-4">
-          <div v-if="activeTab === 'errors'" class="flex flex-1 flex-wrap items-end gap-4">
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.errors.keyName') }}</label>
-              <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" @change="applyErrorFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.errors.model') }}</label>
-              <Select
-                v-model="errorFilter.model"
-                :options="errorModelOptions"
-                searchable
-                creatable
-                clearable
-                :placeholder="t('usage.errors.modelPlaceholder')"
-                @change="applyErrorFilters"
-              />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('usage.errors.category') }}</label>
-              <Select v-model="errorFilter.category" :options="errorCategoryOptions" @change="applyErrorFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[180px]">
-              <label class="input-label">{{ t('usage.errors.status') }}</label>
-              <Select v-model="errorFilter.status_code" :options="errorStatusOptions" @change="applyErrorFilters" />
-            </div>
-          </div>
-          <div v-else class="flex flex-1 flex-wrap items-end gap-4">
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.apiKeyFilter') }}</label>
-              <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[220px]">
-              <label class="input-label">{{ t('usage.model') }}</label>
-              <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('admin.usage.group') }}</label>
-              <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[180px]">
-              <label class="input-label">{{ t('usage.type') }}</label>
-              <Select v-model="filters.request_type" :options="requestTypeOptions" @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[180px]">
-              <label class="input-label">{{ t('usage.compactionFilter') }}</label>
-              <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
-            </div>
-            <div v-if="subscriptionFeatureEnabled" class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('admin.usage.billingType') }}</label>
-              <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
-            </div>
-            <div class="w-full sm:w-auto sm:min-w-[200px]">
-              <label class="input-label">{{ t('admin.usage.billingMode') }}</label>
-              <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
-            </div>
-          </div>
-
-          <div class="flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto">
-            <button type="button" @click="refreshData" :disabled="activeTab === 'errors' ? errorLoading : loading" class="btn btn-secondary">
-              {{ t('common.refresh') }}
-            </button>
-            <button type="button" @click="resetFilters" class="btn btn-secondary">
-              {{ t('common.reset') }}
-            </button>
-            <div class="relative" ref="columnDropdownRef">
-              <button
-                type="button"
-                data-testid="usage-column-settings"
-                @click="showColumnDropdown = !showColumnDropdown"
-                class="btn btn-secondary px-2 md:px-3"
-                :title="t('admin.users.columnSettings')"
-              >
-                <Icon name="grid" size="sm" />
-                <span class="hidden md:inline">{{ t('admin.users.columnSettings') }}</span>
-              </button>
-              <div
-                v-if="showColumnDropdown"
-                class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
-              >
-                <button
-                  v-for="col in currentToggleableColumns"
-                  :key="col.key"
-                  type="button"
-                  :data-testid="`usage-column-toggle-${col.key}`"
-                  @click="toggleCurrentColumn(col.key)"
-                  class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-                >
-                  <span>{{ col.label }}</span>
-                  <Icon v-if="isCurrentColumnVisible(col.key)" name="check" size="sm" class="text-primary-500" />
-                </button>
+          <div class="flex flex-wrap items-end justify-between gap-3">
+            <!-- 错误请求 tab：保持 4 项单行齐平 -->
+            <div v-if="activeTab === 'errors'" class="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.errors.keyName') }}</label>
+                <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" @change="applyErrorFilters" />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.errors.model') }}</label>
+                <Select
+                  v-model="errorFilter.model"
+                  :options="errorModelOptions"
+                  searchable
+                  creatable
+                  clearable
+                  :placeholder="t('usage.errors.modelPlaceholder')"
+                  @change="applyErrorFilters"
+                />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.errors.category') }}</label>
+                <Select v-model="errorFilter.category" :options="errorCategoryOptions" @change="applyErrorFilters" />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.errors.status') }}</label>
+                <Select v-model="errorFilter.status_code" :options="errorStatusOptions" @change="applyErrorFilters" />
               </div>
             </div>
-            <button v-if="activeTab !== 'errors'" type="button" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
-              {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
-            </button>
+            <!-- 用量明细 tab：首行 3 个高频条件（API 密钥 → 模型 → 分组） -->
+            <div v-else class="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.apiKeyFilter') }}</label>
+                <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.model') }}</label>
+                <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('admin.usage.group') }}</label>
+                <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
+              </div>
+            </div>
+
+            <div class="flex w-full flex-wrap items-center justify-end gap-2 xl:w-auto">
+              <button
+                v-if="activeTab !== 'errors'"
+                type="button"
+                class="btn btn-secondary"
+                :class="{ '!border-[#1a34c2]/40 !bg-[#eef4ff] !text-[#1a34c2] dark:!border-[#4b90f1]/40 dark:!bg-[#1a34c2]/20 dark:!text-[#98b9ff]': showAdvancedFilters || activeAdvancedCount > 0 }"
+                :aria-expanded="showAdvancedFilters"
+                @click="showAdvancedFilters = !showAdvancedFilters"
+              >
+                <Icon name="filter" size="sm" />
+                <span>{{ t('common.filter') }}</span>
+                <span
+                  v-if="activeAdvancedCount > 0"
+                  class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#1a34c2] px-1 text-[10px] font-semibold leading-none text-white"
+                >{{ activeAdvancedCount }}</span>
+              </button>
+              <button type="button" @click="refreshData" :disabled="activeTab === 'errors' ? errorLoading : loading" class="btn btn-secondary">
+                {{ t('common.refresh') }}
+              </button>
+              <button type="button" @click="resetFilters" class="btn btn-secondary">
+                {{ t('common.reset') }}
+              </button>
+              <div class="relative" ref="columnDropdownRef">
+                <button
+                  type="button"
+                  data-testid="usage-column-settings"
+                  @click="showColumnDropdown = !showColumnDropdown"
+                  class="btn btn-secondary px-2 md:px-3"
+                  :title="t('admin.users.columnSettings')"
+                >
+                  <Icon name="grid" size="sm" />
+                  <span class="hidden md:inline">{{ t('admin.users.columnSettings') }}</span>
+                </button>
+                <div
+                  v-if="showColumnDropdown"
+                  class="absolute right-0 top-full z-50 mt-1.5 max-h-80 w-48 overflow-y-auto rounded-[12px] border border-[#f0f0f2] bg-white p-1 shadow-dropdown dark:border-[#2b2c36] dark:bg-[#12121c]"
+                >
+                  <button
+                    v-for="col in currentToggleableColumns"
+                    :key="col.key"
+                    type="button"
+                    :data-testid="`usage-column-toggle-${col.key}`"
+                    @click="toggleCurrentColumn(col.key)"
+                    class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-[#121537] transition-colors hover:bg-[#f7f9fc] dark:text-[#d5dbe6] dark:hover:bg-[#1e1e2c]"
+                  >
+                    <span>{{ col.label }}</span>
+                    <Icon v-if="isCurrentColumnVisible(col.key)" name="check" size="sm" class="text-[#1a34c2] dark:text-[#4b90f1]" />
+                  </button>
+                </div>
+              </div>
+              <button v-if="activeTab !== 'errors'" type="button" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
+                {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 低频筛选收纳区（类型、原生压缩、计费类型、计费模式） -->
+          <div
+            v-if="activeTab !== 'errors'"
+            v-show="showAdvancedFilters"
+            class="mt-3.5 rounded-[12px] border border-[#f0f0f2] bg-[#f7f9fc]/75 p-3.5 dark:border-[#2b2c36] dark:bg-[#12121c]/60"
+          >
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.type') }}</label>
+                <Select v-model="filters.request_type" :options="requestTypeOptions" @change="applyFilters" />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('usage.compactionFilter') }}</label>
+                <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
+              </div>
+              <div v-if="subscriptionFeatureEnabled" class="min-w-0">
+                <label class="input-label">{{ t('admin.usage.billingType') }}</label>
+                <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
+              </div>
+              <div class="min-w-0">
+                <label class="input-label">{{ t('admin.usage.billingMode') }}</label>
+                <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
+              </div>
+            </div>
           </div>
         </div>
+
+        <!-- 统一纳入同一张 .oxa-panel 主卡内，消除表格与分页条散落卡外的割裂感 -->
+        <div v-if="activeTab === 'usage'" class="overflow-hidden rounded-b-[14px]">
+          <UsageTable
+            flat
+            :data="usageLogs"
+            :loading="loading"
+            :columns="visibleColumns"
+            :server-side-sort="true"
+            :show-account-billing="false"
+            :show-upstream-endpoint="false"
+            default-sort-key="created_at"
+            default-sort-order="desc"
+            @sort="handleSort"
+            @ipGeoBatchFailed="handleIpGeoBatchFailed"
+          />
+
+          <Pagination
+            v-if="pagination.total > 0"
+            :page="pagination.page"
+            :total="pagination.total"
+            :page-size="pagination.page_size"
+            @update:page="handlePageChange"
+            @update:pageSize="handlePageSizeChange"
+          />
+        </div>
+
+        <div v-else-if="activeTab === 'errors' && errorViewEnabled" class="overflow-hidden rounded-b-[14px]">
+          <UserErrorRequestsTable
+            :rows="errorRows"
+            :total="errorTotal"
+            :loading="errorLoading"
+            :page="errorPage"
+            :page-size="errorPageSize"
+            :visible-column-keys="errVisibleColumnKeys"
+            @sort="onErrorSort"
+            @update:page="onErrorPage"
+            @update:pageSize="onErrorPageSize"
+            @ipGeoBatchFailed="handleIpGeoBatchFailed"
+          />
         </div>
       </div>
-
-      <template v-if="activeTab === 'usage'">
-        <UsageTable
-          :data="usageLogs"
-          :loading="loading"
-          :columns="visibleColumns"
-          :server-side-sort="true"
-          :show-account-billing="false"
-          :show-upstream-endpoint="false"
-          default-sort-key="created_at"
-          default-sort-order="desc"
-          @sort="handleSort"
-          @ipGeoBatchFailed="handleIpGeoBatchFailed"
-        />
-
-        <Pagination
-          v-if="pagination.total > 0"
-          :page="pagination.page"
-          :total="pagination.total"
-          :page-size="pagination.page_size"
-          @update:page="handlePageChange"
-          @update:pageSize="handlePageSizeChange"
-        />
-      </template>
-
-      <UserErrorRequestsTable
-        v-else-if="activeTab === 'errors' && errorViewEnabled"
-        :rows="errorRows"
-        :total="errorTotal"
-        :loading="errorLoading"
-        :page="errorPage"
-        :page-size="errorPageSize"
-        :visible-column-keys="errVisibleColumnKeys"
-        @sort="onErrorSort"
-        @update:page="onErrorPage"
-        @update:pageSize="onErrorPageSize"
-        @ipGeoBatchFailed="handleIpGeoBatchFailed"
-      />
     </div>
   
 
@@ -344,6 +374,16 @@ const filters = ref<UsageQueryParams>({
   native_compaction_v2: null,
   billing_type: null,
   billing_mode: null,
+})
+const showAdvancedFilters = ref(false)
+const activeAdvancedCount = computed(() => {
+  const f = filters.value
+  let count = 0
+  if (f.request_type != null && String(f.request_type) !== '') count++
+  if (f.native_compaction_v2 === true) count++
+  if (subscriptionFeatureEnabled.value && f.billing_type != null && String(f.billing_type) !== '') count++
+  if (f.billing_mode) count++
+  return count
 })
 
 const pagination = reactive({

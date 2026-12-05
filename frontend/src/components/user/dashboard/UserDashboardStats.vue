@@ -70,87 +70,87 @@
     </dl>
   </div>
 
-  <!-- Row 3: Per-platform breakdown -->
+  <!-- Row 3: Per-platform breakdown（对齐 OxaPay 扁平嵌套卡与克制细进度条） -->
   <div v-if="!isSimple && platformCards.length > 0" class="card oxa-panel oxa-slot-platforms">
-    <div class="mb-3 flex items-center justify-between">
-      <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('dashboard.platformBreakdown') }}</h3>
-      <span class="text-xs text-gray-500 dark:text-gray-400">
+    <div class="mb-4 flex items-center justify-between">
+      <h3 class="text-[16px] font-semibold text-[#121537] dark:text-white">{{ t('dashboard.platformBreakdown') }}</h3>
+      <span class="text-xs text-[#7f8297]">
         {{ t('dashboard.platformCount', { count: platformCount }) }}
       </span>
     </div>
-    <div class="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3">
+    <div class="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3.5">
       <div
         v-for="item in platformCards"
         :key="item.platform"
         data-testid="platform-card"
         :data-platform="item.platform"
         :class="[
-          'min-w-0 rounded-lg border p-3',
+          'min-w-0 rounded-[12px] p-4 transition-colors',
           item.isOther
-            ? 'border-dashed border-gray-300 bg-gray-50 dark:border-dark-500 dark:bg-dark-700/30'
-            : 'border-gray-200 dark:border-dark-600'
+            ? 'border border-dashed border-[#d5dbe6] bg-[#f7f9fc] dark:border-[#323347] dark:bg-[#1e1e2c]/60'
+            : 'border border-[#f0f0f2] bg-[#f7f9fc] dark:border-[#2b2c36] dark:bg-[#1e1e2c]'
         ]"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="min-w-0 truncate text-sm font-semibold text-gray-900 dark:text-white">
+          <span class="min-w-0 truncate text-sm font-semibold text-[#121537] dark:text-white">
             {{ item.isOther ? t('dashboard.platformOther') : platformLabel(item.platform) }}
           </span>
-          <span class="shrink-0 font-mono text-sm tabular-nums text-purple-600 dark:text-purple-400" :title="t('dashboard.actual')">
-            {{formatCost(item.total_actual_cost) }}
+          <span class="shrink-0 font-mono text-sm font-semibold tabular-nums text-[#121537] dark:text-white" :title="t('dashboard.actual')">
+            {{ formatCost(item.total_actual_cost) }}
           </span>
         </div>
-        <div class="mt-2 space-y-1 text-xs">
+        <div class="mt-2.5 space-y-1.5 text-xs">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.todayCost') }}</span>
-            <span class="shrink-0 font-mono tabular-nums text-gray-900 dark:text-white">{{formatCost(item.today_actual_cost) }}</span>
+            <span class="text-[#7f8297]">{{ t('dashboard.todayCost') }}</span>
+            <span class="shrink-0 font-mono tabular-nums text-[#121537] dark:text-[#d5dbe6]">{{ formatCost(item.today_actual_cost) }}</span>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.requests') }}</span>
-            <span class="shrink-0 font-mono tabular-nums text-gray-700 dark:text-gray-300">
+            <span class="text-[#7f8297]">{{ t('dashboard.requests') }}</span>
+            <span class="shrink-0 font-mono tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
               {{ item.total_requests > 0 ? formatNumber(item.total_requests) : '-' }}
             </span>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('dashboard.tokens') }}</span>
-            <span class="shrink-0 font-mono tabular-nums text-gray-700 dark:text-gray-300">
+            <span class="text-[#7f8297]">{{ t('dashboard.tokens') }}</span>
+            <span class="shrink-0 font-mono tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
               {{ item.total_tokens > 0 ? formatTokens(item.total_tokens) : '-' }}
             </span>
           </div>
         </div>
 
         <!-- Quota 区：仅当 quota 配置存在、非 __other__ 且至少有一个窗口配了 limit 时显示 -->
-        <div v-if="hasAnyLimit(item.quota) && !item.isOther" class="mt-3 space-y-1.5 border-t border-gray-200 pt-2 dark:border-dark-700">
-          <p class="text-[10px] uppercase tracking-wide text-gray-400">
+        <div v-if="hasAnyLimit(item.quota) && !item.isOther" class="mt-3 space-y-1.5 border-t border-[#e5e6ee] pt-2.5 dark:border-[#2b2c36]">
+          <p class="text-[11px] font-medium text-[#a2a5b5] dark:text-[#7f8297]">
             {{ t('dashboard.platformQuota.title') }}
           </p>
           <template v-for="w in (['daily', 'weekly', 'monthly'] as const)" :key="w">
-            <div v-if="quotaVal(item.quota, `${w}_limit_usd`) != null" class="space-y-0.5">
+            <div v-if="quotaVal(item.quota, `${w}_limit_usd`) != null" class="space-y-1">
               <!-- limit=0：完全禁用 -->
               <template v-if="(quotaVal(item.quota, `${w}_limit_usd`) as number) === 0">
                 <div class="flex items-center justify-between text-xs">
-                  <span class="text-gray-600 dark:text-gray-300">{{ t(`dashboard.platformQuota.${w}`) }}</span>
-                  <span class="font-mono text-red-500">{{ t('dashboard.platformQuota.disabled') }}</span>
+                  <span class="text-[#5f6276] dark:text-[#a2a5b5]">{{ t(`dashboard.platformQuota.${w}`) }}</span>
+                  <span class="font-mono text-[#ca5252] dark:text-[#f87171]">{{ t('dashboard.platformQuota.disabled') }}</span>
                 </div>
-                <div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
-                  <div class="h-full w-full rounded-full bg-red-500" />
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e6ee] dark:bg-[#151520]">
+                  <div class="h-full w-full rounded-full bg-[#ff3939]" />
                 </div>
               </template>
               <!-- limit>0：正常用量进度条 -->
               <template v-else>
                 <div class="flex items-center justify-between text-xs">
-                  <span class="text-gray-600 dark:text-gray-300">{{ t(`dashboard.platformQuota.${w}`) }}</span>
-                  <span class="font-mono text-gray-700 dark:text-gray-200">
-                    {{formatUsd((quotaVal(item.quota, `${w}_usage_usd`) as number) ?? 0) }} / {{formatUsd(quotaVal(item.quota, `${w}_limit_usd`) as number) }}
+                  <span class="text-[#5f6276] dark:text-[#a2a5b5]">{{ t(`dashboard.platformQuota.${w}`) }}</span>
+                  <span class="font-mono tabular-nums text-[#121537] dark:text-[#d5dbe6]">
+                    {{ formatUsd((quotaVal(item.quota, `${w}_usage_usd`) as number) ?? 0) }} / {{ formatUsd(quotaVal(item.quota, `${w}_limit_usd`) as number) }}
                   </span>
                 </div>
-                <div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e6ee] dark:bg-[#151520]">
                   <div
                     class="h-full rounded-full transition-all"
                     :class="quotaBarClass(calcPercent((quotaVal(item.quota, `${w}_usage_usd`) as number) ?? 0, quotaVal(item.quota, `${w}_limit_usd`) as number))"
                     :style="{ width: calcPercent((quotaVal(item.quota, `${w}_usage_usd`) as number) ?? 0, quotaVal(item.quota, `${w}_limit_usd`) as number) + '%' }"
                   />
                 </div>
-                <p v-if="quotaVal(item.quota, `${w}_window_resets_at`)" class="text-[10px] text-gray-400">
+                <p v-if="quotaVal(item.quota, `${w}_window_resets_at`)" class="text-[10px] text-[#a2a5b5] dark:text-[#7f8297]">
                   {{ t('dashboard.platformQuota.resetsAt', { time: formatResetTime(quotaVal(item.quota, `${w}_window_resets_at`) as string) }) }}
                 </p>
               </template>

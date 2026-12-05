@@ -7,56 +7,28 @@
       </div>
 
       <template v-else-if="stats">
-        <!-- bento -->
-
-        <div class="oxa-assets">
-          <h3 class="oxa-assets-title">{{ t('admin.dashboard.quickActions') }}</h3>
-          <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
-            <button
-              v-if="canUseBatchImage"
-              type="button"
-              class="oxa-list-row"
-              @click="router.push('/batch-image')"
-            >
-              <span class="qa-tile-icon">
-                <Icon name="sparkles" size="md" :stroke-width="2" />
-              </span>
-              <span class="qa-tile-body">
-                <span class="qa-tile-title">
-                  {{ t('admin.dashboard.batchImage') }}
-                </span>
-                <span class="qa-tile-desc">
-                  {{ t('admin.dashboard.batchImageDesc') }}
-                </span>
-              </span>
-              <Icon name="chevronRight" size="sm" class="qa-tile-arrow" :stroke-width="1.9" />
-            </button>
-            <button
-              type="button"
-              class="oxa-list-row"
-              @click="router.push('/admin/groups')"
-            >
-              <span class="qa-tile-icon">
-                <Icon name="grid" size="md" :stroke-width="2" />
-              </span>
-              <span class="qa-tile-body">
-                <span class="qa-tile-title">
-                  {{ t('admin.dashboard.groupPricing') }}
-                </span>
-                <span class="qa-tile-desc">
-                  {{ t('admin.dashboard.groupPricingDesc') }}
-                </span>
-              </span>
-              <Icon name="chevronRight" size="sm" class="qa-tile-arrow" :stroke-width="1.9" />
-            </button>
-          </div>
-        </div>
-
-        <!-- Charts Section -->
-        <div class="space-y-6">
+        <!-- 顶部工具栏：时间范围、粒度、筛选、刷新 + 紧凑快捷入口（替代原来孤零零占满整行的快捷操作长条） -->
+        <div class="space-y-5">
           <div class="oxa-chart-toolbar">
             <p>{{ displayRange }}</p>
             <div class="oxa-chart-toolbar-tools">
+              <button
+                v-if="canUseBatchImage"
+                type="button"
+                class="oxa-filter-btn"
+                @click="router.push('/batch-image')"
+              >
+                <Icon name="sparkles" size="sm" />
+                {{ t('admin.dashboard.batchImage') }}
+              </button>
+              <button
+                type="button"
+                class="oxa-filter-btn"
+                @click="router.push('/admin/groups')"
+              >
+                <Icon name="grid" size="sm" />
+                {{ t('admin.dashboard.groupPricing') }}
+              </button>
               <SegmentedControl
                 control="radio"
                 :model-value="granularity"
@@ -84,47 +56,74 @@
             </section>
           </OxaFilterDialog>
 
-          <div class="oxa-bento">
-            <section class="card oxa-panel oxa-slot-metrics">
+          <!-- 第一排：4 张独立等高核心 KPI 卡（标签在上 → 大数字居中 → 副文在下） -->
+          <section class="oxa-admin-kpis" :aria-label="t('admin.dashboard.title')">
+            <article class="card oxa-admin-kpi">
+              <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.todayRequests') }}</p>
+              <strong class="oxa-admin-kpi-value">{{ formatNumber(stats.today_requests) }}</strong>
+              <span class="oxa-admin-kpi-sub">{{ t('common.total') }} {{ formatNumber(stats.total_requests) }}</span>
+            </article>
+            <article class="card oxa-admin-kpi">
+              <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.todayTokens') }}</p>
+              <strong class="oxa-admin-kpi-value">{{ formatTokens(stats.today_tokens) }}</strong>
+              <span class="oxa-admin-kpi-sub">{{ t('admin.dashboard.actual') }} {{ formatCost(stats.today_actual_cost) }}</span>
+            </article>
+            <article class="card oxa-admin-kpi">
+              <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.totalTokens') }}</p>
+              <strong class="oxa-admin-kpi-value">{{ formatTokens(stats.total_tokens) }}</strong>
+              <span class="oxa-admin-kpi-sub">{{ t('admin.dashboard.actual') }} {{ formatCost(stats.total_actual_cost) }}</span>
+            </article>
+            <article class="card oxa-admin-kpi">
+              <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.performance') }}</p>
+              <strong class="oxa-admin-kpi-value">{{ formatTokens(stats.rpm) }} <span>RPM</span> / {{ formatTokens(stats.tpm) }} <span>TPM</span></strong>
+              <span class="oxa-admin-kpi-sub">{{ t('admin.dashboard.avgResponse') }} {{ formatDuration(stats.average_duration_ms) }}</span>
+            </article>
+          </section>
+
+          <!-- 轻量基础设施资产条（单行 4 格，清晰承载密钥/账号/用户/活跃数） -->
+          <section class="card oxa-admin-asset-strip">
+            <div class="oxa-admin-asset-cell">
+              <span class="oxa-admin-asset-label">{{ t('admin.dashboard.apiKeys') }}</span>
+              <span class="oxa-admin-asset-val">
+                {{ formatNumber(stats.total_api_keys) }}
+                <small class="is-good">{{ formatNumber(stats.active_api_keys) }} {{ t('common.active') }}</small>
+              </span>
+            </div>
+            <div class="oxa-admin-asset-cell">
+              <span class="oxa-admin-asset-label">{{ t('admin.dashboard.accounts') }}</span>
+              <span class="oxa-admin-asset-val">
+                {{ formatNumber(stats.total_accounts) }}
+                <small class="is-good">{{ formatNumber(stats.normal_accounts) }} {{ t('common.active') }}</small>
+              </span>
+            </div>
+            <div class="oxa-admin-asset-cell">
+              <span class="oxa-admin-asset-label">{{ t('admin.dashboard.users') }}</span>
+              <span class="oxa-admin-asset-val">
+                {{ formatNumber(stats.total_users) }}
+                <small>+{{ formatNumber(stats.today_new_users) }}</small>
+              </span>
+            </div>
+            <div class="oxa-admin-asset-cell">
+              <span class="oxa-admin-asset-label">{{ t('admin.dashboard.activeUsers') }}</span>
+              <span class="oxa-admin-asset-val">
+                {{ formatNumber(stats.active_users) }}
+                <small>{{ formatDuration(stats.average_duration_ms) }}</small>
+              </span>
+            </div>
+          </section>
+
+          <!-- 第二排：Token 趋势与模型分布（统一 OxaPay .oxa-panel 头部与边距） -->
+          <div class="oxa-admin-charts-row">
+            <section class="card oxa-panel">
               <header class="oxa-panel-head">
                 <div>
-                  <h3>{{ t('admin.dashboard.title') }}</h3>
-                  <p>{{ t('admin.dashboard.description') }}</p>
+                  <h3>{{ t('admin.dashboard.tokenUsageTrend') }}</h3>
+                  <p>{{ t('admin.dashboard.usageBoardHint') }}</p>
                 </div>
               </header>
-              <dl class="oxa-stats">
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ stats.total_api_keys }}</strong>
-                    <small class="is-good">{{ stats.active_api_keys }} {{ t('common.active') }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.apiKeys') }}</dt>
-                </div>
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ stats.total_accounts }}</strong>
-                    <small>{{ stats.normal_accounts }} {{ t('common.active') }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.accounts') }}</dt>
-                </div>
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ stats.today_requests }}</strong>
-                    <small>{{ t('common.total') }} {{ formatNumber(stats.total_requests) }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.todayRequests') }}</dt>
-                </div>
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>+{{ stats.today_new_users }}</strong>
-                    <small>{{ t('common.total') }} {{ formatNumber(stats.total_users) }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.users') }}</dt>
-                </div>
-              </dl>
+              <TokenUsageTrend bare :trend-data="trendData" :loading="chartsLoading" :error="chartsError" />
             </section>
             <ModelDistributionChart
-              class="oxa-slot-model"
               :model-stats="modelStats"
               :enable-ranking-view="true"
               :ranking-items="rankingItems"
@@ -139,47 +138,14 @@
               :end-date="endDate"
               @ranking-click="goToUserUsage"
             />
-            <section class="card oxa-panel oxa-slot-metrics-b">
-              <header class="oxa-panel-head">
-                <div>
-                  <h3>{{ t('admin.dashboard.usageBoard') }}</h3>
-                  <p>{{ t('admin.dashboard.usageBoardHint') }}</p>
-                </div>
-              </header>
-              <dl class="oxa-stats">
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ formatTokens(stats.today_tokens) }}</strong>
-                    <small>{{ formatCost(stats.today_actual_cost) }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.todayTokens') }}</dt>
-                </div>
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ formatTokens(stats.total_tokens) }}</strong>
-                    <small>{{ formatCost(stats.total_actual_cost) }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.totalTokens') }}</dt>
-                </div>
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ formatTokens(stats.rpm) }} <span>RPM</span> / {{ formatTokens(stats.tpm) }} <span>TPM</span></strong>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.performance') }}</dt>
-                </div>
-                <div class="oxa-metric">
-                  <dd>
-                    <strong>{{ formatDuration(stats.average_duration_ms) }}</strong>
-                    <small>{{ stats.active_users }} {{ t('admin.dashboard.activeUsers') }}</small>
-                  </dd>
-                  <dt>{{ t('admin.dashboard.avgResponse') }}</dt>
-                </div>
-              </dl>
-            </section>
-            <TokenUsageTrend class="oxa-slot-trend" :trend-data="trendData" :loading="chartsLoading" :error="chartsError" />
-            <div class="card p-4 oxa-slot-usertrend">
-            <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <h3 class="text-lg font-semibold leading-7 text-[#121537] dark:text-white">{{ t('admin.dashboard.userUsageTrend') }}</h3>
+          </div>
+
+          <!-- 第三排：用户使用趋势（Top 12） -->
+          <section class="card oxa-panel oxa-slot-usertrend">
+            <header class="oxa-panel-head">
+              <div>
+                <h3>{{ t('admin.dashboard.userUsageTrend') }}</h3>
+              </div>
               <SegmentedControl
                 control="radio"
                 :model-value="userTrendMetric"
@@ -187,16 +153,17 @@
                 :aria-label="t('admin.dashboard.userUsageTrend')"
                 @update:model-value="setUserTrendMetric($event as 'tokens' | 'actual_cost')"
               />
-            </div>
-            <div class="h-64" :aria-busy="userTrendLoading || undefined">
-              <Line v-if="userTrendChartData" :data="userTrendChartData" :options="lineOptions" />
-              <div v-else-if="userTrendLoading" class="flex h-full items-center justify-center">
-                <LoadingSpinner size="md" />
+            </header>
+            <div class="oxa-chart-fill">
+              <div class="h-64" :aria-busy="userTrendLoading || undefined">
+                <Line v-if="userTrendChartData" :data="userTrendChartData" :options="lineOptions" />
+                <div v-else-if="userTrendLoading" class="flex h-full items-center justify-center">
+                  <LoadingSpinner size="md" />
+                </div>
+                <ChartFrame v-else :caption="t(userTrendError ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable')" :error="userTrendError" />
               </div>
-              <ChartFrame v-else :caption="t(userTrendError ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable')" :error="userTrendError" />
             </div>
-          </div>
-          </div>
+          </section>
         </div>
       </template>
       <div v-else class="card flex flex-wrap items-center justify-between gap-3 p-4">
@@ -214,6 +181,13 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 
 const { t, locale } = useI18n()
+import {
+  OXA_CHART_FONT_FAMILY,
+  oxaChartAxisColors,
+  oxaChartColor,
+  oxaChartLegendLabels,
+  oxaChartTooltip,
+} from '@/components/charts/chartTheme'
 import { adminAPI } from '@/api/admin'
 import type {
   DashboardStats,
@@ -336,12 +310,8 @@ const userTrendLabels = computed(() => {
   return Array.from(dates).sort()
 })
 
-// Chart colors
-const chartColors = computed(() => ({
-  text: isDarkMode.value ? '#a2a5b5' : '#656b82',
-  ink: isDarkMode.value ? '#ffffff' : '#121537',
-  grid: isDarkMode.value ? '#3a3b4b' : '#edeef6'
-}))
+// Chart colors（统一接入 OxaPay 图表主题）
+const chartColors = computed(() => oxaChartAxisColors(isDarkMode.value))
 const userTrendOptions = computed(() => [
   { value: 'tokens', label: t('admin.dashboard.tokens') },
   { value: 'actual_cost', label: t('admin.dashboard.actualSpending') },
@@ -359,18 +329,10 @@ const lineOptions = computed(() => ({
   plugins: {
     legend: {
       position: 'top' as const,
-      labels: {
-        color: chartColors.value.ink,
-        usePointStyle: true,
-        pointStyle: 'circle',
-        padding: 14,
-        font: {
-          size: 14,
-          weight: 400
-        }
-      }
+      labels: oxaChartLegendLabels(isDarkMode.value)
     },
     tooltip: {
+      ...oxaChartTooltip(isDarkMode.value),
       itemSort: (a: any, b: any) => {
         const aValue = typeof a?.raw === 'number' ? a.raw : Number(a?.parsed?.y ?? 0)
         const bValue = typeof b?.raw === 'number' ? b.raw : Number(b?.parsed?.y ?? 0)
@@ -386,12 +348,12 @@ const lineOptions = computed(() => ({
   },
   scales: {
     x: {
-      grid: {
-        color: chartColors.value.grid
-      },
+      border: { display: false },
+      grid: { display: false },
       ticks: {
         color: chartColors.value.text,
         font: {
+          family: OXA_CHART_FONT_FAMILY,
           size: 12,
           weight: 400
         },
@@ -399,12 +361,15 @@ const lineOptions = computed(() => ({
       }
     },
     y: {
+      border: { display: false, dash: [4, 4] },
       grid: {
-        color: chartColors.value.grid
+        color: chartColors.value.grid,
+        tickBorderDash: [4, 4]
       },
       ticks: {
         color: chartColors.value.text,
         font: {
+          family: OXA_CHART_FONT_FAMILY,
           size: 12,
           weight: 400
         },
@@ -443,29 +408,21 @@ const userTrendChartData = computed(() => {
   })
 
   const sortedDates = userTrendLabels.value
-  const colors = [
-    '#3b82f6',
-    '#10b981',
-    '#f59e0b',
-    '#ef4444',
-    '#8b5cf6',
-    '#ec4899',
-    '#14b8a6',
-    '#f97316',
-    '#6366f1',
-    '#84cc16',
-    '#06b6d4',
-    '#a855f7'
-  ]
 
-  const datasets = Array.from(userGroups.values()).map((group, idx) => ({
-    label: group.name,
-    data: sortedDates.map((date) => group.data.get(date) || 0),
-    borderColor: colors[idx % colors.length],
-    backgroundColor: `${colors[idx % colors.length]}20`,
-    fill: false,
-    tension: 0.3
-  }))
+  const datasets = Array.from(userGroups.values()).map((group, idx) => {
+    const color = oxaChartColor(idx)
+    return {
+      label: group.name,
+      data: sortedDates.map((date) => group.data.get(date) || 0),
+      borderColor: color,
+      backgroundColor: `${color}18`,
+      borderWidth: 2,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      fill: false,
+      tension: 0.35
+    }
+  })
 
   return {
     labels: sortedDates,

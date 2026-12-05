@@ -5,47 +5,47 @@ export default {
   theme: {
     extend: {
       colors: {
-        // 主色调 - Teal/Cyan 青色系
+        // 主品牌色 - OxaPay 皇家蓝/交互蓝阶梯（取代旧 sub2api 青绿）
         primary: {
-          50: '#f0fdfa',
-          100: '#ccfbf1',
-          200: '#99f6e4',
-          300: '#5eead4',
-          400: '#2dd4bf',
-          500: '#14b8a6',
-          600: '#0d9488',
-          700: '#0f766e',
-          800: '#115e59',
-          900: '#134e4a',
-          950: '#042f2e'
+          50: '#eef4ff',
+          100: '#dde8ff',
+          200: '#c2d5ff',
+          300: '#98b9ff',
+          400: '#4b90f1',
+          500: '#3478f6',
+          600: '#1a34c2',
+          700: '#162ca3',
+          800: '#152582',
+          900: '#121e63',
+          950: '#0b123d'
         },
-        // 辅助色 - 深蓝灰
+        // 辅助中性色 - 对齐 OxaPay 中性冷灰/紫黑阶梯
         accent: {
-          50: '#f8fafc',
-          100: '#f1f5f9',
-          200: '#e2e8f0',
-          300: '#cbd5e1',
-          400: '#94a3b8',
-          500: '#64748b',
-          600: '#475569',
-          700: '#334155',
-          800: '#1e293b',
-          900: '#0f172a',
-          950: '#020617'
+          50: '#f7f9fc',
+          100: '#ebedf1',
+          200: '#d5dbe6',
+          300: '#a2a5b5',
+          400: '#7f8297',
+          500: '#565772',
+          600: '#323347',
+          700: '#1e1e2c',
+          800: '#151520',
+          900: '#12121c',
+          950: '#000000'
         },
-        // 深色模式背景
+        // 深色模式中性紫黑阶梯（与 OxaPay #000 / #12121c / #151520 / #1e1e2c 完全对齐）
         dark: {
-          50: '#f8fafc',
-          100: '#f1f5f9',
-          200: '#e2e8f0',
-          300: '#cbd5e1',
-          400: '#94a3b8',
-          500: '#64748b',
-          600: '#475569',
-          700: '#334155',
-          800: '#1e293b',
-          900: '#0f172a',
-          950: '#020617'
+          50: '#f7f9fc',
+          100: '#ebedf1',
+          200: '#d5dbe6',
+          300: '#a2a5b5',
+          400: '#7f8297',
+          500: '#565772',
+          600: '#323347',
+          700: '#1e1e2c',
+          800: '#151520',
+          900: '#12121c',
+          950: '#000000'
         }
       },
       fontFamily: {
@@ -64,20 +64,21 @@ export default {
       boxShadow: {
         glass: '0 8px 32px rgba(0, 0, 0, 0.08)',
         'glass-sm': '0 4px 16px rgba(0, 0, 0, 0.06)',
-        glow: '0 0 20px rgba(20, 184, 166, 0.25)',
-        'glow-lg': '0 0 40px rgba(20, 184, 166, 0.35)',
-        card: '0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.06)',
-        'card-hover': '0 10px 40px rgba(0, 0, 0, 0.08)',
-        'inner-glow': 'inset 0 1px 0 rgba(255, 255, 255, 0.1)'
+        dropdown: '0 10px 24px rgba(0, 0, 0, 0.09)',
+        glow: '0 0 20px rgba(52, 120, 246, 0.22)',
+        'glow-lg': '0 0 36px rgba(26, 52, 194, 0.28)',
+        card: '0 1px 3px rgba(18, 21, 55, 0.04)',
+        'card-hover': '0 10px 28px rgba(18, 21, 55, 0.08)',
+        'inner-glow': 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
       },
       backgroundImage: {
         'gradient-radial': 'radial-gradient(var(--tw-gradient-stops))',
-        'gradient-primary': 'linear-gradient(135deg, #14b8a6 0%, #0d9488 100%)',
-        'gradient-dark': 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
+        'gradient-primary': 'linear-gradient(135deg, #3478f6 0%, #1a34c2 100%)',
+        'gradient-dark': 'linear-gradient(135deg, #1e1e2c 0%, #151520 100%)',
         'gradient-glass':
           'linear-gradient(135deg, rgba(255,255,255,0.1) 0%, rgba(255,255,255,0.05) 100%)',
         'mesh-gradient':
-          'radial-gradient(at 40% 20%, rgba(20, 184, 166, 0.12) 0px, transparent 50%), radial-gradient(at 80% 0%, rgba(6, 182, 212, 0.08) 0px, transparent 50%), radial-gradient(at 0% 50%, rgba(20, 184, 166, 0.08) 0px, transparent 50%)'
+          'radial-gradient(at 40% 20%, rgba(52, 120, 246, 0.10) 0px, transparent 50%), radial-gradient(at 80% 0%, rgba(26, 52, 194, 0.08) 0px, transparent 50%), radial-gradient(at 0% 50%, rgba(75, 144, 241, 0.07) 0px, transparent 50%)'
       },
       animation: {
         'fade-in': 'fadeIn 0.3s ease-out',

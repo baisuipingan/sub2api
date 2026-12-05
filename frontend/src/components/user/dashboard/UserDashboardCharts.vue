@@ -29,12 +29,17 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="model in models" :key="model.model">
-                <td class="is-name" :title="model.model">{{ model.model }}</td>
-                <td>{{ formatNumber(model.requests) }}</td>
-                <td>{{ formatTokens(model.total_tokens) }}</td>
-                <td class="is-accent">{{ formatCost(model.actual_cost) }}</td>
-                <td class="is-muted">{{ formatCost(model.cost) }}</td>
+              <tr v-for="(model, idx) in models" :key="model.model">
+                <td class="is-name" :title="model.model">
+                  <span class="inline-flex max-w-full items-center gap-2">
+                    <span class="h-2.5 w-2.5 shrink-0 rounded-[3px]" :style="{ backgroundColor: oxaChartColor(idx) }" aria-hidden="true" />
+                    <span class="truncate">{{ model.model }}</span>
+                  </span>
+                </td>
+                <td class="tabular-nums">{{ formatNumber(model.requests) }}</td>
+                <td class="tabular-nums">{{ formatTokens(model.total_tokens) }}</td>
+                <td class="font-medium tabular-nums text-[#121537] dark:text-white">{{ formatCost(model.actual_cost) }}</td>
+                <td class="is-muted tabular-nums">{{ formatCost(model.cost) }}</td>
               </tr>
             </tbody>
           </table>
@@ -78,6 +83,8 @@ import Icon from '@/components/icons/Icon.vue'
 import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { Doughnut } from 'vue-chartjs'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import { useIsDark } from '@/composables/useIsDark'
+import { oxaChartAxisColors, oxaChartColor, oxaChartTooltip } from '@/components/charts/chartTheme'
 import type { TrendDataPoint, ModelStat } from '@/types'
 import { formatNumberLocaleString as formatNumber, formatTokensK as formatTokens, formatUSD } from '@/utils/format'
 import { Chart as ChartJS, ArcElement, Tooltip } from 'chart.js'
@@ -111,24 +118,31 @@ const setGranularity = (value: string) => {
 
 const formatCost = (amountUSD: number) => formatUSD(amountUSD, 4)
 
+const isDarkMode = useIsDark()
+
 const modelData = computed(() => !props.models?.length ? null : {
   labels: props.models.map((m: ModelStat) => m.model),
   datasets: [{
     data: props.models.map((m: ModelStat) => m.total_tokens),
-    backgroundColor: ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16']
+    backgroundColor: props.models.map((_, idx) => oxaChartColor(idx)),
+    borderColor: oxaChartAxisColors(isDarkMode.value).sliceBorder,
+    borderWidth: props.models.length > 1 ? 2 : 0,
+    hoverOffset: 4,
   }]
 })
 
-const doughnutOptions = {
+const doughnutOptions = computed(() => ({
   responsive: true,
   maintainAspectRatio: false,
+  cutout: '76%',
   plugins: {
     legend: { display: false },
     tooltip: {
+      ...oxaChartTooltip(isDarkMode.value),
       callbacks: {
         label: (context: any) => `${context.label}: ${formatTokens(context.parsed)} ${t('dashboard.tokens')}`
       }
     }
   }
-}
+}))
 </script>

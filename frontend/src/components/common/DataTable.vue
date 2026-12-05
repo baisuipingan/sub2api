@@ -213,10 +213,11 @@
             :data-row-id="resolveRowKey(item.row, item.index)"
             :data-index="item.index"
             :ref="item.measure ? measureElement : undefined"
-            class="hover:bg-gray-50 dark:hover:bg-dark-800"
+            class="transition-colors duration-150 hover:bg-[#f0f2f7] dark:hover:bg-[#242536]"
             :class="{
+              'is-zebra-row bg-[#f7f9fc] dark:bg-[#1e1e2c]': item.index % 2 === 1,
               'cursor-pointer': clickableRows,
-              'bg-primary-50/40 dark:bg-primary-900/10': selectable && isRowSelected(item.row, item.index)
+              'bg-primary-50/40 dark:bg-primary-900/15': selectable && isRowSelected(item.row, item.index)
             }"
             @click="clickableRows && emit('rowClick', item.row)"
           >
@@ -1023,22 +1024,30 @@ defineExpose({
   z-index: 220; /* 高于普通表头单元格和表体固定列 */
 }
 
-/* 表体 sticky 列背景 */
+/* 表体 sticky 列背景（与 OxaPay 斑马纹及 hover 严格同色，消除深色双色接缝） */
 tbody .sticky-col {
-  background-color: white;
+  background-color: #ffffff;
 }
 
 .dark tbody .sticky-col {
   background-color: #151520;
 }
 
-/* hover 状态保持 */
+tbody tr.is-zebra-row .sticky-col {
+  background-color: #f7f9fc;
+}
+
+.dark tbody tr.is-zebra-row .sticky-col {
+  background-color: #1e1e2c;
+}
+
+/* hover 状态保持与主行完全一致 */
 tbody tr:hover .sticky-col {
-  background-color: rgb(249 250 251);
+  background-color: #f0f2f7;
 }
 
 .dark tbody tr:hover .sticky-col {
-  background-color: #1e1e2c;
+  background-color: #242536;
 }
 
 /* 阴影只在可滚动时显示 */

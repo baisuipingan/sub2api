@@ -21,10 +21,10 @@
               v-if="showCloseButton"
               type="button"
               @click="emit('close')"
-              :class="variant === 'filter' ? 'oxa-filter-x' : '-mr-2 rounded-xl p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-offset-dark-900'"
+              :class="variant === 'filter' ? 'oxa-filter-x' : 'flex h-8 w-8 items-center justify-center rounded-full bg-[#f9fafb] text-[#5f6276] transition-colors hover:bg-[#ebedf1] hover:text-[#121537] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4b90f1]/40 dark:bg-[#151520] dark:text-[#a2a5b5] dark:hover:bg-[#262636] dark:hover:text-white'"
               :aria-label="closeLabel"
             >
-              <Icon name="x" :size="variant === 'filter' ? 'sm' : 'md'" />
+              <Icon name="x" size="sm" />
             </button>
           </div>
 
@@ -123,7 +123,6 @@ const handleEscape = (event: KeyboardEvent) => {
 }
 
 function cycleFilterFocus(event: KeyboardEvent) {
-  if (props.variant !== 'filter') return
   const controls = dialogRef.value?.querySelectorAll<HTMLElement>(
     'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
   )

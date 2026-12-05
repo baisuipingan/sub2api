@@ -3,8 +3,67 @@
 @tailwind utilities;
 
 @layer base {
+  /* 全站 OxaPay 统一语义设计令牌（严格校准自 app.oxapay.com 浅/深双主题源码） */
+  :root {
+    --oxa-bg: #f9fafb;
+    --oxa-card: #ffffff;
+    --oxa-well: #f7f9fc;
+    --oxa-popover: #ffffff;
+    --oxa-modal: #ffffff;
+    --oxa-hover: #f0f2f7;
+    --oxa-ink: #121537;
+    --oxa-text-2: #5f6276;
+    --oxa-text-3: #a2a5b5;
+    --oxa-border: #f0f0f2;
+    --oxa-border-head: #e5e6ee;
+    --oxa-border-ctrl: #ebedf1;
+    --oxa-brand: #1a34c2;
+    --oxa-focus: #4b90f1;
+    --oxa-link: #3478f6;
+    --oxa-brand-soft: rgba(26, 52, 194, 0.10);
+    --oxa-success: #2aad66;
+    --oxa-success-badge: #52ca89;
+    --oxa-success-soft: rgba(82, 202, 137, 0.12);
+    --oxa-warning: #e7b940;
+    --oxa-warning-soft: rgba(231, 185, 64, 0.14);
+    --oxa-danger: #ff3939;
+    --oxa-danger-badge: #ca5252;
+    --oxa-danger-soft: rgba(202, 82, 82, 0.12);
+    --oxa-shadow-popover: 0 10px 24px rgba(0, 0, 0, 0.09);
+    --oxa-shadow-modal: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+  }
+
+  .dark {
+    --oxa-bg: #000000;
+    --oxa-card: #151520;
+    --oxa-well: #1e1e2c;
+    --oxa-popover: #12121c;
+    --oxa-modal: #1e1e2c;
+    --oxa-hover: #262636;
+    --oxa-ink: #ffffff;
+    --oxa-text-2: #7f8297;
+    --oxa-text-3: #565772;
+    --oxa-border: #1e1e2c;
+    --oxa-border-head: #1e1e2c;
+    --oxa-border-ctrl: #323347;
+    --oxa-brand: #1a34c2;
+    --oxa-focus: #4b90f1;
+    --oxa-link: #4f8bff;
+    --oxa-brand-soft: rgba(52, 120, 246, 0.18);
+    --oxa-success: #2aad66;
+    --oxa-success-badge: #52ca89;
+    --oxa-success-soft: rgba(82, 202, 137, 0.15);
+    --oxa-warning: #e7b940;
+    --oxa-warning-soft: rgba(231, 185, 64, 0.16);
+    --oxa-danger: #ff3939;
+    --oxa-danger-badge: #f87171;
+    --oxa-danger-soft: rgba(202, 82, 82, 0.18);
+    --oxa-shadow-popover: 0 10px 24px rgba(0, 0, 0, 0.45);
+    --oxa-shadow-modal: 0 25px 50px -12px rgba(0, 0, 0, 0.55);
+  }
+
   * {
-    @apply border-gray-200 dark:border-dark-700;
+    @apply border-[#f0f0f2] dark:border-dark-700;
   }
 
   html {
@@ -26,14 +85,14 @@
 
   body {
     @apply min-h-screen;
-    background-color: #f9fafb;
-    color: #121537;
+    background-color: var(--oxa-bg);
+    color: var(--oxa-ink);
     font-weight: 400;
   }
 
   .dark body {
-    background-color: #000;
-    color: #fff;
+    background-color: var(--oxa-bg);
+    color: var(--oxa-ink);
   }
 
   /* 自定义滚动条 - 仅针对 Firefox，避免 Chrome 取消 webkit 的全局定制 */
@@ -84,78 +143,127 @@
 }
 
 @layer components {
-  /* ============ 按钮样式 ============ */
-  /* 按钮：圆角 7px，去掉缩放动效（密集界面里会显得毛躁） */
+  /* ============ 按钮样式（对齐 OxaPay 纯平无渐变无彩影规范） ============ */
   .btn {
     @apply inline-flex items-center justify-center gap-1.5;
-    @apply rounded-[14px] px-4 py-2.5 text-sm font-medium;
+    @apply rounded-[10px] px-4 py-2 text-sm font-medium;
     @apply transition-colors duration-150;
-    @apply focus:outline-none focus:ring-2 focus:ring-[#3478f6]/30 focus:ring-offset-1;
+    @apply focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4b90f1]/40 focus-visible:ring-offset-1;
     @apply disabled:cursor-not-allowed disabled:opacity-50;
   }
 
-  /* 主操作是近黑实心，和 OxaPay 的提交按钮一致。链接色仍用蓝色。 */
+  /* 主按钮：常态深墨/深色纯白，hover 统一切换 OxaPay 皇家蓝 #1a34c2 */
   .btn-primary {
     background-color: #121537;
     color: #fff;
   }
 
-  .btn-primary:hover {
-    background-color: #1c2148;
+  .btn-primary:hover:not(:disabled) {
+    background-color: #1a34c2;
+    color: #fff;
   }
 
   .dark .btn-primary {
     background-color: #fff;
-    color: #121537;
+    color: #151520;
   }
 
-  .dark .btn-primary:hover {
-    background-color: #f4f6fa;
+  .dark .btn-primary:hover:not(:disabled) {
+    background-color: #1a34c2;
+    color: #fff;
   }
 
   .btn-secondary {
-    @apply bg-white dark:bg-dark-800;
-    @apply text-gray-700 dark:text-gray-200;
-    @apply border border-gray-200 dark:border-dark-600;
-    @apply shadow-sm hover:bg-gray-50 dark:hover:bg-dark-700;
-    @apply hover:border-gray-300 dark:hover:border-dark-500;
+    background-color: #fff;
+    color: #121537;
+    border: 1px solid #ebedf1;
   }
 
-  /* 次级按钮跟着卡片的中性色，不用 Tailwind 石板蓝。 */
+  .btn-secondary:hover:not(:disabled) {
+    background-color: #f7f9fc;
+    border-color: #d5dbe6;
+  }
+
   .dark .btn-secondary {
     background-color: #1e1e2c;
-    border-color: #3a4050;
+    border-color: #323347;
     color: #d5dbe6;
   }
 
-  .dark .btn-secondary:hover {
-    background-color: #262633;
-    border-color: #4a5164;
+  .dark .btn-secondary:hover:not(:disabled) {
+    background-color: #262636;
+    border-color: #464860;
+    color: #fff;
   }
 
   .btn-ghost {
-    @apply bg-transparent text-gray-600 dark:text-gray-300;
-    @apply hover:bg-gray-100 dark:hover:bg-dark-800;
+    background-color: transparent;
+    color: #5f6276;
   }
 
+  .btn-ghost:hover:not(:disabled) {
+    background-color: #f7f9fc;
+    color: #121537;
+  }
+
+  .dark .btn-ghost {
+    color: #a2a5b5;
+  }
+
+  .dark .btn-ghost:hover:not(:disabled) {
+    background-color: #1e1e2c;
+    color: #fff;
+  }
+
+  /* 语义按钮：对齐 OxaPay 实色扁平，彻底去掉廉价渐变与发光投影 */
   .btn-danger {
-    @apply bg-gradient-to-r from-red-500 to-red-600;
-    @apply text-white shadow-md shadow-red-500/25;
-    @apply hover:from-red-600 hover:to-red-700 hover:shadow-lg hover:shadow-red-500/30;
+    background-color: #ff3939;
+    color: #fff;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background-color: #cc3030;
+  }
+
+  /* 工具栏次级危险操作（如「清理」）：克制柔红描边，绝不抢主操作风头 */
+  .btn-danger-outline {
+    background-color: rgba(202, 82, 82, 0.08);
+    border: 1px solid rgba(202, 82, 82, 0.28);
+    color: #ca5252;
+  }
+
+  .btn-danger-outline:hover:not(:disabled) {
+    background-color: rgba(202, 82, 82, 0.15);
+    border-color: rgba(202, 82, 82, 0.45);
+  }
+
+  .dark .btn-danger-outline {
+    background-color: rgba(202, 82, 82, 0.14);
+    border-color: rgba(248, 113, 113, 0.30);
+    color: #f87171;
+  }
+
+  .dark .btn-danger-outline:hover:not(:disabled) {
+    background-color: rgba(202, 82, 82, 0.24);
+    border-color: rgba(248, 113, 113, 0.48);
   }
 
   .btn-success {
-    @apply bg-gradient-to-r from-emerald-500 to-emerald-600;
-    @apply text-white shadow-md shadow-emerald-500/25;
-    @apply hover:from-emerald-600 hover:to-emerald-700 hover:shadow-lg hover:shadow-emerald-500/30;
-    @apply dark:shadow-emerald-500/20;
+    background-color: #2aad66;
+    color: #fff;
+  }
+
+  .btn-success:hover:not(:disabled) {
+    background-color: #219251;
   }
 
   .btn-warning {
-    @apply bg-gradient-to-r from-amber-500 to-amber-600;
-    @apply text-white shadow-md shadow-amber-500/25;
-    @apply hover:from-amber-600 hover:to-amber-700 hover:shadow-lg hover:shadow-amber-500/30;
-    @apply dark:shadow-amber-500/20;
+    background-color: #e7b940;
+    color: #121537;
+  }
+
+  .btn-warning:hover:not(:disabled) {
+    background-color: #c99f35;
   }
 
   .btn-stripe {
@@ -187,37 +295,36 @@
   }
 
   .btn-sm {
-    @apply rounded-lg px-3 py-1.5 text-xs;
+    @apply rounded-[7px] px-3 py-1.5 text-xs;
   }
 
   .btn-md {
-    @apply rounded-xl px-4 py-2 text-sm;
+    @apply rounded-[10px] px-4 py-2 text-sm;
   }
 
   .btn-lg {
-    @apply rounded-2xl px-6 py-3 text-base;
+    @apply rounded-[14px] px-6 py-3 text-base;
   }
 
   .btn-icon {
-    @apply rounded-xl p-2.5;
+    @apply rounded-[10px] p-2.5;
   }
 
-  /* ============ 输入框样式 ============ */
+  /* ============ 输入框样式（对齐 OxaPay 聚焦蓝 #4b90f1 与深色 #1e1e2c） ============ */
   .input {
-    @apply w-full rounded-[14px] px-4 py-3 text-sm;
-    @apply bg-white dark:bg-dark-800;
+    @apply w-full rounded-[12px] px-3.5 py-2.5 text-sm;
+    background-color: var(--oxa-card);
     border: 1px solid #d5dbe6;
-    @apply text-[#10142c] dark:text-gray-100 dark:border-[#3a4050];
-    @apply placeholder:text-[#a2a5b5] dark:placeholder:text-dark-400;
-    @apply transition-all duration-200;
-    @apply focus:border-[#3478f6] focus:outline-none focus:ring-2 focus:ring-[#3478f6]/20;
-    @apply disabled:cursor-not-allowed disabled:bg-[#f6f8fa] dark:disabled:bg-dark-900;
+    color: var(--oxa-ink);
+    @apply placeholder:text-[#a2a5b5] dark:placeholder:text-[#7f8297];
+    @apply transition-colors duration-150;
+    @apply focus:border-[#4b90f1] focus:outline-none focus:ring-2 focus:ring-[#4b90f1]/20;
+    @apply disabled:cursor-not-allowed disabled:bg-[#f7f9fc] dark:disabled:bg-[#12121c] disabled:opacity-70;
   }
 
-  /* 深色输入比卡片 #151520 抬一档，并保持中性，避免空输入变成石板蓝色块。 */
   .dark .input {
-    background-color: #1e1e2c;
-    border-color: #3a4050;
+    background-color: var(--oxa-well);
+    border-color: var(--oxa-border-ctrl);
     color: #f4f6fa;
   }
 
@@ -1019,9 +1126,10 @@
     @apply text-red-600 dark:text-red-400;
   }
 
-  /* ============ 表格样式 ============ */
+  /* ============ 表格样式（对齐 OxaPay 透明表头 + 柔和斑马纹） ============ */
   .table-container {
-    @apply overflow-x-auto rounded-xl border border-gray-200 dark:border-dark-700;
+    @apply overflow-x-auto rounded-[14px];
+    border: 1px solid var(--oxa-border);
   }
 
   .table {
@@ -1029,114 +1137,178 @@
   }
 
   .table th {
-    @apply px-4 py-3 text-left font-medium;
-    @apply text-gray-600 dark:text-dark-300;
-    @apply bg-gray-50 dark:bg-dark-800/50;
-    @apply border-b border-gray-200 dark:border-dark-700;
+    @apply px-4 py-3 text-left text-xs font-semibold;
+    color: var(--oxa-text-2);
+    background-color: transparent;
+    border-bottom: 1px solid var(--oxa-border-head);
   }
 
   .table td {
-    @apply px-4 py-3;
-    @apply text-gray-700 dark:text-gray-300;
-    @apply border-b border-gray-100 dark:border-dark-800;
-  }
-
-  .table tr:last-child td {
-    @apply border-b-0;
+    @apply px-4 py-3.5;
+    color: var(--oxa-ink);
+    border-bottom: 0;
   }
 
   .table tbody tr {
     @apply transition-colors duration-150;
-    @apply hover:bg-gray-50 dark:hover:bg-dark-800/30;
   }
 
-  /* ============ 徽章样式 ============ */
+  .table tbody tr:nth-child(even) {
+    background-color: var(--oxa-well);
+  }
+
+  .table tbody tr:hover {
+    background-color: var(--oxa-hover);
+  }
+
+  /* ============ 徽章样式（对齐 OxaPay 4px 低饱和微方标签 .myBadge-*） ============ */
   .badge {
     @apply inline-flex items-center gap-1;
-    @apply rounded-full px-2.5 py-0.5 text-xs font-medium;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
   }
 
   .badge-primary {
-    @apply bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-400;
+    background-color: rgba(26, 52, 194, 0.12);
+    color: #1a34c2;
+  }
+
+  .dark .badge-primary {
+    background-color: rgba(75, 144, 241, 0.18);
+    color: #8bb8ff;
   }
 
   .badge-success {
-    @apply bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400;
+    background-color: rgba(82, 202, 137, 0.14);
+    color: #2aad66;
+  }
+
+  .dark .badge-success {
+    background-color: rgba(82, 202, 137, 0.16);
+    color: #52ca89;
   }
 
   .badge-warning {
-    @apply bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400;
+    background-color: rgba(231, 185, 64, 0.16);
+    color: #b78516;
+  }
+
+  .dark .badge-warning {
+    background-color: rgba(231, 185, 64, 0.16);
+    color: #e7b940;
   }
 
   .badge-danger {
-    @apply bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400;
+    background-color: rgba(202, 82, 82, 0.12);
+    color: #ca5252;
+  }
+
+  .dark .badge-danger {
+    background-color: rgba(202, 82, 82, 0.18);
+    color: #f87171;
   }
 
   .badge-gray {
-    @apply bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-dark-300;
+    background-color: #f0f2f5;
+    color: #5f6276;
+  }
+
+  .dark .badge-gray {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #c5c8d6;
   }
 
   .badge-purple {
-    @apply bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400;
+    background-color: rgba(137, 59, 209, 0.12);
+    color: #7c3aed;
   }
 
-  /* ============ 下拉菜单 ============ */
+  .dark .badge-purple {
+    background-color: rgba(161, 122, 196, 0.18);
+    color: #c4a4e4;
+  }
+
+  /* ============ 下拉菜单（对齐 OxaPay 12px 圆角 + #12121c 深色浮层） ============ */
   .dropdown {
     @apply absolute z-50;
-    @apply bg-white dark:bg-dark-800;
-    @apply rounded-xl;
-    @apply border border-gray-200 dark:border-dark-700;
-    @apply shadow-lg;
-    @apply py-1;
+    background-color: var(--oxa-popover);
+    border-radius: 12px;
+    border: 1px solid var(--oxa-border);
+    box-shadow: var(--oxa-shadow-popover);
+    @apply py-1.5;
     @apply origin-top-right animate-scale-in;
   }
 
+  .dark .dropdown {
+    border-color: #2b2c36;
+  }
+
   .dropdown-item {
-    @apply px-4 py-2 text-sm;
-    @apply text-gray-700 dark:text-gray-300;
-    @apply hover:bg-gray-100 dark:hover:bg-dark-700;
+    @apply mx-1.5 rounded-lg px-3 py-2 text-sm;
+    color: var(--oxa-ink);
+    @apply hover:bg-[#f7f9fc] dark:hover:bg-[#1e1e2c];
     @apply cursor-pointer transition-colors;
     @apply flex items-center gap-2;
   }
 
-  /* ============ 模态框 ============ */
+  /* ============ 模态框（对齐 OxaPay 16px modal-box：浅白 / 深 #1e1e2c） ============ */
   .modal-overlay {
     @apply fixed inset-0 z-50;
-    @apply bg-black/50 backdrop-blur-sm;
+    background-color: rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(2px);
     @apply flex items-center justify-center p-2 sm:p-4;
   }
 
   .modal-content {
     @apply w-full;
     @apply max-h-[95vh] sm:max-h-[90vh];
-    @apply bg-white dark:bg-dark-800;
-    @apply rounded-2xl shadow-2xl;
-    @apply border border-gray-200 dark:border-dark-700;
+    background-color: var(--oxa-modal);
+    color: var(--oxa-ink);
+    border-radius: 16px;
+    border: 1px solid var(--oxa-border);
+    box-shadow: var(--oxa-shadow-modal);
     @apply flex flex-col;
   }
 
+  .dark .modal-content {
+    border-color: #2b2c36;
+  }
+
   .modal-header {
-    @apply border-b border-gray-200 px-4 py-3 dark:border-dark-700;
-    @apply sm:px-6 sm:py-4;
+    border-bottom: 1px solid var(--oxa-border);
+    @apply px-5 py-4 sm:px-6;
     @apply flex items-center justify-between;
     @apply flex-shrink-0;
   }
 
+  .dark .modal-header {
+    border-bottom-color: #2b2c36;
+  }
+
   .modal-title {
-    @apply text-lg font-semibold text-gray-900 dark:text-white;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+    color: var(--oxa-ink);
   }
 
   .modal-body {
-    @apply px-4 py-3;
-    @apply sm:px-6 sm:py-4;
+    @apply px-5 py-4 sm:px-6;
     @apply flex-1 overflow-y-auto;
   }
 
   .modal-footer {
-    @apply border-t border-gray-200 px-4 py-3 dark:border-dark-700;
-    @apply sm:px-6 sm:py-4;
-    @apply flex items-center justify-end gap-3;
+    border-top: 1px solid var(--oxa-border);
+    @apply px-5 py-4 sm:px-6;
+    @apply flex items-center justify-end gap-2.5;
     @apply flex-shrink-0;
+  }
+
+  .dark .modal-footer {
+    border-top-color: #2b2c36;
   }
 
   /* 防止body滚动的工具类 */
@@ -1763,31 +1935,33 @@
 
   .cbar-track {
     @apply overflow-hidden rounded-[3px];
-    height: 5px;
-    background-color: theme('colors.gray.100');
+    height: 6px;
+    background-color: #f0f2f7;
   }
 
   .dark .cbar-track {
-    background-color: theme('colors.dark.800');
+    background-color: #1e1e2c;
   }
 
   .cbar-fill {
     @apply h-full rounded-[3px];
-    background-color: theme('colors.primary.300');
+    background-color: #98b9ff;
     transition: width 0.2s ease-out;
   }
 
   .dark .cbar-fill {
-    background-color: theme('colors.primary.700');
+    background-color: #3478f6;
+    opacity: 0.55;
   }
 
-  /* 第一名用实色，其余用浅色，视觉重心落在头部 */
+  /* 第一名用 OxaPay 皇家蓝/主蓝，其余用柔和冰蓝 */
   .cbar-top .cbar-fill {
-    background-color: theme('colors.primary.600');
+    background-color: #1a34c2;
   }
 
   .dark .cbar-top .cbar-fill {
-    background-color: theme('colors.primary.500');
+    background-color: #4b90f1;
+    opacity: 1;
   }
 
   .cbar-top .cbar-name {
@@ -1829,9 +2003,8 @@
   }
 
   .empty-state-icon {
-    margin-bottom: 16px;
-    height: 28px;
-    width: 28px;
+    height: 24px;
+    width: 24px;
     color: #a2a5b5;
   }
 
@@ -3185,48 +3358,224 @@
   min-height: 255px;
 }
 
+/* 对齐原版 OxaPay 概览卡：单列 4 行纵向均分呼吸排版 + 延伸至右边缘的 1px 极细分割线（告别拥挤 2×2 田字块与顶部大留白） */
 .oxa-bento .oxa-slot-metrics .oxa-stats,
 .oxa-bento .oxa-slot-metrics-b .oxa-stats {
-  display: grid;
+  display: flex;
   flex: 1;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
+  flex-direction: column;
   margin: 0 12px 12px;
-  padding: 0;
+  padding: 6px 0 6px 24px;
+  border-radius: 16px;
+  background: var(--oxa-well);
 }
 
 .oxa-bento .oxa-slot-metrics .oxa-metric,
 .oxa-bento .oxa-slot-metrics-b .oxa-metric {
   display: flex;
+  flex: 1;
   flex-direction: column;
   justify-content: center;
+  gap: 2px;
   margin: 0;
-  padding: 14px 18px;
-  border-top: 0;
+  padding: 11px 22px 11px 0;
+  border: 0;
 }
 
 .oxa-bento .oxa-slot-metrics .oxa-metric + .oxa-metric,
 .oxa-bento .oxa-slot-metrics-b .oxa-metric + .oxa-metric {
   margin-top: 0;
-  padding-top: 14px;
-  border-top: 0;
+  padding-top: 11px;
+  border-top: 1px solid #eceef4;
 }
 
-.oxa-bento .oxa-slot-metrics .oxa-metric:nth-child(odd),
-.oxa-bento .oxa-slot-metrics-b .oxa-metric:nth-child(odd) {
-  border-right: 1px solid #f0f0f2;
+.dark .oxa-bento .oxa-slot-metrics .oxa-metric + .oxa-metric,
+.dark .oxa-bento .oxa-slot-metrics-b .oxa-metric + .oxa-metric {
+  border-top-color: rgba(255, 255, 255, 0.06);
 }
 
-.oxa-bento .oxa-slot-metrics .oxa-metric:nth-child(-n + 2),
-.oxa-bento .oxa-slot-metrics-b .oxa-metric:nth-child(-n + 2) {
-  border-bottom: 1px solid #f0f0f2;
+.oxa-bento .oxa-slot-metrics .oxa-metric dd,
+.oxa-bento .oxa-slot-metrics-b .oxa-metric dd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.dark .oxa-bento .oxa-slot-metrics .oxa-metric:nth-child(odd),
-.dark .oxa-bento .oxa-slot-metrics-b .oxa-metric:nth-child(odd),
-.dark .oxa-bento .oxa-slot-metrics .oxa-metric:nth-child(-n + 2),
-.dark .oxa-bento .oxa-slot-metrics-b .oxa-metric:nth-child(-n + 2) {
-  border-color: rgba(255, 255, 255, 0.08);
+.oxa-bento .oxa-slot-metrics .oxa-metric strong,
+.oxa-bento .oxa-slot-metrics-b .oxa-metric strong {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+  color: var(--oxa-ink);
+}
+
+.oxa-bento .oxa-slot-metrics .oxa-metric strong span,
+.oxa-bento .oxa-slot-metrics-b .oxa-metric strong span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--oxa-text-3);
+}
+
+.oxa-bento .oxa-slot-metrics .oxa-metric small,
+.oxa-bento .oxa-slot-metrics-b .oxa-metric small {
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--oxa-text-2);
+}
+
+.oxa-bento .oxa-slot-metrics .oxa-metric small.is-good,
+.oxa-bento .oxa-slot-metrics-b .oxa-metric small.is-good {
+  color: #52ca89;
+  font-weight: 500;
+}
+
+.oxa-bento .oxa-slot-metrics .oxa-metric dt,
+.oxa-bento .oxa-slot-metrics-b .oxa-metric dt {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--oxa-text-3);
+}
+
+/* 管理端顶部 4 张独立 KPI 卡与基础设施资产条 */
+.oxa-admin-kpis {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (min-width: 640px) {
+  .oxa-admin-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1280px) {
+  .oxa-admin-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.oxa-admin-kpi {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 118px;
+  padding: 20px 24px;
+}
+
+.oxa-admin-kpi-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--oxa-text-2);
+}
+
+.oxa-admin-kpi-value {
+  display: block;
+  margin: 8px 0 4px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 30px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--oxa-ink);
+}
+
+.oxa-admin-kpi-value span {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--oxa-text-3);
+  margin: 0 2px;
+}
+
+.oxa-admin-kpi-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--oxa-text-3);
+}
+
+.oxa-admin-asset-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 6px 8px;
+}
+
+@media (min-width: 1024px) {
+  .oxa-admin-asset-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.oxa-admin-asset-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 20px;
+  border-right: 1px solid var(--oxa-border);
+}
+
+.oxa-admin-asset-cell:last-child {
+  border-right: 0;
+}
+
+@media (max-width: 1023px) {
+  .oxa-admin-asset-cell:nth-child(2n) {
+    border-right: 0;
+  }
+  .oxa-admin-asset-cell:nth-child(n + 3) {
+    border-top: 1px solid var(--oxa-border);
+  }
+}
+
+.oxa-admin-asset-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--oxa-text-2);
+}
+
+.oxa-admin-asset-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--oxa-ink);
+}
+
+.oxa-admin-asset-val small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--oxa-text-3);
+}
+
+.oxa-admin-asset-val small.is-good {
+  color: #52ca89;
+}
+
+.oxa-admin-charts-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+@media (min-width: 1200px) {
+  .oxa-admin-charts-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  }
 }
 
 .oxa-bento .oxa-frame,
@@ -3343,10 +3692,12 @@
   }
 }
 
-/* 分布卡片内嵌紧凑表格统一列间距，避免受全宽卡片表格 32px 外边距挤压或列间数值粘连 */
+/* 分布卡片内嵌紧凑表格统一字号与列间距，避免受全宽卡片表格 14px/32px 规则污染而挤压截断 */
 .app-frame .card table.oxa-dist-table th,
 .app-frame .card table.oxa-dist-table td {
-  padding-inline: 10px;
+  padding-inline: 7px;
+  font-size: 12px;
+  line-height: 18px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -3354,7 +3705,7 @@
 .app-frame .card table.oxa-dist-table th:first-child,
 .app-frame .card table.oxa-dist-table td:first-child {
   padding-left: 0;
-  padding-right: 14px;
+  padding-right: 10px;
 }
 
 .app-frame .card table.oxa-dist-table th:last-child,
@@ -3435,41 +3786,40 @@
 .oxa-usage-stat p,
 .oxa-usage-stat small {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 20px;
-  color: #a2a5b5;
+  line-height: 18px;
+  color: var(--oxa-text-2);
 }
 
 .oxa-usage-stat small {
   font-size: 12px;
   font-weight: 400;
   line-height: 16px;
-  color: #7f8297;
+  color: var(--oxa-text-3);
 }
 
 .oxa-usage-stat strong {
-  font-size: 22px;
-  font-weight: 500;
-  line-height: 28px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 30px;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
-  color: #121537;
+  color: var(--oxa-ink);
 }
 
+/* 总消费与其余核心汇总数字保持同等金融稳重感，去掉突兀的刺眼绿大字 */
 .oxa-usage-stat.is-cost strong {
-  color: #52ca89;
+  color: var(--oxa-ink);
 }
 
 .oxa-usage-stat .is-strike {
   text-decoration: line-through;
 }
 
-.dark .oxa-usage-stat strong {
-  color: #fff;
-}
-
+.dark .oxa-usage-stat strong,
 .dark .oxa-usage-stat.is-cost strong {
-  color: #52ca89;
+  color: #fff;
 }
 
 .oxa-usage-charts {
@@ -3502,11 +3852,12 @@
   height: auto;
 }
 
+/* 分布卡头部分层解耦：第一行放主维度 Tabs 与总数，第二行轻量化放指标与来源口径，告别两串药丸粘连 */
 .oxa-usage-dist .dist-panel-head {
-  grid-template: "tabs metric source count" auto / max-content max-content minmax(0, 1fr) max-content;
-  gap: 8px;
+  grid-template: "tabs tabs count" auto "metric source source" auto / max-content minmax(0, 1fr) max-content;
+  gap: 10px 8px;
   border: 0;
-  padding: 22px 32px 8px;
+  padding: 20px 28px 10px;
 }
 
 .oxa-usage-dist .dist-tabs { grid-area: tabs; justify-self: start; }
@@ -3745,8 +4096,8 @@
 .oxa-usage-filters .select-trigger {
   height: 40px;
   border-radius: 10px;
-  border-color: #f0f0f2;
-  background: #f7f9fc;
+  border-color: #d5dbe6;
+  background: #fff;
   font-size: 13px;
 }
 
@@ -3759,6 +4110,7 @@
 
 .dark .oxa-usage-filters .input,
 .dark .oxa-usage-filters .select-trigger {
+  --select-border: #2a2a3c;
   border-color: #2a2a3c;
   background: #1e1e2c;
 }

@@ -247,7 +247,7 @@ const submitJump = () => {
 
 <style>
 .pager {
-  border-top: 1px solid #eef1f6;
+  border-top: 1px solid #f0f0f2;
   background: transparent;
   padding: 12px clamp(12px, 2.5vw, 32px);
   color: #7f8297;
@@ -260,38 +260,52 @@ const submitJump = () => {
   gap: 6px;
 }
 
-.pager button {
-  border-radius: 10px;
-  border-color: #f0f0f2;
+/* 仅限定在分页导航区内的页码与翻页按钮，避免污染内部 Select 触发器或跳转按钮 */
+.pager-nav > button {
+  border-radius: 7px;
+  border-color: #ebedf1;
   background: #fff;
   color: #121537;
   box-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.pager button[aria-current='page'] {
-  border-color: #121537;
-  background: #121537;
+.pager-nav > button:hover:not(:disabled):not([aria-current='page']) {
+  background: #f7f9fc;
+  border-color: #d5dbe6;
+}
+
+/* 当前激活页严格对齐 OxaPay 皇家蓝 #1a34c2 */
+.pager-nav > button[aria-current='page'] {
+  border-color: #1a34c2;
+  background: #1a34c2;
   color: #fff;
 }
 
-.pager button:focus-visible {
-  outline: 2px solid #3478f6;
+.pager-nav > button:focus-visible {
+  outline: 2px solid #4b90f1;
   outline-offset: 2px;
 }
 
 .dark .pager {
-  border-top-color: #2c3140;
+  border-top-color: #1e1e2c;
 }
 
-.dark .pager button {
-  border-color: #2a2a3c;
+.dark .pager-nav > button {
+  border-color: #323347;
   background: #1e1e2c;
+  color: #d5dbe6;
+}
+
+.dark .pager-nav > button:hover:not(:disabled):not([aria-current='page']) {
+  background: #262636;
+  border-color: #464860;
   color: #fff;
 }
 
-.dark .pager button[aria-current='page'] {
-  border-color: #fff;
-  background: #fff;
-  color: #121537;
+.dark .pager-nav > button[aria-current='page'] {
+  border-color: #1a34c2;
+  background: #1a34c2;
+  color: #fff;
 }
 </style>

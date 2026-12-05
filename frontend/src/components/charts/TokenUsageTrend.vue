@@ -10,14 +10,12 @@
     <div v-else-if="loading" :class="['flex items-center justify-center', bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot']">
       <LoadingSpinner />
     </div>
-    <div
+    <ChartFrame
       v-else
-      class="flex items-center justify-center text-sm"
-      :class="[bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot', error ? 'text-red-700 dark:text-red-400' : 'text-gray-500 dark:text-gray-400']"
-      :role="error ? 'alert' : 'status'"
-    >
-      {{ t(error ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable') }}
-    </div>
+      :class="bare ? 'oxa-chart-fill-plot' : 'oxa-trend-plot'"
+      :caption="t(error ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable')"
+      :error="error"
+    />
   </div>
 </template>
 
@@ -39,6 +37,14 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import ChartFrame from '@/components/charts/ChartFrame.vue'
+import {
+  OXA_CHART_FONT_FAMILY,
+  OXA_TREND_COLORS,
+  oxaChartAxisColors,
+  oxaChartLegendLabels,
+  oxaChartTooltip,
+} from '@/components/charts/chartTheme'
 import { formatCompactUSD as formatCompact } from '@/utils/format'
 import type { TrendDataPoint } from '@/types'
 
@@ -68,20 +74,20 @@ const isDarkMode = useIsDark()
 const axisLabels = computed(() => props.trendData?.map((point) => point.date) ?? [])
 
 const chartFont = {
-  family: '"SF Pro Display", "SF Pro Text", Inter, Helvetica, "PingFang SC", sans-serif',
+  family: OXA_CHART_FONT_FAMILY,
   size: 12,
   weight: 400
 }
 
-const chartColors = computed(() => ({
-  text: isDarkMode.value ? '#7f8297' : '#a2a5b5',
-  grid: isDarkMode.value ? '#3a3b4b' : '#edeef6',
-  input: '#3b82f6',
-  output: '#10b981',
-  cacheCreation: '#f59e0b',
-  cacheRead: '#06b6d4',
-  cacheHitRate: '#8b5cf6'
-}))
+const chartColors = computed(() => {
+  const axis = oxaChartAxisColors(isDarkMode.value)
+  return {
+    text: axis.text,
+    grid: axis.grid,
+    ink: axis.ink,
+    ...OXA_TREND_COLORS
+  }
+})
 
 const chartData = computed(() => {
   if (!props.trendData?.length) return null
@@ -93,33 +99,45 @@ const chartData = computed(() => {
         label: 'Input',
         data: props.trendData.map((d) => d.input_tokens),
         borderColor: chartColors.value.input,
-        backgroundColor: `${chartColors.value.input}20`,
+        backgroundColor: `${chartColors.value.input}18`,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
         fill: true,
-        tension: 0.3
+        tension: 0.35
       },
       {
         label: 'Output',
         data: props.trendData.map((d) => d.output_tokens),
         borderColor: chartColors.value.output,
-        backgroundColor: `${chartColors.value.output}20`,
+        backgroundColor: `${chartColors.value.output}16`,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
         fill: true,
-        tension: 0.3
+        tension: 0.35
       },
       {
         label: 'Cache Creation',
         data: props.trendData.map((d) => d.cache_creation_tokens),
         borderColor: chartColors.value.cacheCreation,
-        backgroundColor: `${chartColors.value.cacheCreation}20`,
+        backgroundColor: `${chartColors.value.cacheCreation}16`,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
         fill: true,
-        tension: 0.3
+        tension: 0.35
       },
       {
         label: 'Cache Read',
         data: props.trendData.map((d) => d.cache_read_tokens),
         borderColor: chartColors.value.cacheRead,
-        backgroundColor: `${chartColors.value.cacheRead}20`,
+        backgroundColor: `${chartColors.value.cacheRead}18`,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
         fill: true,
-        tension: 0.3
+        tension: 0.35
       },
       {
         label: 'Cache Hit Rate',
@@ -128,10 +146,13 @@ const chartData = computed(() => {
           return totalPromptTokens > 0 ? (d.cache_read_tokens / totalPromptTokens) * 100 : 0
         }),
         borderColor: chartColors.value.cacheHitRate,
-        backgroundColor: `${chartColors.value.cacheHitRate}20`,
-        borderDash: [5, 5],
+        backgroundColor: `${chartColors.value.cacheHitRate}18`,
+        borderWidth: 1.75,
+        borderDash: [4, 4],
+        pointRadius: 0,
+        pointHoverRadius: 4,
         fill: false,
-        tension: 0.3,
+        tension: 0.35,
         yAxisID: 'yPercent'
       }
     ]
@@ -150,26 +171,15 @@ const lineOptions = computed(() => ({
     intersect: false,
     mode: 'index' as const
   },
-  color: isDarkMode.value ? '#ffffff' : '#121537',
+  color: chartColors.value.ink,
   plugins: {
     legend: {
       position: 'top' as const,
       align: 'end' as const,
-      labels: {
-        color: isDarkMode.value ? '#ffffff' : '#121537',
-        usePointStyle: true,
-        pointStyle: 'circle',
-        boxWidth: 8,
-        boxHeight: 8,
-        padding: 14,
-        font: {
-          family: chartFont.family,
-          size: 14,
-          weight: 400
-        }
-      }
+      labels: oxaChartLegendLabels(isDarkMode.value)
     },
     tooltip: {
+      ...oxaChartTooltip(isDarkMode.value),
       callbacks: {
         title: (items: Array<{ dataIndex?: number }>) => timeAxisTitle(items, axisLabels.value),
         label: (context: any) => {
@@ -191,8 +201,9 @@ const lineOptions = computed(() => ({
   },
   scales: {
     x: {
+      border: { display: false },
       grid: {
-        color: chartColors.value.grid
+        display: false
       },
       ticks: {
         color: chartColors.value.text,
@@ -201,8 +212,10 @@ const lineOptions = computed(() => ({
       }
     },
     y: {
+      border: { display: false, dash: [4, 4] },
       grid: {
-        color: chartColors.value.grid
+        color: chartColors.value.grid,
+        tickBorderDash: [4, 4]
       },
       ticks: {
         color: chartColors.value.text,
@@ -214,11 +227,12 @@ const lineOptions = computed(() => ({
       position: 'right' as const,
       min: 0,
       max: 100,
+      border: { display: false },
       grid: {
         drawOnChartArea: false
       },
       ticks: {
-        color: chartColors.value.cacheHitRate,
+        color: isDarkMode.value ? '#a78bfa' : chartColors.value.cacheHitRate,
         font: chartFont,
         callback: (value: string | number) => `${value}%`
       }
