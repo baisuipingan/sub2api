@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -14,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type stubWorkbenchImageSettings struct {
@@ -177,4 +180,78 @@ func TestWorkbenchImageHandlerNormalizesJSONEditAndUpstreamError(t *testing.T) {
 	require.True(t, isRetryableWorkbenchImageError(http.StatusBadGateway, "", "IMAGE_EMPTY_RESPONSE", "上游未返回有效的图像数据"))
 	require.False(t, isRetryableWorkbenchImageError(http.StatusBadRequest, "invalid_request_error", "content_policy_violation", "违反防护限制"))
 	require.False(t, isRetryableWorkbenchImageError(http.StatusPaymentRequired, "", "INSUFFICIENT_BALANCE", "余额不足"))
+}
+
+func TestWorkbenchImageHandlerNonStreamingKeepaliveAndFastError(t *testing.T) {
+	groupID := int64(9)
+	settings := &stubWorkbenchImageSettings{
+		cfg: &service.WorkbenchConfig{
+			ChatEnabled:          true,
+			BrowserNativeEnabled: true,
+			ImageEnabled:         true,
+			AgentGroupID:         groupID,
+			DefaultImageModelID:  "gpt-image-2.6-sunburst",
+			ImageModels:          []service.WorkbenchImageModelConfig{{ID: "gpt-image-2.6-sunburst"}},
+		},
+	}
+	keys := &stubWorkbenchImageKeys{
+		key: &service.APIKey{ID: 5, UserID: 42, Key: "sk-wb-secret", Purpose: service.APIKeyPurposeWorkbench, GroupID: &groupID},
+	}
+
+	// 场景 1：Accept: text/event-stream 但请求非流式生图（stream: false）时，
+	// 向上游严格发送非流式 JSON 请求，同时桥接层在等待期间下发 : keepalive 心跳，最终以 SSE completed 返回结果。
+	h := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	h.imageKeepaliveInterval = 20 * time.Millisecond
+	h.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		require.Equal(t, "/v1/images/generations", r.URL.Path)
+		require.False(t, gjson.GetBytes(raw, "stream").Exists(), "非流式请求不得向内部网关透传 stream:true")
+		require.Equal(t, "gif", gjson.GetBytes(raw, "output_format").String())
+		require.EqualValues(t, 9, gjson.GetBytes(raw, "frame_count").Int())
+		require.EqualValues(t, 200, gjson.GetBytes(raw, "frame_duration_ms").Int())
+
+		time.Sleep(70 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output_format": "gif",
+			"data": []map[string]any{
+				{"b64_json": "R0lGODlh"},
+			},
+		})
+	}))
+
+	r := newWorkbenchImageTestRouter(h, settings, keys, 42)
+	body := `{"operation_id":"op-img-keepalive-1","prompt":"looping star","output_format":"gif","frame_count":9,"frame_duration_ms":200,"stream":false}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/images", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	text := rec.Body.String()
+	require.Contains(t, text, ": keepalive\n\n")
+	require.Contains(t, text, "event: completed")
+	require.Contains(t, text, `"b64_json":"R0lGODlh"`)
+
+	// 场景 2：即使带 Accept: text/event-stream，快速 402 错误在首跳前返回时，仍原样保留 HTTP 402 JSON 状态码。
+	hFastErr := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	hFastErr.imageKeepaliveInterval = 200 * time.Millisecond
+	hFastErr.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"message":"余额不足","code":"INSUFFICIENT_BALANCE"}}`))
+	}))
+	rFastErr := newWorkbenchImageTestRouter(hFastErr, settings, keys, 42)
+	reqFast := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/images", strings.NewReader(`{"operation_id":"op-img-fast-err","prompt":"draw"}`))
+	reqFast.Header.Set("Content-Type", "application/json")
+	reqFast.Header.Set("Accept", "text/event-stream")
+	recFast := httptest.NewRecorder()
+	rFastErr.ServeHTTP(recFast, reqFast)
+
+	require.Equal(t, http.StatusPaymentRequired, recFast.Code)
+	require.NotContains(t, recFast.Body.String(), ": keepalive")
+	require.Contains(t, recFast.Body.String(), "余额不足")
 }

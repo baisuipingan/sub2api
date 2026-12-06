@@ -9,37 +9,66 @@
       v-for="item in visibleItems"
       :key="item.callId"
       class="wb-imagegen-canvas"
-      :style="{ aspectRatio: aspectRatioFor(item.size) }"
     >
-      <!-- 初始流光呼吸骨架 -->
-      <div class="wb-imagegen-shimmer" :class="{ 'is-hidden': Boolean(item.partialDataUrl) }" aria-hidden="true" />
+      <!-- 克制的中性建筑感画布舞台 -->
+      <div
+        class="wb-imagegen-stage"
+        :style="{ aspectRatio: aspectRatioFor(item.size) }"
+      >
+        <!-- 单向中性微光泽扫描骨架（无高饱和渐变） -->
+        <div
+          class="wb-imagegen-shimmer"
+          :class="{ 'is-hidden': Boolean(item.partialDataUrl) }"
+          aria-hidden="true"
+        >
+          <svg
+            class="wb-imagegen-placeholder-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+            <circle cx="9" cy="10" r="1.4" />
+            <path d="M5.5 17.5l4.4-4.6a1.1 1.1 0 0 1 1.56-.02l2.4 2.26 1.94-1.8a1.1 1.1 0 0 1 1.52.04l2.98 3.12" />
+          </svg>
+        </div>
 
-      <!-- 透明背景棋盘格衬底 -->
-      <div v-if="item.transparentBackground" class="wb-imagegen-checkerboard" aria-hidden="true" />
+        <!-- 透明背景棋盘格衬底 -->
+        <div
+          v-if="item.transparentBackground"
+          class="wb-imagegen-checkerboard"
+          aria-hidden="true"
+        />
 
-      <!-- 渐进显影图帧：从模糊逐步清晰 -->
-      <img
-        v-if="item.partialDataUrl"
-        :src="item.partialDataUrl"
-        :alt="item.prompt"
-        class="wb-imagegen-partial"
-        :style="partialFilterStyle(item)"
-      />
+        <!-- 渐进显影图帧：仅在显式开启流式显影且有分片数据时出现 -->
+        <img
+          v-if="item.partialDataUrl"
+          :src="item.partialDataUrl"
+          :alt="item.prompt"
+          class="wb-imagegen-partial"
+          :style="partialFilterStyle(item)"
+        />
+      </div>
 
-      <!-- 底部轻毛玻璃状态胶囊 -->
-      <div class="wb-imagegen-hud">
-        <div class="wb-imagegen-pill">
-          <span class="wb-imagegen-dot" :class="{ 'is-done': item.phase === 'done', 'is-error': item.phase === 'error' }" aria-hidden="true" />
+      <!-- 极简 OxaPay 一体式底栏：仅展示状态、模型与耗时，避免提示词复读 -->
+      <footer class="wb-imagegen-footer">
+        <div class="wb-imagegen-status-group">
+          <span
+            class="wb-imagegen-dot"
+            :class="{ 'is-done': item.phase === 'done', 'is-error': item.phase === 'error' }"
+            aria-hidden="true"
+          />
           <span class="wb-imagegen-status">{{ statusLabel(item) }}</span>
-          <span class="wb-imagegen-sep" aria-hidden="true">·</span>
-          <span class="wb-imagegen-model">{{ item.model }}</span>
+        </div>
+        <div class="wb-imagegen-meta">
+          <span class="wb-imagegen-model" :title="item.model">{{ item.model }}</span>
           <span class="wb-imagegen-sep" aria-hidden="true">·</span>
           <span class="wb-imagegen-timer">{{ formatSeconds(item) }}</span>
         </div>
-        <p v-if="item.prompt" class="wb-imagegen-prompt" :title="item.prompt">
-          {{ item.prompt }}
-        </p>
-      </div>
+      </footer>
     </article>
   </section>
 </template>
@@ -108,7 +137,7 @@ function statusLabel(item: NativeImageProgressEvent): string {
     return item.mode === 'edit' ? '正在精修图像' : '正在显影图像'
   }
   if (item.retryAttempt && item.retryAttempt > 1) {
-    return `上游波动，正在重试 (${item.retryAttempt}/${item.maxAttempts ?? 3})`
+    return `重试中 (${item.retryAttempt}/${item.maxAttempts ?? 3})`
   }
   return item.mode === 'edit' ? '正在编辑图像' : '正在绘制图像'
 }
@@ -124,57 +153,105 @@ function formatSeconds(item: NativeImageProgressEvent): string {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  max-width: 440px;
+  max-width: 400px;
   margin: 10px 0 12px;
 }
 
 .wb-imagegen-canvas-grid.is-multi {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-width: 680px;
+  max-width: 660px;
 }
 
 .wb-imagegen-canvas {
-  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  max-height: 440px;
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: 14px;
   border: 1px solid var(--bc-border, #e5e8f0);
-  background: #f5f7fc;
-  box-shadow: 0 6px 20px rgba(18, 21, 55, 0.06);
+  background: var(--bc-page, #ffffff);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .dark .wb-imagegen-canvas {
-  border-color: rgba(255, 255, 255, 0.1);
-  background: #171828;
+  border-color: rgba(255, 255, 255, 0.08);
+  background: #141621;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+.wb-imagegen-stage {
+  position: relative;
+  width: 100%;
+  max-height: 360px;
+  overflow: hidden;
+  background: var(--bc-fill, #f8f9fc);
+}
+
+.dark .wb-imagegen-stage {
+  background: #10121b;
 }
 
 .wb-imagegen-shimmer {
   position: absolute;
   inset: 0;
-  background:
-    radial-gradient(circle at 24% 28%, rgba(65, 118, 230, 0.18), transparent 54%),
-    radial-gradient(circle at 76% 72%, rgba(124, 58, 237, 0.16), transparent 56%),
-    linear-gradient(120deg, rgba(65, 118, 230, 0.04) 25%, rgba(65, 118, 230, 0.14) 50%, rgba(124, 58, 237, 0.04) 75%);
-  background-size: 100% 100%, 100% 100%, 200% 100%;
-  animation: wb-imagegen-flow 2.4s ease-in-out infinite;
-  transition: opacity 420ms ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(
+    110deg,
+    transparent 30%,
+    rgba(148, 163, 184, 0.08) 48%,
+    rgba(148, 163, 184, 0.14) 50%,
+    rgba(148, 163, 184, 0.08) 52%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
+  animation: wb-imagegen-sweep 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transition: opacity 320ms ease;
+}
+
+.dark .wb-imagegen-shimmer {
+  background: linear-gradient(
+    110deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.03) 48%,
+    rgba(255, 255, 255, 0.06) 50%,
+    rgba(255, 255, 255, 0.03) 52%,
+    transparent 70%
+  );
+  background-size: 220% 100%;
 }
 
 .wb-imagegen-shimmer.is-hidden {
   opacity: 0;
+  pointer-events: none;
+}
+
+.wb-imagegen-placeholder-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--bc-muted, #94a3b8);
+  opacity: 0.42;
 }
 
 .wb-imagegen-checkerboard {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(45deg, rgba(15, 23, 42, 0.05) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(15, 23, 42, 0.05) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.05) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.05) 75%);
+    linear-gradient(45deg, rgba(15, 23, 42, 0.035) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(15, 23, 42, 0.035) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.035) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.035) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.dark .wb-imagegen-checkerboard {
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
 }
 
 .wb-imagegen-partial {
@@ -186,97 +263,96 @@ function formatSeconds(item: NativeImageProgressEvent): string {
   transition: filter 520ms cubic-bezier(0.22, 1, 0.36, 1), transform 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
 }
 
-.wb-imagegen-hud {
-  position: absolute;
-  inset-inline: 12px;
-  bottom: 12px;
-  z-index: 2;
+.wb-imagegen-footer {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  pointer-events: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--bc-border, #e5e8f0);
+  background: var(--bc-page, #ffffff);
+  font-size: 12px;
+  line-height: 1.3;
 }
 
-.wb-imagegen-pill {
+.dark .wb-imagegen-footer {
+  border-top-color: rgba(255, 255, 255, 0.07);
+  background: #141621;
+}
+
+.wb-imagegen-status-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  max-width: 100%;
-  padding: 5px 11px;
-  border-radius: 999px;
-  background: rgba(18, 21, 55, 0.72);
-  color: #f8fafc;
-  font-size: 12px;
+  gap: 7px;
+  min-width: 0;
+  color: var(--bc-ink, #121537);
   font-weight: 500;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+.dark .wb-imagegen-status-group {
+  color: #e2e8f0;
 }
 
 .wb-imagegen-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   flex: none;
   border-radius: 999px;
-  background: #60a5fa;
-  animation: wb-imagegen-pulse 1.4s ease-in-out infinite;
+  background: var(--bc-blue, #3478f6);
+  animation: wb-imagegen-pulse 1.6s ease-in-out infinite;
 }
 
 .wb-imagegen-dot.is-done {
-  background: #34d399;
+  background: #10b981;
   animation: none;
 }
 
 .wb-imagegen-dot.is-error {
-  background: #f87171;
+  background: #ef4444;
   animation: none;
 }
 
+.wb-imagegen-status {
+  white-space: nowrap;
+}
+
+.wb-imagegen-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--bc-muted, #64748b);
+  font-size: 11.5px;
+}
+
+.dark .wb-imagegen-meta {
+  color: #94a3b8;
+}
+
 .wb-imagegen-model {
-  opacity: 0.85;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .wb-imagegen-timer {
+  flex: none;
   font-variant-numeric: tabular-nums;
-  opacity: 0.9;
 }
 
 .wb-imagegen-sep {
-  opacity: 0.45;
+  flex: none;
+  opacity: 0.55;
 }
 
-.wb-imagegen-prompt {
-  margin: 0;
-  padding: 4px 10px;
-  width: fit-content;
-  max-width: 100%;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.82);
-  color: #1e293b;
-  font-size: 11.5px;
-  line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  backdrop-filter: blur(8px);
-}
-
-.dark .wb-imagegen-prompt {
-  background: rgba(15, 23, 42, 0.78);
-  color: #e2e8f0;
-}
-
-@keyframes wb-imagegen-flow {
-  0% { background-position: 0 0, 0 0, 200% 0; }
-  100% { background-position: 0 0, 0 0, -200% 0; }
+@keyframes wb-imagegen-sweep {
+  0% { background-position: 200% 0; }
+  100% { background-position: -120% 0; }
 }
 
 @keyframes wb-imagegen-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.8); }
+  50% { opacity: 0.4; transform: scale(0.82); }
 }
 
 @media (prefers-reduced-motion: reduce) {

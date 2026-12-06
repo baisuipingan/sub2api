@@ -111,7 +111,7 @@ describe('imageGenTool', () => {
 
     const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
       const headers = init.headers as Record<string, string>
-      expect(headers.Accept).toBe('application/json')
+      expect(headers.Accept).toBe('text/event-stream')
       const parsed = JSON.parse(String(init.body))
       expect(parsed.stream).toBe(false)
       return new Response(JSON.stringify({
@@ -185,12 +185,19 @@ describe('imageGenTool', () => {
           error: { message: '模型请求失败，请稍后重试或更换模型。', type: 'upstream_error', retryable: true },
         }), { status: 400, headers: { 'Content-Type': 'application/json' } })
       }
-      return new Response(JSON.stringify({
-        data: {
-          model: 'gpt-image-2.6-sunburst',
-          images: [{ b64_json: 'R0lGODlh', output_format: 'gif', size: '1024x1024' }],
+      expect(parsed.frame_count).toBe(9)
+      expect(parsed.frame_duration_ms).toBe(200)
+      const encoder = new TextEncoder()
+      const sseBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(': keepalive\n\n'))
+          controller.enqueue(encoder.encode(
+            'event: completed\ndata: {"model":"gpt-image-2.6-sunburst","images":[{"b64_json":"R0lGODlh","output_format":"gif","size":"1024x1024"}]}\n\n',
+          ))
+          controller.close()
         },
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      })
+      return new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
     })
     const { lease } = makeLease()
     const events: NativeImageProgressEvent[] = []
@@ -198,7 +205,13 @@ describe('imageGenTool', () => {
       callId: 'call_retry',
       turnId: 'turn_1',
       operationId: 'op-retry-1234',
-      args: { prompt: 'animated pink hero star', output_format: 'gif', filename: 'hero.gif' },
+      args: {
+        prompt: 'animated pink hero star',
+        output_format: 'gif',
+        frame_count: 9,
+        frame_duration_ms: 200,
+        filename: 'hero.gif',
+      },
       policy,
       lease,
       allowedFile: vi.fn(),

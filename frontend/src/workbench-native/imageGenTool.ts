@@ -143,8 +143,8 @@ export function buildImageGenToolDescription(policy: NativeImageGenPolicy): stri
     `Generate or edit raster bitmap images using the configured workbench image model (current default: ${policy.defaultModel}, quality: ${policy.defaultQuality}, size: ${policy.defaultSize}).`,
     `Available models enabled by the platform:\n${modelSpecs}`,
     'When to use:',
-    '- Use for photos, illustrations, posters, covers, product visuals, sprites, memes, transparent cutouts, animated GIFs (on [gif]-capable models), or editing existing conversation/attached images.',
-    '- When the user asks for an animated image / loop / GIF and the selected model has [gif], explicitly pass `output_format: "gif"` and a `.gif` filename.',
+    '- Use for photos, illustrations, posters, covers, product visuals, sprites, memes, transparent cutouts, animated GIFs (only on [gif]-capable models), or editing existing conversation/attached images.',
+    '- When the user asks for an animated image / loop / GIF, you MUST explicitly select a [gif]-capable model (such as gpt-image-2.6-sunburst or gpt-image-2.6-flare) in `model`, pass `output_format: "gif"` and a `.gif` filename, and optionally set `frame_count` (2-16) / `frame_duration_ms` (20-2000). Native GIF generation only supports text-to-image (no reference_version_ids).',
     '- When editing or refining an existing uploaded or previously generated image, pass its workspace version IDs in reference_version_ids (max 5).',
     '- If the user explicitly names one of the available image models above in chat, pass that exact model ID in `model`; otherwise omit `model` to use the user default.',
     'Safety & copyright prompt strategy:',
@@ -296,6 +296,8 @@ export interface ExecuteImageGenOptions {
     quality?: string
     complexity?: string
     output_format?: string
+    frame_count?: number
+    frame_duration_ms?: number
     transparent_background?: boolean
     reference_version_ids?: string[]
     filename?: string
@@ -362,6 +364,20 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
   if (transparentBackground && requestedOutputFormat !== 'png' && requestedOutputFormat !== 'webp') {
     requestedOutputFormat = 'png'
   }
+  if (requestedOutputFormat === 'gif' && mode === 'edit') {
+    // 原生 GIF 动图仅支持文生图端点，改图模式回退为静态图格式。
+    requestedOutputFormat = targetModel.default_output_format && targetModel.default_output_format !== 'gif'
+      ? targetModel.default_output_format
+      : 'png'
+  }
+  const gifFrameCount = requestedOutputFormat === 'gif' && mode === 'generate' &&
+    typeof args.frame_count === 'number' && Number.isInteger(args.frame_count) && args.frame_count >= 2 && args.frame_count <= 16
+    ? args.frame_count
+    : undefined
+  const gifFrameDurationMs = requestedOutputFormat === 'gif' && mode === 'generate' &&
+    typeof args.frame_duration_ms === 'number' && Number.isInteger(args.frame_duration_ms) && args.frame_duration_ms >= 20 && args.frame_duration_ms <= 2000
+    ? args.frame_duration_ms
+    : undefined
   const retryDelays = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS
 
   const emitProgress = (patch: Partial<NativeImageProgressEvent>) => {
@@ -421,7 +437,9 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Accept: wantStream ? 'text/event-stream' : 'application/json',
+              // 统一声明接受 text/event-stream，使后端桥接层在长耗时非流式出图期间下发 : keepalive 心跳保活，
+              // 而请求体内的 stream 字段仍由目标模型 supports_streaming_partial 严格控制。
+              Accept: 'text/event-stream',
             },
             body: JSON.stringify({
               operation_id: attemptOperationId,
@@ -431,6 +449,8 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
               quality,
               ...(args.complexity ? { complexity: args.complexity } : {}),
               output_format: requestedOutputFormat,
+              ...(gifFrameCount !== undefined ? { frame_count: gifFrameCount } : {}),
+              ...(gifFrameDurationMs !== undefined ? { frame_duration_ms: gifFrameDurationMs } : {}),
               transparent_background: transparentBackground,
               stream: wantStream,
               ...(referenceDataUrls.length ? { reference_images: referenceDataUrls } : {}),

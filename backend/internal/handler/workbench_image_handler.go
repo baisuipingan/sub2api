@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -31,6 +32,7 @@ const (
 	workbenchImageMaxPromptLength  = 16000
 	workbenchImageUserAgent        = "HaHaCode-Browser-ImageGen/1.0"
 	workbenchImageDefaultMimeImage = "png"
+	workbenchImageKeepaliveDefault = 15 * time.Second
 )
 
 var (
@@ -54,6 +56,8 @@ type workbenchImageRequestBody struct {
 	Size                  string   `json:"size,omitempty"`
 	Quality               string   `json:"quality,omitempty"`
 	Complexity            string   `json:"complexity,omitempty"`
+	FrameCount            int      `json:"frame_count,omitempty"`
+	FrameDurationMs       int      `json:"frame_duration_ms,omitempty"`
 	TransparentBackground bool     `json:"transparent_background,omitempty"`
 	OutputFormat          string   `json:"output_format,omitempty"`
 	InputFidelity         string   `json:"input_fidelity,omitempty"`
@@ -157,17 +161,21 @@ func (h *BrowserModelOperationHandler) submitImageWithDeps(
 
 	resolvedModel := cfg.ResolveImageModel(targetModelCfg)
 	wantSSE := reqBody.Stream || strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/event-stream")
+	// 仅在请求体明确要求 stream 且模型档案允许渐进显影时才向上游开启 stream，
+	// 避免普通 Accept: text/event-stream 心跳保活干扰内部 sub2api 网关行为。
 	endpoint, upstreamBody, _, err := service.BuildOpenAIImageUpstreamPayload(service.WorkbenchImageGenerateInput{
 		Prompt:                reqBody.Prompt,
 		Model:                 resolvedModel.ID,
 		Size:                  reqBody.Size,
 		Quality:               reqBody.Quality,
 		Complexity:            reqBody.Complexity,
+		FrameCount:            reqBody.FrameCount,
+		FrameDurationMs:       reqBody.FrameDurationMs,
 		TransparentBackground: reqBody.TransparentBackground,
 		OutputFormat:          reqBody.OutputFormat,
 		InputFidelity:         reqBody.InputFidelity,
 		N:                     reqBody.N,
-		Stream:                wantSSE,
+		Stream:                reqBody.Stream,
 		ReferenceImages:       reqBody.ReferenceImages,
 	}, resolvedModel)
 	if response.ErrorFrom(c, err) {
@@ -202,7 +210,11 @@ func (h *BrowserModelOperationHandler) submitImageWithDeps(
 		return
 	}
 
-	bridge := newWorkbenchImageBridgeWriter(c, wantSSE, resolvedModel.ID, resolvedModel.DefaultOutputFormat)
+	bridge := newWorkbenchImageBridgeWriter(c, wantSSE, resolvedModel.ID, resolvedModel.DefaultOutputFormat, h.imageKeepaliveInterval)
+	if wantSSE {
+		bridge.startKeepalive(internalCtx)
+	}
+	defer bridge.stopKeepalive()
 	h.router.ServeHTTP(bridge, internalReq)
 	bridge.finish()
 }
@@ -278,6 +290,11 @@ type workbenchImageBridgeWriter struct {
 	modelID       string
 	defaultFormat string
 
+	mu                sync.Mutex
+	keepaliveInterval time.Duration
+	keepaliveStop     chan struct{}
+	keepaliveStopped  bool
+
 	header      http.Header
 	statusCode  int
 	headerSent  bool
@@ -291,18 +308,85 @@ type workbenchImageBridgeWriter struct {
 	lastPart *workbenchImageOutputItem
 }
 
-func newWorkbenchImageBridgeWriter(c *gin.Context, wantSSE bool, modelID, defaultFormat string) *workbenchImageBridgeWriter {
+func newWorkbenchImageBridgeWriter(
+	c *gin.Context,
+	wantSSE bool,
+	modelID, defaultFormat string,
+	keepaliveInterval time.Duration,
+) *workbenchImageBridgeWriter {
 	if defaultFormat == "" {
 		defaultFormat = workbenchImageDefaultMimeImage
 	}
-	return &workbenchImageBridgeWriter{
-		c:             c,
-		wantSSE:       wantSSE,
-		modelID:       modelID,
-		defaultFormat: defaultFormat,
-		header:        make(http.Header),
-		statusCode:    http.StatusOK,
+	if keepaliveInterval <= 0 {
+		keepaliveInterval = workbenchImageKeepaliveDefault
 	}
+	return &workbenchImageBridgeWriter{
+		c:                 c,
+		wantSSE:           wantSSE,
+		modelID:           modelID,
+		defaultFormat:     defaultFormat,
+		keepaliveInterval: keepaliveInterval,
+		header:            make(http.Header),
+		statusCode:        http.StatusOK,
+	}
+}
+
+func (w *workbenchImageBridgeWriter) startKeepalive(ctx context.Context) {
+	w.mu.Lock()
+	if w.keepaliveStop != nil || w.keepaliveStopped || w.keepaliveInterval <= 0 {
+		w.mu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	w.keepaliveStop = stopCh
+	interval := w.keepaliveInterval
+	w.mu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !w.sendKeepalive() {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (w *workbenchImageBridgeWriter) stopKeepalive() {
+	w.mu.Lock()
+	w.stopKeepaliveLocked()
+	w.mu.Unlock()
+}
+
+func (w *workbenchImageBridgeWriter) stopKeepaliveLocked() {
+	if w.keepaliveStopped {
+		return
+	}
+	w.keepaliveStopped = true
+	if w.keepaliveStop != nil {
+		close(w.keepaliveStop)
+		w.keepaliveStop = nil
+	}
+}
+
+func (w *workbenchImageBridgeWriter) sendKeepalive() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.keepaliveStopped || (w.headerSent && !w.sseStarted) {
+		return false
+	}
+	w.ensureClientSSELocked()
+	_, _ = io.WriteString(w.c.Writer, ": keepalive\n\n")
+	w.c.Writer.Flush()
+	return true
 }
 
 func (w *workbenchImageBridgeWriter) Header() http.Header {
@@ -310,6 +394,8 @@ func (w *workbenchImageBridgeWriter) Header() http.Header {
 }
 
 func (w *workbenchImageBridgeWriter) WriteHeader(code int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.headerSent {
 		return
 	}
@@ -318,13 +404,21 @@ func (w *workbenchImageBridgeWriter) WriteHeader(code int) {
 	ct := strings.ToLower(w.header.Get("Content-Type"))
 	w.isStream = code >= 200 && code < 300 && strings.Contains(ct, "text/event-stream")
 	if w.isStream && w.wantSSE {
-		w.ensureClientSSE()
+		w.ensureClientSSELocked()
 	}
 }
 
 func (w *workbenchImageBridgeWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if !w.headerSent {
-		w.WriteHeader(http.StatusOK)
+		w.statusCode = http.StatusOK
+		w.headerSent = true
+		ct := strings.ToLower(w.header.Get("Content-Type"))
+		w.isStream = strings.Contains(ct, "text/event-stream")
+		if w.isStream && w.wantSSE {
+			w.ensureClientSSELocked()
+		}
 	}
 	if w.statusCode >= 400 {
 		if w.errBuf.Len() < workbenchImageMaxErrorBytes {
@@ -339,7 +433,7 @@ func (w *workbenchImageBridgeWriter) Write(p []byte) (int, error) {
 	}
 	if w.isStream {
 		_, _ = w.sseBuf.Write(p)
-		w.consumeSSEFrames()
+		w.consumeSSEFramesLocked()
 		return len(p), nil
 	}
 	_, _ = w.jsonBuf.Write(p)
@@ -347,12 +441,14 @@ func (w *workbenchImageBridgeWriter) Write(p []byte) (int, error) {
 }
 
 func (w *workbenchImageBridgeWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.sseStarted {
 		w.c.Writer.Flush()
 	}
 }
 
-func (w *workbenchImageBridgeWriter) ensureClientSSE() {
+func (w *workbenchImageBridgeWriter) ensureClientSSELocked() {
 	if w.sseStarted {
 		return
 	}
@@ -363,8 +459,8 @@ func (w *workbenchImageBridgeWriter) ensureClientSSE() {
 	w.sseStarted = true
 }
 
-func (w *workbenchImageBridgeWriter) emitSSE(event string, payload any) {
-	w.ensureClientSSE()
+func (w *workbenchImageBridgeWriter) emitSSELocked(event string, payload any) {
+	w.ensureClientSSELocked()
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -373,7 +469,7 @@ func (w *workbenchImageBridgeWriter) emitSSE(event string, payload any) {
 	w.c.Writer.Flush()
 }
 
-func (w *workbenchImageBridgeWriter) consumeSSEFrames() {
+func (w *workbenchImageBridgeWriter) consumeSSEFramesLocked() {
 	raw := w.sseBuf.String()
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	for {
@@ -383,13 +479,13 @@ func (w *workbenchImageBridgeWriter) consumeSSEFrames() {
 		}
 		frame := raw[:idx]
 		raw = raw[idx+2:]
-		w.handleUpstreamSSEFrame(frame)
+		w.handleUpstreamSSEFrameLocked(frame)
 	}
 	w.sseBuf.Reset()
 	_, _ = w.sseBuf.WriteString(raw)
 }
 
-func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
+func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrameLocked(frame string) {
 	var eventName string
 	var dataLines []string
 	for _, line := range strings.Split(frame, "\n") {
@@ -439,7 +535,7 @@ func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
 		}
 		w.lastPart = &item
 		if w.wantSSE {
-			w.emitSSE("partial", map[string]any{
+			w.emitSSELocked("partial", map[string]any{
 				"index":         idx,
 				"b64_json":      b64,
 				"output_format": format,
@@ -468,7 +564,7 @@ func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
 		w.lastPart = &item
 		w.completedEm = true
 		if w.wantSSE {
-			w.emitSSE("completed", map[string]any{
+			w.emitSSELocked("completed", map[string]any{
 				"model":  w.modelID,
 				"images": []workbenchImageOutputItem{item},
 			})
@@ -480,7 +576,7 @@ func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
 		errType := extractUpstreamErrorType(rawBytes)
 		retryable := isRetryableWorkbenchImageError(http.StatusBadGateway, errType, code, msg)
 		if w.wantSSE {
-			w.emitSSE("error", map[string]any{
+			w.emitSSELocked("error", map[string]any{
 				"message":   msg,
 				"code":      code,
 				"type":      errType,
@@ -491,13 +587,17 @@ func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
 }
 
 func (w *workbenchImageBridgeWriter) finish() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopKeepaliveLocked()
+
 	if w.statusCode >= 400 {
 		msg := extractUpstreamErrorMessage(w.errBuf.Bytes(), "图像生成请求失败")
 		code := extractUpstreamErrorCode(w.errBuf.Bytes(), "IMAGE_GENERATION_FAILED")
 		errType := extractUpstreamErrorType(w.errBuf.Bytes())
 		retryable := isRetryableWorkbenchImageError(w.statusCode, errType, code, msg)
 		if w.sseStarted {
-			w.emitSSE("error", map[string]any{
+			w.emitSSELocked("error", map[string]any{
 				"message":   msg,
 				"code":      code,
 				"type":      errType,
@@ -518,17 +618,17 @@ func (w *workbenchImageBridgeWriter) finish() {
 
 	if w.isStream {
 		if w.sseBuf.Len() > 0 {
-			w.handleUpstreamSSEFrame(w.sseBuf.String())
+			w.handleUpstreamSSEFrameLocked(w.sseBuf.String())
 			w.sseBuf.Reset()
 		}
 		if !w.completedEm {
 			if w.lastPart != nil && w.wantSSE {
-				w.emitSSE("completed", map[string]any{
+				w.emitSSELocked("completed", map[string]any{
 					"model":  w.modelID,
 					"images": []workbenchImageOutputItem{*w.lastPart},
 				})
 			} else if w.wantSSE {
-				w.emitSSE("error", map[string]any{
+				w.emitSSELocked("error", map[string]any{
 					"message":   "上游流式图像响应未返回完成帧",
 					"code":      "IMAGE_STREAM_INCOMPLETE",
 					"retryable": true,
@@ -543,7 +643,7 @@ func (w *workbenchImageBridgeWriter) finish() {
 	if len(items) == 0 {
 		msg := extractUpstreamErrorMessage(w.jsonBuf.Bytes(), "上游未返回有效的图像数据")
 		if w.wantSSE {
-			w.emitSSE("error", map[string]any{
+			w.emitSSELocked("error", map[string]any{
 				"message":   msg,
 				"code":      "IMAGE_EMPTY_RESPONSE",
 				"retryable": true,
@@ -565,7 +665,7 @@ func (w *workbenchImageBridgeWriter) finish() {
 		"images": items,
 	}
 	if w.wantSSE {
-		w.emitSSE("completed", result)
+		w.emitSSELocked("completed", result)
 		return
 	}
 	response.Success(w.c, result)

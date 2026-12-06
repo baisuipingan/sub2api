@@ -101,6 +101,8 @@ type WorkbenchImageGenerateInput struct {
 	Size                  string
 	Quality               string
 	Complexity            string
+	FrameCount            int
+	FrameDurationMs       int
 	TransparentBackground bool
 	OutputFormat          string
 	InputFidelity         string
@@ -184,10 +186,10 @@ func workbenchBuiltinImageProfiles() []WorkbenchImageModelProfile {
 			MaxPartialImages:         3,
 			SupportsInputFidelity:    true,
 			SupportsComplexity:       false,
-			SupportsGIF:              true,
+			SupportsGIF:              false,
 			Sizes:                    slices.Clone(hdSizes),
 			Qualities:                slices.Clone(baseQualities),
-			OutputFormats:            slices.Clone(v2Formats),
+			OutputFormats:            slices.Clone(baseFormats),
 			DefaultSize:              "auto",
 			DefaultQuality:           "medium",
 			DefaultOutputFormat:      "png",
@@ -204,10 +206,10 @@ func workbenchBuiltinImageProfiles() []WorkbenchImageModelProfile {
 			MaxPartialImages:         3,
 			SupportsInputFidelity:    true,
 			SupportsComplexity:       false,
-			SupportsGIF:              true,
+			SupportsGIF:              false,
 			Sizes:                    slices.Clone(hdSizes),
 			Qualities:                slices.Clone(proQualities),
-			OutputFormats:            slices.Clone(v2Formats),
+			OutputFormats:            slices.Clone(baseFormats),
 			DefaultSize:              "auto",
 			DefaultQuality:           "medium",
 			DefaultOutputFormat:      "png",
@@ -223,10 +225,10 @@ func workbenchBuiltinImageProfiles() []WorkbenchImageModelProfile {
 			MaxPartialImages:         3,
 			SupportsInputFidelity:    true,
 			SupportsComplexity:       false,
-			SupportsGIF:              true,
+			SupportsGIF:              false,
 			Sizes:                    slices.Clone(hdSizes),
 			Qualities:                slices.Clone(proQualities),
-			OutputFormats:            slices.Clone(v2Formats),
+			OutputFormats:            slices.Clone(baseFormats),
 			DefaultSize:              "auto",
 			DefaultQuality:           "medium",
 			DefaultOutputFormat:      "png",
@@ -602,6 +604,17 @@ func BuildOpenAIImageUpstreamPayload(in WorkbenchImageGenerateInput, model Workb
 	if outputFormat == "" || !slices.Contains(model.OutputFormats, outputFormat) {
 		outputFormat = model.DefaultOutputFormat
 	}
+	// 原生 GIF 动图仅支持文生图端点 /v1/images/generations 且需模型具备 SupportsGIF 能力。
+	if outputFormat == "gif" && (!model.SupportsGIF || len(in.ReferenceImages) > 0) {
+		if slices.Contains(model.OutputFormats, "png") {
+			outputFormat = "png"
+		} else {
+			outputFormat = model.DefaultOutputFormat
+			if outputFormat == "gif" {
+				outputFormat = "png"
+			}
+		}
+	}
 	if in.TransparentBackground && model.SupportsTransparent {
 		payload["background"] = "transparent"
 		// JPEG 不支持 Alpha 透明通道，透明背景时自动切回支持透明通道的 PNG/WebP。
@@ -615,6 +628,14 @@ func BuildOpenAIImageUpstreamPayload(in WorkbenchImageGenerateInput, model Workb
 	}
 	if outputFormat != "" {
 		payload["output_format"] = outputFormat
+	}
+	if outputFormat == "gif" && model.SupportsGIF && len(in.ReferenceImages) == 0 {
+		if in.FrameCount >= 2 && in.FrameCount <= 16 {
+			payload["frame_count"] = in.FrameCount
+		}
+		if in.FrameDurationMs >= 20 && in.FrameDurationMs <= 2000 {
+			payload["frame_duration_ms"] = in.FrameDurationMs
+		}
 	}
 
 	// 单张静态图且模型支持流式显影时自动启用 partial_images，为前端带来渐进清晰效果。

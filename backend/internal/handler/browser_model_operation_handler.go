@@ -34,13 +34,14 @@ var (
 )
 
 type BrowserModelOperationHandler struct {
-	ops      *service.BrowserModelOperations
-	keys     *service.APIKeyService
-	settings *service.SettingService
-	cfg      *config.Config
-	router   http.Handler
-	ingress  *httputil.BodyMemoryBudget
-	streams  chan struct{}
+	ops                    *service.BrowserModelOperations
+	keys                   *service.APIKeyService
+	settings               *service.SettingService
+	cfg                    *config.Config
+	router                 http.Handler
+	ingress                *httputil.BodyMemoryBudget
+	streams                chan struct{}
+	imageKeepaliveInterval time.Duration
 }
 
 func NewBrowserModelOperationHandler(ops *service.BrowserModelOperations, keys *service.APIKeyService, settings *service.SettingService, cfg *config.Config) *BrowserModelOperationHandler {

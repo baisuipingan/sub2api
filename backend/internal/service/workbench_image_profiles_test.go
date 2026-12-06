@@ -26,7 +26,13 @@ func TestWorkbenchImageProfilesResolveAndFamilyFallback(t *testing.T) {
 	require.Equal(t, "exact", match25)
 	require.Equal(t, "gpt-image-2.5-flare", pid25)
 	require.False(t, m25.SupportsComplexity)
-	require.True(t, m25.SupportsGIF)
+	require.False(t, m25.SupportsGIF)
+
+	m2, pid2, match2 := resolveWorkbenchImageModel(WorkbenchImageModelConfig{ID: "gpt-image-2"}, profiles)
+	require.Equal(t, "exact", match2)
+	require.Equal(t, "gpt-image-2", pid2)
+	require.False(t, m2.SupportsGIF)
+	require.NotContains(t, m2.OutputFormats, "gif")
 
 	// 未知未来代际 gpt-image-3 自动回退到 gpt-image-2 家族档案
 	m3, pid3, match3 := resolveWorkbenchImageModel(WorkbenchImageModelConfig{ID: "gpt-image-3"}, profiles)
@@ -110,16 +116,36 @@ func TestBuildOpenAIImageUpstreamPayload(t *testing.T) {
 	require.False(t, gjson.GetBytes(body1, "complexity").Exists())
 	require.False(t, gjson.GetBytes(body1, "stream").Exists())
 
-	// 改图路由：有参考图时自动走 /v1/images/edits 且附带 images
+	// 改图路由：有参考图时自动走 /v1/images/edits 且附带 images，且 gif 自动回退为 png
 	editEP, editBody, _, err := BuildOpenAIImageUpstreamPayload(WorkbenchImageGenerateInput{
 		Prompt:          "把背景换成日落海边",
 		InputFidelity:   "high",
+		OutputFormat:    "gif",
+		FrameCount:      9,
 		ReferenceImages: []string{"data:image/png;base64,AA=="},
 	}, m26Default)
 	require.NoError(t, err)
 	require.Equal(t, "/v1/images/edits", editEP)
 	require.Equal(t, "high", gjson.GetBytes(editBody, "input_fidelity").String())
+	require.Equal(t, "png", gjson.GetBytes(editBody, "output_format").String())
+	require.False(t, gjson.GetBytes(editBody, "frame_count").Exists())
 	require.Equal(t, "data:image/png;base64,AA==", gjson.GetBytes(editBody, "images.0.image_url").String())
+
+	// gpt-image-2.6 原生 GIF 支持透传 frame_count 与 frame_duration_ms
+	gifEP, gifBody, gifStreaming, err := BuildOpenAIImageUpstreamPayload(WorkbenchImageGenerateInput{
+		Prompt:          "海星出拳循环动图",
+		OutputFormat:    "gif",
+		FrameCount:      9,
+		FrameDurationMs: 200,
+		Stream:          true,
+	}, m26Stream)
+	require.NoError(t, err)
+	require.Equal(t, "/v1/images/generations", gifEP)
+	require.False(t, gifStreaming)
+	require.Equal(t, "gif", gjson.GetBytes(gifBody, "output_format").String())
+	require.EqualValues(t, 9, gjson.GetBytes(gifBody, "frame_count").Int())
+	require.EqualValues(t, 200, gjson.GetBytes(gifBody, "frame_duration_ms").Int())
+	require.False(t, gjson.GetBytes(gifBody, "stream").Exists())
 }
 
 func TestWorkbenchAdminImageConfigValidationAndStatus(t *testing.T) {

@@ -542,9 +542,13 @@ export function localTools(
       ...(anyComplexity ? { complexity: opt(str({ description: 'Detail complexity on supported models: low, medium, or high.' })) } : {}),
       output_format: opt(str({
         description: anyGif
-          ? 'Output image format: png, webp, jpeg, or gif. MUST pass "gif" when user asks for an animated image / GIF.'
+          ? 'Output image format: png, webp, jpeg, or gif. MUST pass "gif" AND choose a [gif]-capable model (e.g. gpt-image-2.6-sunburst or gpt-image-2.6-flare) when user asks for an animated image / GIF.'
           : 'Output image format: png, webp, or jpeg.',
       })),
+      ...(anyGif ? {
+        frame_count: opt(int({ minimum: 2, maximum: 16, description: 'Number of animation frames for output_format="gif" on [gif]-capable models (2-16, default 9).' })),
+        frame_duration_ms: opt(int({ minimum: 20, maximum: 2000, description: 'Milliseconds per frame for output_format="gif" on [gif]-capable models (20-2000, default 200).' })),
+      } : {}),
       transparent_background: opt(bool({ description: 'Set true for transparent PNG background cutouts, stickers, or overlays.' })),
       reference_version_ids: opt(arr(str(), { maxItems: 5, description: 'Up to 5 workspace/uploaded/generated image version IDs to edit or reference.' })),
       filename: opt(str({ description: 'Target output filename in workspace, e.g. hero-banner.png or animation.gif.' })),
@@ -579,6 +583,8 @@ export function localTools(
               quality?: string
               complexity?: string
               output_format?: string
+              frame_count?: number
+              frame_duration_ms?: number
               transparent_background?: boolean
               reference_version_ids?: string[]
               filename?: string
