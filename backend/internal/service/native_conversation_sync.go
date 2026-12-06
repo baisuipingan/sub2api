@@ -71,6 +71,9 @@ type NativeConversationRecord struct {
 	BranchFrom      string                      `json:"branch_from,omitempty"`
 	Archived        bool                        `json:"archived,omitempty"`
 	ArchiveRevision int64                       `json:"archive_revision,omitempty"`
+	Pinned          bool                        `json:"pinned,omitempty"`
+	PinRevision     int64                       `json:"pin_revision,omitempty"`
+	PinnedAt        *time.Time                  `json:"pinned_at,omitempty"`
 	Snapshot        *NativeConversationSnapshot `json:"snapshot,omitempty"`
 	Deleted         bool                        `json:"deleted"`
 	CreatedAt       time.Time                   `json:"created_at"`
@@ -93,6 +96,12 @@ type NativeConversationArchive struct {
 	ExpectedArchiveRevision int64 `json:"expected_archive_revision"`
 }
 
+// NativeConversationPin 描述会话多端置顶与取消置顶请求载荷。
+type NativeConversationPin struct {
+	Pinned              *bool `json:"pinned"`
+	ExpectedPinRevision int64 `json:"expected_pin_revision"`
+}
+
 type NativeConversationFork struct {
 	OperationID string `json:"operation_id"`
 	TurnID      string `json:"turn_id"`
@@ -103,12 +112,25 @@ type nativeConversationOrganizationRepository interface {
 	ForkNativeConversation(context.Context, int64, string, NativeConversationFork) (NativeConversationMutation, bool, error)
 }
 
+type nativeConversationPinRepository interface {
+	PinNativeConversation(context.Context, int64, string, NativeConversationPin) (NativeConversationMutation, bool, error)
+}
+
 func (s *NativeConversationSyncService) Archive(ctx context.Context, userID int64, id string, input NativeConversationArchive) (NativeConversationMutation, bool, error) {
 	repo, ok := s.repo.(nativeConversationOrganizationRepository)
 	if !ok || userID <= 0 || !validNativeConversationUUID(id) || input.Archived == nil || input.ExpectedArchiveRevision < 0 {
 		return NativeConversationMutation{}, false, ErrNativeConversationInvalid
 	}
 	return repo.ArchiveNativeConversation(ctx, userID, id, input)
+}
+
+// Pin 校验置顶请求参数并将置顶或取消置顶操作提交给同步仓储。
+func (s *NativeConversationSyncService) Pin(ctx context.Context, userID int64, id string, input NativeConversationPin) (NativeConversationMutation, bool, error) {
+	repo, ok := s.repo.(nativeConversationPinRepository)
+	if !ok || userID <= 0 || !validNativeConversationUUID(id) || input.Pinned == nil || input.ExpectedPinRevision < 0 {
+		return NativeConversationMutation{}, false, ErrNativeConversationInvalid
+	}
+	return repo.PinNativeConversation(ctx, userID, id, input)
 }
 
 func (s *NativeConversationSyncService) Fork(ctx context.Context, userID int64, id string, input NativeConversationFork) (NativeConversationMutation, bool, error) {

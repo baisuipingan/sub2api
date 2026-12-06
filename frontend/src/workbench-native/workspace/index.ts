@@ -43,8 +43,17 @@ function activeSync(record: FileSyncRecord): record is NativeFileSync {
   return record.status !== 'cancelled'
 }
 
-function publicSession({ id, title, createdAt, updatedAt, archived, projectId }: SessionRecord): NativeSession {
-  return { id, title, createdAt, updatedAt, ...(archived && { archived }), ...(projectId && { projectId }) }
+function publicSession({ id, title, createdAt, updatedAt, archived, pinned, pinnedAt, projectId }: SessionRecord): NativeSession {
+  return {
+    id,
+    title,
+    createdAt,
+    updatedAt,
+    ...(archived && { archived }),
+    ...(pinned && { pinned }),
+    ...(pinned && pinnedAt && { pinnedAt }),
+    ...(projectId && { projectId }),
+  }
 }
 
 export interface NativeSessionLease {
@@ -172,7 +181,9 @@ export class NativeWorkspace {
       const membership = await readRecord<ProjectMembershipRecord>(tx.objectStore('receipts'), projectMembershipKey(record.id))
       const remoteProject = previous || !membership?.membership
         ? {} : { projectId: membership.membership.project_id ?? undefined }
-      if ((state.remote?.revision ?? 0) > record.revision || (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)) {
+      const newerArchive = (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)
+      const newerPin = (state.remote?.pin_revision ?? 0) > (record.pin_revision ?? 0)
+      if ((state.remote?.revision ?? 0) > record.revision || newerArchive || newerPin) {
         if (previous && !previous.legacy && inheritedProject.projectId) sessions.put({ ...previous, ...inheritedProject })
         return
       }
@@ -183,6 +194,8 @@ export class NativeWorkspace {
         ...previous, ...inheritedProject, ...remoteProject,
         id: record.id, title: pending.length && previous ? previous.title : record.title,
         archived: record.archived,
+        pinned: record.archived ? false : record.pinned,
+        pinnedAt: record.archived || !record.pinned ? undefined : record.pinned_at,
         createdAt: record.created_at, updatedAt: pending.length && previous ? previous.updatedAt : record.updated_at,
       })
     })
@@ -242,14 +255,24 @@ export class NativeWorkspace {
         const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
         const title = pending.some(item => item.kind === 'rename') && session ? session.title : record.title
         const newerArchive = (state.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0)
-        tx.objectStore('sessions').put({ ...session, id: record.id, title, archived: newerArchive ? session?.archived : record.archived,
-          createdAt: record.created_at, updatedAt: newerArchive ? session?.updatedAt ?? record.updated_at : record.updated_at })
+        const newerPin = (state.remote?.pin_revision ?? 0) > (record.pin_revision ?? 0)
+        tx.objectStore('sessions').put({
+          ...session,
+          id: record.id,
+          title,
+          archived: newerArchive ? session?.archived : record.archived,
+          pinned: newerPin ? session?.pinned : (record.archived ? false : record.pinned),
+          pinnedAt: newerPin ? session?.pinnedAt : (record.archived || !record.pinned ? undefined : record.pinned_at),
+          createdAt: record.created_at,
+          updatedAt: newerArchive ? session?.updatedAt ?? record.updated_at : record.updated_at,
+        })
         const head = entries.find(entry => entry.kind === 'turn' && entry.turn.id === record.head_turn_id)
         const localHead = {
           revision: record.revision, head: record.head_turn_id, contextVersion: record.context_version,
           parent: head?.kind === 'turn' ? head.turn.parent_turn_id : state.localHead?.parent,
         }
-        tx.objectStore('conversationState').put({ sessionId: record.id, remote: newerArchive ? state.remote : record, revision: record.revision,
+        const effectiveRemote = newerArchive || newerPin ? state.remote : record
+        tx.objectStore('conversationState').put({ sessionId: record.id, remote: effectiveRemote, revision: record.revision,
           oldestBefore: options.oldestBefore, legacy, localHead, movedTo: state.movedTo, legacyCopyId: state.legacyCopyId,
           runJournal: state.runJournal, goal: state.goal })
         locked.throwIfAborted()
@@ -474,7 +497,10 @@ export class NativeWorkspace {
       }
       const head = destination.localHead
       const latest = (destination.remote?.revision ?? 0) > record.revision ||
-        (destination.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0) ? destination.remote : record
+        (destination.remote?.archive_revision ?? 0) > (record.archive_revision ?? 0) ||
+        (destination.remote?.pin_revision ?? 0) > (record.pin_revision ?? 0)
+        ? destination.remote
+        : record
       tx.objectStore('conversationState').put({
         ...destination, remote: latest,
         // A metadata update or unknown revisions between the used base and
@@ -485,7 +511,16 @@ export class NativeWorkspace {
       })
       if (!remaining.some(item => item.operationId !== entry.operationId && item.kind === 'rename')) {
         const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), record.id)
-        if (session && latest) tx.objectStore('sessions').put({ ...session, title: latest.title, archived: latest.archived, updatedAt: latest.updated_at })
+        if (session && latest) {
+          tx.objectStore('sessions').put({
+            ...session,
+            title: latest.title,
+            archived: latest.archived,
+            pinned: latest.archived ? false : latest.pinned,
+            pinnedAt: latest.archived || !latest.pinned ? undefined : latest.pinned_at,
+            updatedAt: latest.updated_at,
+          })
+        }
       }
       outbox.delete(entry.operationId)
     }))
@@ -1295,7 +1330,32 @@ export class NativeWorkspace {
       if (current.legacy || state.deleted) throw new Error('此会话已删除')
       if (state.remote) throw new Error('此会话由站点同步，不能仅在本机归档。')
       if (!!current.archived === archived) return publicSession(current)
-      const changed = { ...current, archived, updatedAt: new Date().toISOString() }
+      const changed = {
+        ...current,
+        archived,
+        ...(archived ? { pinned: false, pinnedAt: undefined } : {}),
+        updatedAt: new Date().toISOString(),
+      }
+      tx.objectStore('sessions').put(changed)
+      return publicSession(changed)
+    }))
+    this.emit({ type: 'session', sessionId })
+    return session
+  }
+
+  /** 更新尚未完成首次云端同步的本机草稿会话置顶状态 */
+  async setLocalConversationPinned(sessionId: string, pinned: boolean): Promise<NativeSession> {
+    const session = await this.withSessionLock(sessionId, () => this.tx(['sessions', 'conversationState'], 'readwrite', async tx => {
+      const current = await this.requireSession(tx, sessionId)
+      const state = await this.readConversationState(tx, sessionId)
+      if (current.legacy || state.deleted) throw new Error('此会话已删除')
+      if (current.archived && pinned) throw new Error('已归档的对话不能置顶。')
+      if (Boolean(current.pinned) === pinned) return publicSession(current)
+      const changed: SessionRecord = {
+        ...current,
+        pinned,
+        pinnedAt: pinned ? new Date().toISOString() : undefined,
+      }
       tx.objectStore('sessions').put(changed)
       return publicSession(changed)
     }))

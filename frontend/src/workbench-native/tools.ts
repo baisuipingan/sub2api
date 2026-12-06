@@ -3,7 +3,8 @@ import { arr, bool, int, lit, obj, opt, str, union } from '@earendil-works/pi-sc
 import type { NativeFilePatch, NativeFileVersion, NativeProjectFileChange, NativeSessionLease } from './workspace'
 import { safeFileName, validateNativeFileDelivery } from './workspace/files'
 import { normalizeNativeProjectPath } from './workspace/project'
-import type { NativeRunInput } from './protocol'
+import type { NativeImageProgressEvent, NativeRunInput } from './protocol'
+import { buildImageGenToolDescription, executeWorkbenchImageGeneration } from './imageGenTool'
 import { BrowserOfficeClient } from './office/client'
 import { describeOfficeAction, officeAttachmentIDs, OFFICE_FILE_BYTES } from './office/protocol'
 import { browserOfficeTools } from './office/tools'
@@ -62,7 +63,7 @@ function createConcurrencyGate(limit: number) {
   }
 }
 
-type RemoteOperationKind = 'search' | 'read'
+type RemoteOperationKind = 'search' | 'read' | 'image'
 interface RemoteOperationIdentity { id: string; kind: RemoteOperationKind }
 
 async function externalID(lease: NativeSessionLease, operation: string, kind: RemoteOperationKind) {
@@ -82,6 +83,7 @@ export function localTools(
   deliverFiles?: (versionIds: string[]) => Promise<void>,
   retainedDeliveryIds?: () => readonly string[],
   onSearchReceiptUnavailable?: (message: string) => void,
+  onImageProgress?: (event: NativeImageProgressEvent) => void,
 ): AgentTool[] {
   const project = Boolean(lease.projectId && lease.listProjectFiles && lease.commitProjectFiles)
   const fileScope = opt(union([lit('project'), lit('conversation')]))
@@ -524,6 +526,71 @@ export function localTools(
       },
     }
     tools.push(readPage)
+  }
+  if (input.policy.imageGen?.enabled && input.policy.imageGen.models.length > 0) {
+    const imageGenPolicy = input.policy.imageGen
+    const maxImagesPerRun = 6
+    let generatedImagesInRun = 0
+    const modelIds = imageGenPolicy.models.map(item => item.id)
+    const anyComplexity = imageGenPolicy.models.some(item => item.supports_complexity)
+    const imageSchema = obj({
+      prompt: str({ description: 'Detailed visual prompt in natural language describing subject, composition, lighting, colors, and style.' }),
+      model: opt(str({ description: `Optional image model override. Allowed IDs: ${modelIds.join(', ')}. Default: ${imageGenPolicy.defaultModel}.` })),
+      size: opt(str({ description: 'Aspect ratio or pixel size: auto, square (1024x1024), landscape (1536x1024), or portrait (1024x1536).' })),
+      quality: opt(str({ description: 'Rendering quality: auto, low, medium, high (or xhigh on supported models).' })),
+      ...(anyComplexity ? { complexity: opt(str({ description: 'Detail complexity on supported models: low, medium, or high.' })) } : {}),
+      transparent_background: opt(bool({ description: 'Set true for transparent PNG background cutouts, stickers, or overlays.' })),
+      reference_version_ids: opt(arr(str(), { maxItems: 5, description: 'Up to 5 workspace/uploaded/generated image version IDs to edit or reference.' })),
+      filename: opt(str({ description: 'Target output filename in workspace, e.g. hero-banner.png.' })),
+    })
+    const imageGenTool: AgentTool<typeof imageSchema> = {
+      name: 'generate_image',
+      label: '生成图像',
+      description: buildImageGenToolDescription(imageGenPolicy),
+      parameters: imageSchema,
+      replay: 'safe',
+      async execute(toolCallId, rawArgs, signal) {
+        const operation = assistantOperation(runId, toolCallId)
+        const cached = await lease.getReceipt<ToolResult>(operation)
+        if (cached) {
+          const version = cached.details?.version_id
+          if (typeof version === 'string' && !activeFileIds.includes(version)) activeFileIds.push(version)
+          return cached
+        }
+        if (generatedImagesInRun >= maxImagesPerRun) {
+          throw new Error(`单轮最多连续生成 ${maxImagesPerRun} 张图像，请先向用户确认后再继续生成。`)
+        }
+        generatedImagesInRun++
+        try {
+          return await executeWorkbenchImageGeneration({
+            callId: toolCallId,
+            turnId: runId,
+            operationId: await externalID(lease, operation, 'image'),
+            args: rawArgs as {
+              prompt: string
+              model?: string
+              size?: string
+              quality?: string
+              complexity?: string
+              transparent_background?: boolean
+              reference_version_ids?: string[]
+              filename?: string
+            },
+            policy: imageGenPolicy,
+            lease,
+            allowedFile,
+            activeFileIds,
+            request,
+            signal,
+            onProgress: onImageProgress,
+          })
+        } catch (error) {
+          generatedImagesInRun = Math.max(0, generatedImagesInRun - 1)
+          throw error
+        }
+      },
+    }
+    tools.push(imageGenTool)
   }
   if (input.policy.office) {
     for (const tool of browserOfficeTools) {

@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, ref, shallowRef, watch } from 'vue'
 import { useAuthStore } from './auth'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
-import type { NativeApproval, NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
+import type { NativeApproval, NativeImageProgressEvent, NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeWorkerCommand, NativeWorkerEvent } from '@/workbench-native/protocol'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import { activityReferences, type NativePresentedCheckPoint, type NativeToolActivity } from '@/workbench-native/presentation'
 import { closeNativeAccountOutbox, getNativeAccountOutbox } from '@/workbench-native/workspace/accountOutbox'
@@ -63,6 +63,7 @@ export interface NativeSessionRun {
   readonly output: string
   readonly commentary: string
   liveTools: Map<string, NativeToolActivity>
+  liveImageGenerations: Record<string, NativeImageProgressEvent>
   readonly turns: NativePresentedCheckPoint['turns']
   error: string
 }
@@ -84,6 +85,7 @@ function createRunSlot(initial: { sessionId: string; accountId: number; projectI
   const output = computed(() => textParts.value.filter(part => part.placement === 'answer').map(part => part.text).join('\n\n'))
   const commentary = computed(() => textParts.value.filter(part => part.placement === 'commentary').map(part => part.text).join('\n\n'))
   const liveTools = shallowRef(new Map<string, NativeToolActivity>())
+  const liveImageGenerations = shallowRef<Record<string, NativeImageProgressEvent>>({})
   const turns = computed(() => (checkpoint.value?.turns ?? []).map(turn => {
     if (!liveTools.value.size || !busy.value) return turn
     const items = turn.items.map(item => {
@@ -111,6 +113,7 @@ function createRunSlot(initial: { sessionId: string; accountId: number; projectI
     output,
     commentary,
     liveTools,
+    liveImageGenerations,
     turns,
     error,
   }) as unknown as NativeSessionRun
@@ -185,6 +188,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const turns = computed(() => fallbackRun.value?.turns ?? [])
   const output = computed(() => fallbackRun.value?.output ?? '')
   const commentary = computed(() => fallbackRun.value?.commentary ?? '')
+  const liveImageGenerations = computed(() => fallbackRun.value?.liveImageGenerations ?? {})
   const error = computed(() => fallbackRun.value?.error ?? '')
 
   function preventUnloadWhileBusy(event: BeforeUnloadEvent) {
@@ -296,6 +300,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     controller.confirmedMCP.clear()
     run.busy = false
     run.startedAt = undefined
+    run.liveImageGenerations = {}
     setPhase(run, controller)
     if (controller.phaseElapsed.size && typeof performance.measure === 'function') {
       if (performance.getEntriesByName('hahacode-workbench-turn', 'measure').length >= 32) {
@@ -539,6 +544,9 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
         case 'tool':
           run.liveTools = new Map(run.liveTools).set(data.activity.id, data.activity)
           break
+        case 'image-progress':
+          run.liveImageGenerations = { ...run.liveImageGenerations, [data.progress.callId]: data.progress }
+          break
         case 'error':
           run.error = data.message
           break
@@ -712,6 +720,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     run.checkpoint = undefined
     resetTextOutput(run, controller)
     run.liveTools = new Map()
+    run.liveImageGenerations = {}
     run.extensionEvents = []
     run.error = ''
     sendToSlot({
@@ -870,6 +879,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     turns,
     output,
     commentary,
+    liveImageGenerations,
     error,
     start,
     stop,

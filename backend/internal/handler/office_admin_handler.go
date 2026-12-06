@@ -37,6 +37,24 @@ func (h *OfficeAgentHandler) AdminChatModelOptions(c *gin.Context) {
 	response.Success(c, gin.H{"models": models})
 }
 
+// AdminImageModelOptions 返回指定工作台分组下所有可配置的生图模型及官方能力档案。
+func (h *OfficeAgentHandler) AdminImageModelOptions(c *gin.Context) {
+	if !officeFullAdmin(c) {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.ErrorFrom(c, service.ErrWorkbenchInvalid)
+		return
+	}
+	options, err := h.service.AdminImageModelOptions(c.Request.Context(), groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, options)
+}
+
 func officeAdminFilter(c *gin.Context) (service.OfficeAdminFilter, error) {
 	f := service.OfficeAdminFilter{Page: 1, PageSize: 20, Mode: c.Query("mode"), Status: c.Query("status"), Model: c.Query("model"), Execution: c.Query("execution")}
 	for name, ptr := range map[string]*int{"page": &f.Page, "page_size": &f.PageSize, "days": &f.Days} {

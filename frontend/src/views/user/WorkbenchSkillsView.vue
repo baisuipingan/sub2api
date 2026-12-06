@@ -125,6 +125,52 @@
 
       <!-- 插件卡片网格 -->
       <section v-else class="market-grid" :aria-label="t('workbench.extensions.pluginsList')">
+        <!-- 默认内置：AI 图像生成（ImageGen） -->
+        <article v-if="showImageGenCard" class="market-card">
+          <div class="market-card-top">
+            <span class="market-icon plugin" aria-hidden="true">
+              <Icon name="sparkles" size="md" />
+            </span>
+            <div class="market-card-badges">
+              <span class="market-scope-tag">{{ t('workbench.extensions.imageGenBuiltinBadge') }}</span>
+              <span class="market-pill" :class="imageGenPrefs.enabled ? 'is-on' : 'is-off'">
+                {{ imageGenPrefs.enabled ? t('workbench.extensions.enabled') : t('workbench.extensions.disabled') }}
+              </span>
+            </div>
+          </div>
+
+          <div class="market-card-body">
+            <h2>{{ t('workbench.extensions.imageGenName') }}</h2>
+            <p>{{ t('workbench.extensions.imageGenDesc') }}</p>
+            <span
+              v-if="effectiveImageGenModelName"
+              class="market-connector-meta"
+              :title="t('workbench.extensions.imageGenModelMeta', { model: effectiveImageGenModelName })"
+            >
+              {{ t('workbench.extensions.imageGenModelMeta', { model: effectiveImageGenModelName }) }}
+            </span>
+          </div>
+
+          <div class="market-card-footer">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="busy"
+              @click="toggleImageGenEnabled"
+            >
+              {{ imageGenPrefs.enabled ? t('workbench.extensions.disable') : t('workbench.extensions.enable') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="busy"
+              @click="openImageGenDialog"
+            >
+              {{ t('workbench.extensions.imageGenConfigure') }}
+            </button>
+          </div>
+        </article>
+
         <article v-for="item in visiblePlugins" :key="item.plugin.id" class="market-card">
           <div class="market-card-top">
             <span class="market-icon plugin" aria-hidden="true">
@@ -182,7 +228,7 @@
           </div>
         </article>
 
-        <div v-if="!visiblePlugins.length" class="market-empty-card">
+        <div v-if="!visiblePlugins.length && !showImageGenCard" class="market-empty-card">
           <div class="market-empty-icon" aria-hidden="true"><Icon name="plugin" size="lg" /></div>
           <h3>{{ query.trim() ? t('workbench.extensions.emptyPluginsSearch') : t('workbench.extensions.emptyPluginsTitle') }}</h3>
           <p v-if="!query.trim()">{{ t('workbench.extensions.emptyPluginsDesc') }}</p>
@@ -303,6 +349,68 @@
         <button type="button" class="btn btn-danger" :disabled="busy" @click="uninstall">{{ t('workbench.extensions.uninstall') }}</button>
       </template>
     </BaseDialog>
+
+    <!-- AI 图像生成偏好设置弹窗 -->
+    <BaseDialog
+      :show="imageGenDialogOpen && imageGenAvailable"
+      :title="t('workbench.extensions.imageGenDialogTitle')"
+      width="reading"
+      @close="imageGenDialogOpen = false"
+    >
+      <div class="space-y-4">
+        <div>
+          <label for="wb-imagegen-default-model" class="input-label">{{ t('workbench.extensions.imageGenDefaultModel') }}</label>
+          <Select
+            id="wb-imagegen-default-model"
+            :model-value="imageGenDraftModel"
+            :options="imageGenModelSelectOptions"
+            :aria-label="t('workbench.extensions.imageGenDefaultModel')"
+            :searchable="imageGenModelSelectOptions.length > 6"
+            @update:model-value="imageGenDraftModel = String($event ?? '')"
+          />
+          <div v-if="previewImageGenModel" class="mt-2 flex flex-wrap gap-1.5 text-xs">
+            <span v-if="previewImageGenModel.supports_edit" class="rounded-md bg-gray-100 px-2 py-0.5 text-gray-700 dark:bg-dark-700 dark:text-gray-200">{{ t('admin.workbenchSettings.imageCapEdit') }}</span>
+            <span v-if="previewImageGenModel.supports_transparent" class="rounded-md bg-gray-100 px-2 py-0.5 text-gray-700 dark:bg-dark-700 dark:text-gray-200">{{ t('admin.workbenchSettings.imageCapTransparent') }}</span>
+            <span v-if="previewImageGenModel.supports_streaming_partial" class="rounded-md bg-gray-100 px-2 py-0.5 text-gray-700 dark:bg-dark-700 dark:text-gray-200">{{ t('admin.workbenchSettings.imageCapStreaming') }}</span>
+            <span v-if="previewImageGenModel.supports_complexity" class="rounded-md bg-gray-100 px-2 py-0.5 text-gray-700 dark:bg-dark-700 dark:text-gray-200">{{ t('admin.workbenchSettings.imageCapComplexity') }}</span>
+            <span v-if="previewImageGenModel.supports_gif" class="rounded-md bg-gray-100 px-2 py-0.5 text-gray-700 dark:bg-dark-700 dark:text-gray-200">{{ t('admin.workbenchSettings.imageCapGif') }}</span>
+          </div>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="wb-imagegen-default-quality" class="input-label">{{ t('workbench.extensions.imageGenDefaultQuality') }}</label>
+            <Select
+              id="wb-imagegen-default-quality"
+              :model-value="imageGenDraftQuality"
+              :options="imageGenQualityOptions"
+              :searchable="false"
+              :aria-label="t('workbench.extensions.imageGenDefaultQuality')"
+              @update:model-value="imageGenDraftQuality = ($event as any) ?? 'medium'"
+            />
+          </div>
+          <div>
+            <label for="wb-imagegen-default-size" class="input-label">{{ t('workbench.extensions.imageGenDefaultSize') }}</label>
+            <Select
+              id="wb-imagegen-default-size"
+              :model-value="imageGenDraftSize"
+              :options="imageGenSizeOptions"
+              :searchable="false"
+              :aria-label="t('workbench.extensions.imageGenDefaultSize')"
+              @update:model-value="imageGenDraftSize = ($event as any) ?? 'auto'"
+            />
+          </div>
+        </div>
+
+        <p class="rounded-xl border border-blue-200/70 bg-blue-50/70 px-3.5 py-2.5 text-xs leading-5 text-blue-900 dark:border-blue-500/20 dark:bg-blue-500/10 dark:text-blue-200">
+          {{ t('workbench.extensions.imageGenPromptSwitchHint') }}
+        </p>
+      </div>
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="imageGenDialogOpen = false">{{ t('common.cancel') }}</button>
+        <button type="button" class="btn btn-primary" @click="saveImageGenDialog">{{ t('common.save') }}</button>
+      </template>
+    </BaseDialog>
   </div>
 </template>
 
@@ -332,6 +440,13 @@ import { withSharedNativeWorkspace } from '@/workbench-native/workspace/shared'
 import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
 import type { NativeSkill } from '@/workbench-native/extensions/definitions'
+import {
+  readUserImageGenSettings,
+  writeUserImageGenSettings,
+  type UserImageGenSettings,
+  type WorkbenchImageDefaultQuality,
+  type WorkbenchImageDefaultSize,
+} from '@/workbench-native/imageGenConfig'
 import '@/components/workbench/chat/chat.css'
 
 type Category = 'plugin' | 'skill'
@@ -376,6 +491,97 @@ const removeItem = shallowRef<MarketItem>()
 const managed = shallowRef<{ pluginId: string; skillName?: string }>()
 const connectorOpen = ref(false)
 const connectorSessionId = ref<string | number | boolean | null>()
+const imageGenPrefs = ref<UserImageGenSettings>(readUserImageGenSettings(auth.user?.id))
+const imageGenDialogOpen = ref(false)
+const imageGenDraftModel = ref('')
+const imageGenDraftQuality = ref<WorkbenchImageDefaultQuality>('medium')
+const imageGenDraftSize = ref<WorkbenchImageDefaultSize>('auto')
+
+const imageGenModels = computed(() => workbenchStore.status?.image_models ?? [])
+const imageGenAvailable = computed(() => Boolean(workbenchStore.status?.image_enabled && imageGenModels.value.length > 0))
+const effectiveImageGenModelId = computed(() => {
+  const models = imageGenModels.value
+  if (!models.length) return ''
+  const custom = imageGenPrefs.value.defaultModel
+  if (custom && models.some(item => item.id === custom)) return custom
+  const platformDefault = workbenchStore.status?.default_image_model
+  if (platformDefault && models.some(item => item.id === platformDefault)) return platformDefault
+  return models[0].id
+})
+const effectiveImageGenModelName = computed(() => {
+  const id = effectiveImageGenModelId.value
+  if (!id) return ''
+  const found = imageGenModels.value.find(item => item.id === id)
+  return found?.display_name && found.display_name !== id ? `${found.display_name} (${id})` : id
+})
+const showImageGenCard = computed(() => {
+  if (!imageGenAvailable.value) return false
+  return matchesSearch(
+    t('workbench.extensions.imageGenName'),
+    t('workbench.extensions.imageGenDesc'),
+    'imagegen',
+    'gpt-image',
+    effectiveImageGenModelId.value,
+  )
+})
+const imageGenModelSelectOptions = computed(() => {
+  const platformDefault = workbenchStore.status?.default_image_model || imageGenModels.value[0]?.id || ''
+  return [
+    { value: '', label: t('workbench.extensions.imageGenFollowAdminDefault', { model: platformDefault }) },
+    ...imageGenModels.value.map(item => ({
+      value: item.id,
+      label: item.display_name && item.display_name !== item.id ? `${item.display_name} (${item.id})` : item.id,
+    })),
+  ]
+})
+const previewImageGenModel = computed(() => {
+  const targetId = imageGenDraftModel.value || workbenchStore.status?.default_image_model || imageGenModels.value[0]?.id
+  return imageGenModels.value.find(item => item.id === targetId)
+})
+const imageGenQualityOptions = computed(() => [
+  { value: 'auto', label: t('workbench.extensions.imageGenQualityAuto') },
+  { value: 'low', label: t('workbench.extensions.imageGenQualityLow') },
+  { value: 'medium', label: t('workbench.extensions.imageGenQualityMedium') },
+  { value: 'high', label: t('workbench.extensions.imageGenQualityHigh') },
+])
+const imageGenSizeOptions = computed(() => [
+  { value: 'auto', label: t('workbench.extensions.imageGenSizeAuto') },
+  { value: 'square', label: t('workbench.extensions.imageGenSizeSquare') },
+  { value: 'landscape', label: t('workbench.extensions.imageGenSizeLandscape') },
+  { value: 'portrait', label: t('workbench.extensions.imageGenSizePortrait') },
+])
+
+function syncImageGenPrefs() {
+  imageGenPrefs.value = readUserImageGenSettings(userId.value)
+}
+
+function toggleImageGenEnabled() {
+  const id = userId.value
+  if (!id) return
+  const next = writeUserImageGenSettings(id, { enabled: !imageGenPrefs.value.enabled })
+  imageGenPrefs.value = next
+  notice.value = t(next.enabled ? 'workbench.extensions.imageGenEnabledToast' : 'workbench.extensions.imageGenDisabledToast')
+}
+
+function openImageGenDialog() {
+  const current = readUserImageGenSettings(userId.value)
+  imageGenDraftModel.value = imageGenModels.value.some(m => m.id === current.defaultModel) ? current.defaultModel : ''
+  imageGenDraftQuality.value = current.defaultQuality
+  imageGenDraftSize.value = current.defaultSize
+  imageGenDialogOpen.value = true
+}
+
+function saveImageGenDialog() {
+  const id = userId.value
+  if (!id) return
+  imageGenPrefs.value = writeUserImageGenSettings(id, {
+    defaultModel: imageGenDraftModel.value,
+    defaultQuality: imageGenDraftQuality.value,
+    defaultSize: imageGenDraftSize.value,
+  })
+  imageGenDialogOpen.value = false
+  notice.value = t('workbench.extensions.imageGenSavedToast')
+}
 
 const targetId = computed(() => {
   const candidate = route.query.conversation
@@ -409,7 +615,7 @@ const items = computed<MarketItem[]>(() => {
 })
 
 const allSkillsCount = computed(() => items.value.reduce((acc, item) => acc + (item.entry ? item.plugin.skills.length : 0), 0))
-const allPluginsCount = computed(() => items.value.filter(item => item.kind === 'plugin' && (item.entry || item.allowed)).length)
+const allPluginsCount = computed(() => items.value.filter(item => item.kind === 'plugin' && (item.entry || item.allowed)).length + (imageGenAvailable.value ? 1 : 0))
 
 const tabs = computed(() => [
   { id: 'skills', category: 'skill' as const, label: t('workbench.extensions.tabSkills'), count: allSkillsCount.value },
@@ -472,7 +678,10 @@ function availableInTarget(item: MarketItem) {
 }
 
 function refreshCatalog() {
-  try { if (userId.value) catalog.value = readNativeExtensionCatalog(userId.value) }
+  try {
+    if (userId.value) catalog.value = readNativeExtensionCatalog(userId.value)
+    syncImageGenPrefs()
+  }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '无法读取本机扩展。' }
 }
 
@@ -494,6 +703,7 @@ watch(userId, async (id, _, onCleanup) => {
   loading.value = Boolean(id)
   busy.value = false
   if (!id) return
+  syncImageGenPrefs()
   refreshCatalog()
   try {
     await Promise.all([workbenchStore.refreshStatus(), refreshProjects(id, signal), getNativeExtensionPolicy(signal).then(result => {
@@ -980,8 +1190,15 @@ function openConnector(item: MarketItem) {
 }
 
 .market-connector-meta {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
   font-size: 12px;
+  line-height: 1.4;
   color: var(--bc-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .market-card-footer {

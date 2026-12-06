@@ -39,6 +39,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useNativeWorkbenchStore } from '@/stores/nativeWorkbench'
 import { useWorkbenchStore } from '@/stores/workbench'
@@ -52,13 +53,15 @@ const props = withDefaults(defineProps<{
   session: NativeSession
   row?: boolean
   busy?: boolean
+  canPin?: boolean
   canBranch?: boolean
   canArchive?: boolean
   canExport?: boolean
   canRetrySync?: boolean
-}>(), { canBranch: true, canArchive: true, canExport: true })
+}>(), { canPin: true, canBranch: true, canArchive: true, canExport: true })
 const emit = defineEmits<{ navigate: [] }>()
 const router = useRouter()
+const app = useAppStore()
 const auth = useAuthStore()
 const runtime = useNativeWorkbenchStore()
 const workbenchStore = useWorkbenchStore()
@@ -72,7 +75,9 @@ const selectedProject = ref('')
 const moveOptions = ref<Array<{ value: string; label: string }>>([])
 
 const items = computed<WorkbenchAction[]>(() => [
-  { id: 'pin', label: pinned.value ? t('workbench.sessionMenu.unpin') : t('workbench.sessionMenu.pin'), icon: 'pin' },
+  ...(!props.session.archived && props.canPin !== false
+    ? [{ id: 'pin', label: pinned.value ? t('workbench.sessionMenu.unpin') : t('workbench.sessionMenu.pin'), icon: 'pin' as const, disabled: locked.value }]
+    : []),
   { id: 'rename', label: t('workbench.sessionMenu.rename'), icon: 'edit', disabled: locked.value },
   { id: 'branch', label: t('workbench.sessionMenu.branch'), icon: 'gitBranch', disabled: locked.value || props.canBranch === false },
   { id: 'move', label: t('workbench.sessionMenu.moveToProject'), icon: 'folder', disabled: locked.value },
@@ -129,7 +134,11 @@ async function moveSession() {
 
 async function select(id: string) {
   if (id === 'pin') {
-    workbenchStore.togglePinSession?.(props.session.id)
+    try {
+      await workbenchStore.togglePinSession?.(props.session.id)
+    } catch (cause) {
+      app.showError(cause instanceof Error ? cause.message : t('workbench.sessionMenu.pinFailed'))
+    }
     return
   }
   const target = workbenchConversationRoute(props.session.id)

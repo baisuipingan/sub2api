@@ -35,6 +35,7 @@ func registerWorkbenchAdminRoutes(group *gin.RouterGroup, h *handler.Handlers, s
 	workbench.GET("/extensions", h.Admin.Workbench.GetExtensions)
 	workbench.PUT("/extensions", verify, h.Admin.Workbench.UpdateExtensions)
 	workbench.GET("/models", limiter.Heavy(), h.OfficeAgent.AdminChatModelOptions)
+	workbench.GET("/image-models", limiter.Heavy(), h.OfficeAgent.AdminImageModelOptions)
 	workbench.GET("/model-profiles", h.Admin.Workbench.ModelProfiles)
 	workbench.GET("/model-profiles/catalog", h.Admin.Workbench.ExportModelProfileCatalog)
 	workbench.PUT("/model-profiles/catalog", limiter.Heavy(), verify, h.Admin.Workbench.ImportModelProfileCatalog)

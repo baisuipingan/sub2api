@@ -96,9 +96,9 @@
         @load-more="workbenchStore.loadMoreSessions()"
         @session-context-menu="openSessionContextMenu"
       >
-        <template #actions="{ session }">
+        <template #actions="{ session, menuKey }">
           <WorkbenchSessionMenu
-            :ref="el => bindSessionMenu(session.id, el)"
+            :ref="el => bindSessionMenu(menuKey, el)"
             :session="session"
             row
             v-bind="sessionMenuOptions(session)"
@@ -202,16 +202,16 @@ const marketDestination = computed(() => ({
 
 const sessionMenus = new Map<string, InstanceType<typeof WorkbenchSessionMenu>>()
 
-function bindSessionMenu(id: string, instance: Element | ComponentPublicInstance | null) {
+function bindSessionMenu(key: string, instance: Element | ComponentPublicInstance | null) {
   if (instance && 'openContextMenu' in instance) {
-    sessionMenus.set(id, instance as InstanceType<typeof WorkbenchSessionMenu>)
+    sessionMenus.set(key, instance as InstanceType<typeof WorkbenchSessionMenu>)
   } else {
-    sessionMenus.delete(id)
+    sessionMenus.delete(key)
   }
 }
 
-function openSessionContextMenu(session: NativeSession, event: MouseEvent) {
-  sessionMenus.get(session.id)?.openContextMenu(event)
+function openSessionContextMenu(_session: NativeSession, event: MouseEvent, menuKey: string) {
+  sessionMenus.get(menuKey)?.openContextMenu(event)
 }
 
 function sessionMenuOptions(session: NativeSession) {

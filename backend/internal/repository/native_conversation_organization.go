@@ -36,9 +36,57 @@ func (r *nativeConversationSyncRepository) ArchiveNativeConversation(ctx context
 	if record.ArchiveRevision != input.ExpectedArchiveRevision {
 		return result, true, nil
 	}
+	// 归档会话时同步取消置顶状态，避免已归档会话继续出现在置顶区。
 	result.Conversation, err = scanNativeConversation(tx.QueryRowContext(ctx, `UPDATE hahacode_browser_conversations
-		SET archived=$3, archive_revision=archive_revision+1, updated_at=NOW()
+		SET archived=$3,
+			archive_revision=archive_revision+1,
+			pinned=CASE WHEN $3 THEN FALSE ELSE pinned END,
+			pinned_at=CASE WHEN $3 THEN NULL ELSE pinned_at END,
+			pin_revision=CASE WHEN $3 AND pinned THEN pin_revision+1 ELSE pin_revision END,
+			updated_at=NOW()
 		WHERE user_id=$1 AND id=$2 RETURNING `+nativeConversationMetadataColumns, userID, id, *input.Archived), false)
+	if err != nil {
+		return result, false, err
+	}
+	return result, false, tx.Commit()
+}
+
+// PinNativeConversation 持久化更新会话的多端置顶状态与乐观锁版本（pin_revision）。
+func (r *nativeConversationSyncRepository) PinNativeConversation(ctx context.Context, userID int64, id string, input service.NativeConversationPin) (result service.NativeConversationMutation, conflict bool, err error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return result, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := officeLockUser(ctx, tx, userID); err != nil {
+		return result, false, err
+	}
+	if err := officeRequireActiveUser(ctx, tx, userID); err != nil {
+		return result, false, err
+	}
+	record, err := lockNativeConversation(ctx, tx, userID, id)
+	if err != nil {
+		return result, false, err
+	}
+	result = service.NativeConversationMutation{Conversation: record, Revision: record.Revision}
+	if record.Deleted {
+		return result, true, nil
+	}
+	if record.Archived && *input.Pinned {
+		return result, false, service.ErrNativeConversationInvalid
+	}
+	if record.Pinned == *input.Pinned {
+		return result, false, nil
+	}
+	if record.PinRevision != input.ExpectedPinRevision {
+		return result, true, nil
+	}
+	// 故意不改写 updated_at，避免取消置顶后扰乱会话原本的最近对话时间排序。
+	result.Conversation, err = scanNativeConversation(tx.QueryRowContext(ctx, `UPDATE hahacode_browser_conversations
+		SET pinned=$3,
+			pinned_at=CASE WHEN $3 THEN NOW() ELSE NULL END,
+			pin_revision=pin_revision+1
+		WHERE user_id=$1 AND id=$2 RETURNING `+nativeConversationMetadataColumns, userID, id, *input.Pinned), false)
 	if err != nil {
 		return result, false, err
 	}

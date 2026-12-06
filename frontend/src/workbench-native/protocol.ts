@@ -7,6 +7,25 @@ import type { NativeConnectorCall, NativeConnectorCallResult, NativeExtensionEve
 import type { NativeDirectoryAction, NativeDirectoryGrant } from './workspace/directoryProtocol'
 import type { NativeGoalRef, NativeGoalReport } from './workspace/goal'
 import type { HtmlInteractionReport, HtmlInteractionStep } from './htmlPreviewProtocol'
+import type { NativeImageGenPolicy } from './imageGenConfig'
+
+export interface NativeImageProgressEvent {
+  callId: string
+  turnId: string
+  phase: 'starting' | 'partial' | 'done' | 'error'
+  mode: 'generate' | 'edit'
+  model: string
+  prompt: string
+  size?: string
+  transparentBackground?: boolean
+  partialDataUrl?: string
+  partialIndex?: number
+  versionId?: string
+  filename?: string
+  errorMessage?: string
+  startedAt: number
+  elapsedMs: number
+}
 
 export interface NativeRunPolicy {
   model: ChatModel
@@ -19,6 +38,7 @@ export interface NativeRunPolicy {
   unlimitedRunLimits?: boolean
   maxModelCalls: number
   maxToolCalls: number
+  imageGen?: NativeImageGenPolicy
 }
 
 export interface NativeRunInput {
@@ -193,6 +213,7 @@ export type NativeWorkerEvent =
   | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string; call?: NativeConnectorCall }
   | { type: 'directory-request'; id: string; turnId: string; itemId: string; grantId: string; action: NativeDirectoryAction }
   | { type: 'html-test-request'; id: string; turnId: string; versionId: string; steps: HtmlInteractionStep[] }
+  | { type: 'image-progress'; progress: NativeImageProgressEvent }
   | { type: 'extension-event'; event: NativeExtensionEvent }
   | { type: 'approval'; approval: NativeApproval }
   | { type: 'approval-settled'; turnId: string; itemId: string }

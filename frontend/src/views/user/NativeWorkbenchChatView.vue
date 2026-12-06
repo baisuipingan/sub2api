@@ -120,6 +120,9 @@
                           <ChatMarkdown v-if="activeCommentary" class="bs-chat-step-commentary" :content="activeCommentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
                         </template>
 
+                        <!-- 流式渐进显影图像画布：生图进行中实时从模糊过渡至成图 -->
+                        <NativeImageGenCanvas v-if="part.running && hasActiveLiveImages" :generations="activeLiveImages" />
+
                         <!-- 直出任务计划清单：运行中或中断待继续时无需翻 JSON 即可一目了然看到当前步骤 -->
                         <div
                           v-if="turn.plan?.length && index === turn.parts.length - 1 && (part.running || (resumable && turnIndex === turnViews.length - 1))"
@@ -148,7 +151,12 @@
                           :files="part.files"
                           :linked-files="fileLinks"
                           :citations="part.running ? undefined : part.citations"
+                          :image-urls="galleryImageUrls"
+                          :image-states="galleryImageStates"
+                          :can-refine-image="!active && !pending && !checkingSession && Boolean(status?.image_enabled)"
                           @preview="showVersion($event.version_id)"
+                          @preview-image="openImageLightbox($event)"
+                          @refine-image="refineGeneratedImage($event)"
                           @download="downloadById($event.version_id)"
                           @reference="replyActions.get(part.id)?.showReference($event.id)"
                         />
@@ -186,6 +194,7 @@
                   </div>
                 </section>
                 <div v-if="active && !hasLiveTurn" class="wb-assistant-turn is-latest is-running">
+                  <NativeImageGenCanvas v-if="hasActiveLiveImages" :generations="activeLiveImages" />
                   <TurnProcess class="native-turn-response wb-assistant-body" :has-process="false" running :started-at="activeStartedAt" :progress-label="liveProgressLabel" />
                 </div>
                 <div v-if="checkpoint?.status === 'partial'" class="wb-resume-strip native-partial" role="status">
@@ -223,7 +232,7 @@
             </div>
 
             <div class="bs-chat-composer-seat native-composer-seat">
-              <button v-if="!landing && !follow" type="button" class="bs-chat-return-bottom" @click="returnToBottom">
+              <button v-if="!landing && !follow && !previewExpanded" type="button" class="bs-chat-return-bottom" @click="returnToBottom">
                 <Icon name="arrowDown" size="sm" />{{ t('workbench.chat.backToBottom') }}
               </button>
               <NativeWelcomeHero
@@ -373,6 +382,15 @@
       </template>
     </BaseDialog>
     <ChatExportDialog v-if="chatExportOpen" :show="chatExportOpen" :title="currentSession?.title" :messages="exportMessages" @close="chatExportOpen = false" />
+    <ImageLightboxModal
+      :show="lightboxShow"
+      :file="lightboxFile"
+      :image-url="lightboxFile ? galleryImageUrls[lightboxFile.version_id] : undefined"
+      :can-refine="!active && !pending && !checkingSession && Boolean(status?.image_enabled)"
+      @close="lightboxShow = false"
+      @download="downloadById($event.version_id)"
+      @refine="refineGeneratedImage($event)"
+    />
     <BaseDialog :show="renameOpen" :title="t('workbench.chat.renameTitle')" @close="renameOpen = false">
       <form class="native-actions" @submit.prevent="renameConversation">
         <input v-model="newTitle" class="input" maxlength="100" :aria-label="t('workbench.chat.renameLabel')" required />
@@ -402,6 +420,8 @@ import NativeWelcomeHero from '@/components/workbench/chat/NativeWelcomeHero.vue
 import ProjectFilesDrawer from '@/components/workbench/chat/ProjectFilesDrawer.vue'
 import ChatExportDialog from '@/components/workbench/chat/ChatExportDialog.vue'
 import ResultSection from '@/components/workbench/chat/ResultSection.vue'
+import NativeImageGenCanvas from '@/components/workbench/chat/NativeImageGenCanvas.vue'
+import ImageLightboxModal from '@/components/workbench/chat/ImageLightboxModal.vue'
 import NativeTurnActivity from '@/components/workbench/chat/NativeTurnActivity.vue'
 import NativeReplyActions from '@/components/workbench/chat/NativeReplyActions.vue'
 import NativeUserMessage from '@/components/workbench/chat/NativeUserMessage.vue'
@@ -418,6 +438,7 @@ import { deleteModelOperation } from '@/workbench-native/modelTransport'
 import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn,
   type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy, NativeRunInput } from '@/workbench-native/protocol'
+import { resolveEffectiveImageGenPolicy } from '@/workbench-native/imageGenConfig'
 import { defaultBrowserMaxModelCalls, defaultBrowserMaxToolCalls, defaultBrowserRunLimitMode } from '@/workbench-native/runLimits'
 import { imageInputEnabled, maxWorkbenchImageCount } from '@/workbench-native/images'
 import type { NativeFileVersion, NativeSession, NativeWorkspace, NativeWorkspaceProject } from '@/workbench-native/workspace'
@@ -565,6 +586,10 @@ const activeOutput = computed(() => currentRun.value?.output ?? '')
 const activeCommentary = computed(() => currentRun.value?.commentary ?? '')
 const activePhase = computed(() => currentRun.value?.phase)
 const activeStartedAt = computed(() => currentRun.value?.startedAt)
+const activeLiveImages = computed(() => currentRun.value?.liveImageGenerations ?? {})
+const hasActiveLiveImages = computed(() =>
+  Object.values(activeLiveImages.value).some(item => item.phase === 'starting' || item.phase === 'partial'),
+)
 const activeSteeringPending = computed(() => currentRun.value?.steeringPending ?? false)
 const activeCheckpoint = computed(() => currentRun.value?.checkpoint)
 const runBlockedReason = computed<{ message: string; targetSessionId?: string } | undefined>(() => {
@@ -711,6 +736,7 @@ function sessionMenuOptions(id: string) {
   if (id !== sessionId.value) return {}
   return {
     busy: pending.value || checkingSession.value,
+    canPin: !currentSession.value?.archived,
     canBranch: !!latestBranchableTurnId.value,
     canArchive: canArchive.value,
     canExport: exportMessages.value.length > 0,
@@ -1299,6 +1325,16 @@ function scheduleAutomaticGoal() {
 }
 const unregisterChatHost = workbenchStore.registerChatHost({
   sessionMenuOptions: session => sessionMenuOptions(session.id),
+  pinSession: async (id, pinned) => {
+    if (conversationSync.value) {
+      await conversationSync.value.pin(id, pinned)
+    } else if (workspace.value) {
+      await workspace.value.setLocalConversationPinned(id, pinned)
+    } else {
+      throw new Error('工作区尚未初始化，请稍后再试。')
+    }
+    await refresh()
+  },
   loadMore: () => loadConversationList(true),
   onNewConversation: newConversation,
   moreSessions: () => moreSessions.value,
@@ -1363,6 +1399,7 @@ onBeforeUnmount(() => {
   workspaceLease?.release()
   workspaceLease = undefined
   clearPreview()
+  clearGalleryImageCache()
 })
 
 function token() {
@@ -1383,6 +1420,7 @@ async function refreshToken(failedToken: string) {
 function policy(modelOverride?: string): NativeRunPolicy | undefined {
   const chosen = modelOverride ? models.value.find(item => item.id === modelOverride) : model.value
   if (!chosen) return
+  const imageGen = resolveEffectiveImageGenPolicy(auth.user?.id, status.value ?? undefined)
   return {
     model: structuredClone(toRaw(chosen)), reasoning: effort.value,
     webSearch: webSearch.value,
@@ -1391,6 +1429,7 @@ function policy(modelOverride?: string): NativeRunPolicy | undefined {
     unlimitedRunLimits: (status.value?.browser_run_limit_mode ?? defaultBrowserRunLimitMode) === 'unlimited',
     maxModelCalls: status.value?.browser_max_model_calls ?? defaultBrowserMaxModelCalls,
     maxToolCalls: status.value?.browser_max_tool_calls ?? defaultBrowserMaxToolCalls,
+    ...(imageGen ? { imageGen } : {}),
   }
 }
 async function startRun(id: string, args: Omit<NativeRunInput, 'userId' | 'sessionId' | 'sessionToken'>) {
@@ -1863,7 +1902,6 @@ async function removeConversation() {
       await current.deleteSession(id, cleanupModelOperations)
     }
     if (auth.user?.id) forgetWorkbenchConversation(auth.user.id, id)
-    workbenchStore.unpinSession?.(id)
     deleteOpen.value = false
     await router.replace(sessionRoute())
   } catch (error) { deleteError.value = chatError(error) }
@@ -1995,6 +2033,152 @@ function firstVisibleTurn(el: HTMLElement) {
 function returnToBottom() {
   follow.value = true
   if (scroll.value) scroll.value.scrollTop = scroll.value.scrollHeight
+}
+
+// ==================== 生成图片内联画廊、灯箱与连续微调 ====================
+type GalleryImageState = 'loading' | 'pending' | 'unavailable' | 'ready'
+const galleryImageUrls = ref<Record<string, string>>({})
+const galleryImageStates = ref<Record<string, GalleryImageState>>({})
+const galleryImageLoading = new Set<string>()
+const galleryBlobUrls = new Set<string>()
+const lightboxShow = ref(false)
+const lightboxFile = ref<ChatArtifact>()
+
+function isGalleryImageFile(file: ChatArtifact): boolean {
+  if (file.revoked) return false
+  if (file.preview_kind === 'image') return true
+  if (file.mime?.startsWith('image/') && !file.mime.includes('svg')) return true
+  return /\.(png|jpe?g|webp|gif)$/i.test(file.name)
+}
+
+function setGalleryImageState(id: string, nextState: GalleryImageState) {
+  if (galleryImageStates.value[id] === nextState) return
+  galleryImageStates.value = { ...galleryImageStates.value, [id]: nextState }
+}
+
+function clearGalleryImageCache() {
+  for (const url of galleryBlobUrls) {
+    URL.revokeObjectURL(url)
+  }
+  galleryBlobUrls.clear()
+  galleryImageLoading.clear()
+  galleryImageUrls.value = {}
+  galleryImageStates.value = {}
+}
+
+async function resolveGalleryImageUrl(file: ChatArtifact) {
+  const id = file.version_id
+  if (!id || galleryImageUrls.value[id] || galleryImageLoading.has(id)) return
+  galleryImageLoading.add(id)
+  const targetSession = sessionId.value
+  try {
+    if (workspace.value && targetSession) {
+      try {
+        const localFile = await workspace.value.readConversationFile(targetSession, id)
+        if (sessionId.value === targetSession && localFile) {
+          const objectUrl = URL.createObjectURL(localFile)
+          galleryBlobUrls.add(objectUrl)
+          galleryImageUrls.value = { ...galleryImageUrls.value, [id]: objectUrl }
+          setGalleryImageState(id, 'ready')
+          return
+        }
+      } catch {
+        // 本机暂未缓存时尝试从云端拉取并落盘到 IndexedDB
+      }
+    }
+    const manifest = cloudFilesByVersion.value.get(id)
+    if (manifest?.state === 'pending') {
+      setGalleryImageState(id, 'pending')
+      return
+    }
+    if (manifest?.state === 'local_unavailable') {
+      setGalleryImageState(id, 'unavailable')
+      return
+    }
+    if (manifest?.state === 'synced' && targetSession && workspace.value && deliveries.value) {
+      setGalleryImageState(id, 'loading')
+      try {
+        await deliveries.value.hydrate(targetSession, manifest, accountScope?.signal)
+        const hydratedFile = await workspace.value.readConversationFile(targetSession, id)
+        if (sessionId.value === targetSession && hydratedFile) {
+          const objectUrl = URL.createObjectURL(hydratedFile)
+          galleryBlobUrls.add(objectUrl)
+          galleryImageUrls.value = { ...galleryImageUrls.value, [id]: objectUrl }
+          setGalleryImageState(id, 'ready')
+          return
+        }
+      } catch {
+        // 云端落盘失败时尝试回退到签名预览 URL
+      }
+    }
+    const cloudVersionId = manifest?.cloud_version_id
+    if (cloudVersionId) {
+      const grant = await workbenchChatApi.access(cloudVersionId)
+      const safe = sanitizeUrl(grant.preview_url || grant.url)
+      if (safe && sessionId.value === targetSession) {
+        galleryImageUrls.value = { ...galleryImageUrls.value, [id]: safe }
+        setGalleryImageState(id, 'ready')
+      }
+    }
+  } catch {
+    // 忽略读取失败，保留文件卡片降级展示
+  } finally {
+    galleryImageLoading.delete(id)
+  }
+}
+
+watch(sessionId, () => {
+  lightboxShow.value = false
+  lightboxFile.value = undefined
+  clearGalleryImageCache()
+})
+
+watch([() => turnViews.value, () => sessionFiles.value, () => cloudConversationFiles.value], () => {
+  for (const turn of turnViews.value) {
+    for (const part of turn.parts) {
+      for (const file of part.files) {
+        if (isGalleryImageFile(file)) {
+          void resolveGalleryImageUrl(file)
+        }
+      }
+    }
+  }
+}, { immediate: true, flush: 'post' })
+
+function openImageLightbox(file: ChatArtifact) {
+  lightboxFile.value = file
+  lightboxShow.value = true
+}
+
+async function refineGeneratedImage(file: ChatArtifact) {
+  if (!workspace.value || !sessionId.value) return
+  try {
+    let localFile: File | undefined
+    try {
+      localFile = await workspace.value.readConversationFile(sessionId.value, file.version_id)
+    } catch {
+      const manifest = cloudFilesByVersion.value.get(file.version_id)
+      if (manifest?.state === 'synced' && deliveries.value) {
+        await deliveries.value.hydrate(sessionId.value, manifest, accountScope?.signal)
+        localFile = await workspace.value.readConversationFile(sessionId.value, file.version_id)
+      }
+    }
+    if (localFile && model.value?.supports_vision && imageInputEnabled(localFile.type || file.mime)) {
+      stageFiles([localFile])
+      await nextTick()
+      composer.value?.focus()
+      return
+    }
+  } catch {
+    // 若本地文件读取失败或当前主模型不支持图片输入，则直接填入自然语言引导
+  }
+  if (!draft.value.trim()) {
+    draft.value = `请基于 ${file.name} 进行修改：`
+  } else {
+    draft.value = `${draft.value.trimEnd()}（基于 ${file.name}）`
+  }
+  await nextTick()
+  composer.value?.focus()
 }
 function answerText(message: Extract<NativeCheckPoint['messages'][number], { role: 'assistant' }>) {
   return message.content.map(part => part.type === 'text' ? part.text : '').join('')

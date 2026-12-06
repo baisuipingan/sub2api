@@ -5,6 +5,7 @@
         <div class="wb-settings-pills">
           <a href="#wb-sec-access" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.access') }}</a>
           <a href="#wb-sec-models" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.models') }}</a>
+          <a href="#wb-sec-images" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.images') }}</a>
           <a href="#workbench-search" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.search') }}</a>
           <a href="#wb-sec-storage" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.storage') }}</a>
           <a href="#wb-sec-extensions" class="wb-settings-pill">{{ t('admin.workbench.settingsNav.extensions') }}</a>
@@ -231,13 +232,25 @@
               />
             </div>
           </fieldset>
-          <div class="space-y-3 border-t border-gray-100 p-5 dark:border-dark-700 sm:p-6">
-            <p v-if="error || (validation && !(config?.chat_enabled && !config.browser_native_enabled))" class="break-words text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : 'status'">{{ error || validation }}</p>
-            <button type="submit" data-testid="workbench-access-save" class="btn btn-primary btn-sm" :disabled="busy || profileBusy || !!validation">
-              {{ busy ? t('common.saving') : t('common.save') }}
-            </button>
-          </div>
         </section>
+
+        <WorkbenchImageSettingsSection
+          v-if="config"
+          :enabled="!!config.image_enabled"
+          :group-id="selectedGroup?.id"
+          :models="config.image_models ?? []"
+          :default-model-id="config.default_image_model_id ?? ''"
+          :disabled="busy"
+          @update:models="config.image_models = $event"
+          @update:default-model-id="config.default_image_model_id = $event"
+        />
+
+        <div v-if="config" class="card space-y-3 p-5 sm:p-6">
+          <p v-if="error || (validation && !(config?.chat_enabled && !config.browser_native_enabled))" class="break-words text-sm text-red-600 dark:text-red-400" :role="error ? 'alert' : 'status'">{{ error || validation }}</p>
+          <button type="submit" data-testid="workbench-access-save" class="btn btn-primary btn-sm" :disabled="busy || profileBusy || !!validation">
+            {{ busy ? t('common.saving') : t('common.save') }}
+          </button>
+        </div>
       </form>
 
       <WorkbenchSearchSettings @configured="searchConfigured = $event" />
@@ -269,6 +282,7 @@ import { getWorkbenchConfig, getWorkbenchModelOptions, getWorkbenchModelProfiles
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import OfficeStorageSettings from '@/components/admin/workbench/OfficeStorageSettings.vue'
 import WorkbenchExtensionSettings from '@/components/admin/workbench/WorkbenchExtensionSettings.vue'
+import WorkbenchImageSettingsSection from '@/components/admin/workbench/WorkbenchImageSettingsSection.vue'
 import WorkbenchSearchSettings from '@/components/admin/workbench/WorkbenchSearchSettings.vue'
 import WorkbenchModelSettingsCard from '@/components/admin/workbench/WorkbenchModelSettingsCard.vue'
 import WorkbenchProfileCatalogSettings from '@/components/admin/workbench/WorkbenchProfileCatalogSettings.vue'
@@ -292,6 +306,7 @@ const features = [
   { key: 'chat_enabled', label: 'chatEnabled', hint: 'chatHint' },
   { key: 'browser_native_enabled', label: 'browserNativeEnabled', hint: 'browserNativeHint' },
   { key: 'search_enabled', label: 'searchEnabled', hint: 'searchHint' },
+  { key: 'image_enabled', label: 'imageEnabled', hint: 'imageHint' },
   { key: 'files_enabled', label: 'filesEnabled', hint: 'filesHint' },
   { key: 'office_enabled', label: 'officeEnabled', hint: 'officeHint' },
 ] as const
@@ -401,11 +416,17 @@ const validation = computed(() => {
   }
   if (value.chat_enabled && !value.browser_native_enabled) return t(prefix + 'browserNativeRequired')
   if (value.search_enabled && !value.chat_enabled) return t(prefix + 'searchNeedsChat')
+  if (value.image_enabled && (!value.chat_enabled || !value.browser_native_enabled)) return t(prefix + 'imageNeedsChat')
   if (value.office_enabled && (!value.chat_enabled || (!value.browser_native_enabled && !value.files_enabled))) return t(prefix + 'officeNeedsChatFiles')
   const ids = value.models.map(model => model.id.trim())
   if (ids.some(id => !id) || new Set(ids).size !== ids.length) return t(prefix + 'uniqueModels')
   if (value.chat_enabled && !selectedGroup.value) return t(prefix + 'agentGroupRequired')
   if ((value.chat_enabled || value.default_model_id) && !ids.includes(value.default_model_id)) return t(prefix + 'defaultRequired')
+  const imageIds = (value.image_models ?? []).map(model => model.id.trim())
+  if (imageIds.some(id => !id) || new Set(imageIds).size !== imageIds.length) return t(prefix + 'uniqueModels')
+  if (value.image_enabled && (!imageIds.length || (value.default_image_model_id && !imageIds.includes(value.default_image_model_id)))) {
+    return t(prefix + 'imageDefaultRequired')
+  }
   if (value.models.some(model => {
     const output = Number(model.default_max_output_tokens ?? 0)
     return !Number.isInteger(output) || output < 0 || output > maxOutputTokens
@@ -421,19 +442,21 @@ function setFeature(key: FeatureKey, enabled: boolean) {
   if (key === 'chat_enabled' && !enabled) {
     value.browser_native_enabled = false
     value.search_enabled = false
+    value.image_enabled = false
     value.office_enabled = false
   }
   if (key === 'browser_native_enabled' && !enabled) {
-    if (value.chat_enabled || value.search_enabled || value.office_enabled) {
+    if (value.chat_enabled || value.search_enabled || value.image_enabled || value.office_enabled) {
       featureNotice.value = t(prefix + 'browserNativeDisabledNotice')
     }
     value.chat_enabled = false
     value.search_enabled = false
+    value.image_enabled = false
     value.office_enabled = false
   }
   if (key === 'files_enabled' && !enabled && !value.browser_native_enabled) value.office_enabled = false
   if (key === 'chat_enabled' && enabled) value.browser_native_enabled = true
-  if ((key === 'search_enabled' || key === 'office_enabled' || key === 'browser_native_enabled') && enabled) {
+  if ((key === 'search_enabled' || key === 'image_enabled' || key === 'office_enabled' || key === 'browser_native_enabled') && enabled) {
     value.chat_enabled = true
     value.browser_native_enabled = true
   }
@@ -501,6 +524,10 @@ function showError(cause: unknown) {
       error.value = t(prefix + 'profileCatalog.changed')
     } else if (reason === 'WORKBENCH_MODEL_UNAVAILABLE') {
       error.value = t(prefix + 'saveModelUnavailable')
+    } else if (reason === 'WORKBENCH_IMAGE_GROUP_NOT_ALLOWED') {
+      error.value = t(prefix + 'imageSaveGroupError')
+    } else if (reason === 'WORKBENCH_IMAGE_MODEL_UNAVAILABLE') {
+      error.value = t(prefix + 'imageSaveModelUnavailable')
     } else if (reason === 'WORKBENCH_PROFILE_INVALID') {
       const id = failure?.metadata?.model_id
       if (!id) error.value = t(prefix + 'saveProfileInvalid')
@@ -514,6 +541,7 @@ function showError(cause: unknown) {
 function apply(value: WorkbenchConfig) {
   config.value = {
     ...value,
+    image_enabled: Boolean(value.image_enabled),
     output_limit_mode: value.output_limit_mode ?? (value.max_output_tokens > 0 ? 'custom' : 'provider'),
     browser_run_limit_mode: value.browser_run_limit_mode === 'capped' ? 'capped' : defaultBrowserRunLimitMode,
     browser_max_model_calls: value.browser_max_model_calls || defaultBrowserMaxModelCalls,
@@ -564,7 +592,23 @@ function normalizeModel(model: WorkbenchModelConfig): WorkbenchModelConfig {
 async function save() {
   const maxOutput = globalOutput.value
   if (!config.value || maxOutput === undefined || validation.value || busy.value || profileBusy.value) return
-  const payload = { ...config.value, max_output_tokens: maxOutput, models: config.value.models.map(normalizeModel) }
+  const imageModels = (config.value.image_models ?? []).map(item => ({
+    id: item.id.trim(),
+    ...(item.display_name?.trim() ? { display_name: item.display_name.trim() } : {}),
+    ...(item.profile_id ? { profile_id: item.profile_id } : {}),
+    ...(item.profile_overrides ? { profile_overrides: item.profile_overrides } : {}),
+  }))
+  const defaultImageModelId = config.value.default_image_model_id?.trim() || undefined
+  const payload: WorkbenchConfig = {
+    ...config.value,
+    image_enabled: Boolean(config.value.image_enabled),
+    max_output_tokens: maxOutput,
+    models: config.value.models.map(normalizeModel),
+  }
+  if (defaultImageModelId) payload.default_image_model_id = defaultImageModelId
+  else delete payload.default_image_model_id
+  if (imageModels.length) payload.image_models = imageModels
+  else delete payload.image_models
   busy.value = true
   error.value = ''
   try {

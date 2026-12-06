@@ -22,19 +22,22 @@ const (
 )
 
 type WorkbenchConfig struct {
-	ChatEnabled          bool                  `json:"chat_enabled"`
-	BrowserNativeEnabled bool                  `json:"browser_native_enabled"`
-	OfficeEnabled        bool                  `json:"office_enabled"`
-	SearchEnabled        bool                  `json:"search_enabled"`
-	FilesEnabled         bool                  `json:"files_enabled"`
-	OutputLimitMode      string                `json:"output_limit_mode,omitempty"`
-	MaxOutputTokens      *int                  `json:"max_output_tokens,omitempty"`
-	BrowserRunLimitMode  string                `json:"browser_run_limit_mode,omitempty"`
-	BrowserMaxModelCalls int                   `json:"browser_max_model_calls,omitempty"`
-	BrowserMaxToolCalls  int                   `json:"browser_max_tool_calls,omitempty"`
-	AgentGroupID         int64                 `json:"agent_group_id"`
-	DefaultModelID       string                `json:"default_model_id"`
-	Models               []WorkbenchAgentModel `json:"models"`
+	ChatEnabled          bool                        `json:"chat_enabled"`
+	BrowserNativeEnabled bool                        `json:"browser_native_enabled"`
+	OfficeEnabled        bool                        `json:"office_enabled"`
+	SearchEnabled        bool                        `json:"search_enabled"`
+	ImageEnabled         bool                        `json:"image_enabled"`
+	FilesEnabled         bool                        `json:"files_enabled"`
+	OutputLimitMode      string                      `json:"output_limit_mode,omitempty"`
+	MaxOutputTokens      *int                        `json:"max_output_tokens,omitempty"`
+	BrowserRunLimitMode  string                      `json:"browser_run_limit_mode,omitempty"`
+	BrowserMaxModelCalls int                         `json:"browser_max_model_calls,omitempty"`
+	BrowserMaxToolCalls  int                         `json:"browser_max_tool_calls,omitempty"`
+	AgentGroupID         int64                       `json:"agent_group_id"`
+	DefaultModelID       string                      `json:"default_model_id"`
+	Models               []WorkbenchAgentModel       `json:"models"`
+	DefaultImageModelID  string                      `json:"default_image_model_id,omitempty"`
+	ImageModels          []WorkbenchImageModelConfig `json:"image_models,omitempty"`
 	revision             string
 }
 

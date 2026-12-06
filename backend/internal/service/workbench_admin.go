@@ -74,7 +74,8 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	}
 	if cfg.AgentGroupID < 0 ||
 		(cfg.OfficeEnabled && (!cfg.ChatEnabled || (!cfg.BrowserNativeEnabled && !cfg.FilesEnabled))) ||
-		((cfg.SearchEnabled || cfg.BrowserNativeEnabled) && !cfg.ChatEnabled) || len(cfg.Models) > 128 {
+		((cfg.SearchEnabled || cfg.ImageEnabled || cfg.BrowserNativeEnabled) && !cfg.ChatEnabled) ||
+		len(cfg.Models) > 128 || len(cfg.ImageModels) > 64 {
 		return nil, ErrWorkbenchInvalid
 	}
 	seen := make(map[string]bool, len(cfg.Models))
@@ -90,14 +91,53 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	if cfg.DefaultModelID != "" && !seen[cfg.DefaultModelID] {
 		return nil, ErrWorkbenchInvalid
 	}
+	seenImages := make(map[string]bool, len(cfg.ImageModels))
+	for _, imgModel := range cfg.ImageModels {
+		if !officeModelID(imgModel.ID) || seenImages[imgModel.ID] ||
+			(imgModel.DisplayName != "" && !validWorkbenchLabel(imgModel.DisplayName, 128)) {
+			return nil, ErrWorkbenchInvalid
+		}
+		seenImages[imgModel.ID] = true
+	}
+	if cfg.DefaultImageModelID != "" && !seenImages[cfg.DefaultImageModelID] {
+		return nil, ErrWorkbenchInvalid
+	}
 	var routes map[string]workbenchModelRoute
+	var imageRoutes map[string]workbenchModelRoute
+	var agentGroup *Group
 	if cfg.ChatEnabled {
 		if cfg.AgentGroupID == 0 || len(cfg.Models) == 0 {
 			return nil, ErrWorkbenchInvalid
 		}
 		var err error
-		routes, err = s.agent.adminWorkbenchModelRoutes(ctx, cfg.AgentGroupID)
+		agentGroup, routes, err = s.agent.adminWorkbenchGroupAndRoutes(ctx, cfg.AgentGroupID)
 		if err != nil {
+			return nil, err
+		}
+	}
+	imageProfiles := workbenchBuiltinImageProfiles()
+	if cfg.ImageEnabled {
+		if !cfg.BrowserNativeEnabled || len(cfg.ImageModels) == 0 {
+			return nil, ErrWorkbenchInvalid
+		}
+		if !GroupAllowsImageGeneration(agentGroup) {
+			return nil, ErrWorkbenchImageGroupNotAllowed
+		}
+		if cfg.DefaultImageModelID == "" {
+			cfg.DefaultImageModelID = cfg.ImageModels[0].ID
+		}
+		var err error
+		imageRoutes, err = s.agent.workbenchImageRoutes(ctx, agentGroup)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, imgModel := range cfg.ImageModels {
+		_, routable := imageRoutes[imgModel.ID]
+		if cfg.ImageEnabled && (!routable || !isWorkbenchImageModelID(imgModel.ID)) {
+			return nil, ErrWorkbenchImageModelUnavailable
+		}
+		if err := validateWorkbenchImageModelConfig(imgModel, imageProfiles); err != nil {
 			return nil, err
 		}
 	}

@@ -47,6 +47,9 @@ export interface NativeConversationRecord {
   branch_from?: string
   archived?: boolean
   archive_revision?: number
+  pinned?: boolean
+  pin_revision?: number
+  pinned_at?: string
   deleted: boolean
   created_at: string
   updated_at: string

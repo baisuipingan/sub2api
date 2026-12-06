@@ -54,6 +54,39 @@ func (r *nativeConversationMemoryRepo) RenameNativeConversation(context.Context,
 	return service.NativeConversationMutation{}, false, nil
 }
 
+func (r *nativeConversationMemoryRepo) PinNativeConversation(_ context.Context, userID int64, id string, input service.NativeConversationPin) (service.NativeConversationMutation, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current, ok := r.records[userID][id]
+	if !ok {
+		return service.NativeConversationMutation{}, false, service.ErrNativeConversationNotFound
+	}
+	result := service.NativeConversationMutation{Conversation: current, Revision: current.Revision}
+	if current.Deleted {
+		return result, true, nil
+	}
+	if current.Archived && *input.Pinned {
+		return result, false, service.ErrNativeConversationInvalid
+	}
+	if current.Pinned == *input.Pinned {
+		return result, false, nil
+	}
+	if current.PinRevision != input.ExpectedPinRevision {
+		return result, true, nil
+	}
+	current.Pinned = *input.Pinned
+	current.PinRevision++
+	if current.Pinned {
+		now := time.Now().UTC()
+		current.PinnedAt = &now
+	} else {
+		current.PinnedAt = nil
+	}
+	r.records[userID][id] = current
+	result.Conversation = current
+	return result, false, nil
+}
+
 func (r *nativeConversationMemoryRepo) List(context.Context, int64, string, int) ([]service.NativeConversationRecord, string, error) {
 	return nil, "", nil
 }
@@ -118,6 +151,7 @@ func nativeConversationSyncRouter(repo service.NativeConversationSyncRepository,
 	router.GET("/workbench/native-conversations/:id", h.Get)
 	router.GET("/workbench/native-conversations/:id/changes", h.Changes)
 	router.POST("/workbench/native-conversations/:id/turns", h.AppendTurn)
+	router.PUT("/workbench/native-conversations/:id/pin", h.Pin)
 	router.PATCH("/workbench/native-conversations/:id", h.Rename)
 	router.PUT("/workbench/native-conversations/:id", h.Put)
 	router.DELETE("/workbench/native-conversations/:id", h.Delete)
@@ -238,4 +272,46 @@ func TestNativeConversationSyncPreservesBrowserAssistantModel(t *testing.T) {
 	reloaded := nativeConversationSyncRequest(router, http.MethodGet, path, "")
 	require.Equal(t, http.StatusOK, reloaded.Code, reloaded.Body.String())
 	require.Contains(t, reloaded.Body.String(), `"model":"gpt-6.2-sol"`)
+}
+
+func TestNativeConversationSyncPinOptimisticConcurrencyAndETag(t *testing.T) {
+	repo := newNativeConversationMemoryRepo()
+	router := nativeConversationSyncRouter(repo, 7)
+	id := uuid.NewString()
+	path := "/workbench/native-conversations/" + id
+	created := nativeConversationSyncRequest(router, http.MethodPut, path,
+		`{"expected_revision":0,"snapshot":{"version":1,"title":"置顶测试","messages":[],"files":[]}}`)
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+
+	// 置顶成功并推进 pin_revision 与 ETag
+	pinned := nativeConversationSyncRequest(router, http.MethodPut, path+"/pin",
+		`{"pinned":true,"expected_pin_revision":0}`)
+	require.Equal(t, http.StatusOK, pinned.Code, pinned.Body.String())
+	require.Contains(t, pinned.Body.String(), `"pinned":true`)
+	require.Contains(t, pinned.Body.String(), `"pin_revision":1`)
+
+	summary := nativeConversationSyncRequest(router, http.MethodGet, path+"?view=sync", "")
+	require.Equal(t, http.StatusOK, summary.Code)
+	require.Equal(t, `"1:0:1"`, summary.Header().Get("ETag"))
+
+	// 使用过期的 expected_pin_revision 取消置顶应返回 409 冲突
+	staleUnpin := nativeConversationSyncRequest(router, http.MethodPut, path+"/pin",
+		`{"pinned":false,"expected_pin_revision":0}`)
+	require.Equal(t, http.StatusConflict, staleUnpin.Code, staleUnpin.Body.String())
+
+	// 正确 pin_revision 取消置顶成功
+	unpinned := nativeConversationSyncRequest(router, http.MethodPut, path+"/pin",
+		`{"pinned":false,"expected_pin_revision":1}`)
+	require.Equal(t, http.StatusOK, unpinned.Code, unpinned.Body.String())
+	require.Contains(t, unpinned.Body.String(), `"pin_revision":2`)
+
+	// 已归档会话禁止置顶
+	repo.mu.Lock()
+	rec := repo.records[7][id]
+	rec.Archived = true
+	repo.records[7][id] = rec
+	repo.mu.Unlock()
+	archivedPin := nativeConversationSyncRequest(router, http.MethodPut, path+"/pin",
+		`{"pinned":true,"expected_pin_revision":2}`)
+	require.Equal(t, http.StatusBadRequest, archivedPin.Code, archivedPin.Body.String())
 }

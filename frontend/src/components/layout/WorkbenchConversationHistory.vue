@@ -4,10 +4,75 @@
     class="bs-chat-history workbench-conversation-history"
     :aria-label="showProjects ? t('workbench.sidebar.projectsAndChats') : t('workbench.sidebar.conversations')"
   >
-    <div class="bs-chat-history-scroll">
+    <div ref="scrollEl" class="bs-chat-history-scroll">
+      <!-- 独立「置顶」分区（位于「项目」之上，容纳普通与项目内全部已置顶会话） -->
+      <section v-if="pinnedSessions.length" class="workbench-pinned-section" :aria-label="t('workbench.sidebar.pinnedSection')">
+        <div class="bs-chat-history-heading workbench-section-heading">
+          <button
+            type="button"
+            class="workbench-section-toggle"
+            :aria-expanded="!collapsedSections.pinned"
+            :aria-controls="collapsedSections.pinned ? undefined : 'wb-sidebar-pinned-list'"
+            :aria-label="t('workbench.sidebar.toggleSection', { name: t('workbench.sidebar.pinnedSection') })"
+            @click="toggleSection('pinned')"
+          >
+            <span>{{ t('workbench.sidebar.pinnedSection') }}</span>
+            <Icon :name="collapsedSections.pinned ? 'chevronRight' : 'chevronDown'" size="xs" class="workbench-section-arrow" aria-hidden="true" />
+          </button>
+        </div>
+        <div v-show="!collapsedSections.pinned" id="wb-sidebar-pinned-list" class="workbench-section-list">
+          <div
+            v-for="session in pinnedSessions"
+            :key="`pinned:${session.id}`"
+            class="bs-chat-history-row workbench-pinned-row is-pinned"
+            :class="{ active: session.id === currentId }"
+            @contextmenu.prevent="emit('sessionContextMenu', session, $event, `pinned:${session.id}`)"
+          >
+            <RouterLink
+              class="bs-chat-history-title workbench-pinned-link"
+              :to="workbenchConversationRoute(session.id)"
+              :title="session.title"
+              @click="emit('navigate')"
+            >
+              <span class="workbench-pinned-title-text">{{ session.title }}</span>
+              <span v-if="projectName(session)" class="workbench-pin-project-tag" :title="projectName(session)">
+                <Icon name="folder" size="xs" aria-hidden="true" />
+                <span>{{ projectName(session) }}</span>
+              </span>
+            </RouterLink>
+            <Icon
+              name="pin"
+              size="xs"
+              class="workbench-history-pin-badge"
+              :title="t('workbench.sidebar.pinned')"
+              :aria-label="t('workbench.sidebar.pinned')"
+            />
+            <span
+              v-if="sessionStatusClass(session.id)"
+              class="workbench-history-status"
+              :class="sessionStatusClass(session.id)"
+              :title="sessionStatusLabel(session.id)"
+              :aria-label="sessionStatusLabel(session.id)"
+            />
+            <slot name="actions" :session="session" :menu-key="`pinned:${session.id}`" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 项目分组（可整体折叠，并在各自文件夹内保留项目会话视图） -->
       <section v-if="showProjects" class="workbench-projects" :aria-label="t('workbench.sidebar.projects')">
-        <div class="bs-chat-history-heading workbench-project-heading">
-          <span>{{ t('workbench.sidebar.projects') }}</span>
+        <div class="bs-chat-history-heading workbench-section-heading workbench-project-heading">
+          <button
+            type="button"
+            class="workbench-section-toggle"
+            :aria-expanded="!collapsedSections.projects"
+            :aria-controls="collapsedSections.projects ? undefined : 'wb-sidebar-projects-list'"
+            :aria-label="t('workbench.sidebar.toggleSection', { name: t('workbench.sidebar.projects') })"
+            @click="toggleSection('projects')"
+          >
+            <span>{{ t('workbench.sidebar.projects') }}</span>
+            <Icon :name="collapsedSections.projects ? 'chevronRight' : 'chevronDown'" size="xs" class="workbench-section-arrow" aria-hidden="true" />
+          </button>
           <button
             type="button"
             class="bs-chat-icon"
@@ -18,140 +83,150 @@
             <Icon name="plus" size="sm" aria-hidden="true" />
           </button>
         </div>
-        <div v-for="project in projects" :key="project.id" class="workbench-project">
-          <div
-            class="workbench-project-row"
-            :class="{ 'workbench-project-current': currentProjectId === project.id, 'workbench-project-expanded': expanded.has(project.id) }"
-          >
-            <button
-              type="button"
-              class="workbench-project-title"
-              :title="project.name"
-              :aria-expanded="expanded.has(project.id)"
-              :aria-controls="expanded.has(project.id) ? `project-chats-${project.id}` : undefined"
-              @click="toggleProject(project.id)"
-            >
-              <span class="workbench-project-glyph" aria-hidden="true">
-                <Icon v-if="expanded.has(project.id)" name="chevronDown" size="sm" />
-                <template v-else>
-                  <Icon name="folder" size="sm" class="workbench-project-folder" />
-                  <Icon name="chevronRight" size="sm" class="workbench-project-chevron" />
-                </template>
-              </span>
-              <span>{{ project.name }}</span>
-            </button>
-            <WorkbenchActionMenu
-              :label="t('workbench.project.actionsFor', { name: project.name })"
-              trigger-class="bs-chat-icon workbench-project-settings"
-              :items="[{ id: 'settings', label: t('workbench.project.settingsTitle'), icon: 'cog' }]"
-              @select="openProjectSettings(project)"
-            />
-            <RouterLink
-              class="bs-chat-icon workbench-project-new"
-              :to="workbenchProjectRoute(project.id)"
-              :aria-label="t('workbench.project.newChatIn', { name: project.name })"
-              :title="t('workbench.project.newChatTooltip')"
-              @click="visitProject(project.id)"
-            >
-              <Icon name="plus" size="sm" aria-hidden="true" />
-            </RouterLink>
-          </div>
-          <div v-if="expanded.has(project.id)" :id="`project-chats-${project.id}`" class="workbench-project-chats">
+        <div v-show="!collapsedSections.projects" id="wb-sidebar-projects-list" class="workbench-projects-body">
+          <div v-for="project in projects" :key="project.id" class="workbench-project">
             <div
-              v-for="session in activeByProject[project.id] ?? []"
-              :key="session.id"
-              class="bs-chat-history-row workbench-project-chat"
-              :class="{ active: session.id === currentId, 'is-pinned': isPinned(session.id) }"
-              @contextmenu.prevent="emit('sessionContextMenu', session, $event)"
+              class="workbench-project-row"
+              :class="{ 'workbench-project-current': currentProjectId === project.id, 'workbench-project-expanded': expanded.has(project.id) }"
             >
-              <RouterLink class="workbench-project-chat-link" :to="workbenchConversationRoute(session.id)" @click="emit('navigate')">
-                <span
-                  class="workbench-project-chat-dot"
-                  :class="sessionStatusClass(session.id)"
-                  aria-hidden="true"
-                />
-                <span class="workbench-project-chat-title" :title="session.title">{{ session.title }}</span>
-                <Icon
-                  v-if="isPinned(session.id)"
-                  name="pin"
-                  size="xs"
-                  class="workbench-history-pin-badge"
-                  :title="t('workbench.sidebar.pinned')"
-                  :aria-label="t('workbench.sidebar.pinned')"
-                />
-                <span v-if="sessionStatusLabel(session.id)" class="sr-only">{{ sessionStatusLabel(session.id) }}</span>
-                <time class="workbench-project-chat-time" :datetime="session.updatedAt" :title="formatDateTime(session.updatedAt)">{{ formatRelativeTime(session.updatedAt) }}</time>
+              <button
+                type="button"
+                class="workbench-project-title"
+                :title="project.name"
+                :aria-expanded="expanded.has(project.id)"
+                :aria-controls="expanded.has(project.id) ? `project-chats-${project.id}` : undefined"
+                @click="toggleProject(project.id)"
+              >
+                <span class="workbench-project-glyph" aria-hidden="true">
+                  <Icon v-if="expanded.has(project.id)" name="chevronDown" size="sm" />
+                  <template v-else>
+                    <Icon name="folder" size="sm" class="workbench-project-folder" />
+                    <Icon name="chevronRight" size="sm" class="workbench-project-chevron" />
+                  </template>
+                </span>
+                <span>{{ project.name }}</span>
+              </button>
+              <WorkbenchActionMenu
+                :label="t('workbench.project.actionsFor', { name: project.name })"
+                trigger-class="bs-chat-icon workbench-project-settings"
+                :items="[{ id: 'settings', label: t('workbench.project.settingsTitle'), icon: 'cog' }]"
+                @select="openProjectSettings(project)"
+              />
+              <RouterLink
+                class="bs-chat-icon workbench-project-new"
+                :to="workbenchProjectRoute(project.id)"
+                :aria-label="t('workbench.project.newChatIn', { name: project.name })"
+                :title="t('workbench.project.newChatTooltip')"
+                @click="visitProject(project.id)"
+              >
+                <Icon name="plus" size="sm" aria-hidden="true" />
               </RouterLink>
-              <div v-if="$slots.actions" class="workbench-project-chat-actions"><slot name="actions" :session="session" /></div>
             </div>
-            <p v-if="!activeByProject[project.id]?.length" class="workbench-project-empty">{{ t('workbench.project.emptyChats') }}</p>
+            <div v-if="expanded.has(project.id)" :id="`project-chats-${project.id}`" class="workbench-project-chats">
+              <div
+                v-for="session in activeByProject[project.id] ?? []"
+                :key="session.id"
+                class="bs-chat-history-row workbench-project-chat"
+                :class="{ active: session.id === currentId, 'is-pinned': isPinned(session.id) }"
+                @contextmenu.prevent="emit('sessionContextMenu', session, $event, `project:${session.id}`)"
+              >
+                <RouterLink class="workbench-project-chat-link" :to="workbenchConversationRoute(session.id)" @click="emit('navigate')">
+                  <span
+                    class="workbench-project-chat-dot"
+                    :class="sessionStatusClass(session.id)"
+                    aria-hidden="true"
+                  />
+                  <span class="workbench-project-chat-title" :title="session.title">{{ session.title }}</span>
+                  <Icon
+                    v-if="isPinned(session.id)"
+                    name="pin"
+                    size="xs"
+                    class="workbench-history-pin-badge"
+                    :title="t('workbench.sidebar.pinned')"
+                    :aria-label="t('workbench.sidebar.pinned')"
+                  />
+                  <span v-if="sessionStatusLabel(session.id)" class="sr-only">{{ sessionStatusLabel(session.id) }}</span>
+                  <time class="workbench-project-chat-time" :datetime="session.updatedAt" :title="formatDateTime(session.updatedAt)">{{ formatRelativeTime(session.updatedAt) }}</time>
+                </RouterLink>
+                <div v-if="$slots.actions" class="workbench-project-chat-actions"><slot name="actions" :session="session" :menu-key="`project:${session.id}`" /></div>
+              </div>
+              <p v-if="!activeByProject[project.id]?.length" class="workbench-project-empty">{{ t('workbench.project.emptyChats') }}</p>
+            </div>
           </div>
+          <p v-if="projectError" class="px-2 py-1 text-xs text-red-600 dark:text-red-400" role="alert">{{ projectError }}</p>
         </div>
-        <p v-if="projectError" class="px-2 py-1 text-xs text-red-600 dark:text-red-400" role="alert">{{ projectError }}</p>
       </section>
 
-      <div v-if="activeSessions.length || archivedSessions.length || more" class="bs-chat-history-heading workbench-threads-heading">
-        {{ t('workbench.sidebar.conversations') }}
-      </div>
-      <template v-for="(session, index) in activeSessions" :key="session.id">
-        <div
-          class="bs-chat-history-row"
-          :class="{ active: session.id === currentId, 'is-pinned': isPinned(session.id) }"
-          @contextmenu.prevent="emit('sessionContextMenu', session, $event)"
-        >
-          <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
-            {{ session.title }}
-          </RouterLink>
-          <Icon
-            v-if="isPinned(session.id)"
-            name="pin"
-            size="xs"
-            class="workbench-history-pin-badge"
-            :title="t('workbench.sidebar.pinned')"
-            :aria-label="t('workbench.sidebar.pinned')"
-          />
-          <span
-            v-if="sessionStatusClass(session.id)"
-            class="workbench-history-status"
-            :class="sessionStatusClass(session.id)"
-            :title="sessionStatusLabel(session.id)"
-            :aria-label="sessionStatusLabel(session.id)"
-          />
-          <slot name="actions" :session="session" />
+      <!-- 对话记录分组（自动扣除已移入顶部置顶区的独立会话，支持点击折叠） -->
+      <section v-if="recentSessions.length || archivedSessions.length || more" class="workbench-conversations-section" :aria-label="t('workbench.sidebar.conversations')">
+        <div class="bs-chat-history-heading workbench-section-heading workbench-threads-heading">
+          <button
+            type="button"
+            class="workbench-section-toggle"
+            :aria-expanded="!collapsedSections.conversations"
+            :aria-controls="collapsedSections.conversations ? undefined : 'wb-sidebar-conversations-list'"
+            :aria-label="t('workbench.sidebar.toggleSection', { name: t('workbench.sidebar.conversations') })"
+            @click="toggleSection('conversations')"
+          >
+            <span>{{ t('workbench.sidebar.conversations') }}</span>
+            <Icon :name="collapsedSections.conversations ? 'chevronRight' : 'chevronDown'" size="xs" class="workbench-section-arrow" aria-hidden="true" />
+          </button>
         </div>
-        <div
-          v-if="pinnedActiveCount > 0 && index === pinnedActiveCount - 1 && pinnedActiveCount < activeSessions.length"
-          class="workbench-history-pin-divider"
-          aria-hidden="true"
-        />
-      </template>
 
-      <details v-if="archivedSessions.length" ref="archive" class="workbench-history-archive">
-        <summary>{{ t('workbench.sidebar.archived') }}</summary>
-        <div
-          v-for="session in archivedSessions"
-          :key="session.id"
-          class="bs-chat-history-row"
-          :class="{ active: session.id === currentId }"
-          @contextmenu.prevent="emit('sessionContextMenu', session, $event)"
-        >
-          <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
-            {{ session.title }}
-          </RouterLink>
-          <span
-            v-if="sessionStatusClass(session.id)"
-            class="workbench-history-status"
-            :class="sessionStatusClass(session.id)"
-            :title="sessionStatusLabel(session.id)"
-            :aria-label="sessionStatusLabel(session.id)"
-          />
-          <slot name="actions" :session="session" />
+        <div v-show="!collapsedSections.conversations" id="wb-sidebar-conversations-list" class="workbench-section-list">
+          <div
+            v-for="session in recentSessions"
+            :key="session.id"
+            class="bs-chat-history-row"
+            :class="{ active: session.id === currentId }"
+            @contextmenu.prevent="emit('sessionContextMenu', session, $event, `recent:${session.id}`)"
+          >
+            <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
+              {{ session.title }}
+            </RouterLink>
+            <span
+              v-if="sessionStatusClass(session.id)"
+              class="workbench-history-status"
+              :class="sessionStatusClass(session.id)"
+              :title="sessionStatusLabel(session.id)"
+              :aria-label="sessionStatusLabel(session.id)"
+            />
+            <slot name="actions" :session="session" :menu-key="`recent:${session.id}`" />
+          </div>
+
+          <details v-if="archivedSessions.length" ref="archive" class="workbench-history-archive">
+            <summary>{{ t('workbench.sidebar.archived') }}</summary>
+            <div
+              v-for="session in archivedSessions"
+              :key="session.id"
+              class="bs-chat-history-row"
+              :class="{ active: session.id === currentId }"
+              @contextmenu.prevent="emit('sessionContextMenu', session, $event, `archived:${session.id}`)"
+            >
+              <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
+                {{ session.title }}
+              </RouterLink>
+              <span
+                v-if="sessionStatusClass(session.id)"
+                class="workbench-history-status"
+                :class="sessionStatusClass(session.id)"
+                :title="sessionStatusLabel(session.id)"
+                :aria-label="sessionStatusLabel(session.id)"
+              />
+              <slot name="actions" :session="session" :menu-key="`archived:${session.id}`" />
+            </div>
+          </details>
+
+          <div v-if="more" ref="sentinelEl" class="workbench-history-more">
+            <span v-if="loading" class="workbench-history-loading" role="status">
+              {{ t('workbench.sidebar.loadingMore') }}
+            </span>
+            <button v-else type="button" class="bs-chat-text-button" @click="requestLoadMore(true)">
+              {{ t('workbench.sidebar.loadMore') }}
+            </button>
+          </div>
         </div>
-      </details>
-
-      <button v-if="more" type="button" class="bs-chat-text-button" :disabled="loading" @click="emit('loadMore')">
-        {{ t('workbench.sidebar.loadMore') }}
-      </button>
+      </section>
     </div>
 
     <WorkbenchProjectDialog
@@ -166,7 +241,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
@@ -179,6 +254,19 @@ import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/w
 import { workbenchConversationRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import '@/components/workbench/chat/chat.css'
+
+type SidebarSectionKey = 'pinned' | 'projects' | 'conversations'
+interface CollapsedSectionState {
+  pinned: boolean
+  projects: boolean
+  conversations: boolean
+}
+
+const DEFAULT_COLLAPSED: CollapsedSectionState = {
+  pinned: false,
+  projects: false,
+  conversations: false,
+}
 
 const { t } = useI18n()
 const props = withDefaults(defineProps<{
@@ -194,8 +282,12 @@ const props = withDefaults(defineProps<{
   more?: boolean
   loading?: boolean
 }>(), { sessions: () => [] })
-const emit = defineEmits<{ loadMore: []; navigate: []; sessionContextMenu: [session: NativeSession, event: MouseEvent] }>()
-defineSlots<{ actions?(props: { session: NativeSession }): unknown }>()
+const emit = defineEmits<{
+  loadMore: []
+  navigate: []
+  sessionContextMenu: [session: NativeSession, event: MouseEvent, menuKey: string]
+}>()
+defineSlots<{ actions?(props: { session: NativeSession; menuKey: string }): unknown }>()
 
 const runningSet = computed(() => {
   const set = new Set(props.runningIds ?? [])
@@ -231,6 +323,45 @@ const projectError = computed(() => props.projectError ?? workbenchStore.project
 const settingsOpen = ref(false)
 const editingProject = shallowRef<NativeWorkspaceProject>()
 const expanded = ref(new Set<string>())
+const scrollEl = ref<HTMLElement>()
+const sentinelEl = ref<HTMLElement>()
+
+function sectionStorageKey(userId: number | undefined): string {
+  return userId ? `hahacode:workbench:sidebar-sections:${userId}` : ''
+}
+
+function readCollapsedSections(userId: number | undefined): CollapsedSectionState {
+  const key = sectionStorageKey(userId)
+  if (!key || typeof localStorage === 'undefined') return { ...DEFAULT_COLLAPSED }
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return { ...DEFAULT_COLLAPSED }
+    const parsed = JSON.parse(raw) as Partial<CollapsedSectionState>
+    return {
+      pinned: Boolean(parsed.pinned),
+      projects: Boolean(parsed.projects),
+      conversations: Boolean(parsed.conversations),
+    }
+  } catch {
+    return { ...DEFAULT_COLLAPSED }
+  }
+}
+
+const collapsedSections = ref<CollapsedSectionState>(readCollapsedSections(ownerId.value))
+
+function toggleSection(section: SidebarSectionKey) {
+  collapsedSections.value = {
+    ...collapsedSections.value,
+    [section]: !collapsedSections.value[section],
+  }
+  const key = sectionStorageKey(ownerId.value)
+  if (key && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(key, JSON.stringify(collapsedSections.value))
+    } catch { /* 存储不可用时仅保持内存态 */ }
+  }
+}
+
 const draftProjectId = computed(() =>
   route.name === 'NativeWorkbenchChat' && !route.params.conversationId && typeof route.query.project === 'string'
     ? route.query.project
@@ -243,11 +374,18 @@ const effectivePinnedSet = computed(() => {
   if (storePinned) {
     for (const id of storePinned) set.add(id)
   }
+  for (const session of props.sessions) {
+    if (!session.archived && session.pinned) set.add(session.id)
+  }
   return set
 })
 
 function isPinned(id: string): boolean {
   return effectivePinnedSet.value.has(id)
+}
+
+function sortByUpdatedDesc(list: NativeSession[]): NativeSession[] {
+  return [...list].sort((a, b) => compareTimestampDesc(a.updatedAt, b.updatedAt) || b.id.localeCompare(a.id))
 }
 
 function sortSessions(list: NativeSession[], pinned: ReadonlySet<string>): NativeSession[] {
@@ -257,6 +395,20 @@ function sortSessions(list: NativeSession[], pinned: ReadonlySet<string>): Nativ
     return compareTimestampDesc(a.updatedAt, b.updatedAt) || b.id.localeCompare(a.id)
   })
 }
+
+const projectNameById = computed(() => new Map(projects.value.map(project => [project.id, project.name])))
+const visibleProjectIds = computed(() => new Set(projects.value.map(project => project.id)))
+
+function projectName(session: NativeSession): string | undefined {
+  if (!session.projectId || !showProjects.value) return undefined
+  return projectNameById.value.get(session.projectId)
+}
+
+const pinnedSessions = computed(() =>
+  props.sessions
+    .filter(session => !session.archived && isPinned(session.id))
+    .sort((a, b) => compareTimestampDesc(a.pinnedAt || a.updatedAt, b.pinnedAt || b.updatedAt) || b.id.localeCompare(a.id)),
+)
 
 const activeByProject = computed(() => {
   const groups: Record<string, NativeSession[]> = Object.create(null)
@@ -268,21 +420,68 @@ const activeByProject = computed(() => {
   }
   return groups
 })
-const visibleProjectIds = computed(() => new Set(projects.value.map(project => project.id)))
-const activeSessions = computed(() => sortSessions(
-  props.sessions.filter(session =>
-    !session.archived && (!showProjects.value || !session.projectId || !visibleProjectIds.value.has(session.projectId))),
-  effectivePinnedSet.value,
-))
-const pinnedActiveCount = computed(() => activeSessions.value.filter(session => effectivePinnedSet.value.has(session.id)).length)
-const archivedSessions = computed(() => sortSessions(props.sessions.filter(session => session.archived), new Set()))
+
+// 独立置顶会话已置顶至顶部「置顶」区展示，此处不再重复出现
+const recentSessions = computed(() =>
+  sortByUpdatedDesc(
+    props.sessions.filter(session =>
+      !session.archived
+      && !isPinned(session.id)
+      && (!showProjects.value || !session.projectId || !visibleProjectIds.value.has(session.projectId))),
+  ),
+)
+
+const archivedSessions = computed(() => sortByUpdatedDesc(props.sessions.filter(session => session.archived)))
 const archive = ref<HTMLDetailsElement>()
 
-watch(ownerId, () => {
+watch(ownerId, id => {
   expanded.value = new Set()
   settingsOpen.value = false
+  collapsedSections.value = readCollapsedSections(id)
 })
 watch(currentProjectId, id => { if (id) expanded.value.add(id) }, { immediate: true })
+
+// 滚动翻页防重入保护：若单次自动拉取结束后条数未增加，暂停自动触发并等待用户手动点击
+let autoLoadPaused = false
+let lastLoadCount = -1
+
+function requestLoadMore(manual = false) {
+  if (!props.more || props.loading) return
+  if (!manual && autoLoadPaused) return
+  lastLoadCount = props.sessions.length
+  emit('loadMore')
+}
+
+watch(() => props.sessions.length, (len, prev) => {
+  if (len > (prev ?? 0)) {
+    autoLoadPaused = false
+  }
+})
+
+watch(() => props.loading, (isLoading, wasLoading) => {
+  if (wasLoading && !isLoading && props.more && props.sessions.length <= lastLoadCount) {
+    autoLoadPaused = true
+  }
+})
+
+let observer: IntersectionObserver | undefined
+function teardownObserver() {
+  observer?.disconnect()
+  observer = undefined
+}
+
+watch([scrollEl, sentinelEl, () => props.more, () => collapsedSections.value.conversations], ([root, sentinel, hasMore, collapsed]) => {
+  teardownObserver()
+  if (!root || !sentinel || !hasMore || collapsed || typeof IntersectionObserver !== 'function') return
+  observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) {
+      requestLoadMore(false)
+    }
+  }, { root, rootMargin: '0px 0px 120px 0px' })
+  observer.observe(sentinel)
+}, { flush: 'post' })
+
+onBeforeUnmount(teardownObserver)
 
 function toggleProject(id: string) {
   if (expanded.value.has(id)) expanded.value.delete(id)
@@ -312,7 +511,45 @@ watchEffect(() => {
 
 <style scoped>
 .workbench-conversation-history { height: 100%; }
-.workbench-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-bottom: 12px; }
+.workbench-pinned-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-bottom: 10px; }
+.workbench-projects { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-bottom: 10px; }
+.workbench-projects-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.workbench-conversations-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.workbench-section-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.workbench-section-heading { min-height: 28px; gap: 4px; }
+.workbench-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin-inline-start: -4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.workbench-section-toggle:hover { color: #374151; background: rgba(15, 23, 42, 0.04); }
+.dark .workbench-section-toggle:hover { color: #e2e8f0; background: rgba(255, 255, 255, 0.06); }
+.workbench-section-toggle:focus-visible { outline: 2px solid #3478f6; outline-offset: -1px; }
+.workbench-section-arrow { flex: none; opacity: 0.7; }
+.workbench-pinned-link { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding-block: 1px; }
+.workbench-pinned-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workbench-pin-project-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--bc-muted, #8d91a5);
+}
+.workbench-pin-project-tag > svg { flex: none; opacity: 0.78; }
+.workbench-pin-project-tag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workbench-project-heading { min-height: 28px; }
 .workbench-project-row { display: flex; align-items: center; min-width: 0; min-height: 34px; padding-inline-end: 3px; border-radius: 10px; transition: background-color 150ms ease; }
 .workbench-project-row:hover, .workbench-project-row:focus-within { background: #f4f6fa; }
@@ -370,8 +607,8 @@ watchEffect(() => {
 .workbench-history-archive > summary { cursor: pointer; color: var(--bc-muted); padding: 6px 10px; font-size: 12px; }
 .workbench-history-pin-badge { width: 12px; height: 12px; flex: none; color: #3478f6; opacity: 0.9; }
 .dark .workbench-history-pin-badge { color: #8ab4ff; }
-.workbench-history-pin-divider { height: 1px; margin: 6px 10px 8px; background: #eceef4; }
-.dark .workbench-history-pin-divider { background: #2a2a3c; }
+.workbench-history-more { padding: 4px 0 6px; text-align: center; }
+.workbench-history-loading { display: inline-block; padding: 6px 8px; font-size: 12px; color: var(--bc-muted, #8d91a5); }
 .workbench-history-status { width: 7px; height: 7px; flex: none; border-radius: 50%; }
 .workbench-history-status.workbench-history-running { background: #22a875; animation: workbench-dot-pulse 1.6s ease-in-out infinite; }
 .workbench-history-status.workbench-history-approval { background: #d97706; animation: workbench-dot-pulse 1.2s ease-in-out infinite; }

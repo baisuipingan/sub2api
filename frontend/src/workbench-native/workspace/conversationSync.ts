@@ -213,7 +213,10 @@ function validateRecord(record: NativeConversationRecord) {
   if (!record || !/^[0-9a-f-]{36}$/.test(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1 ||
       typeof record.deleted !== 'boolean' || typeof record.updated_at !== 'string' ||
       (record.archived !== undefined && typeof record.archived !== 'boolean') ||
-      (record.archive_revision !== undefined && (!Number.isSafeInteger(record.archive_revision) || record.archive_revision < 0))) {
+      (record.archive_revision !== undefined && (!Number.isSafeInteger(record.archive_revision) || record.archive_revision < 0)) ||
+      (record.pinned !== undefined && typeof record.pinned !== 'boolean') ||
+      (record.pin_revision !== undefined && (!Number.isSafeInteger(record.pin_revision) || record.pin_revision < 0)) ||
+      (record.pinned_at !== undefined && typeof record.pinned_at !== 'string')) {
     throw new Error('云端对话记录格式有误')
   }
 }
@@ -294,7 +297,13 @@ export function createNativeConversationSync(userId: string | number, workspace:
       // Only send an ETag for history committed locally, never one that came
       // just from a list response or a mutation ACK with missing revisions.
       const remote = state?.revision
-        ? await requestIfChanged<NativeConversationRecord>(`${routeFor(id)}?view=sync`, state.revision, abort, state.remote?.archive_revision)
+        ? await requestIfChanged<NativeConversationRecord>(
+          `${routeFor(id)}?view=sync`,
+          state.revision,
+          abort,
+          state.remote?.archive_revision,
+          state.remote?.pin_revision,
+        )
         : await request<NativeConversationRecord>(`${routeFor(id)}?view=sync`, { signal: abort })
       if (!remote) return (await workspace.listConversationOutbox(id)).length ? 'pending' : 'synced'
       validateRecord(remote)
@@ -617,6 +626,30 @@ export function createNativeConversationSync(userId: string | number, workspace:
     }
   }
 
+  async function pin(id: string, pinned: boolean) {
+    await flush()
+    const state = await workspace.conversationState(id)
+    if (state?.deleted) throw new Error('此对话已删除。')
+    if (!state?.remote) {
+      await workspace.setLocalConversationPinned(id, pinned)
+      return
+    }
+    try {
+      const result = await request<NativeConversationMutationResult>(`${routeFor(id)}/pin`, wire({
+        pinned, expected_pin_revision: state.remote.pin_revision ?? 0,
+      }, 'PUT'))
+      validateRecord(result.conversation)
+      await workspace.updateConversationHeader(result.conversation)
+    } catch (error) {
+      const conflict = (error as APIError).data
+      if (statusOf(error) !== 409 || !conflict) throw error
+      validateRecord(conflict)
+      if (conflict.deleted) await acceptDeletion(conflict)
+      else await workspace.updateConversationHeader(conflict)
+      throw new Error('对话置顶状态已在另一设备更新，请查看后再操作。')
+    }
+  }
+
   async function fork(id: string, turnId: string) {
     const key = `${id}:${turnId}`
     const operationId = pendingForkIds.get(key) ?? crypto.randomUUID()
@@ -638,7 +671,7 @@ export function createNativeConversationSync(userId: string | number, workspace:
     return result.conversation
   }
 
-  return { open, list, loadEarlier, flush, delete: remove, rename, archive, fork, close() {
+  return { open, list, loadEarlier, flush, delete: remove, rename, archive, pin, fork, close() {
     lifetime.abort()
     if (retryTimer) clearTimeout(retryTimer)
   } }

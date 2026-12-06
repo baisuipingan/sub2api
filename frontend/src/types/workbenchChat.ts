@@ -1,4 +1,25 @@
 /** Workbench public contract. All identifiers are opaque; never infer tenant ownership in the client. */
+export interface WorkbenchImageModel {
+  id: string
+  display_name: string
+  protocol: string
+  supports_edit: boolean
+  max_reference_images: number
+  supports_transparent: boolean
+  supports_streaming_partial: boolean
+  max_partial_images: number
+  supports_input_fidelity: boolean
+  supports_complexity: boolean
+  supports_gif: boolean
+  sizes: string[]
+  qualities: string[]
+  complexities?: string[]
+  output_formats: string[]
+  default_size: string
+  default_quality: string
+  default_output_format: string
+}
+
 export interface ChatStatus {
   browser_native_enabled?: boolean
   agent_group_id?: number
@@ -9,6 +30,9 @@ export interface ChatStatus {
   search_enabled?: boolean
   web_read_enabled?: boolean
   search_price_per_1000_usd?: number
+  image_enabled?: boolean
+  default_image_model?: string
+  image_models?: WorkbenchImageModel[]
   browser_run_limit_mode?: 'unlimited' | 'capped'
   browser_max_model_calls?: number
   browser_max_tool_calls?: number

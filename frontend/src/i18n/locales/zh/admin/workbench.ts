@@ -90,6 +90,7 @@ export default {
     settingsNav: {
       access: '基础与能力',
       models: '模型与输出',
+      images: '图像生成',
       search: '联网搜索',
       storage: '文件存储',
       extensions: '扩展与路由',

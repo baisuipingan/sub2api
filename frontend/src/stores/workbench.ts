@@ -17,11 +17,13 @@ import type { WorkbenchSessionAction } from '@/workbench-native/sessionActions'
 export interface WorkbenchChatHostBridge {
   sessionMenuOptions: (session: NativeSession) => {
     busy?: boolean
+    canPin?: boolean
     canBranch?: boolean
     canArchive?: boolean
     canExport?: boolean
     canRetrySync?: boolean
   }
+  pinSession?: (sessionId: string, pinned: boolean) => Promise<void>
   loadMore: () => Promise<void> | void
   onNewConversation?: () => void
   moreSessions: () => boolean
@@ -90,24 +92,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     return request
   }
 
-  function pinnedStorageKey(userId: number | null): string {
-    return userId ? `hahacode:workbench:pinned-sessions:${userId}` : ''
-  }
-
-  function readPinnedSessions(userId: number | null): Set<string> {
-    const key = pinnedStorageKey(userId)
-    if (!key || typeof localStorage === 'undefined') return new Set()
-    try {
-      const raw = localStorage.getItem(key)
-      if (!raw) return new Set()
-      const parsed = JSON.parse(raw)
-      return Array.isArray(parsed) ? new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)) : new Set()
-    } catch {
-      return new Set()
-    }
-  }
-
-  const pinnedSessionIds = shallowRef<Set<string>>(readPinnedSessions(auth.user?.id ?? null))
+  // 从同步工作区会话快照派生置顶会话集合（多端持久化来源，自动排除已归档）
+  const pinnedSessionIds = computed(() =>
+    new Set(sessions.value.filter(session => !session.archived && session.pinned).map(session => session.id)),
+  )
 
   // 账号切换时重置状态；公共设置更新后静默刷新工作台开关
   watch(() => auth.user?.id ?? null, (userId, previousUserId) => {
@@ -117,7 +105,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       statusUserId.value = userId
       statusInflight = undefined
       pendingSessionAction.value = undefined
-      pinnedSessionIds.value = readPinnedSessions(userId)
     }
   }, { flush: 'sync' })
 
@@ -369,48 +356,44 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
   }
 
-  // ==================== 会话置顶状态（按账号本机持久化 + 跨标签页同步） ====================
-
-  function writePinnedSessions(userId: number | null, next: ReadonlySet<string>) {
-    const key = pinnedStorageKey(userId)
-    if (!key || typeof localStorage === 'undefined') return
-    try {
-      localStorage.setItem(key, JSON.stringify([...next]))
-    } catch { /* 存储不可用时仅保留当前会话内存态 */ }
-  }
+  // ==================== 会话置顶状态（经由云端同步接口持久化 + 多端实时同步） ====================
+  const pinInflight = new Set<string>()
 
   function isSessionPinned(sessionId: string): boolean {
     return Boolean(sessionId && pinnedSessionIds.value.has(sessionId))
   }
 
-  function togglePinSession(sessionId: string): boolean {
+  async function togglePinSession(sessionId: string): Promise<boolean> {
     const userId = auth.user?.id ?? null
-    if (!userId || !sessionId) return false
-    const next = new Set(pinnedSessionIds.value)
-    const pinned = !next.has(sessionId)
-    if (pinned) next.add(sessionId)
-    else next.delete(sessionId)
-    pinnedSessionIds.value = next
-    writePinnedSessions(userId, next)
-    return pinned
-  }
-
-  function unpinSession(sessionId: string) {
-    const userId = auth.user?.id ?? null
-    if (!userId || !sessionId || !pinnedSessionIds.value.has(sessionId)) return
-    const next = new Set(pinnedSessionIds.value)
-    next.delete(sessionId)
-    pinnedSessionIds.value = next
-    writePinnedSessions(userId, next)
-  }
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('storage', event => {
-      const key = pinnedStorageKey(auth.user?.id ?? null)
-      if (key && event.storageArea === localStorage && event.key === key) {
-        pinnedSessionIds.value = readPinnedSessions(auth.user?.id ?? null)
+    if (!userId || !sessionId || pinInflight.has(sessionId)) return isSessionPinned(sessionId)
+    const current = sessions.value.find(session => session.id === sessionId)
+    if (current?.archived) return false
+    const nextPinned = !isSessionPinned(sessionId)
+    pinInflight.add(sessionId)
+    try {
+      assertWorkbenchAccountToken(userId)
+      if (chatHost.value?.pinSession) {
+        await chatHost.value.pinSession(sessionId, nextPinned)
+      } else if (activeOwnerId === userId && activeConversationSync && activeLease) {
+        const epoch = historyEpoch
+        await activeConversationSync.pin(sessionId, nextPinned)
+        await refreshLocalSnapshot(epoch)
+      } else {
+        const lease = await acquireSharedNativeWorkspace(userId)
+        const sync = createNativeConversationSync(userId, lease.workspace)
+        try {
+          assertWorkbenchAccountToken(userId)
+          await sync.pin(sessionId, nextPinned)
+        } finally {
+          sync.close()
+          lease.release()
+        }
       }
-    })
+      assertWorkbenchAccountToken(userId)
+      return nextPinned
+    } finally {
+      pinInflight.delete(sessionId)
+    }
   }
 
   // ==================== 会话操作与新建对话协调 ====================
@@ -452,7 +435,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     pinnedSessionIds,
     isSessionPinned,
     togglePinSession,
-    unpinSession,
     pendingSessionAction,
     requestSessionAction,
     clearSessionAction,

@@ -208,8 +208,8 @@ defineExpose({
   background: var(--bc-page);
 }
 .native-files-previewing { flex-basis: clamp(400px, 50%, 780px); }
-/* 扩大预览时以绝对定位铺满 .native-body，避免压缩左侧对话栏导致“回到底部”等控件变形 */
-.native-files-expanded { position: absolute; inset: 0; z-index: 10; flex-basis: 100%; border-inline-start: 0; }
+/* 扩大预览时以绝对定位铺满 .native-body（层级须高于“回到底部”按钮），避免压缩左侧对话栏 */
+.native-files-expanded { position: absolute; inset: 0; z-index: 30; flex-basis: 100%; border-inline-start: 0; }
 .native-file-header, .native-file-heading, .native-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .native-file-header {
   flex: none;

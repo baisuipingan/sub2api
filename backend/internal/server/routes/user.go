@@ -100,6 +100,7 @@ func RegisterUserRoutes(
 			nativeConversations.POST("/:id/turns", panelRateLimiter.Heavy(), h.NativeConversationSync.AppendTurn)
 			nativeConversations.POST("/:id/forks", panelRateLimiter.Heavy(), h.NativeConversationSync.Fork)
 			nativeConversations.PUT("/:id/archive", h.NativeConversationSync.Archive)
+			nativeConversations.PUT("/:id/pin", h.NativeConversationSync.Pin)
 			nativeConversations.POST("/:id/files", h.NativeConversationSync.FileReady)
 			nativeConversations.PATCH("/:id", h.NativeConversationSync.Rename)
 			nativeConversations.PUT("/:id", panelRateLimiter.Heavy(), h.NativeConversationSync.Put)
@@ -127,6 +128,7 @@ func RegisterUserRoutes(
 			models.GET("/events", h.BrowserModel.Events)
 			models.POST("/cancel", h.BrowserModel.Cancel)
 			models.DELETE("", h.BrowserModel.Forget)
+			authenticated.POST("/workbench/images", h.BrowserModel.SubmitImage)
 		}
 
 		// API Key管理

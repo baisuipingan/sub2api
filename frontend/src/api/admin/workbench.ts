@@ -1,6 +1,6 @@
 import type { NativeExtensionPolicy } from '@/workbench-native/extensions/policy'
 import { apiClient } from '../client'
-import type { ChatArtifact, ChatResourceAccess } from '@/types/workbenchChat'
+import type { ChatArtifact, ChatResourceAccess, WorkbenchImageModel } from '@/types/workbenchChat'
 
 export interface WorkbenchModelConfig {
   id: string
@@ -64,12 +64,68 @@ interface WorkbenchModelProfileDocument {
   profiles: object[]
 }
 
+export interface WorkbenchImageProfileOverrides {
+  supports_edit?: boolean
+  max_reference_images?: number
+  supports_transparent?: boolean
+  supports_streaming_partial?: boolean
+  supports_complexity?: boolean
+  supports_gif?: boolean
+  sizes?: string[]
+  qualities?: string[]
+  complexities?: string[]
+  output_formats?: string[]
+}
+
+export interface WorkbenchImageModelConfig {
+  id: string
+  display_name?: string
+  profile_id?: string
+  default_quality?: string
+  default_size?: string
+  profile_overrides?: WorkbenchImageProfileOverrides
+}
+
+export interface WorkbenchImageModelProfile {
+  id: string
+  display_name: string
+  aliases?: string[]
+  protocol: string
+  supports_edit: boolean
+  max_reference_images: number
+  supports_transparent: boolean
+  supports_streaming_partial: boolean
+  max_partial_images: number
+  supports_input_fidelity: boolean
+  supports_complexity: boolean
+  supports_gif: boolean
+  sizes: string[]
+  qualities: string[]
+  complexities?: string[]
+  output_formats: string[]
+  default_size: string
+  default_quality: string
+  default_output_format: string
+}
+
+export interface WorkbenchAdminImageModel extends WorkbenchImageModel {
+  profile_id?: string
+  profile_match?: 'exact' | 'manual' | 'family' | 'fallback'
+}
+
+export interface WorkbenchAdminImageModelOptions {
+  group_allows_image_generation: boolean
+  models: WorkbenchAdminImageModel[]
+  profiles: WorkbenchImageModelProfile[]
+}
+
 export interface WorkbenchConfig {
   chat_enabled: boolean
   browser_native_enabled?: boolean
   files_enabled: boolean
   office_enabled: boolean
   search_enabled: boolean
+  image_enabled?: boolean
   agent_group_id: number
   default_model_id: string
   output_limit_mode: 'provider' | 'custom'
@@ -78,6 +134,8 @@ export interface WorkbenchConfig {
   browser_max_model_calls?: number
   browser_max_tool_calls?: number
   models: WorkbenchModelConfig[]
+  default_image_model_id?: string
+  image_models?: WorkbenchImageModelConfig[]
 }
 
 export async function getWorkbenchConfig() {
@@ -128,6 +186,14 @@ export async function getWorkbenchModelOptions(groupId: number, signal?: AbortSi
     signal,
   })
   return data.models
+}
+
+export async function getAdminWorkbenchImageModels(groupId: number, signal?: AbortSignal): Promise<WorkbenchAdminImageModelOptions> {
+  const { data } = await apiClient.get<WorkbenchAdminImageModelOptions>('/admin/workbench/image-models', {
+    params: { group_id: groupId },
+    signal,
+  })
+  return data
 }
 
 export type WorkbenchSearchProvider = '' | 'brave' | 'tavily' | 'exa' | 'deepseek'

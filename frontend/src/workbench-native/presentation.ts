@@ -100,6 +100,7 @@ const toolLabels = new Map(Object.entries({
   deliver_files: '交付最终文件',
   web_search: '联网搜索',
   web_read: '读取网页',
+  generate_image: '生成图像',
   update_plan: '更新计划',
   report_goal: '记录目标进展',
   pi_todo: '更新对话待办',
@@ -184,6 +185,12 @@ function toolInput(call: ToolCall, fileNames: ReadonlyMap<string, string>, detai
   const args = call.arguments
   if (call.name === 'web_search') return line(args.query)
   if (call.name === 'web_read') return source({ url: args.url })?.url ?? ''
+  if (call.name === 'generate_image') {
+    const mode = Array.isArray(args.reference_version_ids) && args.reference_version_ids.length ? '改图' : ''
+    const model = line(args.model, 48)
+    const prompt = line(args.prompt, 180)
+    return [mode, model, prompt].filter(Boolean).join(' · ')
+  }
   if (call.name === 'list_local_files' || call.name === 'read_local_text' || call.name === 'search_local_text' ||
       call.name === 'read_local_guidance' || call.name === 'apply_local_patch') return line(args.path, 180)
   if (!toolLabels.has(call.name)) return ''
@@ -228,6 +235,13 @@ function toolParameters(call: ToolCall): string | undefined {
     if (value) summary[key] = value
   }
   if ((call.name === 'web_search' || call.name === 'search_text') && typeof args.query === 'string') summary.query = line(args.query, 180)
+  if (call.name === 'generate_image') {
+    if (typeof args.prompt === 'string') summary.prompt = line(args.prompt, 180)
+    if (typeof args.model === 'string') summary.model = line(args.model, 64)
+    if (typeof args.size === 'string') summary.size = line(args.size, 32)
+    if (typeof args.quality === 'string') summary.quality = line(args.quality, 24)
+    if (typeof args.transparent_background === 'boolean') summary.transparent_background = args.transparent_background
+  }
   if (call.name === 'web_read') {
     const url = source({ url: args.url })?.url
     if (url) {
@@ -448,7 +462,7 @@ export function projectToolActivity(
       return [{ name, status, beforeId, afterId, previousName: previousName || undefined }]
     }) : undefined
   const generatedVersionId = generatedVersionIds?.[0] ?? (state === 'done' && toolLabels.has(call.name) &&
-    /^(?:write|create|edit|template|batch|build)_/.test(call.name) && isVersionId(details.version_id) ? details.version_id : undefined)
+    /^(?:write|create|edit|template|batch|build|generate)_/.test(call.name) && isVersionId(details.version_id) ? details.version_id : undefined)
   const durationMs = result?.durationMs
   const toolName = toolLabels.has(call.name) ? call.name : undefined
   const label = call.name === 'list_workspace_files' && state === 'done' && details.scope === 'project'

@@ -90,6 +90,7 @@ export default {
     settingsNav: {
       access: 'Capabilities',
       models: 'Models & Output',
+      images: 'Image Generation',
       search: 'Web Search',
       storage: 'File Storage',
       extensions: 'Extensions & Routing',

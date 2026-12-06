@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getGroups: vi.fn(),
   getModelOptions: vi.fn(),
   getProfiles: vi.fn(),
+  getImageModels: vi.fn(),
   importProfiles: vi.fn(),
   resetProfiles: vi.fn(),
   exportProfiles: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('@/api/admin/workbench', () => ({
   getWorkbenchConfig: mocks.getConfig,
   getWorkbenchModelOptions: mocks.getModelOptions,
   getWorkbenchModelProfiles: mocks.getProfiles,
+  getAdminWorkbenchImageModels: mocks.getImageModels,
   importWorkbenchProfileCatalog: mocks.importProfiles,
   resetWorkbenchProfileCatalog: mocks.resetProfiles,
   exportWorkbenchProfileCatalog: mocks.exportProfiles,
@@ -61,6 +63,7 @@ const base = {
   files_enabled: false,
   office_enabled: false,
   search_enabled: false,
+  image_enabled: false,
   agent_group_id: 3,
   default_model_id: 'routed-model',
   output_limit_mode: 'custom',
@@ -111,6 +114,11 @@ describe('WorkbenchSettingsView', () => {
       deployment_max_output_tokens: 8192,
       deployment_max_output_tokens_min: 128,
       deployment_max_output_tokens_max: 32768,
+      profiles: [],
+    })
+    mocks.getImageModels.mockResolvedValue({
+      group_allows_image_generation: true,
+      models: [],
       profiles: [],
     })
     mocks.getModelOptions.mockResolvedValue([

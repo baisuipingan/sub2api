@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   status: vi.fn(),
   acquire: vi.fn(),
   list: vi.fn(),
+  pin: vi.fn(),
   projectRefresh: vi.fn(),
   projectCreate: vi.fn(),
 }))
@@ -19,7 +20,7 @@ vi.mock('../app', () => ({ useAppStore: () => ({ cachedPublicSettings: null }) }
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { status: mocks.status } }))
 vi.mock('@/workbench-native/workspace/shared', () => ({ acquireSharedNativeWorkspace: mocks.acquire }))
 vi.mock('@/workbench-native/workspace/conversationSync', () => ({
-  createNativeConversationSync: () => ({ list: mocks.list, close: vi.fn() }),
+  createNativeConversationSync: () => ({ list: mocks.list, pin: mocks.pin, close: vi.fn() }),
 }))
 vi.mock('@/workbench-native/workspace/projectCloudSync', () => ({
   createNativeProjectCloudSync: () => ({ refresh: mocks.projectRefresh, create: mocks.projectCreate, close: vi.fn() }),
@@ -49,6 +50,7 @@ beforeEach(() => {
     release: vi.fn(),
   })
   mocks.list.mockReset().mockResolvedValue({ more: true })
+  mocks.pin.mockReset().mockResolvedValue(undefined)
   mocks.projectRefresh.mockReset().mockResolvedValue([])
   mocks.projectCreate.mockReset()
 })
@@ -103,26 +105,42 @@ describe('shared workbench state', () => {
     release()
   })
 
-  it('persists pinned sessions per account in localStorage and supports toggle/unpin', async () => {
-    localStorage.clear()
+  it('derives pinned sessions from synced workspace snapshots and delegates togglePinSession to sync', async () => {
+    let sessionsSnapshot = [
+      { id: 's1', title: 'Pinned', createdAt: '2026-12-06T00:00:00Z', updatedAt: '2026-12-06T00:00:00Z', pinned: true, pinnedAt: '2026-12-06T01:00:00Z' },
+      { id: 's2', title: 'Archived', createdAt: '2026-12-06T00:00:00Z', updatedAt: '2026-12-06T00:00:00Z', pinned: true, archived: true },
+    ]
+    let observer: (() => void) | undefined
+    mocks.acquire.mockResolvedValue({
+      workspace: {
+        listSessions: async () => sessionsSnapshot,
+        listProjects: async () => [],
+        observe: (cb: () => void) => { observer = cb; return vi.fn() },
+      },
+      release: vi.fn(),
+    })
+    mocks.pin.mockImplementation(async (id: string, pinned: boolean) => {
+      sessionsSnapshot = sessionsSnapshot.map(s => s.id === id ? { ...s, pinned } : s)
+      observer?.()
+    })
+
     const store = useWorkbenchStore()
-    expect(store.isSessionPinned('s1')).toBe(false)
+    const release = store.retainHistory()
+    await flushPromises()
 
-    expect(store.togglePinSession('s1')).toBe(true)
     expect(store.isSessionPinned('s1')).toBe(true)
-    expect(localStorage.getItem('hahacode:workbench:pinned-sessions:1')).toBe(JSON.stringify(['s1']))
+    expect(store.isSessionPinned('s2')).toBe(false)
 
-    // 切换账号后自动隔离置顶列表，切回原账号自动恢复
-    mocks.auth.user = { id: 2 }
-    await nextTick()
+    await expect(store.togglePinSession('s1')).resolves.toBe(false)
+    expect(mocks.pin).toHaveBeenCalledWith('s1', false)
+    await flushPromises()
     expect(store.isSessionPinned('s1')).toBe(false)
 
-    mocks.auth.user = { id: 1 }
-    await nextTick()
+    await expect(store.togglePinSession('s1')).resolves.toBe(true)
+    expect(mocks.pin).toHaveBeenCalledWith('s1', true)
+    await flushPromises()
     expect(store.isSessionPinned('s1')).toBe(true)
 
-    store.unpinSession('s1')
-    expect(store.isSessionPinned('s1')).toBe(false)
-    localStorage.clear()
+    release()
   })
 })

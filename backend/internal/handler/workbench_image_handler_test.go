@@ -1,0 +1,173 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type stubWorkbenchImageSettings struct {
+	cfg *service.WorkbenchConfig
+	err error
+}
+
+func (s *stubWorkbenchImageSettings) GetWorkbenchConfig(context.Context) (*service.WorkbenchConfig, error) {
+	return s.cfg, s.err
+}
+
+type stubWorkbenchImageKeys struct {
+	key *service.APIKey
+	err error
+}
+
+func (s *stubWorkbenchImageKeys) GetWorkbenchKey(context.Context, int64, int64) (*service.APIKey, error) {
+	return s.key, s.err
+}
+
+func newWorkbenchImageTestRouter(h *BrowserModelOperationHandler, settings workbenchImageSettingsReader, keys workbenchWebToolKeyProvider, userID int64) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/v1/workbench/images", func(c *gin.Context) {
+		if userID > 0 {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: userID})
+		}
+		h.submitImageWithDeps(c, settings, keys)
+	})
+	return r
+}
+
+func TestWorkbenchImageHandlerRejectsUnconfiguredModel(t *testing.T) {
+	groupID := int64(9)
+	h := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	h.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("gateway router must not be called for disallowed model")
+	}))
+	settings := &stubWorkbenchImageSettings{
+		cfg: &service.WorkbenchConfig{
+			ChatEnabled:          true,
+			BrowserNativeEnabled: true,
+			ImageEnabled:         true,
+			AgentGroupID:         groupID,
+			DefaultImageModelID:  "gpt-image-2",
+			ImageModels:          []service.WorkbenchImageModelConfig{{ID: "gpt-image-2"}},
+		},
+	}
+	keys := &stubWorkbenchImageKeys{
+		key: &service.APIKey{ID: 5, UserID: 42, Key: "sk-wb-test", Purpose: service.APIKeyPurposeWorkbench, GroupID: &groupID},
+	}
+	r := newWorkbenchImageTestRouter(h, settings, keys, 42)
+	body := `{"operation_id":"op-img-12345678","prompt":"a cat","model":"gpt-image-2.6-sunburst"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/images", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestWorkbenchImageHandlerStreamsPartialAndCompletedSSE(t *testing.T) {
+	groupID := int64(9)
+	h := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	h.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/images/generations", r.URL.Path)
+		require.Equal(t, "Bearer sk-wb-secret", r.Header.Get("Authorization"))
+		require.Equal(t, groupID, r.Context().Value(ctxkey.WorkbenchGroupID))
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("event: image_generation.partial_image\ndata: {\"type\":\"image_generation.partial_image\",\"partial_image_index\":0,\"partial_image_b64\":\"cGFydA==\",\"output_format\":\"png\"}\n\n"))
+		_, _ = w.Write([]byte("event: image_generation.completed\ndata: {\"type\":\"image_generation.completed\",\"b64_json\":\"ZmluYWw=\",\"output_format\":\"png\",\"size\":\"1024x1024\",\"revised_prompt\":\"polished prompt\"}\n\n"))
+	}))
+	settings := &stubWorkbenchImageSettings{
+		cfg: &service.WorkbenchConfig{
+			ChatEnabled:          true,
+			BrowserNativeEnabled: true,
+			ImageEnabled:         true,
+			AgentGroupID:         groupID,
+			DefaultImageModelID:  "gpt-image-2.6-sunburst",
+			ImageModels:          []service.WorkbenchImageModelConfig{{ID: "gpt-image-2.6-sunburst"}},
+		},
+	}
+	keys := &stubWorkbenchImageKeys{
+		key: &service.APIKey{ID: 5, UserID: 42, Key: "sk-wb-secret", Purpose: service.APIKeyPurposeWorkbench, GroupID: &groupID},
+	}
+	r := newWorkbenchImageTestRouter(h, settings, keys, 42)
+	body := `{"operation_id":"op-img-stream-001","prompt":"draw a pelican","stream":true}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/images", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	text := rec.Body.String()
+	require.Contains(t, text, "event: partial")
+	require.Contains(t, text, `"b64_json":"cGFydA=="`)
+	require.Contains(t, text, "event: completed")
+	require.Contains(t, text, `"b64_json":"ZmluYWw="`)
+	require.Contains(t, text, `"revised_prompt":"polished prompt"`)
+}
+
+func TestWorkbenchImageHandlerNormalizesJSONEditAndUpstreamError(t *testing.T) {
+	groupID := int64(9)
+	h := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	h.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/images/edits", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output_format": "webp",
+			"data": []map[string]any{
+				{"b64_json": "ZWRpdGVk"},
+			},
+		})
+	}))
+	settings := &stubWorkbenchImageSettings{
+		cfg: &service.WorkbenchConfig{
+			ChatEnabled:          true,
+			BrowserNativeEnabled: true,
+			ImageEnabled:         true,
+			AgentGroupID:         groupID,
+			DefaultImageModelID:  "gpt-image-2",
+			ImageModels:          []service.WorkbenchImageModelConfig{{ID: "gpt-image-2"}},
+		},
+	}
+	keys := &stubWorkbenchImageKeys{
+		key: &service.APIKey{ID: 5, UserID: 42, Key: "sk-wb-secret", Purpose: service.APIKeyPurposeWorkbench, GroupID: &groupID},
+	}
+	r := newWorkbenchImageTestRouter(h, settings, keys, 42)
+	body := `{"operation_id":"op-img-edit-001","prompt":"sunset background","stream":true,"reference_images":["data:image/png;base64,AA=="]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/images", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "event: completed")
+	require.Contains(t, rec.Body.String(), `"b64_json":"ZWRpdGVk"`)
+	require.Contains(t, rec.Body.String(), `"output_format":"webp"`)
+
+	// 上游返回 402 余额不足时直接透传状态码与错误详情
+	hErr := NewBrowserModelOperationHandler(nil, nil, nil, &config.Config{})
+	hErr.BindGatewayRouter(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"error":{"message":"余额不足，请先充值","code":"INSUFFICIENT_BALANCE"}}`))
+	}))
+	rErr := newWorkbenchImageTestRouter(hErr, settings, keys, 42)
+	reqErr := httptest.NewRequest(http.MethodPost, "/api/v1/workbench/images", strings.NewReader(`{"operation_id":"op-img-err-001","prompt":"draw"}`))
+	reqErr.Header.Set("Content-Type", "application/json")
+	recErr := httptest.NewRecorder()
+	rErr.ServeHTTP(recErr, reqErr)
+	require.Equal(t, http.StatusPaymentRequired, recErr.Code)
+	require.Contains(t, recErr.Body.String(), "余额不足，请先充值")
+}

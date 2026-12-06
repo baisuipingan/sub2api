@@ -6,6 +6,8 @@ export interface NativeSession {
   createdAt: string
   updatedAt: string
   archived?: boolean
+  pinned?: boolean
+  pinnedAt?: string
   projectId?: string
 }
 

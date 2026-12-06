@@ -179,8 +179,19 @@ export function createWorkbenchAccountRequest(userId: string | number) {
     return decode<T>(await sendRequest(path, init, signal), signal)
   }
 
-  async function requestIfChanged<T>(path: string, revision: number, signal?: AbortSignal, archiveRevision?: number): Promise<T | undefined> {
-    const version = archiveRevision ? `${revision}:${archiveRevision}` : String(revision)
+  async function requestIfChanged<T>(
+    path: string,
+    revision: number,
+    signal?: AbortSignal,
+    archiveRevision?: number,
+    pinRevision?: number,
+  ): Promise<T | undefined> {
+    let version = String(revision)
+    if (pinRevision) {
+      version = `${revision}:${archiveRevision ?? 0}:${pinRevision}`
+    } else if (archiveRevision) {
+      version = `${revision}:${archiveRevision}`
+    }
     const headers = revision > 0 ? { 'If-None-Match': `"${version}"` } : undefined
     const timeout = deadline(signal, requestTimeoutMs)
     const response = await sendRequest(path, { headers }, timeout)

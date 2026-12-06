@@ -14,22 +14,25 @@ import (
 )
 
 type WorkbenchChatStatus struct {
-	OfficeFileExtensions  []string `json:"office_file_extensions,omitempty"`
-	BrowserDriven         bool     `json:"-"`
-	BrowserNativeEnabled  bool     `json:"browser_native_enabled"`
-	AgentGroupID          int64    `json:"agent_group_id,omitempty"`
-	Enabled               bool     `json:"-"`
-	OfficeEnabled         bool     `json:"office_enabled"`
-	SearchAllowed         bool     `json:"search_allowed"`
-	SearchEnabled         bool     `json:"search_enabled"`
-	SearchPricePer1000USD float64  `json:"search_price_per_1000_usd,omitempty"`
-	FilesEnabled          bool     `json:"files_enabled"`
-	UploadsEnabled        bool     `json:"uploads_enabled"`
-	MaxFileBytes          int64    `json:"max_file_bytes"`
-	MaxFiles              int      `json:"max_files"`
-	BrowserRunLimitMode   string   `json:"browser_run_limit_mode,omitempty"`
-	BrowserMaxModelCalls  int      `json:"browser_max_model_calls,omitempty"`
-	BrowserMaxToolCalls   int      `json:"browser_max_tool_calls,omitempty"`
+	OfficeFileExtensions  []string              `json:"office_file_extensions,omitempty"`
+	BrowserDriven         bool                  `json:"-"`
+	BrowserNativeEnabled  bool                  `json:"browser_native_enabled"`
+	AgentGroupID          int64                 `json:"agent_group_id,omitempty"`
+	Enabled               bool                  `json:"-"`
+	OfficeEnabled         bool                  `json:"office_enabled"`
+	SearchAllowed         bool                  `json:"search_allowed"`
+	SearchEnabled         bool                  `json:"search_enabled"`
+	SearchPricePer1000USD float64               `json:"search_price_per_1000_usd,omitempty"`
+	ImageEnabled          bool                  `json:"image_enabled"`
+	DefaultImageModel     string                `json:"default_image_model,omitempty"`
+	ImageModels           []WorkbenchImageModel `json:"image_models,omitempty"`
+	FilesEnabled          bool                  `json:"files_enabled"`
+	UploadsEnabled        bool                  `json:"uploads_enabled"`
+	MaxFileBytes          int64                 `json:"max_file_bytes"`
+	MaxFiles              int                   `json:"max_files"`
+	BrowserRunLimitMode   string                `json:"browser_run_limit_mode,omitempty"`
+	BrowserMaxModelCalls  int                   `json:"browser_max_model_calls,omitempty"`
+	BrowserMaxToolCalls   int                   `json:"browser_max_tool_calls,omitempty"`
 }
 type WorkbenchChatModel struct {
 	Protocol                   workbenchProtocol `json:"protocol,omitempty"`
@@ -114,6 +117,31 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 		}
 	}
 	result.FilesEnabled = cfg.FilesEnabled
+	if result.BrowserNativeEnabled && cfg.ImageEnabled && len(cfg.ImageModels) > 0 {
+		if group, groupErr := s.workbenchAgentGroup(ctx, cfg.AgentGroupID); groupErr == nil && GroupAllowsImageGeneration(group) {
+			if routes, routeErr := s.workbenchImageRoutes(ctx, group); routeErr == nil {
+				profiles := workbenchBuiltinImageProfiles()
+				available := make([]WorkbenchImageModel, 0, len(cfg.ImageModels))
+				for _, item := range cfg.ImageModels {
+					if _, routable := routes[item.ID]; !routable || !isWorkbenchImageModelID(item.ID) {
+						continue
+					}
+					resolved, _, _ := resolveWorkbenchImageModel(item, profiles)
+					available = append(available, resolved)
+				}
+				if len(available) > 0 {
+					result.ImageEnabled = true
+					result.ImageModels = available
+					result.DefaultImageModel = cfg.DefaultImageModelID
+					if result.DefaultImageModel == "" || !slices.ContainsFunc(available, func(m WorkbenchImageModel) bool {
+						return m.ID == result.DefaultImageModel
+					}) {
+						result.DefaultImageModel = available[0].ID
+					}
+				}
+			}
+		}
+	}
 	if cfg.FilesEnabled && s.resources != nil {
 		_, err := s.resources.settings.PrivateOfficeStorageConfig(ctx)
 		result.UploadsEnabled = err == nil
@@ -208,20 +236,59 @@ func (s *OfficeAgentService) AdminChatModelOptions(ctx context.Context, groupID 
 }
 
 func (s *OfficeAgentService) adminWorkbenchModelRoutes(ctx context.Context, groupID int64) (map[string]workbenchModelRoute, error) {
+	_, routes, err := s.adminWorkbenchGroupAndRoutes(ctx, groupID)
+	return routes, err
+}
+
+func (s *OfficeAgentService) adminWorkbenchGroupAndRoutes(ctx context.Context, groupID int64) (*Group, map[string]workbenchModelRoute, error) {
 	if groupID <= 0 {
-		return nil, ErrWorkbenchInvalid
+		return nil, nil, ErrWorkbenchInvalid
 	}
 	if s.groups == nil || s.catalog == nil {
-		return nil, ErrOfficeDisabled
+		return nil, nil, ErrOfficeDisabled
 	}
 	group, err := s.groups.GetByID(ctx, groupID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !managedAgentGroupEligible(group, groupID) {
-		return nil, ErrWorkbenchInvalid
+		return nil, nil, ErrWorkbenchInvalid
 	}
-	return s.workbenchChatRoutes(ctx, group)
+	routes, err := s.workbenchChatRoutes(ctx, group)
+	if err != nil {
+		return nil, nil, err
+	}
+	return group, routes, nil
+}
+
+// AdminImageModelOptions 查询指定工作台分组内全部可用的生图模型及官方能力档案。
+func (s *OfficeAgentService) AdminImageModelOptions(ctx context.Context, groupID int64) (WorkbenchAdminImageModelOptions, error) {
+	group, routes, err := s.adminWorkbenchImageGroupAndRoutes(ctx, groupID)
+	if err != nil {
+		return WorkbenchAdminImageModelOptions{}, err
+	}
+	profiles := workbenchBuiltinImageProfiles()
+	ids := make([]string, 0, len(routes))
+	for id := range routes {
+		if isWorkbenchImageModelID(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	models := make([]WorkbenchAdminImageModel, 0, len(ids))
+	for _, id := range ids {
+		resolved, profileID, match := resolveWorkbenchImageModel(WorkbenchImageModelConfig{ID: id}, profiles)
+		models = append(models, WorkbenchAdminImageModel{
+			WorkbenchImageModel: resolved,
+			ProfileID:           profileID,
+			ProfileMatch:        match,
+		})
+	}
+	return WorkbenchAdminImageModelOptions{
+		GroupAllowsImageGeneration: GroupAllowsImageGeneration(group),
+		Models:                     models,
+		Profiles:                   profiles,
+	}, nil
 }
 
 func (s *OfficeAgentService) workbenchChatRoutes(ctx context.Context, group *Group) (map[string]workbenchModelRoute, error) {
@@ -237,6 +304,35 @@ func (s *OfficeAgentService) workbenchChatRoutes(ctx context.Context, group *Gro
 		routes[id] = workbenchModelRoute{}
 	}
 	return routes, nil
+}
+
+// workbenchImageRoutes 获取指定分组的原生生图模型可用路由；若 catalog 为测试桩则回退到 ModelsForGroup。
+func (s *OfficeAgentService) workbenchImageRoutes(ctx context.Context, group *Group) (map[string]workbenchModelRoute, error) {
+	if catalog, ok := s.catalog.(*workbenchChatModelCatalog); ok {
+		return catalog.imageRoutes(ctx, group)
+	}
+	return s.workbenchChatRoutes(ctx, group)
+}
+
+func (s *OfficeAgentService) adminWorkbenchImageGroupAndRoutes(ctx context.Context, groupID int64) (*Group, map[string]workbenchModelRoute, error) {
+	if groupID <= 0 {
+		return nil, nil, ErrWorkbenchInvalid
+	}
+	if s.groups == nil || s.catalog == nil {
+		return nil, nil, ErrOfficeDisabled
+	}
+	group, err := s.groups.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !managedAgentGroupEligible(group, groupID) {
+		return nil, nil, ErrWorkbenchInvalid
+	}
+	routes, err := s.workbenchImageRoutes(ctx, group)
+	if err != nil {
+		return nil, nil, err
+	}
+	return group, routes, nil
 }
 
 func isWorkbenchChatModelID(id string) bool {

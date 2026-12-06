@@ -78,7 +78,9 @@ func (h *NativeConversationSyncHandler) Get(c *gin.Context) {
 			return
 		}
 		version := strconv.FormatInt(record.Revision, 10)
-		if record.ArchiveRevision > 0 {
+		if record.PinRevision > 0 {
+			version += ":" + strconv.FormatInt(record.ArchiveRevision, 10) + ":" + strconv.FormatInt(record.PinRevision, 10)
+		} else if record.ArchiveRevision > 0 {
 			version += ":" + strconv.FormatInt(record.ArchiveRevision, 10)
 		}
 		etag := strconv.Quote(version)
@@ -256,6 +258,24 @@ func (h *NativeConversationSyncHandler) Archive(c *gin.Context) {
 		return
 	}
 	result, conflict, err := h.service.Archive(c.Request.Context(), userID, id, input)
+	writeNativeConversationMutation(c, result, conflict, err)
+}
+
+// Pin 处理当前账号下会话置顶/取消置顶请求。
+func (h *NativeConversationSyncHandler) Pin(c *gin.Context) {
+	userID, ok := h.identity(c)
+	if !ok {
+		return
+	}
+	id, ok := nativeSyncID(c)
+	if !ok {
+		return
+	}
+	var input service.NativeConversationPin
+	if !decodeNativeConversationMutation(c, &input, 4096) {
+		return
+	}
+	result, conflict, err := h.service.Pin(c.Request.Context(), userID, id, input)
 	writeNativeConversationMutation(c, result, conflict, err)
 }
 

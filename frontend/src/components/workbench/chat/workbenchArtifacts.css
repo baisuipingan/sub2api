@@ -57,5 +57,144 @@
 .bso-segmented>button { border:0; background:transparent; color:var(--bc-muted,#999); padding:3px 12px; border-radius:6px; font-size:12px; line-height:20px; cursor:pointer; }
 .bso-segmented>button[aria-selected="true"] { color:var(--bc-ink,#1a1a1a); background:var(--bc-page,#fff); box-shadow:0 1px 3px rgb(0 0 0 / 7%); }
 .bso-source-preview { tab-size:4; line-height:22px; }
+
+/* 对话流内联生成图像画廊（OxaPay 极简质感） */
+.wb-result-gallery {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:12px;
+  max-width:440px;
+  margin:12px 0 4px;
+  padding:0;
+  list-style:none;
+}
+.wb-result-gallery.is-multi {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  max-width:680px;
+}
+.wb-gallery-item { min-width:0; }
+.wb-gallery-frame {
+  position:relative;
+  overflow:hidden;
+  border-radius:16px;
+  border:1px solid var(--bc-border,#e5e8f0);
+  background:var(--bc-fill,#f7f9fc);
+  box-shadow:0 4px 18px rgba(18,21,55,0.06);
+  cursor:zoom-in;
+  transition:border-color 160ms ease,box-shadow 160ms ease;
+}
+.wb-gallery-frame:hover {
+  border-color:rgba(65,118,230,0.45);
+  box-shadow:0 8px 26px rgba(18,21,55,0.1);
+}
+.wb-gallery-frame.is-unavailable {
+  cursor:default;
+}
+.wb-gallery-frame.is-unavailable:hover {
+  border-color:var(--bc-border,#e5e8f0);
+  box-shadow:0 4px 18px rgba(18,21,55,0.06);
+}
+.dark .wb-gallery-frame {
+  border-color:rgba(255,255,255,0.1);
+  background:#171828;
+}
+.wb-gallery-checker {
+  position:absolute;
+  inset:0;
+  background-image:
+    linear-gradient(45deg,rgba(15,23,42,0.035) 25%,transparent 25%),
+    linear-gradient(-45deg,rgba(15,23,42,0.035) 25%,transparent 25%),
+    linear-gradient(45deg,transparent 75%,rgba(15,23,42,0.035) 75%),
+    linear-gradient(-45deg,transparent 75%,rgba(15,23,42,0.035) 75%);
+  background-size:16px 16px;
+  background-position:0 0,0 8px,8px -8px,-8px 0;
+}
+.wb-gallery-img {
+  position:relative;
+  z-index:1;
+  display:block;
+  width:100%;
+  max-height:440px;
+  object-fit:contain;
+}
+.wb-gallery-placeholder {
+  position:relative;
+  z-index:1;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  min-height:180px;
+  padding:16px;
+  color:var(--bc-muted,#7a7f94);
+  font-size:12px;
+}
+.wb-gallery-overlay {
+  position:absolute;
+  inset-inline-end:10px;
+  bottom:10px;
+  z-index:2;
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:4px;
+  border-radius:999px;
+  background:rgba(18,21,55,0.74);
+  backdrop-filter:blur(10px);
+  box-shadow:0 4px 14px rgba(0,0,0,0.2);
+  opacity:0;
+  transform:translateY(3px);
+  transition:opacity 160ms ease,transform 160ms ease;
+}
+.wb-gallery-frame:hover .wb-gallery-overlay,
+.wb-gallery-frame:focus-within .wb-gallery-overlay {
+  opacity:1;
+  transform:translateY(0);
+}
+.wb-gallery-action {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  height:26px;
+  padding:0 9px;
+  border:0;
+  border-radius:999px;
+  background:transparent;
+  color:#f8fafc;
+  font-size:11.5px;
+  font-weight:500;
+  cursor:pointer;
+  transition:background-color 140ms ease;
+}
+.wb-gallery-action:hover { background:rgba(255,255,255,0.16); }
+.wb-gallery-action.is-accent { background:#4176e6; }
+.wb-gallery-action.is-accent:hover { background:#3567d4; }
+.wb-gallery-caption {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:6px;
+  padding:0 4px;
+  font-size:11.5px;
+  color:var(--bc-muted,#7a7f94);
+}
+.wb-gallery-name {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.wb-gallery-size {
+  flex:none;
+  font-variant-numeric:tabular-nums;
+}
+@media (hover:none) {
+  .wb-gallery-overlay { opacity:1; transform:none; }
+}
+@media (max-width:640px) {
+  .wb-result-gallery.is-multi { grid-template-columns:minmax(0,1fr); }
+}
 @media (max-width:767px) { .bso-workspace .bso-workspace-toolbar { padding:0 10px; gap:4px; }.bso-continue-edit>span { display:none; }.bso-clarify>footer { padding-right:0; }}
 @media (prefers-reduced-motion:reduce) { .bso-group-collapse,.bso-fold-arrow { transition:none; } }

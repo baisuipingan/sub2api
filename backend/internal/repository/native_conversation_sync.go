@@ -26,18 +26,20 @@ func validNativeConversationID(raw string) bool {
 }
 
 const nativeConversationMetadataColumns = `id::text,title,revision,COALESCE(branch_from::text,''),deleted_at,created_at,updated_at,
-	COALESCE(head_turn_id::text,''),context_version,sync_version,archived,archive_revision`
+	COALESCE(head_turn_id::text,''),context_version,sync_version,archived,archive_revision,pinned,pin_revision,pinned_at`
 
 const nativeConversationColumns = nativeConversationMetadataColumns + `,snapshot`
 
 func scanNativeConversation(row interface{ Scan(...any) error }, includeSnapshot bool) (service.NativeConversationRecord, error) {
 	var (
-		record  service.NativeConversationRecord
-		payload []byte
-		deleted sql.NullTime
+		record   service.NativeConversationRecord
+		payload  []byte
+		deleted  sql.NullTime
+		pinnedAt sql.NullTime
 	)
 	fields := []any{&record.ID, &record.Title, &record.Revision, &record.BranchFrom, &deleted, &record.CreatedAt, &record.UpdatedAt,
-		&record.HeadTurnID, &record.ContextVersion, &record.SyncVersion, &record.Archived, &record.ArchiveRevision}
+		&record.HeadTurnID, &record.ContextVersion, &record.SyncVersion, &record.Archived, &record.ArchiveRevision,
+		&record.Pinned, &record.PinRevision, &pinnedAt}
 	if includeSnapshot {
 		fields = append(fields, &payload)
 	}
@@ -48,6 +50,10 @@ func scanNativeConversation(row interface{ Scan(...any) error }, includeSnapshot
 		return record, err
 	}
 	record.Deleted = deleted.Valid
+	if pinnedAt.Valid {
+		t := pinnedAt.Time
+		record.PinnedAt = &t
+	}
 	if includeSnapshot && !record.Deleted {
 		var snapshot service.NativeConversationSnapshot
 		if err := json.Unmarshal(payload, &snapshot); err != nil {
@@ -72,23 +78,37 @@ func (r *nativeConversationSyncRepository) Get(ctx context.Context, userID int64
 	return record, err
 }
 
-func nativeConversationCursor(raw string) (time.Time, string, error) {
+func nativeConversationCursor(raw string) (bool, time.Time, string, error) {
 	if raw == "" || len(raw) > 256 {
-		return time.Time{}, "", service.ErrNativeConversationInvalid
+		return false, time.Time{}, "", service.ErrNativeConversationInvalid
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		return time.Time{}, "", service.ErrNativeConversationInvalid
+		return false, time.Time{}, "", service.ErrNativeConversationInvalid
 	}
-	parts := strings.SplitN(string(decoded), "|", 2)
-	if len(parts) != 2 || !validNativeConversationID(parts[1]) {
-		return time.Time{}, "", service.ErrNativeConversationInvalid
+	parts := strings.Split(string(decoded), "|")
+	switch len(parts) {
+	case 2:
+		if !validNativeConversationID(parts[1]) {
+			return false, time.Time{}, "", service.ErrNativeConversationInvalid
+		}
+		created, err := time.Parse(time.RFC3339Nano, parts[0])
+		if err != nil {
+			return false, time.Time{}, "", service.ErrNativeConversationInvalid
+		}
+		return false, created, parts[1], nil
+	case 3:
+		if (parts[0] != "0" && parts[0] != "1") || !validNativeConversationID(parts[2]) {
+			return false, time.Time{}, "", service.ErrNativeConversationInvalid
+		}
+		created, err := time.Parse(time.RFC3339Nano, parts[1])
+		if err != nil {
+			return false, time.Time{}, "", service.ErrNativeConversationInvalid
+		}
+		return parts[0] == "1", created, parts[2], nil
+	default:
+		return false, time.Time{}, "", service.ErrNativeConversationInvalid
 	}
-	created, err := time.Parse(time.RFC3339Nano, parts[0])
-	if err != nil {
-		return time.Time{}, "", service.ErrNativeConversationInvalid
-	}
-	return created, parts[1], nil
 }
 
 func (r *nativeConversationSyncRepository) List(ctx context.Context, userID int64, cursor string, limit int) ([]service.NativeConversationRecord, string, error) {
@@ -104,14 +124,14 @@ func (r *nativeConversationSyncRepository) List(ctx context.Context, userID int6
 	)
 	if cursor == "" {
 		rows, err = r.db.QueryContext(ctx, `SELECT `+nativeConversationMetadataColumns+
-			` FROM hahacode_browser_conversations WHERE user_id=$1 ORDER BY updated_at DESC,id DESC LIMIT $2`, userID, limit+1)
+			` FROM hahacode_browser_conversations WHERE user_id=$1 ORDER BY pinned DESC,updated_at DESC,id DESC LIMIT $2`, userID, limit+1)
 	} else {
-		created, id, parseErr := nativeConversationCursor(cursor)
+		pinned, created, id, parseErr := nativeConversationCursor(cursor)
 		if parseErr != nil {
 			return nil, "", parseErr
 		}
 		rows, err = r.db.QueryContext(ctx, `SELECT `+nativeConversationMetadataColumns+
-			` FROM hahacode_browser_conversations WHERE user_id=$1 AND (updated_at,id)<($2,$3) ORDER BY updated_at DESC,id DESC LIMIT $4`, userID, created, id, limit+1)
+			` FROM hahacode_browser_conversations WHERE user_id=$1 AND (pinned,updated_at,id)<($2,$3,$4) ORDER BY pinned DESC,updated_at DESC,id DESC LIMIT $5`, userID, pinned, created, id, limit+1)
 	}
 	if err != nil {
 		return nil, "", err
@@ -132,7 +152,11 @@ func (r *nativeConversationSyncRepository) List(ctx context.Context, userID int6
 	if len(items) > limit {
 		items = items[:limit]
 		last := items[len(items)-1]
-		next = base64.RawURLEncoding.EncodeToString([]byte(last.UpdatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
+		pinFlag := "0"
+		if last.Pinned {
+			pinFlag = "1"
+		}
+		next = base64.RawURLEncoding.EncodeToString([]byte(pinFlag + "|" + last.UpdatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
 	}
 	return items, next, nil
 }

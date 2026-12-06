@@ -348,6 +348,163 @@ func (s *workbenchConfiguredModelCatalog) workbenchEndpointRoutes(ctx context.Co
 	return result, nil
 }
 
+// imageRoutes 专门用于工作台收集当前分组可路由的原生生图模型（不走 Codex 对话模型的媒体剔除过滤）。
+func (s *workbenchChatModelCatalog) imageRoutes(ctx context.Context, group *Group) (map[string]workbenchModelRoute, error) {
+	if s == nil || s.base == nil || s.base.accounts == nil || group == nil || group.ID <= 0 {
+		return nil, errors.New("workbench image model catalog unavailable")
+	}
+	platforms := []string{group.Platform}
+	if group.Platform == PlatformComposite {
+		platforms = domain.ConcretePlatformIDs()
+	}
+	accounts, err := s.base.accounts.ListModelAvailabilityCandidates(ctx, &group.ID, platforms, false)
+	if err != nil {
+		return nil, err
+	}
+	var routes []CompositeModelRoute
+	if group.Platform == PlatformComposite {
+		if s.base.routes == nil {
+			return nil, errors.New("workbench composite model catalog unavailable")
+		}
+		allRoutes, err := s.base.routes.ListByGroup(ctx, group.ID, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, route := range allRoutes {
+			if route.Enabled && route.GroupID == group.ID {
+				routes = append(routes, route)
+			}
+		}
+	}
+	var channel *Channel
+	var channelSnapshot *channelCache
+	if s.base.channels != nil {
+		channel, err = s.base.channels.GetChannelForGroup(ctx, group.ID)
+		if err != nil {
+			return nil, err
+		}
+		if channel != nil {
+			channelSnapshot = populateChannelCache([]Channel{*channel}, map[int64]string{group.ID: group.Platform})
+			channel = channelSnapshot.channelByGroupID[group.ID]
+		}
+	}
+
+	candidates := make(map[string]struct{})
+	add := func(model string) {
+		trimmed := strings.TrimSpace(model)
+		if validWorkbenchLabel(trimmed, 128) && !strings.ContainsAny(trimmed, " *?\\") && isWorkbenchImageModelID(trimmed) {
+			candidates[trimmed] = struct{}{}
+		}
+	}
+	if channel != nil {
+		for _, platform := range matchingPlatforms(group.Platform) {
+			for public, target := range channel.ModelMapping[platform] {
+				if strings.TrimSpace(target) != "" {
+					add(public)
+				}
+			}
+		}
+	}
+	for i := range accounts {
+		account := &accounts[i]
+		if group.Platform != PlatformComposite && account.Platform != group.Platform {
+			continue
+		}
+		for public, target := range stringMappingFromRaw(account.Credentials["model_mapping"]) {
+			if strings.TrimSpace(target) != "" {
+				add(public)
+			}
+		}
+		if snapshot := account.GetUpstreamModelMetadataSnapshot(); snapshot != nil {
+			for model := range snapshot.Models {
+				add(model)
+			}
+		}
+	}
+	for _, route := range routes {
+		if route.Enabled && normalizeCompositeRouteMatchType(route.MatchType) == CompositeRouteMatchExact {
+			add(route.PublicModel)
+		}
+	}
+	if group.ModelAllowlistEnabled() {
+		for _, model := range group.ModelAllowlist.Models {
+			add(model)
+		}
+	}
+
+	modelSupport := &GatewayService{}
+	out := make(map[string]workbenchModelRoute)
+	var validModels []string
+	for model := range candidates {
+		platform, target := group.Platform, model
+		requestCtx := ctx
+		if group.Platform == PlatformComposite {
+			decision := publicCompositeModelTarget(model, accounts, routes, CompositeRouteEndpointAny)
+			if !decision.Matched || decision.TargetPlatform == PlatformTypeSafe {
+				continue
+			}
+			platform, target = decision.TargetPlatform, decision.UpstreamModel
+			requestCtx = WithCompositeRouteDecision(ctx, decision)
+		}
+		forwardTarget := target
+		var channelPolicy *channelLookup
+		if channel != nil {
+			channelPolicy = &channelLookup{cache: channelSnapshot, channel: channel, platform: channelLookupPlatform(requestCtx, group.Platform)}
+			mapping := resolveMapping(channelPolicy, group.ID, target)
+			forwardTarget = mapping.MappedModel
+		}
+		if strings.TrimSpace(forwardTarget) == "" {
+			continue
+		}
+		if domain.UsesOpenAIGateway(platform) {
+			target = forwardTarget
+		}
+		if channelPolicy != nil {
+			mapping := resolveMapping(channelPolicy, group.ID, target)
+			billingModel := billingModelForRestriction(mapping.BillingModelSource, target, mapping.MappedModel)
+			if billingModel != "" && checkRestricted(channelPolicy, group.ID, billingModel) {
+				continue
+			}
+		}
+		for i := range accounts {
+			account := &accounts[i]
+			if !modelSupport.isAccountAllowedForPlatform(account, platform, false) ||
+				(group.RequirePrivacySet && !account.IsPrivacySet()) ||
+				!modelSupport.isModelSupportedByAccountWithContext(requestCtx, account, target) {
+				continue
+			}
+			mapped := resolveAccountUpstreamModel(account, forwardTarget)
+			if domain.UsesOpenAIGateway(platform) {
+				mapped = resolveOpenAIAccountUpstreamModelForRequest(account, forwardTarget, false)
+			}
+			if strings.TrimSpace(mapped) == "" {
+				continue
+			}
+			if channelPolicy != nil && channel.BillingModelSource == BillingModelSourceUpstream && checkRestricted(channelPolicy, group.ID, mapped) {
+				continue
+			}
+			if _, exists := out[model]; !exists {
+				validModels = append(validModels, model)
+				out[model] = workbenchModelRoute{upstreamModel: mapped}
+			}
+		}
+	}
+	if group.ModelAllowlistEnabled() {
+		allowedSet := make(map[string]struct{})
+		for _, listed := range group.ModelAllowlist.FilterForListing(validModels) {
+			allowedSet[listed] = struct{}{}
+		}
+		filtered := make(map[string]workbenchModelRoute, len(allowedSet))
+		for k, v := range out {
+			if _, ok := allowedSet[k]; ok {
+				filtered[k] = v
+			}
+		}
+		return filtered, nil
+	}
+	return out, nil
+}
+
 // 与CompositeRouteResolver一致：请求端点的显式路由优先，其次持久化精确映射
 // 的唯一平台归属，最后才允许内置检测器；不将运行时补齐的默认映射当成归属声明。
 func publicCompositeModelTarget(model string, accounts []Account, routes []CompositeModelRoute, endpoint string) CompositeRouteDecision {
