@@ -19,7 +19,7 @@ import { assertProjectFileTree, nativeProjectName, normalizeNativeProjectPath, n
   type NativeProjectRecord, type NativeProjectUpdate, type NativeWorkspaceProject, type ProjectFileHead, type ProjectMembershipRecord } from './project'
 import type { NativeDirectoryGrant } from './directoryProtocol'
 import {
-  NativeProjectFilesBusyError, NativeWorkspaceBusyError, NativeWorkspaceConflictError,
+  compareTimestampDesc, NativeProjectFilesBusyError, NativeWorkspaceBusyError, NativeWorkspaceConflictError,
   type NativeCloudFile, type NativeCloudUpload, type NativeCompletedTurn, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
   type NativeFilePatch, type NativeFileVersion, type NativeProgressCommit, type NativeProjectFileChange, type NativeProjectFileVersion,
   type NativeSession, type NativeTurnDelivery, type NativeWorkspaceChange,
@@ -772,7 +772,7 @@ export class NativeWorkspace {
     return this.tx(['receipts'], 'readonly', async tx => {
       const projects = await readRecords<NativeProjectRecord>(tx.objectStore('receipts'),
         IDBKeyRange.bound([projectCatalogScope, 'project'], [projectCatalogScope, 'project', []]))
-      return projects.map(record => record.value).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name))
+      return projects.map(record => record.value).sort((a, b) => compareTimestampDesc(a.updatedAt, b.updatedAt) || a.name.localeCompare(b.name))
     })
   }
 
@@ -1242,7 +1242,7 @@ export class NativeWorkspace {
       const states = await readRecords<NativeStoredConversation>(tx.objectStore('conversationState'))
       const deleted = new Set(states.filter(state => state.deleted).map(state => state.sessionId))
       return sessions.filter(session => !session.legacy && !deleted.has(session.id)).map(publicSession)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
+        .sort((a, b) => compareTimestampDesc(a.updatedAt, b.updatedAt) || b.id.localeCompare(a.id))
     })
   }
 

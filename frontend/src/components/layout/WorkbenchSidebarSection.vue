@@ -94,9 +94,11 @@
         :loading="workbenchStore.listLoading"
         @navigate="emit('navigate')"
         @load-more="workbenchStore.loadMoreSessions()"
+        @session-context-menu="openSessionContextMenu"
       >
         <template #actions="{ session }">
           <WorkbenchSessionMenu
+            :ref="el => bindSessionMenu(session.id, el)"
             :session="session"
             row
             v-bind="sessionMenuOptions(session)"
@@ -109,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type ComponentPublicInstance } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
@@ -197,6 +199,20 @@ const marketDestination = computed(() => ({
     ...(typeof route.query.project === 'string' && { project: route.query.project }),
   },
 }))
+
+const sessionMenus = new Map<string, InstanceType<typeof WorkbenchSessionMenu>>()
+
+function bindSessionMenu(id: string, instance: Element | ComponentPublicInstance | null) {
+  if (instance && 'openContextMenu' in instance) {
+    sessionMenus.set(id, instance as InstanceType<typeof WorkbenchSessionMenu>)
+  } else {
+    sessionMenus.delete(id)
+  }
+}
+
+function openSessionContextMenu(session: NativeSession, event: MouseEvent) {
+  sessionMenus.get(session.id)?.openContextMenu(event)
+}
 
 function sessionMenuOptions(session: NativeSession) {
   return workbenchStore.chatHost?.sessionMenuOptions(session) ?? {}

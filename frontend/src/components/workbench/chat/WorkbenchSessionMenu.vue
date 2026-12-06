@@ -1,5 +1,6 @@
 <template>
   <WorkbenchActionMenu
+    ref="actionMenu"
     :label="row ? t('workbench.sessionMenu.moreFor', { title: session.title }) : t('workbench.sessionMenu.more')"
     :trigger-class="row ? 'bs-chat-icon workbench-history-trigger' : 'bs-chat-icon'"
     :items="items"
@@ -62,6 +63,8 @@ const auth = useAuthStore()
 const runtime = useNativeWorkbenchStore()
 const workbenchStore = useWorkbenchStore()
 const locked = computed(() => props.busy || (runtime.isSessionBusy ? runtime.isSessionBusy(props.session.id) : (runtime.busy && runtime.sessionId === props.session.id)))
+const pinned = computed(() => workbenchStore.isSessionPinned?.(props.session.id) ?? false)
+const actionMenu = ref<InstanceType<typeof WorkbenchActionMenu>>()
 const moveOpen = ref(false)
 const moveBusy = ref(false)
 const moveError = ref('')
@@ -69,6 +72,7 @@ const selectedProject = ref('')
 const moveOptions = ref<Array<{ value: string; label: string }>>([])
 
 const items = computed<WorkbenchAction[]>(() => [
+  { id: 'pin', label: pinned.value ? t('workbench.sessionMenu.unpin') : t('workbench.sessionMenu.pin'), icon: 'pin' },
   { id: 'rename', label: t('workbench.sessionMenu.rename'), icon: 'edit', disabled: locked.value },
   { id: 'branch', label: t('workbench.sessionMenu.branch'), icon: 'gitBranch', disabled: locked.value || props.canBranch === false },
   { id: 'move', label: t('workbench.sessionMenu.moveToProject'), icon: 'folder', disabled: locked.value },
@@ -124,6 +128,10 @@ async function moveSession() {
 }
 
 async function select(id: string) {
+  if (id === 'pin') {
+    workbenchStore.togglePinSession?.(props.session.id)
+    return
+  }
   const target = workbenchConversationRoute(props.session.id)
   if (id === 'open') {
     window.open(router.resolve(target).href, '_blank', 'noopener,noreferrer')
@@ -148,6 +156,10 @@ async function select(id: string) {
     workbenchStore.clearSessionAction(request)
   }
 }
+
+defineExpose({
+  openContextMenu: (event: MouseEvent) => actionMenu.value?.openAt({ x: event.clientX, y: event.clientY }),
+})
 </script>
 
 <style scoped>

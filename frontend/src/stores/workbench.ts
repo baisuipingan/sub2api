@@ -90,6 +90,25 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     return request
   }
 
+  function pinnedStorageKey(userId: number | null): string {
+    return userId ? `hahacode:workbench:pinned-sessions:${userId}` : ''
+  }
+
+  function readPinnedSessions(userId: number | null): Set<string> {
+    const key = pinnedStorageKey(userId)
+    if (!key || typeof localStorage === 'undefined') return new Set()
+    try {
+      const raw = localStorage.getItem(key)
+      if (!raw) return new Set()
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)) : new Set()
+    } catch {
+      return new Set()
+    }
+  }
+
+  const pinnedSessionIds = shallowRef<Set<string>>(readPinnedSessions(auth.user?.id ?? null))
+
   // 账号切换时重置状态；公共设置更新后静默刷新工作台开关
   watch(() => auth.user?.id ?? null, (userId, previousUserId) => {
     if (userId !== previousUserId) {
@@ -98,6 +117,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       statusUserId.value = userId
       statusInflight = undefined
       pendingSessionAction.value = undefined
+      pinnedSessionIds.value = readPinnedSessions(userId)
     }
   }, { flush: 'sync' })
 
@@ -349,6 +369,50 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
   }
 
+  // ==================== 会话置顶状态（按账号本机持久化 + 跨标签页同步） ====================
+
+  function writePinnedSessions(userId: number | null, next: ReadonlySet<string>) {
+    const key = pinnedStorageKey(userId)
+    if (!key || typeof localStorage === 'undefined') return
+    try {
+      localStorage.setItem(key, JSON.stringify([...next]))
+    } catch { /* 存储不可用时仅保留当前会话内存态 */ }
+  }
+
+  function isSessionPinned(sessionId: string): boolean {
+    return Boolean(sessionId && pinnedSessionIds.value.has(sessionId))
+  }
+
+  function togglePinSession(sessionId: string): boolean {
+    const userId = auth.user?.id ?? null
+    if (!userId || !sessionId) return false
+    const next = new Set(pinnedSessionIds.value)
+    const pinned = !next.has(sessionId)
+    if (pinned) next.add(sessionId)
+    else next.delete(sessionId)
+    pinnedSessionIds.value = next
+    writePinnedSessions(userId, next)
+    return pinned
+  }
+
+  function unpinSession(sessionId: string) {
+    const userId = auth.user?.id ?? null
+    if (!userId || !sessionId || !pinnedSessionIds.value.has(sessionId)) return
+    const next = new Set(pinnedSessionIds.value)
+    next.delete(sessionId)
+    pinnedSessionIds.value = next
+    writePinnedSessions(userId, next)
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', event => {
+      const key = pinnedStorageKey(auth.user?.id ?? null)
+      if (key && event.storageArea === localStorage && event.key === key) {
+        pinnedSessionIds.value = readPinnedSessions(auth.user?.id ?? null)
+      }
+    })
+  }
+
   // ==================== 会话操作与新建对话协调 ====================
   const pendingSessionAction = shallowRef<PendingWorkbenchSessionAction>()
 
@@ -385,6 +449,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     refreshProjects,
     saveProject,
     moveConversationToProject,
+    pinnedSessionIds,
+    isSessionPinned,
+    togglePinSession,
+    unpinSession,
     pendingSessionAction,
     requestSessionAction,
     clearSessionAction,

@@ -13,6 +13,7 @@ export default {
       running: '正在运行',
       waitingApproval: '等待确认',
       completedUnread: '已完成',
+      pinned: '已置顶',
     },
     project: {
       createTitle: '创建项目',
@@ -34,6 +35,8 @@ export default {
     sessionMenu: {
       more: '更多对话操作',
       moreFor: '更多对话操作：{title}',
+      pin: '置顶会话',
+      unpin: '取消置顶',
       rename: '重命名对话',
       branch: '创建对话分支',
       moveToProject: '移动到项目',

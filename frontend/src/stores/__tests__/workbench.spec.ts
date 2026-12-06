@@ -102,4 +102,27 @@ describe('shared workbench state', () => {
     expect(store.projects).toEqual([])
     release()
   })
+
+  it('persists pinned sessions per account in localStorage and supports toggle/unpin', async () => {
+    localStorage.clear()
+    const store = useWorkbenchStore()
+    expect(store.isSessionPinned('s1')).toBe(false)
+
+    expect(store.togglePinSession('s1')).toBe(true)
+    expect(store.isSessionPinned('s1')).toBe(true)
+    expect(localStorage.getItem('hahacode:workbench:pinned-sessions:1')).toBe(JSON.stringify(['s1']))
+
+    // 切换账号后自动隔离置顶列表，切回原账号自动恢复
+    mocks.auth.user = { id: 2 }
+    await nextTick()
+    expect(store.isSessionPinned('s1')).toBe(false)
+
+    mocks.auth.user = { id: 1 }
+    await nextTick()
+    expect(store.isSessionPinned('s1')).toBe(true)
+
+    store.unpinSession('s1')
+    expect(store.isSessionPinned('s1')).toBe(false)
+    localStorage.clear()
+  })
 })

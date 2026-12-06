@@ -1863,6 +1863,7 @@ async function removeConversation() {
       await current.deleteSession(id, cleanupModelOperations)
     }
     if (auth.user?.id) forgetWorkbenchConversation(auth.user.id, id)
+    workbenchStore.unpinSession?.(id)
     deleteOpen.value = false
     await router.replace(sessionRoute())
   } catch (error) { deleteError.value = chatError(error) }

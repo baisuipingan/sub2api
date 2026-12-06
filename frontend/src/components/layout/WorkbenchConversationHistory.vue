@@ -61,7 +61,8 @@
               v-for="session in activeByProject[project.id] ?? []"
               :key="session.id"
               class="bs-chat-history-row workbench-project-chat"
-              :class="{ active: session.id === currentId }"
+              :class="{ active: session.id === currentId, 'is-pinned': isPinned(session.id) }"
+              @contextmenu.prevent="emit('sessionContextMenu', session, $event)"
             >
               <RouterLink class="workbench-project-chat-link" :to="workbenchConversationRoute(session.id)" @click="emit('navigate')">
                 <span
@@ -70,6 +71,14 @@
                   aria-hidden="true"
                 />
                 <span class="workbench-project-chat-title" :title="session.title">{{ session.title }}</span>
+                <Icon
+                  v-if="isPinned(session.id)"
+                  name="pin"
+                  size="xs"
+                  class="workbench-history-pin-badge"
+                  :title="t('workbench.sidebar.pinned')"
+                  :aria-label="t('workbench.sidebar.pinned')"
+                />
                 <span v-if="sessionStatusLabel(session.id)" class="sr-only">{{ sessionStatusLabel(session.id) }}</span>
                 <time class="workbench-project-chat-time" :datetime="session.updatedAt" :title="formatDateTime(session.updatedAt)">{{ formatRelativeTime(session.updatedAt) }}</time>
               </RouterLink>
@@ -84,24 +93,38 @@
       <div v-if="activeSessions.length || archivedSessions.length || more" class="bs-chat-history-heading workbench-threads-heading">
         {{ t('workbench.sidebar.conversations') }}
       </div>
-      <div
-        v-for="session in activeSessions"
-        :key="session.id"
-        class="bs-chat-history-row"
-        :class="{ active: session.id === currentId }"
-      >
-        <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
-          {{ session.title }}
-        </RouterLink>
-        <span
-          v-if="sessionStatusClass(session.id)"
-          class="workbench-history-status"
-          :class="sessionStatusClass(session.id)"
-          :title="sessionStatusLabel(session.id)"
-          :aria-label="sessionStatusLabel(session.id)"
+      <template v-for="(session, index) in activeSessions" :key="session.id">
+        <div
+          class="bs-chat-history-row"
+          :class="{ active: session.id === currentId, 'is-pinned': isPinned(session.id) }"
+          @contextmenu.prevent="emit('sessionContextMenu', session, $event)"
+        >
+          <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
+            {{ session.title }}
+          </RouterLink>
+          <Icon
+            v-if="isPinned(session.id)"
+            name="pin"
+            size="xs"
+            class="workbench-history-pin-badge"
+            :title="t('workbench.sidebar.pinned')"
+            :aria-label="t('workbench.sidebar.pinned')"
+          />
+          <span
+            v-if="sessionStatusClass(session.id)"
+            class="workbench-history-status"
+            :class="sessionStatusClass(session.id)"
+            :title="sessionStatusLabel(session.id)"
+            :aria-label="sessionStatusLabel(session.id)"
+          />
+          <slot name="actions" :session="session" />
+        </div>
+        <div
+          v-if="pinnedActiveCount > 0 && index === pinnedActiveCount - 1 && pinnedActiveCount < activeSessions.length"
+          class="workbench-history-pin-divider"
+          aria-hidden="true"
         />
-        <slot name="actions" :session="session" />
-      </div>
+      </template>
 
       <details v-if="archivedSessions.length" ref="archive" class="workbench-history-archive">
         <summary>{{ t('workbench.sidebar.archived') }}</summary>
@@ -110,6 +133,7 @@
           :key="session.id"
           class="bs-chat-history-row"
           :class="{ active: session.id === currentId }"
+          @contextmenu.prevent="emit('sessionContextMenu', session, $event)"
         >
           <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
             {{ session.title }}
@@ -150,6 +174,7 @@ import WorkbenchActionMenu from '@/components/workbench/chat/WorkbenchActionMenu
 import WorkbenchProjectDialog from './WorkbenchProjectDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useWorkbenchStore } from '@/stores/workbench'
+import { compareTimestampDesc } from '@/workbench-native/workspace/types'
 import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { workbenchConversationRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
@@ -165,10 +190,11 @@ const props = withDefaults(defineProps<{
   runningIds?: string[]
   approvalIds?: string[]
   completedIds?: string[]
+  pinnedIds?: string[]
   more?: boolean
   loading?: boolean
 }>(), { sessions: () => [] })
-const emit = defineEmits<{ loadMore: []; navigate: [] }>()
+const emit = defineEmits<{ loadMore: []; navigate: []; sessionContextMenu: [session: NativeSession, event: MouseEvent] }>()
 defineSlots<{ actions?(props: { session: NativeSession }): unknown }>()
 
 const runningSet = computed(() => {
@@ -211,17 +237,45 @@ const draftProjectId = computed(() =>
     : undefined,
 )
 const currentProjectId = computed(() => draftProjectId.value ?? props.sessions.find(session => session.id === props.currentId)?.projectId)
+const effectivePinnedSet = computed(() => {
+  const set = new Set(props.pinnedIds ?? [])
+  const storePinned = workbenchStore.pinnedSessionIds
+  if (storePinned) {
+    for (const id of storePinned) set.add(id)
+  }
+  return set
+})
+
+function isPinned(id: string): boolean {
+  return effectivePinnedSet.value.has(id)
+}
+
+function sortSessions(list: NativeSession[], pinned: ReadonlySet<string>): NativeSession[] {
+  return [...list].sort((a, b) => {
+    const pinDiff = Number(pinned.has(b.id)) - Number(pinned.has(a.id))
+    if (pinDiff !== 0) return pinDiff
+    return compareTimestampDesc(a.updatedAt, b.updatedAt) || b.id.localeCompare(a.id)
+  })
+}
+
 const activeByProject = computed(() => {
   const groups: Record<string, NativeSession[]> = Object.create(null)
   for (const session of props.sessions) {
     if (!session.archived && session.projectId) (groups[session.projectId] ??= []).push(session)
   }
+  for (const key of Object.keys(groups)) {
+    groups[key] = sortSessions(groups[key]!, effectivePinnedSet.value)
+  }
   return groups
 })
 const visibleProjectIds = computed(() => new Set(projects.value.map(project => project.id)))
-const activeSessions = computed(() => props.sessions.filter(session =>
-  !session.archived && (!showProjects.value || !session.projectId || !visibleProjectIds.value.has(session.projectId))))
-const archivedSessions = computed(() => props.sessions.filter(session => session.archived))
+const activeSessions = computed(() => sortSessions(
+  props.sessions.filter(session =>
+    !session.archived && (!showProjects.value || !session.projectId || !visibleProjectIds.value.has(session.projectId))),
+  effectivePinnedSet.value,
+))
+const pinnedActiveCount = computed(() => activeSessions.value.filter(session => effectivePinnedSet.value.has(session.id)).length)
+const archivedSessions = computed(() => sortSessions(props.sessions.filter(session => session.archived), new Set()))
 const archive = ref<HTMLDetailsElement>()
 
 watch(ownerId, () => {
@@ -314,6 +368,10 @@ watchEffect(() => {
 .workbench-threads-heading { padding-bottom: 4px; }
 .workbench-history-archive { margin: 8px 0; }
 .workbench-history-archive > summary { cursor: pointer; color: var(--bc-muted); padding: 6px 10px; font-size: 12px; }
+.workbench-history-pin-badge { width: 12px; height: 12px; flex: none; color: #3478f6; opacity: 0.9; }
+.dark .workbench-history-pin-badge { color: #8ab4ff; }
+.workbench-history-pin-divider { height: 1px; margin: 6px 10px 8px; background: #eceef4; }
+.dark .workbench-history-pin-divider { background: #2a2a3c; }
 .workbench-history-status { width: 7px; height: 7px; flex: none; border-radius: 50%; }
 .workbench-history-status.workbench-history-running { background: #22a875; animation: workbench-dot-pulse 1.6s ease-in-out infinite; }
 .workbench-history-status.workbench-history-approval { background: #d97706; animation: workbench-dot-pulse 1.2s ease-in-out infinite; }

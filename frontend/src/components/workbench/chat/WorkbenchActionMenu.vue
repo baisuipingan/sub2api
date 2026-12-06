@@ -46,17 +46,35 @@ const trigger = ref<HTMLButtonElement>()
 const menu = ref<HTMLElement>()
 const open = ref(false)
 const menuId = 'workbench-action-menu-' + useId()
+const anchorPoint = ref<{ x: number; y: number } | null>(null)
 const position = ref<CSSProperties>({ left: '0px', top: '0px', maxHeight: '0px', visibility: 'hidden' })
 const buttons = () => Array.from(menu.value?.querySelectorAll<HTMLButtonElement>('button') ?? [])
 
 function measure() {
-  if (!trigger.value || !menu.value) return
-  const anchor = trigger.value.getBoundingClientRect()
-  const margin = 8, gap = 5
+  if (!menu.value) return
+  const margin = 8
   const width = menu.value.offsetWidth
+  const height = menu.value.scrollHeight + 2
+  if (anchorPoint.value) {
+    const gap = 2
+    const { x, y } = anchorPoint.value
+    const above = Math.max(0, y - margin - gap)
+    const below = Math.max(0, window.innerHeight - y - margin - gap)
+    const flip = height > below && above > below
+    const available = flip ? above : below
+    position.value = {
+      left: Math.max(margin, Math.min(x, window.innerWidth - width - margin)) + 'px',
+      top: (flip ? y - gap - Math.min(height, available) : y + gap) + 'px',
+      maxHeight: available + 'px',
+      visibility: 'visible',
+    }
+    return
+  }
+  if (!trigger.value) return
+  const anchor = trigger.value.getBoundingClientRect()
+  const gap = 5
   const above = Math.max(0, anchor.top - margin - gap)
   const below = Math.max(0, window.innerHeight - anchor.bottom - margin - gap)
-  const height = menu.value.scrollHeight + 2
   const flip = height > below && above > below
   const available = flip ? above : below
   const left = props.align === 'start' ? anchor.left : anchor.right - width
@@ -79,12 +97,21 @@ async function show(last = false) {
   items[last ? items.length - 1 : 0]?.focus({ preventScroll: true })
 }
 function close(restoreFocus = false) {
+  const fromContext = anchorPoint.value !== null
+  anchorPoint.value = null
   open.value = false
-  if (restoreFocus) trigger.value?.focus({ preventScroll: true })
+  if (restoreFocus && !fromContext) trigger.value?.focus({ preventScroll: true })
 }
 function toggle() {
   if (open.value) close(true)
-  else void show()
+  else {
+    anchorPoint.value = null
+    void show()
+  }
+}
+function openAt(point: { x: number; y: number }) {
+  anchorPoint.value = point
+  void show()
 }
 function select(item: WorkbenchAction) {
   if (item.disabled) return
@@ -94,6 +121,7 @@ function select(item: WorkbenchAction) {
 function onTriggerKey(event: KeyboardEvent) {
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
   event.preventDefault()
+  anchorPoint.value = null
   void show(event.key === 'ArrowUp')
 }
 function onMenuKey(event: KeyboardEvent) {
@@ -133,6 +161,7 @@ watch(open, enabled => {
   window.addEventListener('resize', measure)
 })
 onBeforeUnmount(detach)
+defineExpose({ openAt, close })
 </script>
 
 <style scoped>

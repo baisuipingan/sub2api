@@ -9,6 +9,16 @@ export interface NativeSession {
   projectId?: string
 }
 
+/**
+ * 按真实毫秒时间戳降序比较（同时兼容服务端带 `+08:00` 偏移与前端 UTC `Z` 字符串）。
+ */
+export function compareTimestampDesc(a: string, b: string): number {
+  const ta = Date.parse(a)
+  const tb = Date.parse(b)
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return tb - ta
+  return b.localeCompare(a)
+}
+
 export interface NativeFileVersion {
   id: string
   resourceId: string

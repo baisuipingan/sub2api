@@ -13,6 +13,7 @@ export default {
       running: 'Running',
       waitingApproval: 'Needs approval',
       completedUnread: 'Completed',
+      pinned: 'Pinned',
     },
     project: {
       createTitle: 'Create Project',
@@ -34,6 +35,8 @@ export default {
     sessionMenu: {
       more: 'More conversation actions',
       moreFor: 'More actions: {title}',
+      pin: 'Pin conversation',
+      unpin: 'Unpin conversation',
       rename: 'Rename',
       branch: 'Branch conversation',
       moveToProject: 'Move to project',
