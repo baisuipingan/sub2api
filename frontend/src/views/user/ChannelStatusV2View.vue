@@ -1,888 +1,894 @@
 <template>
-  <div class="mx-auto w-full max-w-6xl space-y-5 pb-12">
-    <!-- OxaPay 风格顶部工具栏：全局状态 + 分段时间窗（24h / 3d / 1w） -->
-    <header
-      class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#e6eaf2] bg-white px-5 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-white/[0.08] dark:bg-[#151823] sm:px-6"
-    >
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-3">
-          <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-white sm:text-xl">
-            {{ t('channelMonitorV2.statusPage.title') }}
-          </h1>
-          <span
-            class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset"
-            :class="
-              overallDegraded
-                ? 'bg-amber-50 text-amber-700 ring-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25'
-                : 'bg-emerald-50 text-emerald-700 ring-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/25'
-            "
-          >
-            <span class="relative flex h-2 w-2">
-              <span
-                class="relative inline-flex h-2 w-2 rounded-full"
-                :class="overallDegraded ? 'bg-amber-500' : 'bg-emerald-500'"
-              />
-            </span>
-            {{
-              overallDegraded
-                ? t('channelMonitorV2.statusPage.partialDegraded')
-                : t('channelMonitorV2.statusPage.allOperational')
-            }}
-          </span>
-        </div>
-        <p class="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>{{ t('channelMonitorV2.statusPage.subtitle') }}</span>
-          <span v-if="snapshot?.coverage?.data_through" class="text-slate-300 dark:text-slate-600">·</span>
-          <span v-if="snapshot?.coverage?.data_through" class="tabular-nums">
-            {{ t('channelMonitorV2.updatedTo', { time: formatUpdatedTime(snapshot.coverage.data_through) }) }}
-          </span>
-        </p>
+  <div class="oxa-status-page mx-auto max-w-[1380px] space-y-6 pb-10">
+    <!-- OxaPay 极简无框单行控制栏（与全局 Topbar 标题自然融合，无多余白色大横幅） -->
+    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <!-- 左侧：平台分类分段切换（带各平台官方彩色品牌 Logo） -->
+      <div
+        v-if="platformTabs.length > 0"
+        role="tablist"
+        aria-label="平台分类筛选"
+        class="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-gray-200/70 bg-gray-100/90 p-1 text-xs dark:border-[#2c2f44] dark:bg-[#161826]"
+      >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="selectedPlatform === null"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-all"
+          :class="
+            selectedPlatform === null
+              ? 'bg-white font-semibold text-gray-900 shadow-sm dark:bg-[#272b3f] dark:text-white'
+              : 'font-medium text-gray-500 hover:text-gray-800 dark:text-[#9096b0] dark:hover:text-white'
+          "
+          @click="selectPlatform(null)"
+        >
+          全部
+        </button>
+        <button
+          v-for="tab in platformTabs"
+          :key="tab.platform"
+          type="button"
+          role="tab"
+          :aria-selected="selectedPlatform === tab.platform"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-all"
+          :class="
+            selectedPlatform === tab.platform
+              ? 'bg-white font-semibold text-gray-900 shadow-sm dark:bg-[#272b3f] dark:text-white'
+              : 'font-medium text-gray-500 hover:text-gray-800 dark:text-[#9096b0] dark:hover:text-white'
+          "
+          @click="selectPlatform(tab.platform)"
+        >
+          <ProviderIcon :provider="tab.platform" colored :size="15" class="shrink-0" />
+          <span>{{ tab.label }}</span>
+        </button>
       </div>
+      <div v-else />
 
-      <div class="flex flex-wrap items-center gap-2">
+      <!-- 右侧：时间范围分段器 + 运行状态轻胶囊 + 刷新按钮（严格对齐 OxaPay 工具栏规范） -->
+      <div class="flex flex-wrap items-center gap-2.5">
         <div
-          class="inline-flex items-center rounded-xl border border-[#e6eaf2] bg-[#f6f8fc] p-1 dark:border-white/[0.08] dark:bg-[#0e111a]"
-          role="group"
+          role="tablist"
           :aria-label="t('channelMonitorV2.timeRange')"
+          class="inline-flex items-center rounded-xl border border-gray-200/70 bg-gray-100/90 p-1 text-xs dark:border-[#2c2f44] dark:bg-[#161826]"
         >
           <button
-            v-for="opt in rangeOptions"
-            :key="opt.value"
+            v-for="rangeOption in RANGE_OPTIONS"
+            :key="rangeOption"
             type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-medium transition-all"
+            role="tab"
+            :aria-selected="selectedRange === rangeOption"
+            class="rounded-lg px-3 py-1.5 transition-all"
             :class="
-              selectedRange === opt.value
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-[#1f2433] dark:text-white'
-                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              selectedRange === rangeOption
+                ? 'bg-white font-semibold text-gray-900 shadow-sm dark:bg-[#272b3f] dark:text-white'
+                : 'font-medium text-gray-500 hover:text-gray-800 dark:text-[#9096b0] dark:hover:text-white'
             "
-            @click="selectedRange = opt.value"
+            @click="selectRange(rangeOption)"
           >
-            {{ opt.label }}
+            {{ t(`channelMonitorV2.ranges.${rangeOption}`) }}
           </button>
         </div>
+
+        <span
+          class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
+          :class="overallStatusBadgeClass"
+        >
+          <span class="h-1.5 w-1.5 rounded-full" :class="overallStatusDotClass" />
+          {{
+            hasAnyDegraded
+              ? t('channelMonitorV2.statusPage.partialDegraded')
+              : t('channelMonitorV2.statusPage.allOperational')
+          }}
+        </span>
 
         <button
           type="button"
-          class="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#e6eaf2] bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-800 disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#151823] dark:text-slate-400 dark:hover:bg-white/[0.04] dark:hover:text-slate-200"
-          :title="t('channelMonitorV2.statusPage.refreshAria')"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 disabled:opacity-50 dark:text-[#9096b0] dark:hover:bg-[#23273b] dark:hover:text-white"
           :aria-label="t('channelMonitorV2.statusPage.refreshAria')"
+          :title="updatedAtLabel ? t('channelMonitorV2.updatedTo', { time: updatedAtLabel }) : t('channelMonitorV2.statusPage.refreshAria')"
           :disabled="loading"
-          @click="reload(false)"
+          @click="refreshAll"
         >
-          <Icon name="refresh" size="sm" :class="loading || refreshing ? 'animate-spin' : ''" />
+          <Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />
         </button>
       </div>
-    </header>
-
-    <!-- 首次开启被动聚合的历史回补进度条 -->
-    <div
-      v-if="bootstrapActive"
-      class="rounded-2xl border border-blue-200/80 bg-blue-50/70 px-5 py-3 dark:border-blue-500/20 dark:bg-blue-950/30"
-      role="status"
-      aria-live="polite"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span class="font-semibold text-blue-900 dark:text-blue-200">
-          {{ t('channelMonitorV2.bootstrap.title') }}
-        </span>
-        <span class="font-medium tabular-nums text-blue-700 dark:text-blue-300">
-          {{ t('channelMonitorV2.bootstrap.progress', { percent: bootstrapPercent }) }}
-        </span>
-      </div>
-      <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-blue-200/70 dark:bg-blue-900/50">
-        <div
-          class="h-full rounded-full bg-[#3478f6] transition-[width] duration-500 ease-out"
-          :style="{ width: `${bootstrapPercent}%` }"
-        />
-      </div>
     </div>
 
-    <!-- 轻量分组筛选 + 四态极简图例 -->
-    <div class="flex flex-wrap items-center justify-between gap-3 px-0.5">
-      <div class="flex flex-wrap items-center gap-1.5">
-        <template v-if="groupFilterOptions.length > 1">
-          <button
-            type="button"
-            class="rounded-full px-3 py-1 text-xs font-medium transition"
-            :class="
-              selectedGroupId === null
-                ? 'bg-[#3478f6] text-white shadow-sm'
-                : 'border border-[#e6eaf2] bg-white text-slate-600 hover:border-slate-300 dark:border-white/[0.08] dark:bg-[#151823] dark:text-slate-300'
-            "
-            @click="selectedGroupId = null"
-          >
-            {{ t('channelMonitorV2.statusPage.allGroups') }}
-          </button>
-          <button
-            v-for="g in groupFilterOptions"
-            :key="g.id"
-            type="button"
-            class="rounded-full px-3 py-1 text-xs font-medium transition"
-            :class="
-              selectedGroupId === g.id
-                ? 'bg-[#3478f6] text-white shadow-sm'
-                : 'border border-[#e6eaf2] bg-white text-slate-600 hover:border-slate-300 dark:border-white/[0.08] dark:bg-[#151823] dark:text-slate-300'
-            "
-            @click="selectedGroupId = g.id"
-          >
-            {{ g.name }}
-          </button>
-        </template>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-4 text-[11.5px] text-slate-500 dark:text-slate-400">
-        <span class="inline-flex items-center gap-1.5">
-          <i class="legend-dot bar-healthy" />
-          {{ t('channelMonitorV2.statusPage.legend.healthy') }}
-        </span>
-        <span class="inline-flex items-center gap-1.5">
-          <i class="legend-dot bar-quiet" />
-          {{ t('channelMonitorV2.statusPage.legend.quiet') }}
-        </span>
-        <span class="inline-flex items-center gap-1.5">
-          <i class="legend-dot bar-warning" />
-          {{ t('channelMonitorV2.statusPage.legend.warning') }}
-        </span>
-        <span class="inline-flex items-center gap-1.5">
-          <i class="legend-dot bar-critical" />
-          {{ t('channelMonitorV2.statusPage.legend.critical') }}
-        </span>
-      </div>
-    </div>
-
-    <!-- 骨架加载 -->
-    <div v-if="loading && !matrix" class="grid grid-cols-1 gap-4 md:grid-cols-2">
+    <!-- 初次加载骨架 -->
+    <div v-if="loading && platformBlocks.length === 0" class="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <div
         v-for="i in 4"
         :key="i"
-        class="h-36 animate-pulse rounded-2xl border border-[#e6eaf2] bg-white p-4 dark:border-white/[0.08] dark:bg-[#151823]"
+        class="h-[138px] animate-pulse rounded-[14px] border border-[#e5e7ef] bg-white p-4 dark:border-[#2c2f44] dark:bg-[#1e2030]"
       />
     </div>
 
     <!-- 空状态 -->
-    <div
-      v-else-if="visibleGroupSections.length === 0"
-      class="rounded-2xl border border-[#e6eaf2] bg-white py-12 dark:border-white/[0.08] dark:bg-[#151823]"
-    >
-      <EmptyState
-        :title="t('channelMonitorV2.statusPage.emptyTitle')"
-        :description="t('channelMonitorV2.statusPage.emptyDescription')"
-      />
-    </div>
+    <EmptyState
+      v-else-if="!loading && platformBlocks.length === 0"
+      :title="t('channelMonitorV2.statusPage.emptyTitle')"
+      :description="t('channelMonitorV2.statusPage.emptyDescription')"
+    />
 
-    <!-- 分组分区 + Krill 风格 2 列 OxaPay 卡片 -->
-    <div v-else class="space-y-7">
+    <!-- 按平台大区块归类 -> 自定义顺序渠道分组 -> 2列 Krill × OxaPay 模型卡片 -->
+    <div v-else class="space-y-8">
       <section
-        v-for="group in visibleGroupSections"
-        :key="group.groupId"
-        class="space-y-3"
+        v-for="block in platformBlocks"
+        :key="block.platform"
+        class="oxa-platform-block space-y-5"
       >
-        <div class="flex items-center gap-2.5 px-0.5">
-          <span class="relative flex h-2.5 w-2.5">
+        <!-- 平台大区块头（带彩色官方品牌 Logo） -->
+        <div
+          class="flex items-center justify-between border-b border-gray-200/75 pb-2.5 dark:border-[#2a2d42]"
+        >
+          <div class="flex items-center gap-2.5">
             <span
-              v-if="group.state === 'healthy'"
-              class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50"
-            />
-            <span
-              class="relative inline-flex h-2.5 w-2.5 rounded-full"
-              :class="
-                group.state === 'critical'
-                  ? 'bg-red-500'
-                  : group.state === 'warning'
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500'
-              "
-            />
-          </span>
-          <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
-            {{ group.groupName }}
-          </h2>
-          <span
-            class="rounded-md border border-[#e6eaf2] bg-[#f6f8fc] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:border-white/[0.08] dark:bg-[#1c2030] dark:text-slate-400"
-          >
-            {{ platformDisplayLabel(group.platform) }}
-          </span>
+              class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200/80 bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] dark:border-[#30344c] dark:bg-[#23263a]"
+            >
+              <ProviderIcon :provider="block.platform" colored :size="16" />
+            </span>
+            <h2 class="text-[15px] font-semibold tracking-[-0.01em] text-[#171923] dark:text-[#f2f4fb]">
+              {{ block.label }}
+            </h2>
+            <span class="text-[12px] text-[#8c93aa] dark:text-[#767c96]">
+              {{ block.groups.length }} 个渠道
+            </span>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <article
-            v-for="card in group.cards"
-            :key="card.key"
-            class="oxapay-model-card rounded-2xl border border-[#e6eaf2] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition hover:border-slate-300/90 dark:border-white/[0.08] dark:bg-[#151823] dark:hover:border-white/[0.14]"
-          >
-            <!-- 模型标题 + 整体可用率 -->
-            <div class="flex items-center justify-between gap-3">
-              <div class="flex min-w-0 items-center gap-2">
-                <span :class="providerColorClass(card.row.platform)" class="shrink-0">
-                  <ProviderIcon :provider="card.row.platform" :size="17" />
-                </span>
-                <h3 class="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {{ modelDisplayName(card.row.model) }}
-                </h3>
-              </div>
-              <span
-                class="shrink-0 text-xs font-semibold tabular-nums"
-                :class="uptimeTextClass(card)"
+        <!-- 平台内各个渠道分组（按管理员配置顺序从上到下展示，不再挂灰扑扑的平台小方框） -->
+        <div class="space-y-5">
+          <div v-for="section in block.groups" :key="section.sectionKey" class="space-y-2.5">
+            <!-- 纯净分组标题行 -->
+            <div class="flex items-center gap-2 px-0.5">
+              <span class="h-2 w-2 rounded-full" :class="sectionDotClass(section)" />
+              <h3 class="text-[13.5px] font-semibold text-[#232738] dark:text-[#e6e9f4]">
+                {{ section.title }}
+              </h3>
+            </div>
+
+            <!-- 2 列模型监控卡片网格 -->
+            <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <article
+                v-for="card in section.cards"
+                :key="card.cardKey"
+                class="krill-status-card rounded-[14px] border border-[#e5e7ef] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.03)] transition-colors hover:border-[#d5dae8] dark:border-[#2c2f44] dark:bg-[#1e2030] dark:hover:border-[#3c415e]"
               >
-                {{ card.hasTraffic ? formatUptime(1 - card.row.metrics.error_rate) : t('channelMonitorV2.statusPage.states.healthy') }}
-              </span>
-            </div>
+                <!-- 卡片顶栏：左侧彩色官方平台 Logo + 模型名，右侧等权平分可用率百分比 -->
+                <div class="mb-3 flex items-center justify-between gap-3">
+                  <div class="flex min-w-0 items-center gap-2">
+                    <ProviderIcon :provider="card.platform" colored :size="18" class="shrink-0" />
+                    <span class="truncate font-mono text-[13.5px] font-semibold text-[#171923] dark:text-[#f2f4fb]">
+                      {{ card.modelLabel }}
+                    </span>
+                  </div>
+                  <span
+                    class="shrink-0 font-mono text-[13px] font-semibold tabular-nums"
+                    :class="uptimeTextClass(card.uptimeState)"
+                  >
+                    {{ card.uptimeText }}
+                  </span>
+                </div>
 
-            <!-- 高密度竖条矩阵：72 根（24h/3d）或 84 根（1w） -->
-            <div class="mt-3 flex h-6 items-stretch gap-[2px]">
-              <span
-                v-for="slot in card.slots"
-                :key="slot.startMs"
-                class="status-bar flex-1 rounded-[2px] transition-transform duration-150 hover:scale-y-110"
-                :class="slot.barClass"
-                tabindex="0"
-                role="img"
-                :aria-label="slotAriaLabel(card, slot)"
-                @mouseenter="openTooltip($event, card, slot)"
-                @mousemove="moveTooltip($event)"
-                @mouseleave="closeTooltip"
-                @focus="openTooltip($event, card, slot)"
-                @blur="closeTooltip"
-              />
-            </div>
+                <!-- Krill 风格饱满绿色状态块阵（1d=48格, 3d=48格, 1w=56格；无调用默认全绿，无悬停弹窗） -->
+                <div
+                  class="krill-bars-grid"
+                  :style="{ '--bar-count': card.slots.length }"
+                  role="img"
+                  :aria-label="`${card.modelLabel} ${card.uptimeText}`"
+                >
+                  <span
+                    v-for="slot in card.slots"
+                    :key="slot.index"
+                    class="krill-bar"
+                    :class="slot.barClass"
+                  />
+                </div>
 
-            <!-- 时间轴刻度 -->
-            <div class="mt-1.5 flex items-center justify-between text-[10.5px] text-slate-400 dark:text-slate-500">
-              <span>{{ axisStartLabel }}</span>
-              <span>{{ t('channelMonitorV2.statusPage.axisEnd') }}</span>
-            </div>
+                <!-- 左右时间边界 -->
+                <div
+                  class="mt-1.5 flex items-center justify-between text-[11px] text-[#9aa0b8] dark:text-[#6f7590]"
+                >
+                  <span>{{ t(`channelMonitorV2.statusPage.axisStart.${selectedRange}`) }}</span>
+                  <span>{{ t('channelMonitorV2.statusPage.axisEnd') }}</span>
+                </div>
 
-            <!-- 底部单行核心指标 -->
-            <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-slate-100 pt-2.5 text-xs dark:border-white/[0.06]">
-              <template v-if="card.isImage">
-                <div class="inline-flex items-baseline gap-1.5">
-                  <span class="text-slate-400 dark:text-slate-500">
-                    {{ t('channelMonitorV2.statusPage.metrics.avgImageSpeed') }}
-                  </span>
-                  <span class="font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                    {{ formatDurationSeconds(card.row.metrics.duration?.avg_ms ?? card.row.metrics.duration?.p50_ms) }}
-                  </span>
+                <!-- 底部核心指标行（直接沿用最后一条健康记录） -->
+                <div
+                  v-if="card.isImage"
+                  class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#f1f3f8] pt-2.5 text-[12px] dark:border-[#292c40]"
+                >
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                      {{ t('channelMonitorV2.statusPage.metrics.avgImageSpeed') }}
+                    </span>
+                    <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
+                      {{ card.metricsText.imageSpeed }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                      {{ t('channelMonitorV2.statusPage.metrics.availability') }}
+                    </span>
+                    <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
+                      {{ card.uptimeText }}
+                    </span>
+                  </div>
                 </div>
-              </template>
-              <template v-else>
-                <div class="inline-flex items-baseline gap-1.5">
-                  <span class="text-slate-400 dark:text-slate-500">
-                    {{ t('channelMonitorV2.statusPage.metrics.ttftP90') }}
-                  </span>
-                  <span class="font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                    {{ formatLatencySeconds(card.row.metrics.ttft) }}
-                  </span>
+                <div
+                  v-else
+                  class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#f1f3f8] pt-2.5 text-[12px] dark:border-[#292c40]"
+                >
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                      {{ t('channelMonitorV2.statusPage.metrics.ttftP90') }}
+                    </span>
+                    <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
+                      {{ card.metricsText.ttft }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                      {{ t('channelMonitorV2.statusPage.metrics.avgThroughput') }}
+                    </span>
+                    <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
+                      {{ card.metricsText.tps }}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                      {{ t('channelMonitorV2.statusPage.metrics.cacheRate') }}
+                    </span>
+                    <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
+                      {{ card.metricsText.cacheRate }}
+                    </span>
+                  </div>
                 </div>
-                <div class="inline-flex items-baseline gap-1.5">
-                  <span class="text-slate-400 dark:text-slate-500">
-                    {{ t('channelMonitorV2.statusPage.metrics.avgThroughput') }}
-                  </span>
-                  <span class="font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                    {{ formatOutputTps(card.row.metrics.output_tps) }}
-                  </span>
-                </div>
-                <div class="inline-flex items-baseline gap-1.5">
-                  <span class="text-slate-400 dark:text-slate-500">
-                    {{ t('channelMonitorV2.statusPage.metrics.cacheRate') }}
-                  </span>
-                  <span class="font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                    {{ card.hasTraffic ? formatCachePercent(card.row.metrics.cache_rate) : '-' }}
-                  </span>
-                </div>
-              </template>
+              </article>
             </div>
-          </article>
+          </div>
         </div>
       </section>
     </div>
-
-    <!-- 丝滑 Hover 浮层（含防溢出定位） -->
-    <Teleport to="body">
-      <div
-        v-if="tooltip.visible"
-        class="krill-bar-tooltip"
-        :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }"
-        role="tooltip"
-      >
-        <div class="flex items-center justify-between gap-3 border-b border-white/10 pb-1.5">
-          <span class="font-medium tabular-nums text-slate-200">{{ tooltip.timeRange }}</span>
-          <span
-            class="inline-flex items-center gap-1 font-medium"
-            :class="tooltip.stateTextClass"
-          >
-            <i class="h-1.5 w-1.5 rounded-full bg-current" />
-            {{ tooltip.stateLabel }}
-          </span>
-        </div>
-        <div class="mt-1.5 space-y-1 text-[11.5px] text-slate-300">
-          <div v-for="(line, idx) in tooltip.lines" :key="idx" class="tabular-nums">
-            {{ line }}
-          </div>
-        </div>
-      </div>
-    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
-import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import * as api from '@/api/channelMonitorV2'
 import type {
-  LatencyMetric,
+  MonitorHealth,
   MonitorMatrixBucket,
   MonitorMatrixResponse,
   MonitorMatrixRow,
-  MonitorRange,
+  MonitorMetric,
   MonitorSnapshot,
 } from '@/api/channelMonitorV2'
 
 type StatusRange = '1d' | '3d' | '1w'
-type BarClass = 'bar-healthy' | 'bar-quiet' | 'bar-warning' | 'bar-critical'
+type BarState = 'healthy' | 'warning' | 'critical'
 
-interface AlignedSlot {
-  startMs: number
-  endMs: number
+interface BarSlot {
+  index: number
+  barClass: 'bar-healthy' | 'bar-warning' | 'bar-critical'
   bucket: MonitorMatrixBucket | null
-  barClass: BarClass
-  stateKind: 'healthy' | 'quiet' | 'warning' | 'critical'
 }
 
-interface ModelCardItem {
-  key: string
-  row: MonitorMatrixRow
-  isImage: boolean
-  hasTraffic: boolean
-  slots: AlignedSlot[]
-}
-
-interface GroupSection {
+interface CardViewModel {
+  cardKey: string
+  platform: string
   groupId: number
   groupName: string
+  modelLabel: string
+  isImage: boolean
+  uptime: number
+  uptimeText: string
+  uptimeState: BarState
+  slots: BarSlot[]
+  metricsText: {
+    ttft: string
+    tps: string
+    cacheRate: string
+    imageSpeed: string
+  }
+}
+
+interface SectionViewModel {
+  sectionKey: string
+  groupId: number
+  title: string
   platform: string
-  state: 'healthy' | 'warning' | 'critical'
-  cards: ModelCardItem[]
+  cards: CardViewModel[]
 }
 
-const IMAGE_MODEL_RE = /(^|[-_])image($|[-_])|dall-e|imagen|flux|midjourney/i
+interface PlatformBlockViewModel {
+  platform: string
+  label: string
+  groups: SectionViewModel[]
+}
 
+const props = withDefaults(defineProps<{ admin?: boolean }>(), {
+  admin: false,
+})
+
+const RANGE_OPTIONS: StatusRange[] = ['1d', '3d', '1w']
 const RANGE_META: Record<StatusRange, { bucketSeconds: number; maxBars: number }> = {
-  '1d': { bucketSeconds: 1200, maxBars: 72 },
-  '3d': { bucketSeconds: 3600, maxBars: 72 },
-  '1w': { bucketSeconds: 7200, maxBars: 84 },
+  '1d': { bucketSeconds: 1800, maxBars: 48 },
+  '3d': { bucketSeconds: 5400, maxBars: 48 },
+  '1w': { bucketSeconds: 10800, maxBars: 56 },
+}
+const IMAGE_MODEL_TOKENS = ['gpt-image', 'dall-e', 'flux', 'midjourney', 'imagen', 'recraft', 'ideogram']
+const PLATFORM_LABELS: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+  grok: 'Grok',
+  deepseek: 'DeepSeek',
+  kimi: 'Kimi',
+  zhipu: 'Zhipu GLM',
+  minimax: 'MiniMax',
+  antigravity: 'Antigravity',
+  opencode_go: 'OpenCode',
+  kiro: 'Kiro',
 }
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const authStore = useAuthStore()
 const appStore = useAppStore()
-const { t, locale } = useI18n()
 
-const isAdmin = computed(() => authStore.isAdmin)
-const selectedRange = ref<StatusRange>(parseRange(route.query.range))
-const selectedGroupId = ref<number | null>(parseGroupQuery(route.query.group))
-
+const selectedRange = ref<StatusRange>(normalizeRange(route.query.range))
+const selectedPlatform = ref<string | null>(normalizePlatformQuery(route.query.platform))
+const loading = ref(false)
 const snapshot = ref<MonitorSnapshot | null>(null)
 const matrix = ref<MonitorMatrixResponse | null>(null)
-const loading = ref(false)
-const refreshing = ref(false)
+const fallbackMatrix1w = ref<MonitorMatrixResponse | null>(null)
 
-let abortController: AbortController | null = null
-let reqSeq = 0
-let refreshTimer: number | null = null
+let activeAbort: AbortController | null = null
 
-const tooltip = reactive({
-  visible: false,
-  x: 0,
-  y: 0,
-  timeRange: '',
-  stateLabel: '',
-  stateTextClass: 'text-emerald-400',
-  lines: [] as string[],
-})
-
-const rangeOptions = computed(() => [
-  { value: '1d' as StatusRange, label: t('channelMonitorV2.ranges.1d') },
-  { value: '3d' as StatusRange, label: t('channelMonitorV2.ranges.3d') },
-  { value: '1w' as StatusRange, label: t('channelMonitorV2.ranges.1w') },
-])
-
-const axisStartLabel = computed(() => t(`channelMonitorV2.statusPage.axisStart.${selectedRange.value}`))
-
-const bootstrapActive = computed(() => Boolean(snapshot.value?.coverage?.bootstrap?.active))
-const bootstrapPercent = computed(() => {
-  const raw = snapshot.value?.coverage?.bootstrap?.progress_percent
-  if (typeof raw !== 'number' || Number.isNaN(raw)) return 0
-  return Math.min(100, Math.max(0, Math.round(raw)))
-})
-
-const thresholds = computed(() => ({
-  warningErrorRate: snapshot.value?.config?.health_thresholds?.warning_error_rate ?? 0.05,
-  criticalErrorRate: snapshot.value?.config?.health_thresholds?.critical_error_rate ?? 0.2,
-}))
-
-const slotWindowBounds = computed(() => {
-  const meta = RANGE_META[selectedRange.value]
-  const cov = matrix.value?.coverage ?? snapshot.value?.coverage
-  const bucketSeconds = cov?.bucket_seconds && cov.bucket_seconds > 0 ? cov.bucket_seconds : meta.bucketSeconds
-  const stepMs = bucketSeconds * 1000
-  const parsedEnd = cov?.requested_end ? Date.parse(cov.requested_end) : Number.NaN
-  const nowAligned = Math.ceil(Date.now() / stepMs) * stepMs
-  const endMs = Number.isFinite(parsedEnd) ? Math.floor(parsedEnd / stepMs) * stepMs : nowAligned
-  const startMs = endMs - meta.maxBars * stepMs
-  return { startMs, endMs, stepMs, maxBars: meta.maxBars }
-})
-
-const groupSections = computed<GroupSection[]>(() => {
-  const items = (matrix.value?.items || []).filter(row => row.group_id != null && Number(row.group_id) > 0)
-  const byGroup = new Map<number, { groupName: string; platform: string; rows: MonitorMatrixRow[] }>()
-
-  for (const row of items) {
-    const gid = Number(row.group_id)
-    let bucket = byGroup.get(gid)
-    if (!bucket) {
-      bucket = {
-        groupName: row.group_name || `#${gid}`,
-        platform: row.platform,
-        rows: [],
-      }
-      byGroup.set(gid, bucket)
-    }
-    bucket.rows.push(row)
-  }
-
-  const sections: GroupSection[] = []
-  const { startMs, stepMs, maxBars } = slotWindowBounds.value
-  const warnThreshold = thresholds.value.warningErrorRate
-  const critThreshold = thresholds.value.criticalErrorRate
-
-  for (const [groupId, group] of byGroup.entries()) {
-    const hasNamedModel = group.rows.some(r => r.model && r.model !== '__other__')
-    // 严格遵守管理员勾选的具名模型清单：有具名模型时自动隐去兜底的 __other__ 行
-    const filteredRows = hasNamedModel ? group.rows.filter(r => r.model !== '__other__') : group.rows
-
-    const cards: ModelCardItem[] = filteredRows.map((row) => {
-      const bucketMap = new Map<number, MonitorMatrixBucket>()
-      for (const b of row.buckets || []) {
-        const ms = Date.parse(b.bucket_start)
-        if (!Number.isFinite(ms)) continue
-        const aligned = Math.floor(ms / stepMs) * stepMs
-        bucketMap.set(aligned, b)
-      }
-
-      const slots: AlignedSlot[] = []
-      for (let i = 0; i < maxBars; i++) {
-        const slotStart = startMs + i * stepMs
-        const b = bucketMap.get(slotStart) ?? null
-        let barClass: BarClass = 'bar-quiet'
-        let stateKind: AlignedSlot['stateKind'] = 'quiet'
-        if (b) {
-          const errRate = b.metrics.error_rate ?? 0
-          if (errRate >= critThreshold) {
-            barClass = 'bar-critical'
-            stateKind = 'critical'
-          } else if (errRate >= warnThreshold) {
-            barClass = 'bar-warning'
-            stateKind = 'warning'
-          } else {
-            barClass = 'bar-healthy'
-            stateKind = 'healthy'
-          }
-        }
-        slots.push({
-          startMs: slotStart,
-          endMs: slotStart + stepMs,
-          bucket: b,
-          barClass,
-          stateKind,
-        })
-      }
-
-      const hasTraffic = slots.some(s => s.bucket !== null)
-      return {
-        key: `${groupId}:${row.platform}:${row.model || ''}`,
-        row,
-        isImage: IMAGE_MODEL_RE.test(row.model || ''),
-        hasTraffic,
-        slots,
-      }
-    })
-
-    if (cards.length === 0) continue
-
-    // 组级状态判定：最近 3 个窗口有异常/波动，或整组汇总错误率超阈值
-    let groupState: GroupSection['state'] = 'healthy'
-    for (const card of cards) {
-      const tail = card.slots.slice(-3)
-      if (tail.some(s => s.stateKind === 'critical') || (card.hasTraffic && card.row.metrics.error_rate >= critThreshold)) {
-        groupState = 'critical'
-        break
-      }
-      if (tail.some(s => s.stateKind === 'warning') || (card.hasTraffic && card.row.metrics.error_rate >= warnThreshold)) {
-        groupState = 'warning'
-      }
-    }
-
-    sections.push({
-      groupId,
-      groupName: group.groupName,
-      platform: group.platform,
-      state: groupState,
-      cards,
-    })
-  }
-
-  return sections
-})
-
-const groupFilterOptions = computed(() =>
-  groupSections.value.map(g => ({ id: g.groupId, name: g.groupName })),
-)
-
-const visibleGroupSections = computed(() => {
-  if (selectedGroupId.value === null) return groupSections.value
-  const matched = groupSections.value.filter(g => g.groupId === selectedGroupId.value)
-  return matched.length ? matched : groupSections.value
-})
-
-const overallDegraded = computed(() =>
-  groupSections.value.some(g => g.state === 'warning' || g.state === 'critical'),
-)
-
-function parseRange(raw: unknown): StatusRange {
-  const val = String(raw || '')
-  return val === '3d' || val === '1w' || val === '1d' ? val : '1d'
+function normalizeRange(raw: unknown): StatusRange {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (val === '3d' || val === '1w') return val
+  return '1d'
 }
 
-function parseGroupQuery(raw: unknown): number | null {
-  const n = Number(raw)
-  return Number.isInteger(n) && n > 0 ? n : null
+function normalizePlatformQuery(raw: unknown): string | null {
+  const val = Array.isArray(raw) ? raw[0] : raw
+  if (typeof val !== 'string' || !val.trim()) return null
+  return val.trim().toLowerCase()
 }
 
-function syncQuery() {
-  void router.replace({
-    query: {
-      range: selectedRange.value,
-      group: selectedGroupId.value ? String(selectedGroupId.value) : undefined,
-    },
-  })
+function formatPlatformLabel(platform: string): string {
+  const key = platform.trim().toLowerCase()
+  return PLATFORM_LABELS[key] || platform.toUpperCase()
 }
 
-async function reload(silent = true) {
-  abortController?.abort()
-  const ctrl = new AbortController()
-  abortController = ctrl
-  const seq = ++reqSeq
-  refreshing.value = true
-  if (!silent) loading.value = true
-
-  const filter = {
-    range: selectedRange.value as MonitorRange,
-    platforms: [],
-    groupIds: [],
-    models: [],
-  }
-
-  try {
-    const [nextSnapshot, nextMatrix] = await Promise.all([
-      api.getSnapshot(filter, isAdmin.value, ctrl.signal),
-      api.getMatrix(filter, 'platform_group_model', isAdmin.value, ctrl.signal),
-    ])
-    if (seq !== reqSeq) return
-    snapshot.value = nextSnapshot
-    matrix.value = nextMatrix
-    scheduleRefresh()
-  } catch (error) {
-    const err = error as { name?: string; code?: string }
-    if (err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
-      return
-    }
-    appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.loadFailed')))
-  } finally {
-    if (seq === reqSeq) {
-      loading.value = false
-      refreshing.value = false
-    }
-  }
+function isImageModel(model: string | undefined): boolean {
+  if (!model) return false
+  const lower = model.toLowerCase()
+  return IMAGE_MODEL_TOKENS.some((token) => lower.includes(token))
 }
 
-function scheduleRefresh() {
-  if (refreshTimer !== null) {
-    window.clearInterval(refreshTimer)
-    refreshTimer = null
-  }
-  const seconds = bootstrapActive.value
-    ? 15
-    : Math.max(60, snapshot.value?.config?.refresh_interval_seconds || 60)
-  refreshTimer = window.setInterval(() => {
-    if (document.hidden || loading.value || refreshing.value) return
-    void reload(true)
-  }, seconds * 1000)
-}
-
-function modelDisplayName(model?: string): string {
-  if (!model) return t('channelMonitorV2.otherModels')
-  return model === '__other__' ? t('channelMonitorV2.otherModels') : model
-}
-
-function platformDisplayLabel(platform: string): string {
-  const map: Record<string, string> = {
-    openai: 'OpenAI',
-    anthropic: 'Anthropic',
-    gemini: 'Gemini',
-    grok: 'Grok',
-    deepseek: 'DeepSeek',
-    kimi: 'Kimi',
-    zhipu: 'GLM',
-    minimax: 'MiniMax',
-    antigravity: 'Antigravity',
-    kiro: 'Kiro',
-  }
-  return map[platform.toLowerCase()] || platform
-}
-
-function providerColorClass(platform: string): string {
-  switch (platform.toLowerCase()) {
-    case 'openai':
-      return 'text-[#10a37f] dark:text-[#34d399]'
-    case 'anthropic':
-    case 'kiro':
-      return 'text-[#d97757] dark:text-[#fb923c]'
-    case 'gemini':
-      return 'text-[#2563eb] dark:text-[#60a5fa]'
-    case 'grok':
-      return 'text-slate-900 dark:text-slate-100'
-    case 'deepseek':
-      return 'text-[#3b82f6] dark:text-[#60a5fa]'
-    case 'kimi':
-      return 'text-indigo-600 dark:text-indigo-400'
-    case 'zhipu':
-      return 'text-cyan-600 dark:text-cyan-400'
-    case 'minimax':
-      return 'text-rose-500 dark:text-rose-400'
-    default:
-      return 'text-slate-700 dark:text-slate-200'
-  }
-}
-
-function uptimeTextClass(card: ModelCardItem): string {
-  if (!card.hasTraffic) return 'text-emerald-600 dark:text-emerald-400'
-  const errRate = card.row.metrics.error_rate ?? 0
-  if (errRate >= thresholds.value.criticalErrorRate) return 'text-red-500 dark:text-red-400'
-  if (errRate >= thresholds.value.warningErrorRate) return 'text-amber-500 dark:text-amber-400'
-  return 'text-emerald-600 dark:text-emerald-400'
-}
-
-function formatUptime(ratio: number): string {
-  const pct = Math.max(0, Math.min(100, (ratio || 0) * 100))
-  return `${pct.toFixed(pct >= 99.95 || pct === 0 ? 1 : 2).replace(/\.00$/, '.0')}%`
-}
-
-function formatSecondsFromMs(ms: number | null | undefined): string {
+function formatLatencyMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return '-'
-  const sec = ms / 1000
-  return sec >= 10 ? `${sec.toFixed(1)}s` : `${sec.toFixed(2)}s`
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
+  return `${Math.round(ms)}ms`
 }
 
-function formatLatencySeconds(latency?: LatencyMetric | null): string {
-  if (!latency) return '-'
-  return formatSecondsFromMs(latency.p90_ms ?? latency.p50_ms ?? latency.avg_ms)
-}
-
-function formatDurationSeconds(ms: number | null | undefined): string {
-  return formatSecondsFromMs(ms)
-}
-
-function formatOutputTps(tps: number | null | undefined): string {
+function formatTps(tps: number | null | undefined): string {
   if (tps == null || !Number.isFinite(tps) || tps <= 0) return '-'
   return `${tps.toFixed(1)} tok/s`
 }
 
-function formatCachePercent(rate: number | null | undefined): string {
-  if (rate == null || !Number.isFinite(rate)) return '-'
-  return `${Math.max(0, Math.min(100, rate * 100)).toFixed(1)}%`
+function formatPercent(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || value < 0) return '-'
+  return `${(value * 100).toFixed(1)}%`
 }
 
-function formatUpdatedTime(iso: string): string {
-  return new Intl.DateTimeFormat(locale.value || undefined, {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(iso))
+function formatUptimePercent(value: number): string {
+  const clamped = Math.max(0, Math.min(1, value))
+  if (clamped >= 1) return '100.0%'
+  // 极接近 100% 但确有报错时不误四舍五入为 100.0%
+  if (clamped > 0.9994) return '99.9%'
+  return `${(clamped * 100).toFixed(1)}%`
 }
 
-function formatSlotRange(startMs: number, endMs: number): string {
-  const fmtDate = (ms: number) =>
-    new Intl.DateTimeFormat(locale.value || undefined, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(ms))
-  const fmtTime = (ms: number) =>
-    new Intl.DateTimeFormat(locale.value || undefined, {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(ms))
-  return `${fmtDate(startMs)} – ${fmtTime(endMs)}`
+function extractTtftMs(metric: MonitorMetric | undefined): number | null {
+  if (!metric?.ttft) return null
+  const candidate = metric.ttft.p90_ms ?? metric.ttft.p50_ms ?? metric.ttft.avg_ms
+  return candidate != null && Number.isFinite(candidate) && candidate > 0 ? candidate : null
 }
 
-function slotAriaLabel(card: ModelCardItem, slot: AlignedSlot): string {
-  const modelName = modelDisplayName(card.row.model)
-  const range = formatSlotRange(slot.startMs, slot.endMs)
-  const label = t(`channelMonitorV2.statusPage.states.${slot.stateKind}`)
-  if (!slot.bucket) return `${modelName} · ${range} · ${label}`
-  return `${modelName} · ${range} · ${label} · ${t('channelMonitorV2.statusPage.metrics.availability')} ${formatUptime(1 - slot.bucket.metrics.error_rate)}`
+function extractDurationMs(metric: MonitorMetric | undefined): number | null {
+  if (!metric?.duration) return null
+  const candidate = metric.duration.avg_ms ?? metric.duration.p50_ms ?? metric.duration.p95_ms
+  return candidate != null && Number.isFinite(candidate) && candidate > 0 ? candidate : null
 }
 
-function positionTooltip(event: Event) {
-  const vw = window.innerWidth
-  const vh = window.innerHeight
-  const boxW = 240
-  const boxH = 140
-  let x = 0
-  let y = 0
-  if (event instanceof MouseEvent) {
-    x = event.clientX + 12
-    y = event.clientY + 14
-  } else if (event.currentTarget instanceof HTMLElement) {
-    const rect = event.currentTarget.getBoundingClientRect()
-    x = rect.left
-    y = rect.bottom + 8
+function extractTps(metric: MonitorMetric | undefined): number | null {
+  if (!metric) return null
+  const tps = metric.output_tps
+  return tps != null && Number.isFinite(tps) && tps > 0 ? tps : null
+}
+
+/**
+ * 兼容普通用户脱敏后的请求存在性判断：
+ * 后端 redactChannelMonitorV2Metric 会清零 request_count/sample_count/cache_rate_denominator，
+ * 但会保留 error_rate/cache_rate/output_tps/ttft/duration 延迟分位数以及 health.overall。
+ */
+function hasObservedTraffic(metric: MonitorMetric | undefined, health?: MonitorHealth): boolean {
+  if (!metric) return false
+  if ((metric.request_count ?? 0) > 0) return true
+  if ((metric.error_rate ?? 0) > 0) return true
+  if ((metric.cache_rate ?? 0) > 0) return true
+  if (extractTtftMs(metric) !== null) return true
+  if (extractTps(metric) !== null) return true
+  if (extractDurationMs(metric) !== null) return true
+  if (health && health.overall !== 'unknown') return true
+  return false
+}
+
+function extractCacheRate(metric: MonitorMetric | undefined, strictPositive = false): number | null {
+  if (!metric || !Number.isFinite(metric.cache_rate) || metric.cache_rate < 0) return null
+  if (metric.cache_rate > 0) return metric.cache_rate
+  // 严格模式跳过 cache_rate === 0 的样本（优先沿用更早或 1w 中真正带缓存命中的健康记录）
+  if (strictPositive) return null
+  // 放宽模式：有分母或已明确有健康流式首字/吞吐记录时才展示 0.0%
+  if (
+    metric.cache_rate_denominator > 0 ||
+    extractTtftMs(metric) !== null ||
+    extractTps(metric) !== null
+  ) {
+    return 0
   }
-  if (x + boxW > vw - 12) x = Math.max(12, vw - boxW - 12)
-  if (y + boxH > vh - 12) y = Math.max(12, y - boxH - 22)
-  tooltip.x = x
-  tooltip.y = y
+  return null
 }
 
-function openTooltip(event: Event, card: ModelCardItem, slot: AlignedSlot) {
-  tooltip.timeRange = formatSlotRange(slot.startMs, slot.endMs)
-  tooltip.stateLabel = t(`channelMonitorV2.statusPage.states.${slot.stateKind}`)
-  tooltip.stateTextClass =
-    slot.stateKind === 'critical'
-      ? 'text-red-400'
-      : slot.stateKind === 'warning'
-        ? 'text-amber-400'
-        : slot.stateKind === 'quiet'
-          ? 'text-emerald-300'
-          : 'text-emerald-400'
+/**
+ * 构建等步长连续状态格子序列：
+ * - 无调用时间窗口统一归入健康（.bar-healthy，按 100% 可用计），消除浅色“静默”视觉噪音
+ * - 仅真实存在调用且错误率达到阈值的窗口才显示警告/异常
+ */
+function buildBarSlots(
+  row: MonitorMatrixRow,
+  coverage: MonitorMatrixResponse['coverage'] | undefined,
+  range: StatusRange,
+  warnThreshold: number,
+  critThreshold: number,
+): BarSlot[] {
+  const { bucketSeconds, maxBars } = RANGE_META[range]
+  const stepMs = bucketSeconds * 1000
+  const bucketMap = new Map<number, MonitorMatrixBucket>()
 
-  if (!slot.bucket) {
-    tooltip.lines = [t('channelMonitorV2.statusPage.tooltip.noCalls')]
-  } else {
-    const m = slot.bucket.metrics
-    const lines = [
-      t('channelMonitorV2.statusPage.tooltip.availability', {
-        value: formatUptime(1 - m.error_rate),
-      }),
-    ]
-    if (card.isImage) {
-      lines.push(
-        t('channelMonitorV2.statusPage.tooltip.avgImageSpeed', {
-          value: formatDurationSeconds(m.duration?.avg_ms ?? m.duration?.p50_ms),
-        }),
-      )
-    } else {
-      lines.push(
-        t('channelMonitorV2.statusPage.tooltip.ttftP90', {
-          value: formatLatencySeconds(m.ttft),
-        }),
-        t('channelMonitorV2.statusPage.tooltip.avgThroughput', {
-          value: formatOutputTps(m.output_tps),
-        }),
-        t('channelMonitorV2.statusPage.tooltip.cacheRate', {
-          value: formatCachePercent(m.cache_rate),
-        }),
-      )
+  for (const b of row.buckets ?? []) {
+    const ms = Date.parse(b.bucket_start)
+    if (Number.isFinite(ms)) {
+      const snapped = Math.floor(ms / stepMs) * stepMs
+      bucketMap.set(snapped, b)
     }
-    tooltip.lines = lines
   }
-  positionTooltip(event)
-  tooltip.visible = true
+
+  let endMs = coverage?.requested_end
+    ? Date.parse(coverage.requested_end)
+    : coverage?.data_through
+      ? Date.parse(coverage.data_through)
+      : Date.now()
+  if (!Number.isFinite(endMs) || endMs <= 0) {
+    endMs = Date.now()
+  }
+  // 将终点对齐到最近整格右边界，使最后一个格为当前活跃窗口
+  const lastBucketMs = Math.floor((endMs - 1) / stepMs) * stepMs
+
+  const slots: BarSlot[] = []
+  for (let i = 0; i < maxBars; i++) {
+    const ts = lastBucketMs - (maxBars - 1 - i) * stepMs
+    const bucket = bucketMap.get(ts) ?? null
+    let barClass: BarSlot['barClass'] = 'bar-healthy'
+    if (bucket && hasObservedTraffic(bucket.metrics, bucket.health)) {
+      const err = bucket.metrics.error_rate ?? 0
+      if (err >= critThreshold) {
+        barClass = 'bar-critical'
+      } else if (err >= warnThreshold) {
+        barClass = 'bar-warning'
+      }
+    }
+    slots.push({ index: i, barClass, bucket })
+  }
+  return slots
 }
 
-function moveTooltip(event: MouseEvent) {
-  if (!tooltip.visible) return
-  positionTooltip(event)
+/**
+ * 收集行内按时间倒序排列的健康时间桶（有观测流量且错误率未达警戒线）
+ */
+function sortedHealthyBuckets(row: MonitorMatrixRow | undefined, warnThreshold: number): MonitorMatrixBucket[] {
+  if (!row?.buckets?.length) return []
+  return [...row.buckets]
+    .filter((b) => hasObservedTraffic(b.metrics, b.health) && (b.metrics.error_rate ?? 0) < warnThreshold)
+    .sort((a, b) => Date.parse(b.bucket_start) - Date.parse(a.bucket_start))
 }
 
-function closeTooltip() {
-  tooltip.visible = false
+/**
+ * 整个大窗口综合值优先 + 跨窗口健康兜底：
+ * 按 当前所选大窗口综合汇总 -> 当前窗口最新健康桶 -> 1w大窗口综合汇总 -> 1w最新健康桶 的优先级取值，
+ * 既避免单个 30m 小格请求极少造成极端毛刺，又保证空窗口平滑沿用 1w 健康综合基准。
+ */
+function resolveLatestHealthyMetrics(
+  row: MonitorMatrixRow,
+  fallbackRow: MonitorMatrixRow | undefined,
+  warnThreshold: number,
+) {
+  const curBuckets = sortedHealthyBuckets(row, warnThreshold)
+  const fbBuckets = sortedHealthyBuckets(fallbackRow, warnThreshold)
+
+  const curAgg =
+    hasObservedTraffic(row.metrics, row.health) && (row.metrics.error_rate ?? 0) < warnThreshold
+      ? row.metrics
+      : undefined
+  const fbAgg =
+    fallbackRow &&
+    hasObservedTraffic(fallbackRow.metrics, fallbackRow.health) &&
+    (fallbackRow.metrics.error_rate ?? 0) < warnThreshold
+      ? fallbackRow.metrics
+      : undefined
+
+  const orderedMetrics: MonitorMetric[] = [
+    ...(curAgg ? [curAgg] : []),
+    ...curBuckets.map((b) => b.metrics),
+    ...(fbAgg ? [fbAgg] : []),
+    ...fbBuckets.map((b) => b.metrics),
+  ]
+
+  let ttftMs: number | null = null
+  let tps: number | null = null
+  let cacheRate: number | null = null
+  let durationMs: number | null = null
+
+  for (const m of orderedMetrics) {
+    if (ttftMs === null) ttftMs = extractTtftMs(m)
+    if (tps === null) tps = extractTps(m)
+    if (cacheRate === null) cacheRate = extractCacheRate(m, true)
+    if (durationMs === null) durationMs = extractDurationMs(m)
+    if (ttftMs !== null && tps !== null && cacheRate !== null && durationMs !== null) break
+  }
+
+  // 若严格筛选后缓存率仍为空（例如该模型确实支持对话但命中率 0%），再放宽条件读取有分母的健康样本
+  if (cacheRate === null) {
+    for (const m of orderedMetrics) {
+      cacheRate = extractCacheRate(m, false)
+      if (cacheRate !== null) break
+    }
+  }
+
+  return {
+    ttftMs,
+    tps,
+    cacheRate,
+    durationMs,
+  }
+}
+
+const thresholds = computed(() => {
+  const th = snapshot.value?.config?.health_thresholds
+  return {
+    warnError: th?.warning_error_rate ?? 0.05,
+    critError: th?.critical_error_rate ?? 0.2,
+  }
+})
+
+const fallbackMap1w = computed(() => {
+  const map = new Map<string, MonitorMatrixRow>()
+  for (const row of fallbackMatrix1w.value?.items ?? []) {
+    const key = `${row.group_id ?? 0}:${row.platform}:${row.model ?? ''}`
+    map.set(key, row)
+  }
+  return map
+})
+
+const allCards = computed<CardViewModel[]>(() => {
+  const items = (matrix.value?.items ?? []).filter((row) => row.model !== '__other__')
+  const cov = matrix.value?.coverage
+  const { warnError, critError } = thresholds.value
+
+  return items.map((row) => {
+    const groupId = row.group_id ?? 0
+    const rowKey = `${groupId}:${row.platform}:${row.model ?? ''}`
+    const slots = buildBarSlots(row, cov, selectedRange.value, warnError, critError)
+
+    // 按 N 个时间窗口等权平分计算可用率：无调用时间窗计 100% (1.0)
+    const uptimeSum = slots.reduce((sum, s) => {
+      if (!s.bucket || !hasObservedTraffic(s.bucket.metrics, s.bucket.health)) return sum + 1
+      const err = Math.max(0, Math.min(1, s.bucket.metrics.error_rate ?? 0))
+      return sum + (1 - err)
+    }, 0)
+    const uptime = slots.length > 0 ? uptimeSum / slots.length : 1
+
+    let uptimeState: BarState = 'healthy'
+    if (uptime < 1 - critError) {
+      uptimeState = 'critical'
+    } else if (uptime < 1 - warnError) {
+      uptimeState = 'warning'
+    }
+
+    const fbRow = selectedRange.value === '1w' ? undefined : fallbackMap1w.value.get(rowKey)
+    const resolved = resolveLatestHealthyMetrics(row, fbRow, warnError)
+
+    return {
+      cardKey: rowKey,
+      platform: row.platform,
+      groupId,
+      groupName: row.group_name || formatPlatformLabel(row.platform),
+      modelLabel: row.model || t('channelMonitorV2.otherModels'),
+      isImage: isImageModel(row.model),
+      uptime,
+      uptimeText: formatUptimePercent(uptime),
+      uptimeState,
+      slots,
+      metricsText: {
+        ttft: formatLatencyMs(resolved.ttftMs),
+        tps: formatTps(resolved.tps),
+        cacheRate: formatPercent(resolved.cacheRate),
+        imageSpeed: formatLatencyMs(resolved.durationMs),
+      },
+    }
+  })
+})
+
+/** 按后端已排序顺序提取当前存在的所有平台分类标签 */
+const platformTabs = computed(() => {
+  const seen = new Map<string, { platform: string; label: string }>()
+  for (const card of allCards.value) {
+    const key = card.platform.trim().toLowerCase()
+    if (!seen.has(key)) {
+      seen.set(key, {
+        platform: key,
+        label: formatPlatformLabel(key),
+      })
+    }
+  }
+  return Array.from(seen.values())
+})
+
+/** 按平台大区块 -> 平台内渠道分组归类（严格沿用后端按管理员配置排好的先后顺序） */
+const platformBlocks = computed<PlatformBlockViewModel[]>(() => {
+  const filtered =
+    selectedPlatform.value === null
+      ? allCards.value
+      : allCards.value.filter((c) => c.platform.trim().toLowerCase() === selectedPlatform.value)
+
+  const blockMap = new Map<string, { block: PlatformBlockViewModel; groupMap: Map<string, SectionViewModel> }>()
+
+  for (const card of filtered) {
+    const platKey = card.platform.trim().toLowerCase()
+    let entry = blockMap.get(platKey)
+    if (!entry) {
+      entry = {
+        block: {
+          platform: platKey,
+          label: formatPlatformLabel(platKey),
+          groups: [],
+        },
+        groupMap: new Map(),
+      }
+      blockMap.set(platKey, entry)
+    }
+
+    const sectionKey = `${card.groupId}:${platKey}`
+    let section = entry.groupMap.get(sectionKey)
+    if (!section) {
+      section = {
+        sectionKey,
+        groupId: card.groupId,
+        title: card.groupName,
+        platform: platKey,
+        cards: [],
+      }
+      entry.groupMap.set(sectionKey, section)
+      entry.block.groups.push(section)
+    }
+    section.cards.push(card)
+  }
+
+  return Array.from(blockMap.values()).map((entry) => entry.block)
+})
+
+const hasAnyDegraded = computed(() => {
+  return allCards.value.some((card) =>
+    card.slots.some((slot) => slot.barClass === 'bar-warning' || slot.barClass === 'bar-critical'),
+  )
+})
+
+const overallStatusBadgeClass = computed(() =>
+  hasAnyDegraded.value
+    ? 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20'
+    : 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/20',
+)
+
+const overallStatusDotClass = computed(() =>
+  hasAnyDegraded.value ? 'bg-amber-500' : 'bg-emerald-500',
+)
+
+const updatedAtLabel = computed(() => {
+  const raw = matrix.value?.coverage?.data_through || matrix.value?.coverage?.computed_at
+  if (!raw) return ''
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+})
+
+function sectionDotClass(section: SectionViewModel): string {
+  if (section.cards.some((c) => c.uptimeState === 'critical' || c.slots.some((s) => s.barClass === 'bar-critical'))) {
+    return 'bg-[#ef4444]'
+  }
+  if (section.cards.some((c) => c.uptimeState === 'warning' || c.slots.some((s) => s.barClass === 'bar-warning'))) {
+    return 'bg-[#f59e0b]'
+  }
+  return 'bg-[#22c55e]'
+}
+
+function uptimeTextClass(state: BarState): string {
+  if (state === 'critical') return 'text-[#ef4444] dark:text-[#f87171]'
+  if (state === 'warning') return 'text-[#d97706] dark:text-[#fbbf24]'
+  return 'text-[#10b981] dark:text-[#34d399]'
+}
+
+function selectRange(range: StatusRange) {
+  if (selectedRange.value === range) return
+  selectedRange.value = range
+  syncQuery()
+}
+
+function selectPlatform(platform: string | null) {
+  if (selectedPlatform.value === platform) return
+  selectedPlatform.value = platform
+  syncQuery()
+}
+
+function syncQuery() {
+  const nextQuery: Record<string, string> = { range: selectedRange.value }
+  if (selectedPlatform.value !== null) {
+    nextQuery.platform = selectedPlatform.value
+  }
+  router.replace({ query: nextQuery }).catch(() => {})
+}
+
+function needs1wFallback(items: MonitorMatrixRow[]): boolean {
+  const warn = thresholds.value.warnError
+  return items
+    .filter((row) => row.model !== '__other__')
+    .some((row) => {
+      const resolved = resolveLatestHealthyMetrics(row, undefined, warn)
+      if (isImageModel(row.model)) {
+        return resolved.durationMs === null
+      }
+      return resolved.ttftMs === null || resolved.tps === null || resolved.cacheRate === null
+    })
+}
+
+async function fetchData(forceRefreshFallback = false) {
+  if (activeAbort) activeAbort.abort()
+  const controller = new AbortController()
+  activeAbort = controller
+  loading.value = true
+
+  try {
+    const filter: api.MonitorFilter = {
+      range: selectedRange.value,
+      platforms: [],
+      groupIds: [],
+      models: [],
+    }
+    const [nextSnapshot, nextMatrix] = await Promise.all([
+      api.getSnapshot(filter, props.admin, controller.signal),
+      api.getMatrix(filter, 'platform_group_model', props.admin, controller.signal),
+    ])
+    if (controller.signal.aborted) return
+
+    snapshot.value = nextSnapshot
+    matrix.value = nextMatrix
+
+    // 若路由中指定的 platform 已不在当前可见平台列表内，自动回退到“全部”
+    if (selectedPlatform.value !== null) {
+      const available = new Set(
+        (nextMatrix.items ?? [])
+          .filter((r) => r.model !== '__other__')
+          .map((r) => r.platform.trim().toLowerCase()),
+      )
+      if (!available.has(selectedPlatform.value)) {
+        selectedPlatform.value = null
+      }
+    }
+
+    if (selectedRange.value === '1w') {
+      fallbackMatrix1w.value = nextMatrix
+    } else if (
+      (forceRefreshFallback || !fallbackMatrix1w.value) &&
+      needs1wFallback(nextMatrix.items ?? [])
+    ) {
+      // 当前较短窗口部分指标无记录时，静默拉取 1w 矩阵继承最近一条历史健康基准
+      try {
+        const fbMatrix = await api.getMatrix(
+          { range: '1w', platforms: [], groupIds: [], models: [] },
+          'platform_group_model',
+          props.admin,
+          controller.signal,
+        )
+        if (!controller.signal.aborted) {
+          fallbackMatrix1w.value = fbMatrix
+        }
+      } catch {
+        // 兜底查询失败时静默忽略，不影响主状态页展示
+      }
+    }
+  } catch (err) {
+    if (controller.signal.aborted) return
+    appStore.showError(extractApiErrorMessage(err) || t('channelMonitorV2.loadFailed'))
+  } finally {
+    if (activeAbort === controller) {
+      loading.value = false
+    }
+  }
+}
+
+function refreshAll() {
+  void fetchData(true)
 }
 
 watch(selectedRange, () => {
-  syncQuery()
-  void reload(false)
-})
-
-watch(selectedGroupId, () => {
-  syncQuery()
+  void fetchData(false)
 })
 
 onMounted(() => {
-  void reload(false)
+  void fetchData(false)
 })
 
 onBeforeUnmount(() => {
-  abortController?.abort()
-  if (refreshTimer !== null) window.clearInterval(refreshTimer)
+  if (activeAbort) activeAbort.abort()
 })
 </script>
 
 <style scoped>
-.bar-healthy {
+.krill-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--bar-count, 48), minmax(0, 1fr));
+  gap: 2.5px;
+  align-items: center;
+}
+
+.krill-bar {
+  display: block;
+  height: 22px;
+  width: 100%;
+  border-radius: 3px;
+  transition: filter 140ms ease;
+}
+
+.krill-bar.bar-healthy {
   background-color: #22c55e;
 }
 
-.bar-quiet {
-  background-color: #bbf7d0;
-}
-
-.dark .bar-quiet {
-  background-color: rgba(34, 197, 94, 0.24);
-}
-
-.bar-warning {
+.krill-bar.bar-warning {
   background-color: #f59e0b;
 }
 
-.bar-critical {
+.krill-bar.bar-critical {
   background-color: #ef4444;
 }
 
-.legend-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex: none;
+:global(.dark) .krill-bar.bar-healthy {
+  background-color: #22c55e;
 }
 
-.krill-bar-tooltip {
-  position: fixed;
-  z-index: 9999;
-  min-width: 210px;
-  max-width: 260px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(15, 23, 42, 0.94);
-  color: #f8fafc;
-  font-size: 12px;
-  line-height: 1.45;
-  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.32);
-  backdrop-filter: blur(8px);
-  pointer-events: none;
+:global(.dark) .krill-bar.bar-warning {
+  background-color: #f59e0b;
+}
+
+:global(.dark) .krill-bar.bar-critical {
+  background-color: #ef4444;
 }
 </style>

@@ -448,16 +448,16 @@ func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, mode
 	case "", "90m":
 		rangeValue, window, bucket = "90m", 90*time.Minute, 5*time.Minute
 	case "1d":
-		// 对齐 24h × 20m = 72 根高密度状态竖条
-		window, bucket = 24*time.Hour, 20*time.Minute
+		// 对齐 24h × 30m = 48 根高饱和饱满状态格（Krill 风格）
+		window, bucket = 24*time.Hour, 30*time.Minute
 	case "24h":
 		window, bucket = 24*time.Hour, time.Hour
 	case "3d":
-		// 对齐 72h × 1h = 72 根高密度状态竖条
-		window, bucket = 72*time.Hour, time.Hour
+		// 对齐 72h × 90m = 48 根高饱和饱满状态格
+		window, bucket = 72*time.Hour, 90*time.Minute
 	case "1w":
-		// 对齐 7d × 2h = 84 根高密度状态竖条
-		window, bucket = 7*24*time.Hour, 2*time.Hour
+		// 对齐 7d × 3h = 56 根高饱和饱满状态格
+		window, bucket = 7*24*time.Hour, 3*time.Hour
 	case "7d":
 		window, bucket = 7*24*time.Hour, 12*time.Hour
 	case "30d":
@@ -782,9 +782,8 @@ func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
 			return fmt.Errorf("%w: duplicate platform %s", ErrChannelMonitorV2InvalidConfig, p.Platform)
 		}
 		seen[p.Platform] = struct{}{}
-		p.Models = normalizeStringSet(p.Models)
+		p.Models = normalizeOrderedStringList(p.Models)
 	}
-	sort.Slice(cfg.Platforms, func(i, j int) bool { return cfg.Platforms[i].Platform < cfg.Platforms[j].Platform })
 	return nil
 }
 
@@ -911,6 +910,23 @@ func ChannelMonitorV2IgnoredCategorySet(cfg ChannelMonitorV2Config) map[string]s
 	return set
 }
 
+func normalizeOrderedStringList(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
 func normalizeStringSet(values []string) []string {
 	seen := make(map[string]struct{}, len(values))
 	out := make([]string, 0, len(values))
@@ -959,7 +975,7 @@ func normalizeChannelMonitorV2GroupIDs(values []int64) ([]int64, error) {
 		seen[value] = struct{}{}
 		out = append(out, value)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	// 保留管理员自定义的分组展示顺序，不再按 ID 强制重排。
 	return out, nil
 }
 

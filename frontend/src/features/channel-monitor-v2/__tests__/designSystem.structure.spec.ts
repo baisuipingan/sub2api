@@ -47,7 +47,8 @@ describe('channel-monitor-v2 design system structure', () => {
 
   it('user ChannelStatusV2View follows Krill × OxaPay minimal card layout', () => {
     const src = read('views/user/ChannelStatusV2View.vue')
-    expect(src).toContain('bar-quiet')
+    expect(src).not.toContain('bar-quiet')
+    expect(src).not.toContain('krill-bar-tooltip')
     expect(src).toContain('bar-healthy')
     expect(src).toContain('bar-warning')
     expect(src).toContain('bar-critical')

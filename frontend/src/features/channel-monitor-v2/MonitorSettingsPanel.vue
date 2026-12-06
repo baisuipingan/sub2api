@@ -110,10 +110,33 @@
         </div>
         <div class="divide-y divide-gray-100 dark:divide-dark-700">
           <div
-            v-for="platform in draft.platforms"
+            v-for="(platform, pIndex) in draft.platforms"
             :key="platform.platform"
-            class="grid grid-cols-1 items-center gap-3 px-5 py-3 sm:grid-cols-[auto_7rem_minmax(0,1fr)_auto]"
+            class="grid grid-cols-1 items-center gap-3 px-5 py-3 sm:grid-cols-[auto_auto_7rem_minmax(0,1fr)_auto]"
           >
+            <!-- 平台展示顺序调整按钮 -->
+            <div class="inline-flex items-center gap-0.5">
+              <button
+                type="button"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:opacity-30 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                :disabled="saving || pIndex === 0"
+                title="上移平台顺序"
+                aria-label="上移平台顺序"
+                @click="movePlatform(pIndex, -1)"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:opacity-30 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                :disabled="saving || pIndex === draft.platforms.length - 1"
+                title="下移平台顺序"
+                aria-label="下移平台顺序"
+                @click="movePlatform(pIndex, 1)"
+              >
+                ↓
+              </button>
+            </div>
             <Toggle v-model="platform.enabled" />
             <strong class="text-sm font-medium text-gray-900 dark:text-white">{{ platformLabel(platform.platform) }}</strong>
             <input
@@ -153,6 +176,48 @@
           >
             {{ t('channelMonitorV2.settings.groupsAll') }}
           </button>
+        </div>
+        <!-- 已选分组展示顺序调整区（支持自由控制从上到下显示顺序） -->
+        <div
+          v-if="selectedOrderedGroups.length > 0"
+          class="border-b border-gray-100 bg-gray-50/70 px-4 py-3 dark:border-dark-700 dark:bg-dark-900/30"
+        >
+          <p class="mb-2 text-xs font-medium text-gray-500 dark:text-dark-400">
+            展示顺序（从上到下，点击 ↑ / ↓ 调整）
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <div
+              v-for="(item, gIndex) in selectedOrderedGroups"
+              :key="item.id"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-gray-200/80 bg-white px-2.5 py-1.5 text-xs shadow-sm dark:border-dark-600 dark:bg-dark-800"
+            >
+              <span class="font-mono text-[11px] font-semibold text-primary-600 dark:text-primary-400">
+                {{ gIndex + 1 }}
+              </span>
+              <span class="font-medium text-gray-800 dark:text-gray-100">{{ item.name }}</span>
+              <span class="text-[11px] text-gray-400">{{ platformLabel(item.platform) }}</span>
+              <button
+                type="button"
+                class="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:opacity-30 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                :disabled="saving || gIndex === 0"
+                title="上移分组顺序"
+                aria-label="上移分组顺序"
+                @click="moveGroup(gIndex, -1)"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:opacity-30 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                :disabled="saving || gIndex === selectedOrderedGroups.length - 1"
+                title="下移分组顺序"
+                aria-label="下移分组顺序"
+                @click="moveGroup(gIndex, 1)"
+              >
+                ↓
+              </button>
+            </div>
+          </div>
         </div>
         <div class="max-h-[min(40vh,280px)] overflow-y-auto px-3 py-2 sm:px-4">
           <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
@@ -376,6 +441,7 @@ const warningCachePercent = percentModel('warning_cache_rate')
 const criticalCachePercent = percentModel('critical_cache_rate')
 
 function setModels(platform: MonitorConfig['platforms'][number], event: Event) {
+  // 保留输入顺序仅去重，让模型按管理员输入的顺序展示
   platform.models = [
     ...new Set(
       (event.target as HTMLInputElement).value
@@ -383,15 +449,47 @@ function setModels(platform: MonitorConfig['platforms'][number], event: Event) {
         .map((v) => v.trim())
         .filter(Boolean)
     ),
-  ].sort()
+  ]
 }
 
 function toggleGroup(id: number) {
   if (!draft.value) return
+  // 保留勾选与手动排序顺序，不再按分组 ID 强制重排
   draft.value.group_ids = draft.value.group_ids.includes(id)
     ? draft.value.group_ids.filter((value) => value !== id)
-    : [...draft.value.group_ids, id].sort((a, b) => a - b)
+    : [...draft.value.group_ids, id]
 }
+
+function movePlatform(index: number, delta: -1 | 1) {
+  if (!draft.value) return
+  const target = index + delta
+  if (target < 0 || target >= draft.value.platforms.length) return
+  const next = [...draft.value.platforms]
+  ;[next[index], next[target]] = [next[target], next[index]]
+  draft.value.platforms = next
+}
+
+function moveGroup(index: number, delta: -1 | 1) {
+  if (!draft.value) return
+  const target = index + delta
+  if (target < 0 || target >= draft.value.group_ids.length) return
+  const next = [...draft.value.group_ids]
+  ;[next[index], next[target]] = [next[target], next[index]]
+  draft.value.group_ids = next
+}
+
+const selectedOrderedGroups = computed(() => {
+  if (!draft.value?.group_ids?.length) return []
+  const byId = new Map(groups.value.map((g) => [g.id, g]))
+  return draft.value.group_ids.map((id) => {
+    const found = byId.get(id)
+    return {
+      id,
+      name: found?.name || `#${id}`,
+      platform: found?.platform || '',
+    }
+  })
+})
 
 function isCategoryIgnored(category: string): boolean {
   return Boolean(draft.value?.ignored_error_categories?.includes(category))

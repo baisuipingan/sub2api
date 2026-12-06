@@ -129,18 +129,18 @@ func TestChannelMonitorV2ParseFilterDefaultsAndBuckets(t *testing.T) {
 
 	filter, err = svc.ParseFilter("1d", nil, nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, 20*time.Minute, filter.Bucket)
-	require.Equal(t, 72, int(filter.End.Sub(filter.Start)/filter.Bucket))
+	require.Equal(t, 30*time.Minute, filter.Bucket)
+	require.Equal(t, 48, int(filter.End.Sub(filter.Start)/filter.Bucket))
 
 	filter, err = svc.ParseFilter("3d", nil, nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, time.Hour, filter.Bucket)
-	require.Equal(t, 72, int(filter.End.Sub(filter.Start)/filter.Bucket))
+	require.Equal(t, 90*time.Minute, filter.Bucket)
+	require.Equal(t, 48, int(filter.End.Sub(filter.Start)/filter.Bucket))
 
 	filter, err = svc.ParseFilter("1w", nil, nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, 2*time.Hour, filter.Bucket)
-	require.Equal(t, 84, int(filter.End.Sub(filter.Start)/filter.Bucket))
+	require.Equal(t, 3*time.Hour, filter.Bucket)
+	require.Equal(t, 56, int(filter.End.Sub(filter.Start)/filter.Bucket))
 
 	filter, err = svc.ParseFilter("30d", nil, nil, nil)
 	require.NoError(t, err)
@@ -178,15 +178,18 @@ func TestChannelMonitorV2MatrixForwardsGroupingAndAdminScope(t *testing.T) {
 func TestChannelMonitorV2ConfigValidation(t *testing.T) {
 	cfg := ChannelMonitorV2Config{
 		Platforms: []ChannelMonitorV2PlatformConfig{
-			{Platform: " OpenAI ", Enabled: true, Models: []string{"gpt-5", "gpt-5", ""}},
+			{Platform: " OpenAI ", Enabled: true, Models: []string{"gpt-5", "gpt-4", "gpt-5", ""}},
 			{Platform: "anthropic", Enabled: true},
 		},
 		GroupIDs: []int64{3, 1, 3},
 	}
 	require.NoError(t, normalizeChannelMonitorV2Config(&cfg))
 	require.Equal(t, 300, cfg.RefreshIntervalSeconds)
-	require.Equal(t, "anthropic", cfg.Platforms[0].Platform)
-	require.Equal(t, []int64{1, 3}, cfg.GroupIDs)
+	// 保留管理员自定义的平台、模型与分组展示顺序（仅去重不重排）
+	require.Equal(t, "openai", cfg.Platforms[0].Platform)
+	require.Equal(t, "anthropic", cfg.Platforms[1].Platform)
+	require.Equal(t, []string{"gpt-5", "gpt-4"}, cfg.Platforms[0].Models)
+	require.Equal(t, []int64{3, 1}, cfg.GroupIDs)
 
 	cfg.RefreshIntervalSeconds = 120
 	require.ErrorIs(t, normalizeChannelMonitorV2Config(&cfg), ErrChannelMonitorV2InvalidConfig)

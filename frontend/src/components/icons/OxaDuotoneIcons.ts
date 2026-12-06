@@ -207,12 +207,18 @@ export const OrderListIcon = duo([
   mainRect(7.4, 14.8, 6.4, 1.9, 0.95),
 ])
 
-/** 渠道状态 / 监测：居中满格三弧 Wi-Fi 信号 + 原点 */
+/** 渠道状态 / 监测：垂直居中满格三弧 Wi-Fi 信号 */
 export const SignalIcon = duo([
-  soft('M3.2 9.2a12.4 12.4 0 0 1 17.6 0 1.25 1.25 0 1 1-1.76 1.77 9.9 9.9 0 0 0-14.08 0A1.25 1.25 0 1 1 3.2 9.2Z'),
-  main('M6.3 12.7a8 8 0 0 1 11.4 0 1.25 1.25 0 1 1-1.77 1.77 5.5 5.5 0 0 0-7.86 0 1.25 1.25 0 1 1-1.77-1.77Z'),
-  main('M9.4 16.1a3.7 3.7 0 0 1 5.2 0 1.25 1.25 0 0 1-1.77 1.77 1.2 1.2 0 0 0-1.66 0 1.25 1.25 0 0 1-1.77-1.77Z'),
-  mainCircle(12, 19.6, 1.8),
+  main('M3.94 9.54a11.4 11.4 0 0 1 16.12 0', {
+    style: 'fill: none; stroke: var(--oxa-ico-main); stroke-width: 2.15; stroke-linecap: round; transition: stroke 160ms ease',
+  }),
+  main('M6.48 12.08a7.8 7.8 0 0 1 11.04 0', {
+    style: 'fill: none; stroke: var(--oxa-ico-main); stroke-width: 2.15; stroke-linecap: round; transition: stroke 160ms ease',
+  }),
+  main('M9.03 14.63a4.2 4.2 0 0 1 5.94 0', {
+    style: 'fill: none; stroke: var(--oxa-ico-main); stroke-width: 2.15; stroke-linecap: round; transition: stroke 160ms ease',
+  }),
+  mainCircle(12, 17.6, 1.45),
 ])
 
 /** 分组定价 / 价签：圆润斜置标签 + 穿孔圆点 */

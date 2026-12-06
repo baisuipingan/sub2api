@@ -5,10 +5,18 @@
     :height="size"
     viewBox="0 0 24 24"
     xmlns="http://www.w3.org/2000/svg"
-    fill="currentColor"
+    :fill="svgFill"
     fill-rule="evenodd"
+    :class="brandColorClass"
     aria-hidden="true"
   >
+    <defs v-if="colored && normalizedProvider === 'gemini'">
+      <linearGradient :id="geminiGradId" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#4285F4" />
+        <stop offset="52%" stop-color="#9B72CB" />
+        <stop offset="100%" stop-color="#D96570" />
+      </linearGradient>
+    </defs>
     <path
       v-for="(p, idx) in iconInfo.paths"
       :key="idx"
@@ -93,13 +101,45 @@ const PROVIDER_ICONS: Record<Provider, IconData> = {
 const props = withDefaults(defineProps<{
   provider: Provider | string
   size?: number
+  /** 开启各 AI 平台官方彩色品牌色（Anthropic 陶土橙、Gemini 蓝紫渐变等） */
+  colored?: boolean
 }>(), {
   size: 20,
+  colored: false,
 })
 
+const normalizedProvider = computed(() => (props.provider || '').trim().toLowerCase())
+
+const geminiGradId = `provider-gemini-grad-${Math.random().toString(36).slice(2, 8)}`
+
 const iconInfo = computed<IconData | null>(() => {
-  const key = props.provider as Provider
+  const key = normalizedProvider.value as Provider
   return PROVIDER_ICONS[key] ?? null
+})
+
+const svgFill = computed(() => {
+  if (props.colored && normalizedProvider.value === 'gemini') {
+    return `url(#${geminiGradId})`
+  }
+  return 'currentColor'
+})
+
+const BRAND_COLOR_CLASSES: Record<string, string> = {
+  anthropic: 'text-[#D97757]',
+  claude: 'text-[#D97757]',
+  openai: 'text-[#111827] dark:text-[#F3F4F6]',
+  grok: 'text-[#111827] dark:text-[#F3F4F6]',
+  deepseek: 'text-[#4D6BFE]',
+  kimi: 'text-[#2563EB] dark:text-[#60A5FA]',
+  zhipu: 'text-[#3B82F6]',
+  minimax: 'text-[#F43F5E]',
+  antigravity: 'text-[#6366F1]',
+  opencode_go: 'text-[#10B981]',
+}
+
+const brandColorClass = computed(() => {
+  if (!props.colored) return ''
+  return BRAND_COLOR_CLASSES[normalizedProvider.value] || ''
 })
 
 const fallbackText = computed(() =>

@@ -480,10 +480,69 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		}
 		result.Items = append(result.Items, row)
 	}
-	sort.Slice(result.Items, func(i, j int) bool {
-		a, b := result.Items[i], result.Items[j]
+	sortChannelMonitorV2MatrixItems(result.Items, cfg)
+	return result, nil
+}
+
+// sortChannelMonitorV2MatrixItems 按管理员配置中的平台顺序 -> 分组顺序 -> 模型顺序排列矩阵行；
+// 未出现在配置中的项排在已配置项之后，并按名称/ID 稳定兜底。
+func sortChannelMonitorV2MatrixItems(items []service.ChannelMonitorV2MatrixRow, cfg service.ChannelMonitorV2Config) {
+	platformRank := make(map[string]int, len(cfg.Platforms))
+	modelRank := make(map[string]map[string]int, len(cfg.Platforms))
+	for idx, p := range cfg.Platforms {
+		platformRank[p.Platform] = idx
+		if len(p.Models) > 0 {
+			mRank := make(map[string]int, len(p.Models))
+			for mIdx, model := range p.Models {
+				mRank[model] = mIdx
+			}
+			modelRank[p.Platform] = mRank
+		}
+	}
+	groupRank := make(map[int64]int, len(cfg.GroupIDs))
+	for idx, gid := range cfg.GroupIDs {
+		groupRank[gid] = idx
+	}
+
+	const maxRank = int(^uint(0) >> 1)
+	rankOfPlatform := func(platform string) int {
+		if r, ok := platformRank[platform]; ok {
+			return r
+		}
+		return maxRank
+	}
+	rankOfGroup := func(groupID *int64) int {
+		if groupID != nil {
+			if r, ok := groupRank[*groupID]; ok {
+				return r
+			}
+		}
+		return maxRank
+	}
+	rankOfModel := func(platform, model string) int {
+		if model == "__other__" {
+			return maxRank
+		}
+		if mMap, ok := modelRank[platform]; ok {
+			if r, found := mMap[model]; found {
+				return r
+			}
+		}
+		return maxRank - 1
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
 		if a.Platform != b.Platform {
+			ra, rb := rankOfPlatform(a.Platform), rankOfPlatform(b.Platform)
+			if ra != rb {
+				return ra < rb
+			}
 			return a.Platform < b.Platform
+		}
+		raG, rbG := rankOfGroup(a.GroupID), rankOfGroup(b.GroupID)
+		if raG != rbG {
+			return raG < rbG
 		}
 		if a.GroupName != b.GroupName {
 			return a.GroupName < b.GroupName
@@ -491,9 +550,12 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		if a.GroupID != nil && b.GroupID != nil && *a.GroupID != *b.GroupID {
 			return *a.GroupID < *b.GroupID
 		}
+		raM, rbM := rankOfModel(a.Platform, a.Model), rankOfModel(b.Platform, b.Model)
+		if raM != rbM {
+			return raM < rbM
+		}
 		return a.Model < b.Model
 	})
-	return result, nil
 }
 
 func channelMonitorV2MatrixDimensionKey(groupBy service.ChannelMonitorV2GroupBy, cfg service.ChannelMonitorV2Config, platform string, groupID int64, model string) channelMonitorV2MatrixKey {
@@ -1119,11 +1181,11 @@ func channelMonitorV2RollupPlan(filter service.ChannelMonitorV2Filter) (sourceBu
 	switch seconds {
 	case 300, 3600, 43200, 86400:
 		return seconds, true
-	case 1200:
-		// 1d（24h ÷ 20m = 72 格）复用 5m rollup
+	case 1200, 1800, 5400:
+		// 1d（24h ÷ 30m = 48 格）与 3d（72h ÷ 90m = 48 格）复用 5m rollup
 		return 300, false
-	case 7200:
-		// 1w（7d ÷ 2h = 84 格）复用 1h rollup
+	case 7200, 10800:
+		// 1w（7d ÷ 3h = 56 格）复用 1h rollup
 		return 3600, false
 	default:
 		return 0, false
@@ -1363,15 +1425,20 @@ func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelM
 	}
 	m := service.ChannelMonitorV2Metric{SuccessRequests: a.success, ErrorRequests: a.errors, RequestCount: requests, InputTokens: a.input, OutputTokens: a.output, CacheCreationTokens: a.cacheCreation, CacheReadTokens: a.cacheRead, TokenCount: tokens, RPM: float64(requests) / minutes, TPM: float64(tokens) / minutes, CacheRateNumerator: a.cacheRead, CacheRateDenominator: denom, TTFT: latencyMetric(a.ttftSum, a.ttftCount, a.hist["ttft"]), Duration: latencyMetric(a.durationSum, a.durationCount, a.hist["duration"])}
 	if a.output > 0 && a.durationSum > 0 {
-		// 优先扣除首字延迟计算纯生成耗时；样本对齐不满足时回退到总耗时，避免失真。
-		genMs := a.durationSum
-		if a.ttftCount == a.durationCount && a.ttftSum > 0 && a.durationSum > a.ttftSum {
-			genMs = a.durationSum - a.ttftSum
-		}
-		if genMs > 0 {
-			tps := float64(a.output) / (float64(genMs) / 1000.0)
-			if !math.IsNaN(tps) && !math.IsInf(tps, 0) && tps > 0 {
-				m.OutputTPS = &tps
+		// 过滤非流式健康探测等极小输出请求（均值不足 10 token），避免拉低出字吞吐。
+		isTinyNonStreamProbe := a.ttftCount == 0 && a.success > 0 && a.output < a.success*10
+		if !isTinyNonStreamProbe {
+			// 只要窗口内存在有效的流式首字耗时样本且小于总耗时，即扣除首字延迟计算纯生成耗时，
+			// 避免混入少量非流式请求导致整个大窗口完全不扣首字时间而拉低吞吐。
+			genMs := a.durationSum
+			if a.ttftCount > 0 && a.ttftSum > 0 && a.durationSum > a.ttftSum {
+				genMs = a.durationSum - a.ttftSum
+			}
+			if genMs > 0 {
+				tps := float64(a.output) / (float64(genMs) / 1000.0)
+				if !math.IsNaN(tps) && !math.IsInf(tps, 0) && tps > 0 {
+					m.OutputTPS = &tps
+				}
 			}
 		}
 	}
