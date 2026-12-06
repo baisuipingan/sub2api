@@ -127,6 +127,21 @@ func TestChannelMonitorV2ParseFilterDefaultsAndBuckets(t *testing.T) {
 	require.Equal(t, []int64{1, 2}, filter.GroupIDs)
 	require.Equal(t, 90*time.Minute, filter.End.Sub(filter.Start))
 
+	filter, err = svc.ParseFilter("1d", nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 20*time.Minute, filter.Bucket)
+	require.Equal(t, 72, int(filter.End.Sub(filter.Start)/filter.Bucket))
+
+	filter, err = svc.ParseFilter("3d", nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, time.Hour, filter.Bucket)
+	require.Equal(t, 72, int(filter.End.Sub(filter.Start)/filter.Bucket))
+
+	filter, err = svc.ParseFilter("1w", nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Hour, filter.Bucket)
+	require.Equal(t, 84, int(filter.End.Sub(filter.Start)/filter.Bucket))
+
 	filter, err = svc.ParseFilter("30d", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 24*time.Hour, filter.Bucket)
@@ -546,10 +561,11 @@ func TestSnapshotRedactsPublicConfigPolicyFields(t *testing.T) {
 
 func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 	p50 := int64(100)
+	outputTps := 28.5
 	m := ChannelMonitorV2Metric{
 		SuccessRequests: 90, ErrorRequests: 10, RequestCount: 100,
 		InputTokens: 1, OutputTokens: 2, CacheCreationTokens: 3, CacheReadTokens: 4,
-		TokenCount: 10, RPM: 12, TPM: 34, ErrorRate: 0.1, SuccessRate: 0.9,
+		TokenCount: 10, RPM: 12, TPM: 34, OutputTPS: &outputTps, ErrorRate: 0.1, SuccessRate: 0.9,
 		CacheRate: 0.5, CacheRateNumerator: 4, CacheRateDenominator: 8,
 		TTFT: ChannelMonitorV2Latency{SampleCount: 50, P50Ms: &p50},
 	}
@@ -565,12 +581,17 @@ func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 	require.InDelta(t, 0.1, m.ErrorRate, 0.0001)
 	require.InDelta(t, 12.0, m.RPM, 0.0001)
 	require.InDelta(t, 34.0, m.TPM, 0.0001)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 28.5, *m.OutputTPS, 0.0001)
 	require.NotNil(t, m.TTFT.P50Ms)
 	require.Equal(t, int64(100), *m.TTFT.P50Ms)
 
 	redactChannelMonitorV2Metric(&m, true)
 	require.Zero(t, m.RPM)
 	require.Zero(t, m.TPM)
+	// 单请求输出生成速率不暴露全站吞吐规模，hideThroughput=true 时保持可读
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 28.5, *m.OutputTPS, 0.0001)
 	require.InDelta(t, 0.1, m.ErrorRate, 0.0001)
 }
 

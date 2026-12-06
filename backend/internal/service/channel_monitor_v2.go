@@ -99,6 +99,7 @@ type ChannelMonitorV2Metric struct {
 	TokenCount               int64                   `json:"token_count"`
 	RPM                      float64                 `json:"rpm"`
 	TPM                      float64                 `json:"tpm"`
+	OutputTPS                *float64                `json:"output_tps,omitempty"`
 	ErrorRate                float64                 `json:"error_rate"`
 	SuccessRate              float64                 `json:"success_rate"`
 	CacheRate                float64                 `json:"cache_rate"`
@@ -446,8 +447,17 @@ func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, mode
 	switch strings.TrimSpace(rangeValue) {
 	case "", "90m":
 		rangeValue, window, bucket = "90m", 90*time.Minute, 5*time.Minute
+	case "1d":
+		// 对齐 24h × 20m = 72 根高密度状态竖条
+		window, bucket = 24*time.Hour, 20*time.Minute
 	case "24h":
 		window, bucket = 24*time.Hour, time.Hour
+	case "3d":
+		// 对齐 72h × 1h = 72 根高密度状态竖条
+		window, bucket = 72*time.Hour, time.Hour
+	case "1w":
+		// 对齐 7d × 2h = 84 根高密度状态竖条
+		window, bucket = 7*24*time.Hour, 2*time.Hour
 	case "7d":
 		window, bucket = 7*24*time.Hour, 12*time.Hour
 	case "30d":

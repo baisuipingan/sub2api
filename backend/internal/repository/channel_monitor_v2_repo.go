@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -939,11 +940,11 @@ func (r *channelMonitorV2Repository) GetUsers(ctx context.Context, filter servic
 }
 
 func (r *channelMonitorV2Repository) loadFacts(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, byBucket bool) ([]channelMonitorV2Fact, error) {
-	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "m")
+	where, args, exactRollup := channelMonitorV2WhereWithRollup(filter, cfg, "m")
 	bucketExpr := "MIN(m.bucket_start)"
 	group := "m.platform,m.group_id,g.name,m.model"
 	if byBucket {
-		if bucketSeconds > 0 {
+		if exactRollup {
 			bucketExpr = "m.bucket_start"
 			group = bucketExpr + "," + group
 		} else {
@@ -973,7 +974,7 @@ func (r *channelMonitorV2Repository) loadFacts(ctx context.Context, filter servi
 }
 
 func (r *channelMonitorV2Repository) loadHistograms(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, userID int64, byBucket bool) ([]channelMonitorV2Histogram, error) {
-	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "h")
+	where, args, exactRollup := channelMonitorV2WhereWithRollup(filter, cfg, "h")
 	if userID < 0 {
 		where += " AND h.user_id > 0"
 	} else {
@@ -983,7 +984,7 @@ func (r *channelMonitorV2Repository) loadHistograms(ctx context.Context, filter 
 	bucketExpr := "MIN(h.bucket_start)"
 	group := "h.platform,h.group_id,h.model,h.user_id,h.metric,h.upper_bound_ms"
 	if byBucket {
-		if bucketSeconds > 0 {
+		if exactRollup {
 			bucketExpr = "h.bucket_start"
 			group = bucketExpr + "," + group
 		} else {
@@ -1111,14 +1112,27 @@ func channelMonitorV2HistoryCoverageComplete(coverageStart, filterStart time.Tim
 	return !coverageStart.After(filterStart)
 }
 
-func channelMonitorV2FixedBucketSeconds(filter service.ChannelMonitorV2Filter) int {
+// channelMonitorV2RollupPlan 将目标分桶映射为最优的预聚合 rollup 粒度；
+// exact 为 true 表示命中原表 bucket_seconds，无需再执行 date_bin 二次聚合。
+func channelMonitorV2RollupPlan(filter service.ChannelMonitorV2Filter) (sourceBucket int, exact bool) {
 	seconds := int(filter.Bucket.Seconds())
 	switch seconds {
 	case 300, 3600, 43200, 86400:
-		return seconds
+		return seconds, true
+	case 1200:
+		// 1d（24h ÷ 20m = 72 格）复用 5m rollup
+		return 300, false
+	case 7200:
+		// 1w（7d ÷ 2h = 84 格）复用 1h rollup
+		return 3600, false
 	default:
-		return 0
+		return 0, false
 	}
+}
+
+func channelMonitorV2FixedBucketSeconds(filter service.ChannelMonitorV2Filter) int {
+	sourceBucket, _ := channelMonitorV2RollupPlan(filter)
+	return sourceBucket
 }
 
 func channelMonitorV2MetricsTable(filter service.ChannelMonitorV2Filter) string {
@@ -1149,14 +1163,14 @@ func channelMonitorV2HistogramTable(filter service.ChannelMonitorV2Filter) strin
 	return "channel_monitor_v2_latency_histograms_1m"
 }
 
-func channelMonitorV2WhereWithRollup(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, alias string) (string, []any, int) {
+func channelMonitorV2WhereWithRollup(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, alias string) (string, []any, bool) {
 	where, args := channelMonitorV2Where(filter, cfg, alias)
-	bucketSeconds := channelMonitorV2FixedBucketSeconds(filter)
-	if bucketSeconds > 0 {
-		args = append(args, bucketSeconds)
+	sourceBucket, exact := channelMonitorV2RollupPlan(filter)
+	if sourceBucket > 0 {
+		args = append(args, sourceBucket)
 		where += fmt.Sprintf(" AND %s.bucket_seconds = $%d", alias, len(args))
 	}
-	return where, args, bucketSeconds
+	return where, args, exact
 }
 
 func channelMonitorV2Where(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, alias string) (string, []any) {
@@ -1348,6 +1362,19 @@ func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelM
 		minutes = 1
 	}
 	m := service.ChannelMonitorV2Metric{SuccessRequests: a.success, ErrorRequests: a.errors, RequestCount: requests, InputTokens: a.input, OutputTokens: a.output, CacheCreationTokens: a.cacheCreation, CacheReadTokens: a.cacheRead, TokenCount: tokens, RPM: float64(requests) / minutes, TPM: float64(tokens) / minutes, CacheRateNumerator: a.cacheRead, CacheRateDenominator: denom, TTFT: latencyMetric(a.ttftSum, a.ttftCount, a.hist["ttft"]), Duration: latencyMetric(a.durationSum, a.durationCount, a.hist["duration"])}
+	if a.output > 0 && a.durationSum > 0 {
+		// 优先扣除首字延迟计算纯生成耗时；样本对齐不满足时回退到总耗时，避免失真。
+		genMs := a.durationSum
+		if a.ttftCount == a.durationCount && a.ttftSum > 0 && a.durationSum > a.ttftSum {
+			genMs = a.durationSum - a.ttftSum
+		}
+		if genMs > 0 {
+			tps := float64(a.output) / (float64(genMs) / 1000.0)
+			if !math.IsNaN(tps) && !math.IsInf(tps, 0) && tps > 0 {
+				m.OutputTPS = &tps
+			}
+		}
+	}
 	if requests > 0 {
 		m.ErrorRate = float64(a.errors) / float64(requests)
 		m.SuccessRate = float64(a.success) / float64(requests)
@@ -1438,10 +1465,10 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCounts(
 	if len(cfg.IgnoredErrorCategories) == 0 {
 		return byBucket, 0, nil
 	}
-	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "e")
+	where, args, exactRollup := channelMonitorV2WhereWithRollup(filter, cfg, "e")
 	bucketExpr := "e.bucket_start"
 	groupBy := "e.bucket_start, e.platform, e.model"
-	if filter.Bucket > 0 && bucketSeconds == 0 {
+	if filter.Bucket > 0 && !exactRollup {
 		args = append([]any{fmt.Sprintf("%d seconds", int(filter.Bucket.Seconds()))}, args...)
 		where = shiftSQLPlaceholders(where, 1)
 		bucketExpr = channelMonitorV2DateBinExpr("e.bucket_start")
@@ -1534,10 +1561,10 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 	if len(cfg.IgnoredErrorCategories) == 0 {
 		return byDimBucket, byDim, nil
 	}
-	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "e")
+	where, args, exactRollup := channelMonitorV2WhereWithRollup(filter, cfg, "e")
 	bucketExpr := "e.bucket_start"
 	groupSQL := "e.bucket_start, e.platform, e.group_id, e.model"
-	if filter.Bucket > 0 && bucketSeconds == 0 {
+	if filter.Bucket > 0 && !exactRollup {
 		args = append([]any{fmt.Sprintf("%d seconds", int(filter.Bucket.Seconds()))}, args...)
 		where = shiftSQLPlaceholders(where, 1)
 		bucketExpr = channelMonitorV2DateBinExpr("e.bucket_start")

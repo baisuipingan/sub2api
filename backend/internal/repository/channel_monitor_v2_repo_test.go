@@ -483,3 +483,29 @@ func TestChannelMonitorV2CatalogFilterClearsMultiSelectDimensions(t *testing.T) 
 	require.Equal(t, []int64{3, 4}, configuredChannelMonitorV2GroupIDs(catalog, cfg))
 	require.Equal(t, []int64{3}, configuredChannelMonitorV2GroupIDs(filter, cfg))
 }
+
+func TestChannelMonitorV2RollupPlanAndOutputTPS(t *testing.T) {
+	b, exact := channelMonitorV2RollupPlan(service.ChannelMonitorV2Filter{Bucket: 20 * time.Minute})
+	require.Equal(t, 300, b)
+	require.False(t, exact)
+
+	b, exact = channelMonitorV2RollupPlan(service.ChannelMonitorV2Filter{Bucket: time.Hour})
+	require.Equal(t, 3600, b)
+	require.True(t, exact)
+
+	b, exact = channelMonitorV2RollupPlan(service.ChannelMonitorV2Filter{Bucket: 2 * time.Hour})
+	require.Equal(t, 3600, b)
+	require.False(t, exact)
+
+	// 纯生成耗时 = 2400 - 400 = 2000ms，output = 50 -> 25.0 tok/s
+	acc := newMetricAccumulator()
+	acc.success = 2
+	acc.output = 50
+	acc.ttftCount = 2
+	acc.ttftSum = 400
+	acc.durationCount = 2
+	acc.durationSum = 2400
+	m := acc.metric(1, false)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 25.0, *m.OutputTPS, 0.0001)
+}
