@@ -257,9 +257,15 @@ export function useNativeFilePreview(options: UseNativeFilePreviewOptions) {
         signal.throwIfAborted()
         previewText.value = text + (file.size > 128 * 1024 ? '\n…' : '')
         previewNote.value = '文件内容为空。'
-      } else if (/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      } else if (/\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
         signal.throwIfAborted()
-        const mime = /\.png$/i.test(file.name) ? 'image/png' : /\.webp$/i.test(file.name) ? 'image/webp' : 'image/jpeg'
+        const mime = /\.png$/i.test(file.name)
+          ? 'image/png'
+          : /\.webp$/i.test(file.name)
+            ? 'image/webp'
+            : /\.gif$/i.test(file.name)
+              ? 'image/gif'
+              : 'image/jpeg'
         previewImage.value = URL.createObjectURL(file.slice(0, file.size, mime))
       } else if (/\.(xlsx|pptx)$/i.test(file.name)) {
         const { BrowserOfficeClient } = await import('@/workbench-native/office/client')

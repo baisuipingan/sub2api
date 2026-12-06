@@ -965,8 +965,8 @@ async function initialize() {
   runtime.setViewedSession?.('')
   selectionScope?.abort()
   loading.value = true
-  if (typeof runtime.stopAllAndWait === 'function') {
-    if (runtime.activeRunCount && runtime.activeRunCount > 0) await runtime.stopAllAndWait()
+  if (typeof runtime.stopForeignAccountRuns === 'function') {
+    await runtime.stopForeignAccountRuns(account)
   } else if (runtime.busy && runtime.accountId !== account) {
     await runtime.stopAndWait()
   }

@@ -170,4 +170,11 @@ func TestWorkbenchImageHandlerNormalizesJSONEditAndUpstreamError(t *testing.T) {
 	rErr.ServeHTTP(recErr, reqErr)
 	require.Equal(t, http.StatusPaymentRequired, recErr.Code)
 	require.Contains(t, recErr.Body.String(), "余额不足，请先充值")
+	require.Contains(t, recErr.Body.String(), `"retryable":false`)
+
+	// 上游将通道瞬时故障返回为 400 + upstream_error 时标记 retryable:true，而版权合规拦截标记 retryable:false
+	require.True(t, isRetryableWorkbenchImageError(http.StatusBadRequest, "upstream_error", "", "模型请求失败，请稍后重试或更换模型。"))
+	require.True(t, isRetryableWorkbenchImageError(http.StatusBadGateway, "", "IMAGE_EMPTY_RESPONSE", "上游未返回有效的图像数据"))
+	require.False(t, isRetryableWorkbenchImageError(http.StatusBadRequest, "invalid_request_error", "content_policy_violation", "违反防护限制"))
+	require.False(t, isRetryableWorkbenchImageError(http.StatusPaymentRequired, "", "INSUFFICIENT_BALANCE", "余额不足"))
 }

@@ -827,6 +827,19 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     await Promise.all(runningIds.map(id => stopAndWait(id, timeoutMs)))
   }
 
+  /** 仅停止非当前账号的残留运行任务，避免页面切出后再返回工作台误杀同账号后台任务。 */
+  async function stopForeignAccountRuns(accountId?: number, timeoutMs = 9_000): Promise<void> {
+    const foreignIds: string[] = []
+    for (const [id, run] of runs.value) {
+      if (!run.busy || run.accountId === accountId) continue
+      const controller = controllers.get(id)
+      if (controller) controller.suppressUnread = true
+      foreignIds.push(id)
+    }
+    if (!foreignIds.length) return
+    await Promise.all(foreignIds.map(id => stopAndWait(id, timeoutMs)))
+  }
+
   function steer(text: string, targetSessionId?: string): boolean {
     const slot = resolveSlotForSession(targetSessionId)
     if (!slot) return false
@@ -886,6 +899,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     stopChild,
     stopAndWait,
     stopAllAndWait,
+    stopForeignAccountRuns,
     steer,
     takeRecoverableSteering,
   }

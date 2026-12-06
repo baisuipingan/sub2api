@@ -107,6 +107,9 @@ function statusLabel(item: NativeImageProgressEvent): string {
   if (item.phase === 'partial') {
     return item.mode === 'edit' ? '正在精修图像' : '正在显影图像'
   }
+  if (item.retryAttempt && item.retryAttempt > 1) {
+    return `上游波动，正在重试 (${item.retryAttempt}/${item.maxAttempts ?? 3})`
+  }
   return item.mode === 'edit' ? '正在编辑图像' : '正在绘制图像'
 }
 

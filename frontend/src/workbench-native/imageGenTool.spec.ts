@@ -172,4 +172,94 @@ describe('imageGenTool', () => {
     expect(res.details.mode).toBe('edit')
     expect(res.details.reference_version_ids).toEqual(['ref-v1'])
   })
+
+  it('retries transient upstream_error 400 up to 2 times in place with unique retry operation_id', async () => {
+    const policy = makePolicy()
+    policy.models[0].supports_streaming_partial = false
+    const seenOperationIds: string[] = []
+    const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+      const parsed = JSON.parse(String(init.body))
+      seenOperationIds.push(parsed.operation_id)
+      if (seenOperationIds.length < 3) {
+        return new Response(JSON.stringify({
+          error: { message: '模型请求失败，请稍后重试或更换模型。', type: 'upstream_error', retryable: true },
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        data: {
+          model: 'gpt-image-2.6-sunburst',
+          images: [{ b64_json: 'R0lGODlh', output_format: 'gif', size: '1024x1024' }],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    const { lease } = makeLease()
+    const events: NativeImageProgressEvent[] = []
+    const res = await executeWorkbenchImageGeneration({
+      callId: 'call_retry',
+      turnId: 'turn_1',
+      operationId: 'op-retry-1234',
+      args: { prompt: 'animated pink hero star', output_format: 'gif', filename: 'hero.gif' },
+      policy,
+      lease,
+      allowedFile: vi.fn(),
+      activeFileIds: [],
+      retryDelaysMs: [0, 0],
+      request: fetcher,
+      onProgress: ev => events.push(ev),
+    })
+
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(seenOperationIds).toEqual(['op-retry-1234', 'op-retry-1234-r1', 'op-retry-1234-r2'])
+    expect(events.filter(e => e.phase === 'starting').map(e => e.retryAttempt)).toEqual([1, 2, 3])
+    expect(res.details.name).toBe('hero.gif')
+    expect(res.details.mime).toBe('image/gif')
+    expect(res.details.output_format).toBe('gif')
+  })
+
+  it('does not retry content_policy_violation and reports clean Chinese message on abort', async () => {
+    const policy = makePolicy()
+    policy.models[0].supports_streaming_partial = false
+    const policyFetcher = vi.fn(async () => new Response(JSON.stringify({
+      error: {
+        code: 'content_policy_violation',
+        type: 'invalid_request_error',
+        message: '非常抱歉，生成的图片可能违反了关于与第三方内容相似性的防护限制。',
+        retryable: false,
+      },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    const { lease } = makeLease()
+
+    await expect(executeWorkbenchImageGeneration({
+      callId: 'call_policy',
+      turnId: 'turn_1',
+      operationId: 'op-policy-1234',
+      args: { prompt: 'one punch man patrick star' },
+      policy,
+      lease,
+      allowedFile: vi.fn(),
+      activeFileIds: [],
+      retryDelaysMs: [0, 0],
+      request: policyFetcher,
+    })).rejects.toThrow('相似性的防护限制')
+    expect(policyFetcher).toHaveBeenCalledTimes(1)
+
+    const ac = new AbortController()
+    const abortFetcher = vi.fn(async () => {
+      ac.abort()
+      throw new DOMException('signal is aborted without reason', 'AbortError')
+    })
+    await expect(executeWorkbenchImageGeneration({
+      callId: 'call_abort',
+      turnId: 'turn_1',
+      operationId: 'op-abort-1234',
+      args: { prompt: 'sunset' },
+      policy,
+      lease,
+      allowedFile: vi.fn(),
+      activeFileIds: [],
+      signal: ac.signal,
+      retryDelaysMs: [0, 0],
+      request: abortFetcher,
+    })).rejects.toThrow('已停止生成图像')
+  })
 })

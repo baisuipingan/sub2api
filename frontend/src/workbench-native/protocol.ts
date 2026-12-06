@@ -23,6 +23,8 @@ export interface NativeImageProgressEvent {
   versionId?: string
   filename?: string
   errorMessage?: string
+  retryAttempt?: number
+  maxAttempts?: number
   startedAt: number
   elapsedMs: number
 }

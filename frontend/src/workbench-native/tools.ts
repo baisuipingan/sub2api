@@ -533,15 +533,21 @@ export function localTools(
     let generatedImagesInRun = 0
     const modelIds = imageGenPolicy.models.map(item => item.id)
     const anyComplexity = imageGenPolicy.models.some(item => item.supports_complexity)
+    const anyGif = imageGenPolicy.models.some(item => item.supports_gif)
     const imageSchema = obj({
       prompt: str({ description: 'Detailed visual prompt in natural language describing subject, composition, lighting, colors, and style.' }),
       model: opt(str({ description: `Optional image model override. Allowed IDs: ${modelIds.join(', ')}. Default: ${imageGenPolicy.defaultModel}.` })),
       size: opt(str({ description: 'Aspect ratio or pixel size: auto, square (1024x1024), landscape (1536x1024), or portrait (1024x1536).' })),
       quality: opt(str({ description: 'Rendering quality: auto, low, medium, high (or xhigh on supported models).' })),
       ...(anyComplexity ? { complexity: opt(str({ description: 'Detail complexity on supported models: low, medium, or high.' })) } : {}),
+      output_format: opt(str({
+        description: anyGif
+          ? 'Output image format: png, webp, jpeg, or gif. MUST pass "gif" when user asks for an animated image / GIF.'
+          : 'Output image format: png, webp, or jpeg.',
+      })),
       transparent_background: opt(bool({ description: 'Set true for transparent PNG background cutouts, stickers, or overlays.' })),
       reference_version_ids: opt(arr(str(), { maxItems: 5, description: 'Up to 5 workspace/uploaded/generated image version IDs to edit or reference.' })),
-      filename: opt(str({ description: 'Target output filename in workspace, e.g. hero-banner.png.' })),
+      filename: opt(str({ description: 'Target output filename in workspace, e.g. hero-banner.png or animation.gif.' })),
     })
     const imageGenTool: AgentTool<typeof imageSchema> = {
       name: 'generate_image',
@@ -572,6 +578,7 @@ export function localTools(
               size?: string
               quality?: string
               complexity?: string
+              output_format?: string
               transparent_background?: boolean
               reference_version_ids?: string[]
               filename?: string

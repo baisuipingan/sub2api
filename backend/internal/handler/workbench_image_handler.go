@@ -474,11 +474,17 @@ func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
 			})
 		}
 	case "error":
-		msg := extractUpstreamErrorMessage([]byte(payloadStr), "图像生成失败")
+		rawBytes := []byte(payloadStr)
+		msg := extractUpstreamErrorMessage(rawBytes, "图像生成失败")
+		code := extractUpstreamErrorCode(rawBytes, "")
+		errType := extractUpstreamErrorType(rawBytes)
+		retryable := isRetryableWorkbenchImageError(http.StatusBadGateway, errType, code, msg)
 		if w.wantSSE {
 			w.emitSSE("error", map[string]any{
-				"message": msg,
-				"code":    parsed.Get("error.code").String(),
+				"message":   msg,
+				"code":      code,
+				"type":      errType,
+				"retryable": retryable,
 			})
 		}
 	}
@@ -488,11 +494,25 @@ func (w *workbenchImageBridgeWriter) finish() {
 	if w.statusCode >= 400 {
 		msg := extractUpstreamErrorMessage(w.errBuf.Bytes(), "图像生成请求失败")
 		code := extractUpstreamErrorCode(w.errBuf.Bytes(), "IMAGE_GENERATION_FAILED")
+		errType := extractUpstreamErrorType(w.errBuf.Bytes())
+		retryable := isRetryableWorkbenchImageError(w.statusCode, errType, code, msg)
 		if w.sseStarted {
-			w.emitSSE("error", map[string]any{"message": msg, "code": code})
+			w.emitSSE("error", map[string]any{
+				"message":   msg,
+				"code":      code,
+				"type":      errType,
+				"retryable": retryable,
+			})
 			return
 		}
-		w.c.JSON(w.statusCode, gin.H{"error": gin.H{"message": msg, "code": code}})
+		w.c.JSON(w.statusCode, gin.H{
+			"error": gin.H{
+				"message":   msg,
+				"code":      code,
+				"type":      errType,
+				"retryable": retryable,
+			},
+		})
 		return
 	}
 
@@ -509,8 +529,9 @@ func (w *workbenchImageBridgeWriter) finish() {
 				})
 			} else if w.wantSSE {
 				w.emitSSE("error", map[string]any{
-					"message": "上游流式图像响应未返回完成帧",
-					"code":    "IMAGE_STREAM_INCOMPLETE",
+					"message":   "上游流式图像响应未返回完成帧",
+					"code":      "IMAGE_STREAM_INCOMPLETE",
+					"retryable": true,
 				})
 			}
 		}
@@ -522,10 +543,20 @@ func (w *workbenchImageBridgeWriter) finish() {
 	if len(items) == 0 {
 		msg := extractUpstreamErrorMessage(w.jsonBuf.Bytes(), "上游未返回有效的图像数据")
 		if w.wantSSE {
-			w.emitSSE("error", map[string]any{"message": msg, "code": "IMAGE_EMPTY_RESPONSE"})
+			w.emitSSE("error", map[string]any{
+				"message":   msg,
+				"code":      "IMAGE_EMPTY_RESPONSE",
+				"retryable": true,
+			})
 			return
 		}
-		w.c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"message": msg, "code": "IMAGE_EMPTY_RESPONSE"}})
+		w.c.JSON(http.StatusBadGateway, gin.H{
+			"error": gin.H{
+				"message":   msg,
+				"code":      "IMAGE_EMPTY_RESPONSE",
+				"retryable": true,
+			},
+		})
 		return
 	}
 
@@ -610,4 +641,50 @@ func extractUpstreamErrorCode(raw []byte, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+func extractUpstreamErrorType(raw []byte) string {
+	parsed := gjson.ParseBytes(raw)
+	for _, path := range []string{"error.type", "type"} {
+		if v := strings.TrimSpace(parsed.Get(path).String()); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// isRetryableWorkbenchImageError 区分瞬时上游通道故障与内容合规/余额/参数错误，避免对确定性拒绝原地无效重试。
+func isRetryableWorkbenchImageError(statusCode int, errType, errCode, message string) bool {
+	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
+	lowerType := strings.ToLower(strings.TrimSpace(errType))
+	lowerMsg := strings.ToLower(strings.TrimSpace(message))
+
+	// 内容合规审核、余额不足与明确鉴权/参数错误绝不重试
+	if lowerCode == "content_policy_violation" ||
+		lowerCode == "moderation_blocked" ||
+		lowerCode == "insufficient_balance" ||
+		lowerCode == "workbench_image_invalid" ||
+		strings.Contains(lowerMsg, "content_policy") ||
+		strings.Contains(lowerMsg, "防护限制") ||
+		strings.Contains(lowerMsg, "防护机制") ||
+		strings.Contains(lowerMsg, "余额不足") {
+		return false
+	}
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound, http.StatusConflict:
+		return false
+	}
+
+	if statusCode >= http.StatusInternalServerError ||
+		statusCode == http.StatusTooManyRequests ||
+		statusCode == http.StatusRequestTimeout ||
+		lowerCode == "image_empty_response" ||
+		lowerCode == "image_stream_incomplete" ||
+		lowerType == "upstream_error" ||
+		strings.Contains(lowerMsg, "模型请求失败") ||
+		strings.Contains(lowerMsg, "请稍后重试") ||
+		strings.Contains(lowerMsg, "temporarily unavailable") {
+		return true
+	}
+	return false
 }

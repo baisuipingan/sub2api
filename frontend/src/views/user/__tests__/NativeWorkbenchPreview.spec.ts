@@ -133,7 +133,7 @@ const runtime = reactive({
   maxConcurrentRuns: 3,
   viewedSessionId: '',
   setViewedSession: vi.fn((id: string) => { runtime.viewedSessionId = id }),
-  getSessionRun: vi.fn((id: string): unknown => undefined),
+  getSessionRun: vi.fn((_id: string): unknown => undefined),
   isSessionBusy: vi.fn((id: string) => runtime.runningSessionIds.includes(id)),
   runningProjectSessionId: vi.fn((_projectId: string): string | undefined => undefined),
   start: vi.fn(),
@@ -141,6 +141,7 @@ const runtime = reactive({
   stopChild: vi.fn(),
   stopAndWait: vi.fn(async () => {}),
   stopAllAndWait: vi.fn(async () => {}),
+  stopForeignAccountRuns: vi.fn(async () => {}),
 })
 
 async function setup() {
@@ -708,5 +709,19 @@ describe('native workbench document preview', () => {
     await flushPromises()
     expect(composer.props('model')).toBe('deepseek')
     expect(composer.props('effort')).toBe('low')
+  })
+
+  it('does not abort active same-account background runs when returning to workbench chat view', async () => {
+    route.params.conversationId = 'thread-1'
+    runtime.runningSessionIds = ['thread-1']
+    runtime.activeRunCount = 1
+    runtime.busy = true
+    runtime.accountId = 42
+
+    await setup()
+
+    expect(runtime.stopAllAndWait).not.toHaveBeenCalled()
+    expect(runtime.stopAndWait).not.toHaveBeenCalled()
+    expect(runtime.stopForeignAccountRuns).toHaveBeenCalledWith(42)
   })
 })

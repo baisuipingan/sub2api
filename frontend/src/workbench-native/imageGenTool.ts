@@ -1,5 +1,6 @@
 import type { AgentToolResult } from '@earendil-works/pi-agent-core'
 import { buildApiUrl } from '@/api/url'
+import { combineNativeSignals } from './abort'
 import type { NativeImageGenPolicy } from './imageGenConfig'
 import type { NativeImageProgressEvent } from './protocol'
 import type { NativeSessionLease } from './workspace'
@@ -11,12 +12,13 @@ export type ImageGenFetch = (path: string, init: RequestInit) => Promise<Respons
 const MAX_REFERENCE_IMAGES = 5
 const MAX_REFERENCE_BYTES = 16 * 1024 * 1024
 const IMAGE_GEN_TIMEOUT_MS = 240_000
+const DEFAULT_RETRY_DELAYS_MS = [1_000, 2_000] as const
+const IMAGE_GEN_MAX_ATTEMPTS = 3
 
 function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
   const active = signals.filter((s): s is AbortSignal => Boolean(s))
   if (!active.length) return undefined
-  if (active.length === 1) return active[0]
-  return AbortSignal.any(active)
+  return combineNativeSignals(active)
 }
 
 function imageMimeFromNameOrType(file: File): string | undefined {
@@ -141,14 +143,110 @@ export function buildImageGenToolDescription(policy: NativeImageGenPolicy): stri
     `Generate or edit raster bitmap images using the configured workbench image model (current default: ${policy.defaultModel}, quality: ${policy.defaultQuality}, size: ${policy.defaultSize}).`,
     `Available models enabled by the platform:\n${modelSpecs}`,
     'When to use:',
-    '- Use for photos, illustrations, posters, covers, product visuals, sprites, memes, transparent cutouts, or editing existing conversation/attached images.',
+    '- Use for photos, illustrations, posters, covers, product visuals, sprites, memes, transparent cutouts, animated GIFs (on [gif]-capable models), or editing existing conversation/attached images.',
+    '- When the user asks for an animated image / loop / GIF and the selected model has [gif], explicitly pass `output_format: "gif"` and a `.gif` filename.',
     '- When editing or refining an existing uploaded or previously generated image, pass its workspace version IDs in reference_version_ids (max 5).',
     '- If the user explicitly names one of the available image models above in chat, pass that exact model ID in `model`; otherwise omit `model` to use the user default.',
+    'Safety & copyright prompt strategy:',
+    '- When the user asks for copyrighted anime/cartoon/game characters or trademarks, translate the request into original non-copyrighted visual traits (color palette, silhouette, costume, expression, pose, style) instead of repeating trademarked character names verbatim.',
+    '- If generation fails due to content policy / similarity filter, immediately rewrite the prompt into purely original descriptive traits and retry.',
     'When NOT to use:',
     '- Do NOT use for SVG vector animations, HTML/CSS/Canvas UIs, flowcharts, or code-native diagrams — write code/SVG directly for those.',
     'After generation:',
     '- The generated image is automatically saved in the workspace with a version_id. Call deliver_files with the returned version_id(s) before finishing, or embed it in HTML/Office deliverables.',
   ].join('\n')
+}
+
+interface ImageErrorPayload {
+  error?: {
+    message?: string
+    code?: string
+    type?: string
+    retryable?: boolean
+  }
+  message?: string
+  code?: string
+  type?: string
+  retryable?: boolean
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  if (error instanceof DOMException && error.name === 'AbortError') return true
+  if (error instanceof Error) {
+    const name = error.name.toLowerCase()
+    const msg = error.message.toLowerCase()
+    if (name === 'aborterror' || msg.includes('aborted')) return true
+  }
+  return false
+}
+
+function isRetryableImageError(status: number, errJson: ImageErrorPayload | undefined, message: string): boolean {
+  const explicit = errJson?.error?.retryable ?? errJson?.retryable
+  if (typeof explicit === 'boolean') return explicit
+
+  const errCode = (errJson?.error?.code ?? errJson?.code ?? '').toLowerCase()
+  const errType = (errJson?.error?.type ?? errJson?.type ?? '').toLowerCase()
+  const lowerMsg = message.toLowerCase()
+
+  if (
+    errCode === 'content_policy_violation' ||
+    errCode === 'moderation_blocked' ||
+    errCode === 'insufficient_balance' ||
+    errCode === 'workbench_image_invalid' ||
+    lowerMsg.includes('content_policy') ||
+    lowerMsg.includes('防护限制') ||
+    lowerMsg.includes('防护机制') ||
+    lowerMsg.includes('余额不足')
+  ) {
+    return false
+  }
+  if (status === 401 || status === 402 || status === 403 || status === 404 || status === 409) {
+    return false
+  }
+  if (
+    status >= 500 ||
+    status === 429 ||
+    status === 408 ||
+    errType === 'upstream_error' ||
+    errCode === 'image_empty_response' ||
+    errCode === 'image_stream_incomplete' ||
+    lowerMsg.includes('模型请求失败') ||
+    lowerMsg.includes('请稍后重试') ||
+    lowerMsg.includes('temporarily unavailable')
+  ) {
+    return true
+  }
+  return false
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    signal?.throwIfAborted()
+    return Promise.resolve()
+  }
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error('aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+class RetryableWorkbenchImageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RetryableWorkbenchImageError'
+  }
 }
 
 interface ParsedImageSSEEvent {
@@ -197,6 +295,7 @@ export interface ExecuteImageGenOptions {
     size?: string
     quality?: string
     complexity?: string
+    output_format?: string
     transparent_background?: boolean
     reference_version_ids?: string[]
     filename?: string
@@ -207,6 +306,7 @@ export interface ExecuteImageGenOptions {
   activeFileIds: string[]
   request: ImageGenFetch
   signal?: AbortSignal
+  retryDelaysMs?: readonly number[]
   onProgress?: (event: NativeImageProgressEvent) => void
 }
 
@@ -249,6 +349,20 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
   const size = (args.size ?? '').trim() || policy.defaultSize || targetModel.default_size
   const quality = (args.quality ?? '').trim() || policy.defaultQuality || targetModel.default_quality
   const transparentBackground = Boolean(args.transparent_background)
+  const rawFormat = (args.output_format ?? '').trim().toLowerCase()
+  const allowedFormats = new Set((targetModel.output_formats ?? []).map(f => f.toLowerCase()))
+  let requestedOutputFormat = targetModel.default_output_format || 'png'
+  if (rawFormat) {
+    if (rawFormat === 'gif' && !targetModel.supports_gif) {
+      requestedOutputFormat = targetModel.default_output_format || 'png'
+    } else if (!allowedFormats.size || allowedFormats.has(rawFormat)) {
+      requestedOutputFormat = rawFormat
+    }
+  }
+  if (transparentBackground && requestedOutputFormat !== 'png' && requestedOutputFormat !== 'webp') {
+    requestedOutputFormat = 'png'
+  }
+  const retryDelays = opts.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS
 
   const emitProgress = (patch: Partial<NativeImageProgressEvent>) => {
     onProgress?.({
@@ -266,7 +380,7 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
     })
   }
 
-  emitProgress({ phase: 'starting' })
+  emitProgress({ phase: 'starting', retryAttempt: 1, maxAttempts: IMAGE_GEN_MAX_ATTEMPTS })
 
   try {
     const referenceDataUrls: string[] = []
@@ -284,99 +398,151 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
       referenceDataUrls.push(`data:${mime};base64,${bytesToBase64(bytes)}`)
     }
 
-    const timeoutSignal = AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS)
-    const requestSignal = combineSignals([signal, timeoutSignal])
     const wantStream = Boolean(targetModel.supports_streaming_partial)
-    const response = await request(buildApiUrl('/workbench/images'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: wantStream ? 'text/event-stream' : 'application/json',
-      },
-      body: JSON.stringify({
-        operation_id: operationId,
-        prompt,
-        model: targetModel.id,
-        size,
-        quality,
-        ...(args.complexity ? { complexity: args.complexity } : {}),
-        transparent_background: transparentBackground,
-        stream: wantStream,
-        ...(referenceDataUrls.length ? { reference_images: referenceDataUrls } : {}),
-      }),
-      signal: requestSignal,
-    })
-
-    if (!response.ok) {
-      let message = `图像生成失败（HTTP ${response.status}）`
-      try {
-        const errJson = await response.json() as { error?: { message?: string }; message?: string }
-        message = errJson.error?.message || errJson.message || message
-      } catch {
-        // 保持默认错误信息
-      }
-      throw new Error(message)
-    }
-
-    const contentType = (response.headers.get('content-type') || '').toLowerCase()
     let completedImages: CompletedImageItem[] = []
     let completedModel = targetModel.id
 
-    if (contentType.includes('text/event-stream') && response.body) {
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let streamError: string | undefined
+    // 针对瞬时上游通道故障最多原地重试 2 次（共 3 次尝试）；内容审核/余额等确定性拒绝立即抛出。
+    for (let attempt = 0; attempt < IMAGE_GEN_MAX_ATTEMPTS; attempt++) {
+      signal?.throwIfAborted()
+      if (attempt > 0) {
+        const delayMs = retryDelays[attempt - 1] ?? 1_500
+        emitProgress({ phase: 'starting', retryAttempt: attempt + 1, maxAttempts: IMAGE_GEN_MAX_ATTEMPTS })
+        await sleepWithAbort(delayMs, signal)
+      }
+      const attemptOperationId = attempt === 0 ? operationId : `${operationId}-r${attempt}`
+      const timeoutSignal = AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS)
+      const requestSignal = combineSignals([signal, timeoutSignal])
 
-      while (true) {
-        requestSignal?.throwIfAborted()
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const { frames, rest } = parseSSEFrames(buffer)
-        buffer = rest
-        for (const frame of frames) {
-          if (frame.event === 'partial') {
-            const b64 = typeof frame.data.b64_json === 'string' ? frame.data.b64_json : ''
-            if (!b64) continue
-            const format = typeof frame.data.output_format === 'string' ? frame.data.output_format : targetModel.default_output_format
-            const partialIndex = typeof frame.data.partial_image_index === 'number'
-              ? frame.data.partial_image_index
-              : typeof frame.data.index === 'number' ? frame.data.index : 0
-            emitProgress({
-              phase: 'partial',
-              partialIndex,
-              partialDataUrl: `data:${mimeFromOutputFormat(format)};base64,${b64}`,
-            })
-          } else if (frame.event === 'completed') {
-            if (typeof frame.data.model === 'string' && frame.data.model) {
-              completedModel = frame.data.model
-            }
-            if (Array.isArray(frame.data.images)) {
-              completedImages = frame.data.images.filter(
-                (item): item is CompletedImageItem =>
-                  Boolean(item && typeof item === 'object' && typeof (item as CompletedImageItem).b64_json === 'string'),
-              )
-            }
-          } else if (frame.event === 'error') {
-            streamError = typeof frame.data.message === 'string' && frame.data.message
-              ? frame.data.message
-              : '图像生成过程中发生错误'
+      try {
+        let response: Response
+        try {
+          response = await request(buildApiUrl('/workbench/images'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: wantStream ? 'text/event-stream' : 'application/json',
+            },
+            body: JSON.stringify({
+              operation_id: attemptOperationId,
+              prompt,
+              model: targetModel.id,
+              size,
+              quality,
+              ...(args.complexity ? { complexity: args.complexity } : {}),
+              output_format: requestedOutputFormat,
+              transparent_background: transparentBackground,
+              stream: wantStream,
+              ...(referenceDataUrls.length ? { reference_images: referenceDataUrls } : {}),
+            }),
+            signal: requestSignal,
+          })
+        } catch (fetchErr) {
+          if (isAbortError(fetchErr, signal)) {
+            throw fetchErr
           }
+          const fetchMessage = fetchErr instanceof Error && fetchErr.message ? fetchErr.message : '生图请求网络异常'
+          throw new RetryableWorkbenchImageError(fetchMessage)
         }
+
+        if (!response.ok) {
+          let message = `图像生成失败（HTTP ${response.status}）`
+          let errJson: ImageErrorPayload | undefined
+          try {
+            errJson = await response.json() as ImageErrorPayload
+            message = errJson.error?.message || errJson.message || message
+          } catch {
+            // 保持默认错误信息
+          }
+          if (isRetryableImageError(response.status, errJson, message)) {
+            throw new RetryableWorkbenchImageError(message)
+          }
+          throw new Error(message)
+        }
+
+        const contentType = (response.headers.get('content-type') || '').toLowerCase()
+        completedImages = []
+        completedModel = targetModel.id
+
+        if (contentType.includes('text/event-stream') && response.body) {
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let streamError: string | undefined
+          let streamRetryable = false
+
+          while (true) {
+            requestSignal?.throwIfAborted()
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            const { frames, rest } = parseSSEFrames(buffer)
+            buffer = rest
+            for (const frame of frames) {
+              if (frame.event === 'partial') {
+                const b64 = typeof frame.data.b64_json === 'string' ? frame.data.b64_json : ''
+                if (!b64) continue
+                const format = typeof frame.data.output_format === 'string' ? frame.data.output_format : requestedOutputFormat
+                const partialIndex = typeof frame.data.partial_image_index === 'number'
+                  ? frame.data.partial_image_index
+                  : typeof frame.data.index === 'number' ? frame.data.index : 0
+                emitProgress({
+                  phase: 'partial',
+                  partialIndex,
+                  partialDataUrl: `data:${mimeFromOutputFormat(format)};base64,${b64}`,
+                })
+              } else if (frame.event === 'completed') {
+                if (typeof frame.data.model === 'string' && frame.data.model) {
+                  completedModel = frame.data.model
+                }
+                if (Array.isArray(frame.data.images)) {
+                  completedImages = frame.data.images.filter(
+                    (item): item is CompletedImageItem =>
+                      Boolean(item && typeof item === 'object' && typeof (item as CompletedImageItem).b64_json === 'string'),
+                  )
+                }
+              } else if (frame.event === 'error') {
+                streamError = typeof frame.data.message === 'string' && frame.data.message
+                  ? frame.data.message
+                  : '图像生成过程中发生错误'
+                const ssePayload: ImageErrorPayload = {
+                  message: streamError,
+                  code: typeof frame.data.code === 'string' ? frame.data.code : undefined,
+                  type: typeof frame.data.type === 'string' ? frame.data.type : undefined,
+                  retryable: typeof frame.data.retryable === 'boolean' ? frame.data.retryable : undefined,
+                }
+                streamRetryable = isRetryableImageError(502, ssePayload, streamError)
+              }
+            }
+          }
+          if (streamError) {
+            if (streamRetryable) throw new RetryableWorkbenchImageError(streamError)
+            throw new Error(streamError)
+          }
+        } else {
+          const json = await response.json() as {
+            data?: { model?: string; images?: CompletedImageItem[] }
+            model?: string
+            images?: CompletedImageItem[]
+          }
+          const payload = json.data ?? json
+          if (payload.model) completedModel = payload.model
+          if (Array.isArray(payload.images)) completedImages = payload.images
+        }
+
+        if (!completedImages[0]?.b64_json) {
+          throw new RetryableWorkbenchImageError('未能从服务端获取到生成的图像数据。')
+        }
+        break
+      } catch (attemptErr) {
+        if (isAbortError(attemptErr, signal)) {
+          throw attemptErr
+        }
+        if (attemptErr instanceof RetryableWorkbenchImageError && attempt + 1 < IMAGE_GEN_MAX_ATTEMPTS) {
+          continue
+        }
+        throw attemptErr instanceof RetryableWorkbenchImageError ? new Error(attemptErr.message) : attemptErr
       }
-      if (streamError) {
-        throw new Error(streamError)
-      }
-    } else {
-      const json = await response.json() as {
-        data?: { model?: string; images?: CompletedImageItem[] }
-        model?: string
-        images?: CompletedImageItem[]
-      }
-      const payload = json.data ?? json
-      if (payload.model) completedModel = payload.model
-      if (Array.isArray(payload.images)) completedImages = payload.images
     }
 
     const firstImage = completedImages[0]
@@ -386,7 +552,7 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
 
     const existingFiles = await lease.listFiles()
     const existingNames = new Set(existingFiles.map(f => f.name.toLowerCase()))
-    const format = firstImage.output_format || targetModel.default_output_format || 'png'
+    const format = firstImage.output_format || requestedOutputFormat || 'png'
     const mime = mimeFromOutputFormat(format)
     const fallbackStem = slugPrompt(prompt)
     const desiredName = args.filename?.trim() || (fallbackStem ? `${fallbackStem}.${extensionForFormat(format).slice(1)}` : undefined)
@@ -405,6 +571,7 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
       prompt,
       size: firstImage.size || size,
       quality,
+      output_format: format,
       transparent_background: transparentBackground,
       mode,
       ...(firstImage.revised_prompt ? { revised_prompt: firstImage.revised_prompt } : {}),
@@ -442,8 +609,10 @@ export async function executeWorkbenchImageGeneration(opts: ExecuteImageGenOptio
       details: resultDetails,
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : '图像生成失败'
+    const message = isAbortError(error, signal)
+      ? '已停止生成图像'
+      : error instanceof Error ? error.message : '图像生成失败'
     emitProgress({ phase: 'error', errorMessage: message })
-    throw error
+    throw new Error(message)
   }
 }
