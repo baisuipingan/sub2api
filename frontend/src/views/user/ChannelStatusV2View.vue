@@ -879,16 +879,4 @@ onBeforeUnmount(() => {
 .krill-bar.bar-critical {
   background-color: #ef4444;
 }
-
-:global(.dark) .krill-bar.bar-healthy {
-  background-color: #22c55e;
-}
-
-:global(.dark) .krill-bar.bar-warning {
-  background-color: #f59e0b;
-}
-
-:global(.dark) .krill-bar.bar-critical {
-  background-color: #ef4444;
-}
 </style>

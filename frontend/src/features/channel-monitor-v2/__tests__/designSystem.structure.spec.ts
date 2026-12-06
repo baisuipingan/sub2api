@@ -49,6 +49,7 @@ describe('channel-monitor-v2 design system structure', () => {
     const src = read('views/user/ChannelStatusV2View.vue')
     expect(src).not.toContain('bar-quiet')
     expect(src).not.toContain('krill-bar-tooltip')
+    expect(src).not.toContain(':global(.dark)')
     expect(src).toContain('bar-healthy')
     expect(src).toContain('bar-warning')
     expect(src).toContain('bar-critical')
