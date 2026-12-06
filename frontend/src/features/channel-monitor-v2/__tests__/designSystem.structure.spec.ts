@@ -57,6 +57,16 @@ describe('channel-monitor-v2 design system structure', () => {
     expect(src).toContain("'platform_group_model'")
   })
 
+  it('monitor & layout views do not use :global(.dark) in scoped styles', () => {
+    for (const rel of [
+      'features/channel-monitor-v2/RelayPulseMatrix.vue',
+      'components/layout/CommandLight.vue',
+      'views/KeyUsageView.vue',
+    ]) {
+      expect(read(rel)).not.toContain(':global(.dark)')
+    }
+  })
+
   it('RelayPulseMatrix uses card chrome, matrix scroll, and hover tooltips (no click modal)', () => {
     const src = read('features/channel-monitor-v2/RelayPulseMatrix.vue')
     expect(src).toContain('class="card')

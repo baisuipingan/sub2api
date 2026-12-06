@@ -176,14 +176,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKey))
   }
 }
 
-:global(.dark) .milo-light {
-  color: #7f8297;
-}
-
-:global(.dark) .milo-light:hover {
-  color: #fff;
-}
-
 .milo-light-orb {
   width: 28px;
   height: 28px;
@@ -270,22 +262,33 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKey))
   font-size: 13px;
   color: #5f6276;
 }
+</style>
 
-:global(.dark) .milo-light-panel {
+<style>
+/* 深色样式放在非 scoped 块中，避免 Vue scoped 编译器截断全局深色后代选择器造成全局 .dark 样式泄漏 */
+.dark .milo-light {
+  color: #7f8297;
+}
+
+.dark .milo-light:hover {
+  color: #fff;
+}
+
+.dark .milo-light-panel {
   background: #181b21;
 }
 
-:global(.dark) .milo-light-input {
+.dark .milo-light-input {
   color: #fff;
   background: transparent;
   border-bottom-color: #272b33;
 }
 
-:global(.dark) .milo-light-row {
+.dark .milo-light-row {
   color: #fff;
 }
 
-:global(.dark) .milo-light-row.is-active {
+.dark .milo-light-row.is-active {
   background: #272b33;
 }
 </style>
