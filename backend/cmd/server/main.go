@@ -168,6 +168,10 @@ func runMainServer() {
 			log.Printf("Prompt Audit started in degraded state: %v", err)
 		}
 	}
+	if app.Rawdata != nil {
+		app.Rawdata.Start(context.Background())
+		defer app.Rawdata.Close()
+	}
 
 	// 启动服务器
 	go func() {

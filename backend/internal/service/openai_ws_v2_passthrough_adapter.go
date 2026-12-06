@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -933,6 +934,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	upstreamFrameConn, ok := upstreamConn.(openaiwsv2.FrameConn)
 	if !ok {
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
+	}
+	if rawdata.HasSocketScope(ctx) {
+		captureConn := &openAIWSRawdataFrameConn{
+			FrameConn:   upstreamFrameConn,
+			scope:       ctx,
+			provider:    account.Platform,
+			credentials: append(rawdata.Credentials(&http.Request{Header: headers}), token),
+			models:      usageMeta.turnModels,
+		}
+		defer captureConn.endAttempt()
+		upstreamFrameConn = captureConn
 	}
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
 		inner:             upstreamFrameConn,

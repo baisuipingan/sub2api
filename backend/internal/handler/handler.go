@@ -16,6 +16,7 @@ type AdminHandlers struct {
 	Workbench              *admin.WorkbenchHandler
 	DataManagement         *admin.DataManagementHandler
 	Backup                 *admin.BackupHandler
+	Rawdata                *admin.RawdataHandler
 	OAuth                  *admin.OAuthHandler
 	OpenAIOAuth            *admin.OpenAIOAuthHandler
 	GeminiOAuth            *admin.GeminiOAuthHandler

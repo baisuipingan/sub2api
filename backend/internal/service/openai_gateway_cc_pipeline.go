@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -220,7 +221,7 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// AI Studio rejects replayed tool calls without a Gemini thought signature.
 	body = ensureGeminiChatThoughtSignatures(account, body)
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
-	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(body))
+	upstreamReq, err := rawdata.NewModelRequest(upstreamCtx, http.MethodPost, targetURL, body, account.Platform, "")
 	releaseUpstreamCtx()
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)

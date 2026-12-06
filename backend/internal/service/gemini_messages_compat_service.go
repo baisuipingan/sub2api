@@ -25,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 
@@ -601,7 +602,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			}
 
 			restGeminiReq := normalizeGeminiRequestForAIStudio(geminiReq)
-			upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(restGeminiReq))
+			upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, restGeminiReq, account.Platform, mappedModel)
 			if err != nil {
 				return nil, "", err
 			}
@@ -653,7 +654,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				wrapped["request"] = inner
 				wrappedBytes, _ := json.Marshal(wrapped)
 
-				upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(wrappedBytes))
+				upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, wrappedBytes, account.Platform, mappedModel)
 				if err != nil {
 					return nil, "", err
 				}
@@ -675,7 +676,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				}
 
 				restGeminiReq := normalizeGeminiRequestForAIStudio(geminiReq)
-				upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(restGeminiReq))
+				upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, restGeminiReq, account.Platform, mappedModel)
 				if err != nil {
 					return nil, "", err
 				}
@@ -698,7 +699,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			}
 
 			restGeminiReq := normalizeGeminiRequestForAIStudio(geminiReq)
-			upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(restGeminiReq))
+			upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, restGeminiReq, account.Platform, mappedModel)
 			if err != nil {
 				return nil, "", err
 			}
@@ -1168,7 +1169,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				return nil, "", err
 			}
 
-			upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(body))
+			upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, body, account.Platform, mappedModel)
 			if err != nil {
 				return nil, "", err
 			}
@@ -1215,7 +1216,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				wrapped["request"] = inner
 				wrappedBytes, _ := json.Marshal(wrapped)
 
-				upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(wrappedBytes))
+				upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, wrappedBytes, account.Platform, mappedModel)
 				if err != nil {
 					return nil, "", err
 				}
@@ -1236,7 +1237,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					return nil, "", err
 				}
 
-				upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(body))
+				upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, body, account.Platform, mappedModel)
 				if err != nil {
 					return nil, "", err
 				}
@@ -1255,7 +1256,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				return nil, "", err
 			}
 
-			upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(body))
+			upstreamReq, err := rawdata.NewModelRequest(ctx, http.MethodPost, fullURL, body, account.Platform, mappedModel)
 			if err != nil {
 				return nil, "", err
 			}

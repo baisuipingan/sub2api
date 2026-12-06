@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -342,7 +343,20 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
-	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
+	var captureAttempt *rawdata.Attempt
+	if rawdata.Active(ctx) {
+		model := openAIWSPayloadString(payload, "model")
+		if model == "" {
+			model = mappedModel
+		}
+		captureAttempt = rawdata.Start(ctx, account.Platform, model, "websocket", "upstream")
+		if captureAttempt != nil {
+			captureAttempt.AddCredentials(append(rawdata.Credentials(&http.Request{Header: wsHeaders}), token)...)
+		}
+	}
+	defer captureAttempt.End(http.StatusSwitchingProtocols, "closed")
+	if err := lease.WriteJSONWithContextTimeout(rawdata.WithSocketAttempt(ctx, captureAttempt), payload, s.openAIWSWriteTimeout()); err != nil {
+		captureAttempt.Fail("websocket_write_error")
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
@@ -544,6 +558,7 @@ readLoop:
 			}
 			message, readErr = lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
 			if readErr == nil {
+				captureAttempt.Response(message)
 				if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
 					logOpenAIWSModeInfo(
 						"concatenated_json_repaired account_id=%d conn_id=%s documents=%d bytes=%d",
@@ -632,6 +647,9 @@ readLoop:
 			tokenEventCount++
 		}
 		isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
+		if isTerminalEvent {
+			captureAttempt.End(http.StatusSwitchingProtocols, "websocket_terminal")
+		}
 		if isTerminalEvent {
 			terminalEventCount++
 		}

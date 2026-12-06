@@ -3,6 +3,7 @@ package routes
 
 import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -594,6 +595,9 @@ func registerPromoCodeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
+	if h.Admin.Rawdata != nil {
+		registerRawdataRoutes(adminSettings, h.Admin.Rawdata, stepUpAuth)
+	}
 	{
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
@@ -638,6 +642,17 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.POST("/web-search-emulation/test", h.Admin.Setting.TestWebSearchEmulation)
 		adminSettings.POST("/web-search-emulation/reset-usage", h.Admin.Setting.ResetWebSearchUsage)
 	}
+}
+
+func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.RawdataHandler, stepUpAuth middleware.StepUpAuthMiddleware) {
+	group := settings.Group("/rawdata", adminhandler.RequireRawdataAdminSession)
+	group.GET("/config", handler.GetConfig)
+	group.PUT("/config", gin.HandlerFunc(stepUpAuth), handler.UpdateConfig)
+	group.POST("/storage/test", gin.HandlerFunc(stepUpAuth), handler.TestS3)
+	group.GET("/status", handler.Status)
+	group.GET("/batches", handler.Batches)
+	group.GET("/batches/:id/download", gin.HandlerFunc(stepUpAuth), handler.Download)
+	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
 }
 
 func registerDataManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {

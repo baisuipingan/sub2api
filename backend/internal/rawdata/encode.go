@@ -1,0 +1,156 @@
+package rawdata
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+func (b *batchWriter) append(entry *record, expected int64) error {
+	out := bufio.NewWriterSize(b.file, 16<<10)
+	if b.Records > 0 {
+		if err := out.WriteByte(','); err != nil {
+			return err
+		}
+		b.size++
+	}
+	if err := writeRecord(out, entry); err != nil {
+		return err
+	}
+	if err := out.Flush(); err != nil {
+		return err
+	}
+	b.size += expected
+	b.Records++
+	b.Models[entry.Attempts[len(entry.Attempts)-1].Model]++
+	b.spool.mu.Lock()
+	b.spool.openSize = b.size
+	b.spool.mu.Unlock()
+	return nil
+}
+
+type countWriter int64
+
+func (w *countWriter) Write(p []byte) (int, error) {
+	*w += countWriter(len(p))
+	return len(p), nil
+}
+
+func (w *countWriter) WriteString(s string) (int, error) {
+	*w += countWriter(len(s))
+	return len(s), nil
+}
+
+type recordWriter interface {
+	io.Writer
+	io.StringWriter
+}
+
+func measureRecord(entry *record) (int64, error) {
+	entry.ID = uuid.NewString()
+	var count countWriter
+	err := writeRecord(&count, entry)
+	return int64(count), err
+}
+
+func writeRecord(out recordWriter, entry *record) error {
+	meta, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(meta[:len(meta)-1]); err != nil {
+		return err
+	}
+	if _, err := out.WriteString(`,"attempts":[`); err != nil {
+		return err
+	}
+	for index, attempt := range entry.Attempts {
+		if index > 0 {
+			if _, err := out.WriteString(","); err != nil {
+				return err
+			}
+		}
+		if err := writeAttempt(out, attempt); err != nil {
+			return err
+		}
+	}
+	_, err = out.WriteString("]}")
+	return err
+}
+
+func writeAttempt(out recordWriter, attempt *Attempt) error {
+	meta, err := json.Marshal(attempt)
+	if err != nil {
+		return err
+	}
+	if _, err := out.Write(meta[:len(meta)-1]); err != nil {
+		return err
+	}
+	if _, err := out.WriteString(`,"Request":`); err != nil {
+		return err
+	}
+	if err := writePayload(out, attempt.request, attempt.Protocol == "websocket"); err != nil {
+		return err
+	}
+	if _, err := out.WriteString(`,"Response":`); err != nil {
+		return err
+	}
+	if attempt.Completion == "transport_error" {
+		_, err = out.WriteString("null")
+	} else {
+		err = writePayload(out, attempt.response, attempt.Protocol == "websocket")
+	}
+	if err != nil {
+		return err
+	}
+	_, err = out.WriteString("}")
+	return err
+}
+
+func writePayload(out recordWriter, value payload, frames bool) error {
+	if !frames {
+		return writeText(out, value.bytes)
+	}
+	if _, err := out.WriteString("["); err != nil {
+		return err
+	}
+	start := 0
+	for index, end := range value.ends {
+		if index > 0 {
+			if _, err := out.WriteString(","); err != nil {
+				return err
+			}
+		}
+		if err := writeText(out, value.bytes[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	_, err := out.WriteString("]")
+	return err
+}
+
+func writeText(out recordWriter, data []byte) error {
+	if _, err := out.WriteString(`"`); err != nil {
+		return err
+	}
+	for len(data) > 0 {
+		end := min(16<<10, len(data))
+		for end < len(data) && !utf8.RuneStart(data[end]) {
+			end--
+		}
+		part, err := json.Marshal(string(data[:end]))
+		if err != nil {
+			return err
+		}
+		if _, err := out.Write(part[1 : len(part)-1]); err != nil {
+			return err
+		}
+		data = data[end:]
+	}
+	_, err := out.WriteString(`"`)
+	return err
+}

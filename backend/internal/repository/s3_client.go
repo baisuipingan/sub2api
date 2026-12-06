@@ -13,11 +13,13 @@ import (
 
 // s3ClientParams 描述构造 S3 兼容客户端所需的参数。
 type s3ClientParams struct {
-	Endpoint        string
-	Region          string
-	AccessKeyID     string
-	SecretAccessKey string
-	ForcePathStyle  bool
+	Endpoint                 string
+	Region                   string
+	AccessKeyID              string
+	SecretAccessKey          string
+	ForcePathStyle           bool
+	HTTPClient               aws.HTTPClient
+	IgnoreConfiguredEndpoint bool
 }
 
 // newS3Client 构造一个 S3 兼容客户端，兼容 AWS S3 / Cloudflare R2 / 阿里云 OSS / MinIO。
@@ -30,12 +32,16 @@ func newS3Client(ctx context.Context, p s3ClientParams) (*s3.Client, error) {
 		region = "auto" // Cloudflare R2 默认 region
 	}
 
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
+	loadOptions := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(region),
 		awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(p.AccessKeyID, p.SecretAccessKey, ""),
 		),
-	)
+	}
+	if p.HTTPClient != nil {
+		loadOptions = append(loadOptions, awsconfig.WithHTTPClient(p.HTTPClient))
+	}
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
@@ -43,6 +49,8 @@ func newS3Client(ctx context.Context, p s3ClientParams) (*s3.Client, error) {
 	return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 		if p.Endpoint != "" {
 			o.BaseEndpoint = &p.Endpoint
+		} else if p.IgnoreConfiguredEndpoint {
+			o.BaseEndpoint = nil
 		}
 		if p.ForcePathStyle {
 			o.UsePathStyle = true

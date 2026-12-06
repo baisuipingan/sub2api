@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -448,6 +449,13 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 	c.Set(opsStreamKey, stream)
 	if c.Request != nil && model != "" {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.Model, model)
+		if rawdata.Active(ctx) {
+			requestedModel := model
+			if publicModel, ok := service.RequestedPublicModelFromContext(ctx); ok {
+				requestedModel = publicModel
+			}
+			rawdata.SetRequestedModel(ctx, requestedModel)
+		}
 		c.Request = c.Request.WithContext(ctx)
 	}
 }

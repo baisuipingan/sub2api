@@ -5,8 +5,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/setup"
 
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
@@ -28,6 +33,7 @@ type Application struct {
 	Server        *http.Server
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
+	Rawdata       *service.RawdataControl
 	Cleanup       func()
 }
 
@@ -53,12 +59,13 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		// BuildInfo provider
 		provideServiceBuildInfo,
 		providePluginHostInfo,
+		provideRawdataControl,
 
 		// Cleanup function provider
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Rawdata", "Cleanup"),
 	)
 	return nil, nil
 }
@@ -80,6 +87,20 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 		Version:   buildInfo.Version,
 		BuildType: buildInfo.BuildType,
 	}
+}
+
+func provideRawdataControl(db *sql.DB, rdb *redis.Client, encryptor service.SecretEncryptor, cfg *config.Config) *service.RawdataControl {
+	resolveDir := func() string {
+		if dir := strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_SPOOL_DIR")); dir != "" {
+			return dir
+		}
+		return filepath.Join(setup.GetDataDir(), "gateway-rawdata")
+	}
+	node := strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_NODE"))
+	if node == "" {
+		node, _ = os.Hostname()
+	}
+	return service.NewRawdataControl(db, rdb, encryptor, cfg.Totp.EncryptionKeyConfigured, resolveDir, node, repository.NewRawdataS3Store)
 }
 
 func provideCleanup(

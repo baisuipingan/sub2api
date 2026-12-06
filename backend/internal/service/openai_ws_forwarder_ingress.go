@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -725,8 +726,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}
+			turnCaptureCtx := rawdata.BeginSocketTurn(ctx, currentBridgePayload.originalModel)
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
-				ctx,
+				turnCaptureCtx,
 				c,
 				account,
 				token,
@@ -741,6 +743,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				collector,
 				writeClientMessage,
 			)
+			if bridgeErr == nil {
+				rawdata.FinishSocketTurn(turnCaptureCtx)
+			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				return errOpenAIWSSessionPreempted
 			}
@@ -1046,7 +1051,21 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = listPayload
 			}
 		}
-		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
+		turnCaptureCtx := rawdata.BeginSocketTurn(ctx, originalModel)
+		var captureAttempt *rawdata.Attempt
+		if rawdata.Active(turnCaptureCtx) {
+			model := openAIWSPayloadStringFromRaw(upstreamPayload, "model")
+			if model == "" {
+				model = normalizeOpenAIModelForUpstream(account, account.GetMappedModel(originalModel))
+			}
+			captureAttempt = rawdata.Start(turnCaptureCtx, account.Platform, model, "websocket", "upstream")
+			if captureAttempt != nil {
+				captureAttempt.AddCredentials(append(rawdata.Credentials(&http.Request{Header: baseAcquireReq.Headers}), token)...)
+			}
+		}
+		defer captureAttempt.End(http.StatusSwitchingProtocols, "closed")
+		if err := lease.WriteJSONWithContextTimeout(rawdata.WithSocketAttempt(ctx, captureAttempt), json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
+			captureAttempt.Fail("websocket_write_error")
 			return nil, wrapOpenAIWSIngressTurnError(
 				"write_upstream",
 				fmt.Errorf("write upstream websocket request: %w", err),
@@ -1103,6 +1122,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					wroteDownstream,
 				)
 			}
+			captureAttempt.Response(upstreamMessage)
 			if normalized, changed := normalizeCompletedImageGenerationStatus(upstreamMessage); changed {
 				upstreamMessage = normalized
 			}
@@ -1232,6 +1252,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				tokenEventCount++
 			}
 			isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
+			if isTerminalEvent {
+				captureAttempt.End(http.StatusSwitchingProtocols, "websocket_terminal")
+			}
 			if isTerminalEvent {
 				terminalEventCount++
 			}
@@ -1963,6 +1986,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			sessionLease.MarkBroken()
 			return finalErr
 		}
+		rawdata.FinishSocketTurn(ctx)
 		turnRetry = 0
 		turnPrevRecoveryTried = false
 		lastTurnFinishedAt = time.Now()

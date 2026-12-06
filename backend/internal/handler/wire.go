@@ -20,6 +20,7 @@ func ProvideAdminHandlers(
 	workbenchHandler *admin.WorkbenchHandler,
 	dataManagementHandler *admin.DataManagementHandler,
 	backupHandler *admin.BackupHandler,
+	rawdataHandler *admin.RawdataHandler,
 	oauthHandler *admin.OAuthHandler,
 	openaiOAuthHandler *admin.OpenAIOAuthHandler,
 	geminiOAuthHandler *admin.GeminiOAuthHandler,
@@ -68,6 +69,7 @@ func ProvideAdminHandlers(
 		Ticket:                 ticketHandler,
 		DataManagement:         dataManagementHandler,
 		Backup:                 backupHandler,
+		Rawdata:                rawdataHandler,
 		OAuth:                  oauthHandler,
 		OpenAIOAuth:            openaiOAuthHandler,
 		GeminiOAuth:            geminiOAuthHandler,
@@ -330,6 +332,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewAffiliateHandler,
 	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,
+	admin.NewRawdataHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

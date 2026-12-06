@@ -60,7 +60,9 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"http_status": {}, "latency_ms": {}, "token_applied": {}, "retryable": {},
 	"event_id": {}, "requested_count": {}, "deleted_events": {}, "deleted_jobs": {},
 	"matched_count": {}, "snapshot_max_id": {}, "filter_hash": {}, "confirm": {},
-	"variant": {},
+	"variant":  {},
+	"batch_id": {}, "storage_mode": {}, "user_scope": {}, "user_count": {},
+	"model_count": {}, "pause_upload": {}, "secret_cleared": {},
 }
 
 // SetAuditExtra adds allowlisted, scalar details to the current audit entry.
@@ -121,6 +123,8 @@ var auditSensitiveReads = map[string]string{
 	"GET /api/v1/admin/proxies/data":                             "admin.proxies.export",
 	"GET /api/v1/admin/redeem-codes/export":                      "admin.redeem_codes.export",
 	"GET /api/v1/admin/backups/:id/download-url":                 "admin.backups.download",
+	"GET /api/v1/admin/settings/rawdata/config":                  "admin.rawdata.config.read",
+	"GET /api/v1/admin/settings/rawdata/batches/:id/download":    "admin.rawdata.batch.download",
 	"GET /api/v1/admin/settings/admin-api-key":                   "admin.admin_api_key.read",
 	"GET /api/v1/admin/users/:id/api-keys":                       "admin.users.api_keys.read",
 	"GET /api/v1/admin/groups/:id/api-keys":                      "admin.groups.api_keys.read",
@@ -142,6 +146,9 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/backups/:id/restore":                  "admin.backups.restore",
 	"DELETE /api/v1/admin/backups/:id":                        "admin.backups.delete",
 	"PUT /api/v1/admin/backups/s3-config":                     "admin.backups.s3_config.update",
+	"PUT /api/v1/admin/settings/rawdata/config":               "admin.rawdata.config.update",
+	"POST /api/v1/admin/settings/rawdata/storage/test":        "admin.rawdata.storage.test",
+	"DELETE /api/v1/admin/settings/rawdata/batches/:id":       "admin.rawdata.batch.delete",
 	"POST /api/v1/admin/settings/admin-api-key/regenerate":    "admin.admin_api_key.regenerate",
 	"DELETE /api/v1/admin/settings/admin-api-key":             "admin.admin_api_key.delete",
 	"PUT /api/v1/admin/prompt-audit/config":                   "admin.prompt_audit.config.update",
@@ -160,6 +167,8 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/admin/accounts/import/codex-session":          {},
 	"PUT /api/v1/admin/accounts/:id/ollama-cloud-usage/session": {},
 	"PUT /api/v1/admin/prompt-audit/config":                     {},
+	"PUT /api/v1/admin/settings/rawdata/config":                 {},
+	"POST /api/v1/admin/settings/rawdata/storage/test":          {},
 	"POST /api/v1/admin/prompt-audit/endpoints/probe":           {},
 	"DELETE /api/v1/admin/prompt-audit/events/:id":              {},
 	"POST /api/v1/admin/prompt-audit/events/batch-delete":       {},
