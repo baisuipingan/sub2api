@@ -330,19 +330,19 @@ func (w *workbenchImageBridgeWriter) Write(p []byte) (int, error) {
 		if w.errBuf.Len() < workbenchImageMaxErrorBytes {
 			remain := workbenchImageMaxErrorBytes - w.errBuf.Len()
 			if len(p) > remain {
-				w.errBuf.Write(p[:remain])
+				_, _ = w.errBuf.Write(p[:remain])
 			} else {
-				w.errBuf.Write(p)
+				_, _ = w.errBuf.Write(p)
 			}
 		}
 		return len(p), nil
 	}
 	if w.isStream {
-		w.sseBuf.Write(p)
+		_, _ = w.sseBuf.Write(p)
 		w.consumeSSEFrames()
 		return len(p), nil
 	}
-	w.jsonBuf.Write(p)
+	_, _ = w.jsonBuf.Write(p)
 	return len(p), nil
 }
 
@@ -386,7 +386,7 @@ func (w *workbenchImageBridgeWriter) consumeSSEFrames() {
 		w.handleUpstreamSSEFrame(frame)
 	}
 	w.sseBuf.Reset()
-	w.sseBuf.WriteString(raw)
+	_, _ = w.sseBuf.WriteString(raw)
 }
 
 func (w *workbenchImageBridgeWriter) handleUpstreamSSEFrame(frame string) {
