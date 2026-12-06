@@ -383,4 +383,49 @@ describe('browser workbench replay context', () => {
     expect(continued.state).toEqual(prepared.state)
     expect(continued.messages.slice(0, prepared.messages.length)).toEqual(prepared.messages)
   })
+
+  it('compacts earlier tool outputs within a long single turn while preserving the latest steps and valid state', () => {
+    // 构造单个长轮次（无任何可切分的旧轮），累积超过预算的大段 web_read / execute_code 结果
+    const step1Call = { type: 'toolCall' as const, id: 'call_read_1|fc_1', name: 'web_read', arguments: { url: 'https://a.test' } }
+    const step1Result = { ...receipt('web_read', 'vendor pricing detail A '.repeat(1_200)), toolCallId: step1Call.id }
+    const step2Call = { type: 'toolCall' as const, id: 'call_code_2|fc_2', name: 'execute_code', arguments: { code: 'return 1' } }
+    const step2Result = { ...receipt('execute_code', 'script intermediate summary B '.repeat(1_200)), toolCallId: step2Call.id }
+    const step3Call = { type: 'toolCall' as const, id: 'call_read_3|fc_3', name: 'web_read', arguments: { url: 'https://c.test' } }
+    const step3Result = { ...receipt('web_read', 'latest evidence C '.repeat(80)), toolCallId: step3Call.id }
+    const step4Call = { type: 'toolCall' as const, id: 'call_search_4|fc_4', name: 'web_search', arguments: { query: 'latest' } }
+    const step4Result = { ...receipt('web_search', 'fresh search result D'), toolCallId: step4Call.id }
+
+    const state = checkpoint([
+      user('对比多家 AI 编程助手定价'),
+      reply([step1Call], 'toolUse', 2), step1Result,
+      reply([step2Call], 'toolUse', 3), step2Result,
+      reply([step3Call], 'toolUse', 4), step3Result,
+      reply([step4Call], 'toolUse', 5), step4Result,
+    ])
+    state.policy.model = { ...state.policy.model, max_input_tokens: 18_000, context_window: 32_000 }
+
+    const prepared = prepareNativeContext(state, system, 0)
+    // 不应抛出“本轮内容超过模型上下文预算”
+    expect(prepared.state).toEqual({ version: 1 })
+    // 较早的 step1 与 step2 已被轮中压缩，且 toolCallId 配对仍完整
+    expect(prepared.messages).toContainEqual(expect.objectContaining({
+      role: 'toolResult', toolCallId: step1Call.id,
+      content: [{ type: 'text', text: expect.stringContaining('已自动压缩以释放上下文') }],
+    }))
+    expect(prepared.messages).toContainEqual(expect.objectContaining({
+      role: 'toolResult', toolCallId: step2Call.id,
+      content: [{ type: 'text', text: expect.stringContaining('已自动压缩以释放上下文') }],
+    }))
+    // 最近 2 步 step3、step4 保持原文不被压缩
+    expect(prepared.messages).toContainEqual(expect.objectContaining({
+      role: 'toolResult', toolCallId: step3Call.id,
+      content: [{ type: 'text', text: expect.stringContaining('latest evidence C') }],
+    }))
+    expect(prepared.messages).toContainEqual(expect.objectContaining({
+      role: 'toolResult', toolCallId: step4Call.id,
+      content: [{ type: 'text', text: 'fresh search result D' }],
+    }))
+    // 原始 checkpoint.messages 不被就地篡改
+    expect(state.messages[2]).toBe(step1Result)
+  })
 })

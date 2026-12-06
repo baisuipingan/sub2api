@@ -57,7 +57,7 @@
                 <ul v-if="tool.codeModeCalls?.length" class="native-activity-sources">
                   <li v-for="(call, index) in tool.codeModeCalls" :key="index">
                     <code>{{ call.name }}</code>
-                    <small>{{ states[call.state] }}<template v-if="call.reason"> · {{ call.reason }}</template><template v-if="call.durationMs !== undefined"> · {{ call.durationMs }} ms</template></small>
+                    <small>{{ states[call.state] }}<template v-if="call.target"> · {{ call.target }}</template><template v-if="call.reason"> · {{ call.reason }}</template><template v-if="call.durationMs !== undefined"> · {{ call.durationMs }} ms</template></small>
                   </li>
                 </ul>
                 <ul v-if="tool.childRuns?.length" class="native-activity-sources">

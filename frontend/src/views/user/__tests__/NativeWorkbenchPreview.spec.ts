@@ -278,6 +278,27 @@ it('offers only stop reconciliation for an interrupted turn with a saved stop in
     stopTurnId: 'original-turn' })
 })
 
+it('shows the partial reason and offers a one-click continue button without touching the composer draft', async () => {
+  const policy = { model: { id: 'fixture', supports_tools: true }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 }
+  mocks.checkpoint.mockResolvedValue({
+    version: 1, status: 'partial', runId: 'partial-turn', modelCalls: 2, toolCalls: 4, policy,
+    error: '连续多批工具调用均未成功，已自动暂停以避免空转。你可以调整指令后继续。',
+    messages: [{ role: 'user', content: '调研多个助手', timestamp: 1 }],
+  })
+  const view = await setup()
+  const strip = view.get('.native-partial')
+  expect(strip.text()).toContain('连续多批工具调用均未成功')
+  const button = strip.get('button')
+  expect(button.text()).toBe('继续执行')
+  await button.trigger('click')
+  await flushPromises()
+  expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({
+    userId: 42,
+    sessionId: 'thread-1',
+    prompt: '继续',
+  }))
+})
+
 it.each(['delivery', 'error'] as const)('keeps the branch menu available when a committed turn has only a %s', async outcome => {
   const policy = { model: { id: 'fixture' }, reasoning: '', webSearch: false, office: false, maxModelCalls: 4, maxToolCalls: 4 }
   const status = outcome === 'error' ? 'failed' : 'completed'

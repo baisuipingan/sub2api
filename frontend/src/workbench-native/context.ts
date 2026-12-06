@@ -16,6 +16,8 @@ const maximumTextBytes = 128 * 1024
 const maximumSummaryBytes = 8 * 1024
 const maxHistoricalTurns = 12
 const prunableHistoricalTools = new Set(['read_text', 'search_text', 'web_read'])
+// 轮中上下文接近预算时允许瘦身的工具集：包含单轮调研中最占篇幅的搜索、网页读取与代码模式输出
+const prunableMidTurnTools = new Set(['read_text', 'search_text', 'web_read', 'web_search', 'execute_code', 'parallel_read_files'])
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files',
   'execute_code', 'delegate_readonly', 'merge_child_patch', 'validate_web_project', 'build_web_project', 'test_html_interaction', ...nativeDirectoryToolNames])
@@ -590,6 +592,37 @@ function pruneHistoricalResults(history: Message[], start: number, end: number):
   return shortened ?? history
 }
 
+// 轮中上下文瘦身：保留最近 keepRecentSteps 步工具交互原文，把更早的大段工具结果压缩为摘要，
+// 不改动 toolCallId 配对、推理签名或 NativeContextState 结构，避免云端同步反序列化拒收。
+function compactMidTurnResults(messages: Message[], keepRecentSteps: number, aggressive: boolean): Message[] {
+  const assistantIndexes: number[] = []
+  for (let index = 0; index < messages.length; index++) {
+    if (messages[index]?.role === 'assistant') assistantIndexes.push(index)
+  }
+  if (assistantIndexes.length <= keepRecentSteps) return messages
+  const cutoff = assistantIndexes[assistantIndexes.length - keepRecentSteps]!
+  const threshold = aggressive ? 700 : 1600
+  const maxExcerpt = aggressive ? 480 : 1400
+  const suffix = aggressive
+    ? '\n[工具输出已压缩以释放上下文空间，如需细节可重新读取。]'
+    : '\n[本轮较早的工具输出已自动压缩以释放上下文，如需完整细节可重新调用。]'
+
+  let compacted: Message[] | undefined
+  for (let index = 0; index < cutoff; index++) {
+    const message = messages[index]
+    if (message?.role !== 'toolResult' || !message.content.every(part => part.type === 'text')) continue
+    if (!aggressive && (message.isError || !prunableMidTurnTools.has(message.toolName))) continue
+    const text = message.content.map(part => part.text).join('\n')
+    if (byteLength(text) <= threshold) continue
+    compacted ??= messages.slice()
+    compacted[index] = {
+      ...message,
+      content: [{ type: 'text', text: excerpt(text, maxExcerpt) + suffix }],
+    }
+  }
+  return compacted ?? messages
+}
+
 export function prepareNativeContext(checkpoint: NativeCheckPoint, system: SystemMessage, promptIndex: number, rebase = false,
   reasoning?: WeakMap<ThinkingContent, ThinkingContent>): { messages: Message[]; state: NativeContextState } {
   const turns = turnIndexes(checkpoint)
@@ -661,6 +694,18 @@ export function prepareNativeContext(checkpoint: NativeCheckPoint, system: Syste
     lower = middle + 1
   }
   if (preferred) return preferred
+  const baseCandidate = fallback ?? { messages: prepared, state }
+  const baseUsage = fallback ? promptUsage(fallback.messages) : usage
+  if (!fits(baseUsage, 0.88)) {
+    const softMessages = compactMidTurnResults(baseCandidate.messages, 2, false)
+    if (softMessages !== baseCandidate.messages && fits(promptUsage(softMessages))) {
+      return { messages: softMessages, state: baseCandidate.state }
+    }
+    const hardMessages = compactMidTurnResults(baseCandidate.messages, 1, true)
+    if (hardMessages !== baseCandidate.messages && fits(promptUsage(hardMessages))) {
+      return { messages: hardMessages, state: baseCandidate.state }
+    }
+  }
   if (fallback) return fallback
   if (fits(usage)) return { messages: prepared, state }
   throw new Error('本轮内容超过模型上下文预算，请减少附件摘录或新建对话。')

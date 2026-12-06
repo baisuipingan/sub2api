@@ -27,6 +27,7 @@ type WorkbenchChatStatus struct {
 	UploadsEnabled        bool     `json:"uploads_enabled"`
 	MaxFileBytes          int64    `json:"max_file_bytes"`
 	MaxFiles              int      `json:"max_files"`
+	BrowserRunLimitMode   string   `json:"browser_run_limit_mode,omitempty"`
 	BrowserMaxModelCalls  int      `json:"browser_max_model_calls,omitempty"`
 	BrowserMaxToolCalls   int      `json:"browser_max_tool_calls,omitempty"`
 }
@@ -85,6 +86,7 @@ func (s *OfficeAgentService) ChatStatus(ctx context.Context) (WorkbenchChatStatu
 	}
 	result.BrowserNativeEnabled = cfg.ChatEnabled && cfg.BrowserNativeEnabled && cfg.AgentGroupID > 0
 	result.Enabled = false
+	result.BrowserRunLimitMode = cfg.browserRunLimitMode()
 	result.BrowserMaxModelCalls, result.BrowserMaxToolCalls = cfg.browserRunLimits()
 	if result.BrowserNativeEnabled {
 		result.AgentGroupID = cfg.AgentGroupID

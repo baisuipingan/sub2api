@@ -188,7 +188,8 @@ function citations(items: { title: string; url?: string; snippet?: string }[], w
 }
 
 function operationIds(ids: string[] | undefined) {
-  return [...new Set(ids)].filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)).slice(0, 100)
+  // 对齐后端 validNativeOperationIDs 上限 128，超限时优先保留最近产生的操作 ID
+  return [...new Set(ids)].filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)).slice(-128)
 }
 
 export function nativeJSONBytes(value: unknown) {
@@ -280,7 +281,6 @@ export function completedConversationTurn(
     let previousBatch: string | undefined
     let batchBlock = 0
     for (const item of segment.items) {
-      if (tools.length >= 64) break
       if (item.kind !== 'tool') {
         if (item.kind === 'reasoning' || item.placement === 'commentary') batchBlock++
         continue
@@ -322,6 +322,21 @@ export function completedConversationTurn(
       const anchor = tools[index]?.after_message_id
       if (anchor && !retained.has(anchor)) tools.splice(index, 1)
     }
+  }
+  // 与后端 validNativeTurn 的 len(turn.Tools) <= 128 对齐：超限时按优先级保留（交付步骤 > 失败步骤 > 最近步骤），且维持原有时间顺序
+  if (tools.length > 128) {
+    const selected = new Set<number>()
+    const isDelivery = (tool: NativeSyncedTool) => Boolean(tool.delivered_version_ids?.length || tool.generated_version_id)
+    for (let index = 0; index < tools.length && selected.size < 128; index++) {
+      if (isDelivery(tools[index]!)) selected.add(index)
+    }
+    for (let index = tools.length - 1; index >= 0 && selected.size < 128; index--) {
+      if (!selected.has(index) && tools[index]!.state === 'failed') selected.add(index)
+    }
+    for (let index = tools.length - 1; index >= 0 && selected.size < 128; index--) {
+      selected.add(index)
+    }
+    tools.splice(0, tools.length, ...tools.filter((_, index) => selected.has(index)))
   }
   const attachmentIds = new Set(projected.attachments.map(file => file.versionId))
   const boundary = checkpoint.context?.unsignedBefore

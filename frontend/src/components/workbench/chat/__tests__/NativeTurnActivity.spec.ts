@@ -253,4 +253,37 @@ describe('native turn activity', () => {
     await buttons[1]!.trigger('click')
     expect(wrapper.emitted('preview')).toEqual([['second']])
   })
+
+  it('renders nested web_search and web_read targets, error details, and collected sources inside execute_code', () => {
+    const activity = projectToolActivity(
+      'code-web',
+      { type: 'toolCall', id: 'exec-web', name: 'execute_code', arguments: { code: 'await tools.web_search({query:"cursor"})' } },
+      new Map(),
+      'done',
+      {
+        content: [{ type: 'text', text: '{"status":"completed"}' }],
+        details: {
+          code_mode_calls: [
+            { tool_name: 'web_search', state: 'done', duration_ms: 120, target: 'cursor pricing' },
+            { tool_name: 'web_read', state: 'failed', target: 'https://blocked.test/pricing', error_detail: '目标网站拒绝访问（WEB_READ_ACCESS_DENIED）' },
+          ],
+          sources: [
+            { url: 'https://cursor.com/pricing', title: 'Cursor 定价', snippet: 'Pro $20' },
+          ],
+        },
+        durationMs: 300,
+      },
+    )
+
+    expect(activity.result).toBe('调用 2 个工具，1 项失败')
+    expect(activity.sources).toEqual([{ url: 'https://cursor.com/pricing', title: 'Cursor 定价', snippet: 'Pro $20' }])
+
+    const wrapper = mount(NativeTurnActivity, { props: { items: [activity] } })
+    expect(wrapper.text()).toContain('调用 2 个工具，1 项失败')
+    expect(wrapper.text()).toContain('web_search')
+    expect(wrapper.text()).toContain('cursor pricing')
+    expect(wrapper.text()).toContain('https://blocked.test/pricing')
+    expect(wrapper.text()).toContain('WEB_READ_ACCESS_DENIED')
+    expect(wrapper.get('.native-activity-sources a').attributes('href')).toBe('https://cursor.com/pricing')
+  })
 })

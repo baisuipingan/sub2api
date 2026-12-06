@@ -177,6 +177,93 @@ it('explains why a turn stopped early when the tool-call budget is used up', asy
   expect(saved).toMatchObject({ status: 'partial', error: expect.stringContaining('2 次工具调用额度') })
 })
 
+it('does not enforce fixed model/tool count limits when unlimitedRunLimits is enabled (Codex mode)', async () => {
+  const worker = new EventTarget()
+  const events: NativeWorkerEvent[] = []
+  let saved: NativeCheckPoint | undefined
+  vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
+  openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
+    listFiles: async () => [], listHiddenFileIds: async () => [], listConversationFiles: async () => [], listRemoteRequests: async () => [],
+    loadCheckpoint: async () => undefined,
+    saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+  }) })
+
+  let step = 0
+  streamNativeResponses.mockImplementation(() => {
+    step++
+    const stream = createAssistantMessageEventStream()
+    if (step <= 3) {
+      void reply(`第 ${step} 步`).result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [
+        ...message.content, { type: 'toolCall', id: `c-${step}`, name: 'list_workspace_files', arguments: {} },
+      ] }))
+    } else {
+      void reply('全部步骤完成。').result().then(message => stream.end({ ...message, stopReason: 'stop' }))
+    }
+    return stream
+  })
+  await import('./agent.worker')
+  worker.dispatchEvent(new MessageEvent<NativeWorkerCommand>('message', { data: { type: 'run', input: {
+    sessionId: 'conversation', sessionToken: 'fixture', userId: 1, prompt: '持续推进任务', localOnly: true,
+    policy: { model: { id: 'fixture', supports_tools: true }, reasoning: '', webSearch: false, office: false,
+      unlimitedRunLimits: true, maxModelCalls: 1, maxToolCalls: 1 },
+  } } }))
+  await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
+  expect(streamNativeResponses).toHaveBeenCalledTimes(4)
+  expect(saved).toMatchObject({ status: 'completed', toolCalls: 3 })
+})
+
+it.each(['repeated', 'four-failed', 'reset-by-success'] as const)('enforces generic tool-loop guard correctly (%s)', async mode => {
+  const worker = new EventTarget()
+  const events: NativeWorkerEvent[] = []
+  let saved: NativeCheckPoint | undefined
+  vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
+  openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
+    listFiles: async () => [], listHiddenFileIds: async () => [], listConversationFiles: async () => [], listRemoteRequests: async () => [],
+    loadCheckpoint: async () => undefined,
+    saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+  }) })
+
+  let step = 0
+  streamNativeResponses.mockImplementation(() => {
+    step++
+    const stream = createAssistantMessageEventStream()
+    const badCall = (arg: string) => ({ type: 'toolCall' as const, id: `bad-${step}`, name: 'apply_patch', arguments: { patch: arg, version_ids: [] } })
+    const okCall = { type: 'toolCall' as const, id: `ok-${step}`, name: 'list_workspace_files', arguments: {} }
+    if (mode === 'repeated') {
+      void reply('尝试补丁').result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [badCall('same-payload')] }))
+    } else if (mode === 'four-failed') {
+      void reply('换参数重试').result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [badCall(`diff-${step}`)] }))
+    } else {
+      // 两批失败 -> 一批夹杂成功 -> 再两批失败 -> 正常回答：不触发熔断
+      if (step <= 2 || step === 4 || step === 5) {
+        void reply('重试').result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [badCall(`mix-${step}`)] }))
+      } else if (step === 3) {
+        void reply('核对文件').result().then(message => stream.end({ ...message, stopReason: 'toolUse', content: [okCall, badCall('mix-3')] }))
+      } else {
+        void reply('调研结束。').result().then(message => stream.end({ ...message, stopReason: 'stop' }))
+      }
+    }
+    return stream
+  })
+  await import('./agent.worker')
+  worker.dispatchEvent(new MessageEvent<NativeWorkerCommand>('message', { data: { type: 'run', input: {
+    sessionId: 'conversation', sessionToken: 'fixture', userId: 1, prompt: '执行任务', localOnly: true,
+    policy: { model: { id: 'fixture', supports_tools: true }, reasoning: '', webSearch: false, office: false,
+      unlimitedRunLimits: true, maxModelCalls: 10, maxToolCalls: 20 },
+  } } }))
+  await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
+  if (mode === 'repeated') {
+    expect(streamNativeResponses).toHaveBeenCalledTimes(3)
+    expect(saved).toMatchObject({ status: 'partial', error: expect.stringContaining('连续重复执行相同且失败的工具调用') })
+  } else if (mode === 'four-failed') {
+    expect(streamNativeResponses).toHaveBeenCalledTimes(4)
+    expect(saved).toMatchObject({ status: 'partial', error: expect.stringContaining('连续多批工具调用均未成功') })
+  } else {
+    expect(streamNativeResponses).toHaveBeenCalledTimes(6)
+    expect(saved).toMatchObject({ status: 'completed' })
+  }
+})
+
 it.each(['unconfirmed', 'denied', 'stopped'] as const)('does not resend a %s MCP call after reloading', async mode => {
   const worker = new EventTarget()
   const events: NativeWorkerEvent[] = []

@@ -38,7 +38,7 @@ export interface NativeToolActivity {
   generatedVersionIds?: string[]
   deliveredVersionIds?: string[]
   fileChanges?: NativePatchFileChange[]
-  codeModeCalls?: Array<{ name: string; state: 'done' | 'failed' | 'stopped'; durationMs?: number; reason?: string }>
+  codeModeCalls?: Array<{ name: string; state: 'done' | 'failed' | 'stopped'; durationMs?: number; target?: string; reason?: string }>
   childRuns?: NativeDelegatedRun[]
   structuredAnswer?: StructuredAnswer
   structuredAt?: number
@@ -275,6 +275,13 @@ function toolResult(name: string, details: Record<string, unknown>, input: strin
     const page = line(details.text) ? source({ url: details.url || input, title: details.title, snippet: details.text }) : undefined
     return { text: line(details.text, 480), sources: page ? [page] : [] }
   }
+  if (name === 'execute_code' && Array.isArray(details.sources)) {
+    const sources = [...new Map(details.sources.slice(0, 24).flatMap(value => {
+      const entry = source(value)
+      return entry ? [[entry.url, entry] as const] : []
+    })).values()]
+    return { text: sources.length ? sources.slice(0, 4).map(entry => entry.title).join(' · ') : '', sources }
+  }
   if (name === 'search_text') {
     if (!Array.isArray(details.matches)) return { text: '', sources: [] }
     const places = details.matches.slice(0, 5).map(value => {
@@ -359,18 +366,31 @@ export function projectToolActivity(
   const structuredAnswer = state === 'done' && call.name === structuredOutputToolName
     ? parseStructuredAnswer(details) ?? structuredAnswerFromText(result?.content.find(part => part.type === 'text')?.text ?? '')
     : undefined
+  const allowedCodeTools = new Set([
+    'list_workspace_files', 'read_text', 'search_text', 'stage_text', 'web_search', 'web_read', 'validate_web_project',
+  ])
   const codeCalls = call.name === 'execute_code' ? resultDetails(result).code_mode_calls : undefined
-  const codeModeCalls = Array.isArray(codeCalls) ? codeCalls.slice(0, 16).flatMap<NonNullable<NativeToolActivity['codeModeCalls']>[number]>(value => {
-    const { tool_name: name, state, duration_ms: duration, error_code: errorCode } = object(value)
-    if (typeof name !== 'string' || !['list_workspace_files', 'read_text', 'search_text', 'stage_text'].includes(name) ||
+  const codeModeCalls = Array.isArray(codeCalls) ? codeCalls.slice(0, 40).flatMap<NonNullable<NativeToolActivity['codeModeCalls']>[number]>(value => {
+    const { tool_name: name, state, duration_ms: duration, error_code: errorCode, error_detail: errorDetail, target } = object(value)
+    if (typeof name !== 'string' || !allowedCodeTools.has(name) ||
         state !== 'done' && state !== 'failed' && state !== 'stopped') return []
     const code = workspaceReadErrorCode(errorCode)
-    const reason = state === 'failed' ? code ? workspaceReadErrorLabels[code]
-      : errorCode === 'SCRIPT_OUTPUT_TOO_LARGE' ? '读取结果过长，可缩小文件范围' : '未能完成读取，请核对参数或文件版本' : undefined
+    const detailText = typeof errorDetail === 'string' && errorDetail.trim() ? line(errorDetail, 160) : ''
+    const reason = state === 'failed'
+      ? code ? workspaceReadErrorLabels[code]
+      : errorCode === 'SCRIPT_OUTPUT_TOO_LARGE' ? '读取或抓取结果过长，可缩小范围'
+      : errorCode === 'SCRIPT_CALL_LIMIT' ? detailText || '单次脚本工具调用达到上限'
+      : detailText || (name === 'web_search' || name === 'web_read' ? '联网请求未完成' : '未能完成读取，请核对参数或文件版本')
+      : undefined
+    const targetText = (name === 'web_search' || name === 'web_read') && typeof target === 'string' && target.trim()
+      ? line(target, 120)
+      : undefined
     return [{ name, state, durationMs: typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined,
+      ...(targetText && { target: targetText }),
       ...(reason && { reason }) }]
   }) : undefined
   const failedCodeCalls = codeModeCalls?.filter(item => item.state === 'failed').length ?? 0
+  const hasPublicCodeCalls = codeModeCalls?.some(item => item.name === 'web_search' || item.name === 'web_read' || item.name === 'validate_web_project') ?? false
   // execute_code 失败时提取脚本本身抛出的错误摘要（仅来自受控的 script_error 或结构化 JSON error 字段，绝不泄露原始敏感文本）
   const codeScriptError = state === 'failed' && call.name === 'execute_code' ? (() => {
     const fromDetails = line(resultDetails(result).script_error, 200)
@@ -386,7 +406,7 @@ export function projectToolActivity(
     return ''
   })() : ''
   const codeSummary = codeModeCalls?.length
-    ? `调用 ${codeModeCalls.length} 个工作区工具${failedCodeCalls ? `，${failedCodeCalls} 项失败` : ''}${state === 'failed' ? (codeScriptError ? ` · 脚本报错：${codeScriptError}` : ' · 脚本执行失败') : ''}`
+    ? `调用 ${codeModeCalls.length} 个${hasPublicCodeCalls ? '工具' : '工作区工具'}${failedCodeCalls ? `，${failedCodeCalls} 项失败` : ''}${state === 'failed' ? (codeScriptError ? ` · 脚本报错：${codeScriptError}` : ' · 脚本执行失败') : ''}`
     : state === 'done' ? '脚本执行完成'
     : state === 'failed' ? (codeScriptError ? `脚本报错：${codeScriptError}` : '脚本执行失败') : ''
   const children = call.name === 'delegate_readonly' ? resultDetails(result).child_runs : undefined

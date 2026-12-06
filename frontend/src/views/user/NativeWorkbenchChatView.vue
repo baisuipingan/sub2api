@@ -179,7 +179,17 @@
                 <div v-if="active && !hasLiveTurn" class="wb-assistant-turn is-latest is-running">
                   <TurnProcess class="native-turn-response wb-assistant-body" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
                 </div>
-                <p v-if="checkpoint?.status === 'partial'" class="native-subtle">{{ checkpoint.error || '这轮保留了已完成的内容，你可以继续追问。' }}</p>
+                <div v-if="checkpoint?.status === 'partial'" class="wb-resume-strip native-partial" role="status">
+                  <div class="wb-resume-copy">
+                    <span class="wb-resume-dot" aria-hidden="true" />
+                    <p>{{ checkpoint.error || '这轮保留了已完成的内容，你可以继续追问。' }}</p>
+                  </div>
+                  <div v-if="canContinuePartial" class="wb-resume-actions">
+                    <button type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="continuePartialTurn()">
+                      继续执行
+                    </button>
+                  </div>
+                </div>
                 <p v-else-if="checkpoint?.status === 'stopped' && !checkpoint.stopRequested" class="native-subtle">已停止这轮任务。</p>
                 <!-- 轻量内联恢复条（替代原有突兀大灰块与冲突色按钮） -->
                 <div v-if="!active && resumable" class="wb-resume-strip native-resume" role="status">
@@ -387,6 +397,7 @@ import { deleteModelOperation } from '@/workbench-native/modelTransport'
 import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn,
   type NativePresentedCheckPoint, type NativePresentedTurn } from '@/workbench-native/presentation'
 import type { NativeCheckPoint, NativeRunPolicy, NativeRunInput } from '@/workbench-native/protocol'
+import { defaultBrowserMaxModelCalls, defaultBrowserMaxToolCalls, defaultBrowserRunLimitMode } from '@/workbench-native/runLimits'
 import { imageInputEnabled, maxWorkbenchImageCount } from '@/workbench-native/images'
 import type { NativeFileVersion, NativeSession, NativeWorkspace, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { acquireSharedNativeWorkspace, type SharedNativeWorkspaceLease } from '@/workbench-native/workspace/shared'
@@ -660,6 +671,16 @@ const composerCommands = computed<ComposerCommand[]>(() => {
 const canContinueGoal = computed(() => !runtime.busy && !pending.value && !checkingSession.value &&
   !checkpoint.value?.stopRequested &&
   (resumable.value ? !!goal.value?.lastRunId && checkpoint.value?.runId === goal.value.lastRunId : !!model.value))
+// 当任务因上限、截断或死循环保护提前停在 partial 时，提供一键「继续执行」（不覆盖输入框草稿）
+const canContinuePartial = computed(() => Boolean(
+  checkpoint.value?.status === 'partial' &&
+  !active.value &&
+  !resumable.value &&
+  !checkingSession.value &&
+  !draftProjectUnavailable.value &&
+  !checkpoint.value?.pending &&
+  policy(),
+))
 // 恢复状态条已承接 checkpoint.error 时不再在输入框底部重复显示第二遍报错
 const resumeStripMessage = computed(() => {
   if (checkpoint.value?.stopRequested) return '远端停止状态待确认。'
@@ -1205,8 +1226,9 @@ function policy(modelOverride?: string): NativeRunPolicy | undefined {
     webSearch: webSearch.value,
     searchPrice: typeof status.value?.search_price_per_1000_usd === 'number' ? status.value.search_price_per_1000_usd / 1000 : undefined,
     office: status.value?.office_enabled === true,
-    maxModelCalls: status.value?.browser_max_model_calls ?? 24,
-    maxToolCalls: status.value?.browser_max_tool_calls ?? 64,
+    unlimitedRunLimits: (status.value?.browser_run_limit_mode ?? defaultBrowserRunLimitMode) === 'unlimited',
+    maxModelCalls: status.value?.browser_max_model_calls ?? defaultBrowserMaxModelCalls,
+    maxToolCalls: status.value?.browser_max_tool_calls ?? defaultBrowserMaxToolCalls,
   }
 }
 async function startRun(id: string, args: Omit<NativeRunInput, 'userId' | 'sessionId' | 'sessionToken'>) {
@@ -1429,6 +1451,23 @@ async function resendFailedTurn(userMessage: Extract<NativeCheckPoint['messages'
   if (!prompt || active.value || pending.value || resumable.value || checkingSession.value) return
   draft.value = prompt
   await submit()
+}
+
+async function continuePartialTurn() {
+  const selected = policy()
+  if (!canContinuePartial.value || !selected || pending.value) return
+  const current = workspace.value
+  const id = sessionId.value
+  if (!current || !id) return
+  actionError.value = ''
+  pending.value = true
+  try {
+    await startRun(id, { policy: selected, prompt: '继续' })
+  } catch (error) {
+    if (workspace.value === current) report(error)
+  } finally {
+    if (workspace.value === current) pending.value = false
+  }
 }
 
 async function submit() {

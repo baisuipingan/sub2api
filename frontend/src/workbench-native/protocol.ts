@@ -15,6 +15,8 @@ export interface NativeRunPolicy {
   webRead?: boolean
   searchPrice?: number
   office: boolean
+  /** 为 true 时遵循 Codex 风格：不按固定模型/工具次数拦截正常任务 */
+  unlimitedRunLimits?: boolean
   maxModelCalls: number
   maxToolCalls: number
 }

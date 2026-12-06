@@ -74,6 +74,7 @@ export interface WorkbenchConfig {
   default_model_id: string
   output_limit_mode: 'provider' | 'custom'
   max_output_tokens: number
+  browser_run_limit_mode?: 'unlimited' | 'capped'
   browser_max_model_calls?: number
   browser_max_tool_calls?: number
   models: WorkbenchModelConfig[]

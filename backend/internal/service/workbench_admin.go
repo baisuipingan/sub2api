@@ -35,11 +35,18 @@ func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig
 		return nil, err
 	}
 	cfg.applyBrowserOutputLimit(s.agent.cfg.MaxOutputTokens)
+	cfg.BrowserRunLimitMode = cfg.browserRunLimitMode()
 	cfg.BrowserMaxModelCalls, cfg.BrowserMaxToolCalls = cfg.browserRunLimits()
 	return cfg, nil
 }
 
 func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, error) {
+	switch cfg.BrowserRunLimitMode {
+	case "", workbenchRunLimitUnlimited, workbenchRunLimitCapped:
+		cfg.BrowserRunLimitMode = cfg.browserRunLimitMode()
+	default:
+		return nil, ErrWorkbenchInvalid
+	}
 	cfg.BrowserMaxModelCalls, cfg.BrowserMaxToolCalls = cfg.browserRunLimits()
 	if cfg.BrowserMaxModelCalls < 1 || cfg.BrowserMaxModelCalls > WorkbenchMaxBrowserModelCalls ||
 		cfg.BrowserMaxToolCalls < 1 || cfg.BrowserMaxToolCalls > WorkbenchMaxBrowserToolCalls {
@@ -122,6 +129,7 @@ func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchC
 	if err != nil {
 		return nil, err
 	}
+	saved.BrowserRunLimitMode = saved.browserRunLimitMode()
 	saved.BrowserMaxModelCalls, saved.BrowserMaxToolCalls = saved.browserRunLimits()
 	if s.keys != nil && len(cacheKeys) > 0 {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

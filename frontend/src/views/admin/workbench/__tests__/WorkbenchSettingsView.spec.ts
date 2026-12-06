@@ -216,8 +216,9 @@ describe('WorkbenchSettingsView', () => {
     expect(mocks.updateConfig).toHaveBeenCalledWith({
       ...base,
       agent_group_id: 4,
-      browser_max_model_calls: 24,
-      browser_max_tool_calls: 64,
+      browser_run_limit_mode: 'unlimited',
+      browser_max_model_calls: 64,
+      browser_max_tool_calls: 256,
       models: [
         { id: 'routed-model', display_name: 'Updated Alias', default_reasoning: 'medium', default_max_output_tokens: 10000 },
         { id: 'another-model', default_reasoning: 'legacy-effort' },
@@ -230,25 +231,45 @@ describe('WorkbenchSettingsView', () => {
   it('shows and validates the browser run model and tool budgets', async () => {
     mocks.getConfig.mockResolvedValueOnce({ ...structuredClone(base), chat_enabled: true, browser_native_enabled: true })
     const wrapper = await mountSettings()
+    // 默认为 Codex 无硬次数墙模式，不显示且不强校验数字输入框
+    expect(wrapper.find('#workbench-browser-model-calls').exists()).toBe(false)
+    expect(wrapper.text()).toContain('admin.workbenchSettings.browserRunLimitUnlimitedHint')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      browser_run_limit_mode: 'unlimited',
+    }))
+
+    // 切换到固定上限模式后展示并校验 1–512 与 1–9999 边界
+    await wrapper.get('#workbench-browser-run-limit-mode').trigger('click')
+    await selectOption('admin.workbenchSettings.browserRunLimitModeCapped')
+    mocks.updateConfig.mockClear()
     const modelCalls = wrapper.get('#workbench-browser-model-calls')
     const toolCalls = wrapper.get('#workbench-browser-tool-calls')
-    expect((modelCalls.element as HTMLInputElement).value).toBe('24')
-    expect((toolCalls.element as HTMLInputElement).value).toBe('64')
+    expect(modelCalls.attributes()).toMatchObject({ min: '1', max: '512' })
+    expect(toolCalls.attributes()).toMatchObject({ min: '1', max: '9999' })
+    expect((modelCalls.element as HTMLInputElement).value).toBe('64')
+    expect((toolCalls.element as HTMLInputElement).value).toBe('256')
 
-    await modelCalls.setValue('65')
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(mocks.updateConfig).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('admin.workbenchSettings.browserRunBudgetInvalid')
+    for (const [model, tool] of [[513, 9999], [512, 10000], [0, 256], [64, 0]]) {
+      await modelCalls.setValue(String(model))
+      await toolCalls.setValue(String(tool))
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.text()).toContain('admin.workbenchSettings.browserRunBudgetInvalid')
+    }
 
-    await modelCalls.setValue('32')
-    await toolCalls.setValue('96')
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
-      browser_max_model_calls: 32,
-      browser_max_tool_calls: 96,
-    }))
+    for (const [model, tool] of [[1, 1], [512, 9999]]) {
+      await modelCalls.setValue(String(model))
+      await toolCalls.setValue(String(tool))
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+        browser_run_limit_mode: 'capped',
+        browser_max_model_calls: model,
+        browser_max_tool_calls: tool,
+      }))
+    }
   })
 
   it('explains when the selected group cannot route a configured model', async () => {

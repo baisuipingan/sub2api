@@ -177,7 +177,7 @@ func TestWorkbenchOwnsModelConfiguration(t *testing.T) {
 	}
 	svc := NewWorkbenchAdminService(NewSettingService(repo, nil), agent, nil)
 	cfg := WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, AgentGroupID: 7, DefaultModelID: "gpt-6.2-sol",
-		BrowserMaxModelCalls: WorkbenchDefaultBrowserModelCalls, BrowserMaxToolCalls: WorkbenchDefaultBrowserToolCalls,
+		BrowserRunLimitMode: workbenchRunLimitUnlimited, BrowserMaxModelCalls: WorkbenchDefaultBrowserModelCalls, BrowserMaxToolCalls: WorkbenchDefaultBrowserToolCalls,
 		Models: []WorkbenchAgentModel{{ID: "gpt-6.2-sol"}}}
 	_, err := svc.UpdateConfig(ctx, cfg)
 	require.NoError(t, err)
@@ -246,26 +246,48 @@ func TestBrowserNativeOfficeDoesNotRequirePrivateFileStorage(t *testing.T) {
 
 func TestWorkbenchBrowserRunBudgetsDefaultValidateAndPersist(t *testing.T) {
 	ctx := context.Background()
-	repo := &workbenchSettingsStub{values: map[string]string{}}
+	repo := &workbenchSettingsStub{values: map[string]string{SettingKeyWorkbenchConfig: `{"chat_enabled":false}`}}
 	admin := NewWorkbenchAdminService(NewSettingService(repo, nil), &OfficeAgentService{cfg: config.OfficeAgentConfig{}}, nil)
-	for _, test := range []struct {
-		model, tool int
-		valid       bool
-	}{
-		{24, 64, true}, {1, 1, true}, {64, 128, true}, {0, 64, true}, {65, 64, false}, {24, 129, false},
-	} {
-		cfg := WorkbenchConfig{BrowserMaxModelCalls: test.model, BrowserMaxToolCalls: test.tool}
-		_, err := admin.UpdateConfig(ctx, cfg)
-		if test.valid {
-			require.NoError(t, err)
-		} else {
-			require.ErrorIs(t, err, ErrWorkbenchInvalid)
-		}
-	}
 	legacy, err := admin.GetConfig(ctx)
 	require.NoError(t, err)
-	require.Equal(t, WorkbenchDefaultBrowserModelCalls, legacy.BrowserMaxModelCalls)
-	require.Equal(t, WorkbenchDefaultBrowserToolCalls, legacy.BrowserMaxToolCalls)
+	require.Equal(t, workbenchRunLimitUnlimited, legacy.BrowserRunLimitMode)
+	require.Equal(t, 64, legacy.BrowserMaxModelCalls)
+	require.Equal(t, 256, legacy.BrowserMaxToolCalls)
+
+	for _, test := range []struct {
+		mode                string
+		model, tool         int
+		wantMode            string
+		wantModel, wantTool int
+	}{
+		{"", 0, 0, workbenchRunLimitUnlimited, 64, 256},
+		{workbenchRunLimitUnlimited, 24, 64, workbenchRunLimitUnlimited, 24, 64},
+		{workbenchRunLimitCapped, 1, 1, workbenchRunLimitCapped, 1, 1},
+		{workbenchRunLimitCapped, 512, 9999, workbenchRunLimitCapped, 512, 9999},
+		{"invalid", 24, 64, "", 0, 0},
+		{workbenchRunLimitCapped, 513, 9999, "", 0, 0},
+		{workbenchRunLimitCapped, 512, 10000, "", 0, 0},
+		{workbenchRunLimitCapped, -1, 256, "", 0, 0},
+		{workbenchRunLimitCapped, 64, -1, "", 0, 0},
+	} {
+		cfg := WorkbenchConfig{BrowserRunLimitMode: test.mode, BrowserMaxModelCalls: test.model, BrowserMaxToolCalls: test.tool}
+		previous := repo.values[SettingKeyWorkbenchConfig]
+		saved, err := admin.UpdateConfig(ctx, cfg)
+		if test.wantModel == 0 {
+			require.ErrorIs(t, err, ErrWorkbenchInvalid)
+			require.Equal(t, previous, repo.values[SettingKeyWorkbenchConfig])
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, test.wantMode, saved.BrowserRunLimitMode)
+		require.Equal(t, test.wantModel, saved.BrowserMaxModelCalls)
+		require.Equal(t, test.wantTool, saved.BrowserMaxToolCalls)
+		current, err := admin.GetConfig(ctx)
+		require.NoError(t, err)
+		require.Equal(t, test.wantMode, current.BrowserRunLimitMode)
+		require.Equal(t, test.wantModel, current.BrowserMaxModelCalls)
+		require.Equal(t, test.wantTool, current.BrowserMaxToolCalls)
+	}
 }
 
 func workbenchPrivateStorageFixture(storageConfig OfficeStorageSettings) *PrivateFileStorageService {

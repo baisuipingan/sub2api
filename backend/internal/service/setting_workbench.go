@@ -13,10 +13,12 @@ const SettingKeyWorkbenchConfig = "hahacode_workbench_v1"
 const (
 	workbenchOutputProvider           = "provider"
 	workbenchOutputCustom             = "custom"
-	WorkbenchDefaultBrowserModelCalls = 24
-	WorkbenchDefaultBrowserToolCalls  = 64
-	WorkbenchMaxBrowserModelCalls     = 64
-	WorkbenchMaxBrowserToolCalls      = 128
+	workbenchRunLimitUnlimited        = "unlimited"
+	workbenchRunLimitCapped           = "capped"
+	WorkbenchDefaultBrowserModelCalls = 64
+	WorkbenchDefaultBrowserToolCalls  = 256
+	WorkbenchMaxBrowserModelCalls     = 512
+	WorkbenchMaxBrowserToolCalls      = 9999
 )
 
 type WorkbenchConfig struct {
@@ -27,12 +29,21 @@ type WorkbenchConfig struct {
 	FilesEnabled         bool                  `json:"files_enabled"`
 	OutputLimitMode      string                `json:"output_limit_mode,omitempty"`
 	MaxOutputTokens      *int                  `json:"max_output_tokens,omitempty"`
+	BrowserRunLimitMode  string                `json:"browser_run_limit_mode,omitempty"`
 	BrowserMaxModelCalls int                   `json:"browser_max_model_calls,omitempty"`
 	BrowserMaxToolCalls  int                   `json:"browser_max_tool_calls,omitempty"`
 	AgentGroupID         int64                 `json:"agent_group_id"`
 	DefaultModelID       string                `json:"default_model_id"`
 	Models               []WorkbenchAgentModel `json:"models"`
 	revision             string
+}
+
+// browserRunLimitMode 返回当前单轮预算模式：未显式配置或为 unlimited 时，默认采用 Codex 风格不限制调用次数。
+func (c *WorkbenchConfig) browserRunLimitMode() string {
+	if c != nil && c.BrowserRunLimitMode == workbenchRunLimitCapped {
+		return workbenchRunLimitCapped
+	}
+	return workbenchRunLimitUnlimited
 }
 
 func (c *WorkbenchConfig) browserRunLimits() (int, int) {

@@ -9,6 +9,7 @@ export interface ChatStatus {
   search_enabled?: boolean
   web_read_enabled?: boolean
   search_price_per_1000_usd?: number
+  browser_run_limit_mode?: 'unlimited' | 'capped'
   browser_max_model_calls?: number
   browser_max_tool_calls?: number
   uploads_enabled?: boolean

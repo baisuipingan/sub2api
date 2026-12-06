@@ -3,7 +3,7 @@ import wasmUrl from 'quickjs-wasi/quickjs.wasm?url'
 
 let wasmBytes: ArrayBuffer | undefined
 
-export function browserCodeSandbox(signal?: AbortSignal): CodemodeRemote {
+export function browserCodeSandbox(signal?: AbortSignal, timeoutMs = 95_000): CodemodeRemote {
   return {
     async execute(request, exchange) {
       signal?.throwIfAborted()
@@ -15,7 +15,7 @@ export function browserCodeSandbox(signal?: AbortSignal): CodemodeRemote {
       try {
         await new Promise<void>((resolve, reject) => {
           const finish = (error?: Error) => error ? reject(error) : resolve()
-          const timeout = setTimeout(() => finish(new Error('浏览器代码执行超时。')), 16_000)
+          const timeout = setTimeout(() => finish(new Error('浏览器代码执行超时。')), timeoutMs)
           const abort = () => finish()
           signal?.addEventListener('abort', abort, { once: true })
           cleanup = () => {

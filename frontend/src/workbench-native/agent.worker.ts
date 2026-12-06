@@ -2,7 +2,7 @@ import { runAgentLoopContinue, runToolCall } from '@earendil-works/pi-agent-core
 import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, StreamFn } from '@earendil-works/pi-agent-core'
 import { normalizeContext, toToolDeclaration } from '@earendil-works/pi-ai'
 import { arr, lit, obj, str, union } from '@earendil-works/pi-schema'
-import type { ImageContent, Message, Model, ThinkingContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, ImageContent, Message, Model, ThinkingContent, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
 import { openNativeWorkspace, type NativeSessionLease } from './workspace'
 import { cancelModelOperation, createModelFetch, replayCompletedModelOperation, type NativeCancelOutcome, type NativeModelFailure } from './modelTransport'
 import type { NativeCheckPoint, NativeModelOutputPhase, NativeModelProgress, NativeRunInput, NativeRunPhase, NativeTextPlacement, NativeTurnMetadata, NativeWorkerCommand, NativeWorkerEvent } from './protocol'
@@ -38,6 +38,8 @@ const fileWritingTools = new Set(['write_text', ...Object.entries(officeActions)
 const workspaceReadTools = new Set(['list_workspace_files', 'read_text', 'search_text', 'parallel_read_files'])
 const localDirectoryReadTools = new Set(['list_local_files', 'read_local_text', 'search_local_text', 'read_local_guidance'])
 const maxFailedFileReadBatches = 3
+const maxConsecutiveFailedBatches = 4
+const maxRepeatedFailedBatches = 3
 // Workflow guidance adapts the browser Superpowers presets. See extensions/superpowers.LICENSE.
 const instructions = `# Role
 You are the HaHaCode browser Workbench agent. Help the user complete the requested outcome in the user's language.
@@ -53,7 +55,7 @@ When a substantial task benefits from independent workspace analyses, use delega
 Before delivering, run the smallest relevant check on the exact result. For Office files, read back the requested cells, formulas, sections, or slides. Report which checks ran and what remains unverified.
 
 # Available capabilities
-Use execute_code for calculations, assertions, or combining multiple file reads when code provides a clear benefit. Save verified outputs with the workspace file tools.
+Use execute_code for calculations, assertions, batch workspace processing, or multi-topic web research when JavaScript composition provides a clear benefit. When web_search or web_read are mounted inside execute_code, prefer a single execute_code script using Promise.all / Promise.allSettled to run multiple searches and read pages concurrently, extract structured summaries in JS, and return compact results instead of repeating dozens of individual calls. Save verified outputs with the workspace file tools.
 When validate_web_project is available, use it for HTML or JS/TS deliverables. Supply exact versions of related files with their project-relative paths. Its build report verifies structure and static compilation. Report runtime behavior only after a runtime check.
 Use test_html_interaction when available to verify key browser interactions of the final offline HTML version in the real isolated browser sandbox (supports native DOM, forms, dialogs, dynamic updates, Canvas, and in-memory localStorage). Use click, fill, press, expect-text, expect-visible, or expect-pixel concisely; if a check fails, inspect the returned reason directly and fix the root cause instead of running exploratory probes. Do not write custom execute_code mock-DOM scripts to verify HTML UI when test_html_interaction is available.
 For an HTML project with several source files, call build_web_project with the original entry and exact dependencies, then deliver the returned self-contained HTML version. For an already self-contained HTML file, validate it and deliver that version. A successful validation serves as the format check. Avoid redundant reads or simulated tests unless the task calls for additional verification.
@@ -308,6 +310,8 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   const previousMessages = previous?.messages ?? []
   const boundary = replacementBoundary(previous, input.replaceRunId, resuming)
   const policy = resuming && previous ? previous.policy : input.policy
+  // Codex 风格无硬次数墙：仅当显式开启固定上限模式，或处于无人值守 autoGoal 预算内时，才按次数硬拦截
+  const enforceRunLimits = Boolean(input.autoGoal) || policy.unlimitedRunLimits !== true
   const runInput = { ...input, policy }
   let checkpoint: NativeCheckPoint = resuming && previous
     ? { ...previous, status: 'running', error: undefined }
@@ -430,7 +434,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     async record(operation, previousOperation) {
       signal.throwIfAborted()
       if (!previousOperation) {
-        if (checkpoint.modelCalls >= policy.maxModelCalls - 1) throw new Error('剩余模型调用已留给主任务汇总。')
+        if (enforceRunLimits && checkpoint.modelCalls >= policy.maxModelCalls - 1) throw new Error('剩余模型调用已留给主任务汇总。')
         checkpoint.modelCalls++
       }
       const pending = new Set(checkpoint.delegatedOperations)
@@ -529,7 +533,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         return () => { task.childCancellations.delete(childId) }
       },
       async beforeChildTool() {
-        if (checkpoint.toolCalls >= policy.maxToolCalls) return false
+        if (enforceRunLimits && checkpoint.toolCalls >= policy.maxToolCalls) return false
         checkpoint.toolCalls++
         await save({ quiet: true })
         return true
@@ -571,8 +575,20 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
               !assistantMessage.content.some(part => part.type === 'toolCall' && part.id === parentId && part.name === codeModeToolName)) {
             throw new Error('代码执行已不属于当前模型步骤。')
           }
+          // 嵌套工具调用不再重复计入外层 checkpoint.toolCalls（内部次数由 codeMode.ts 独立限额控制）
           const outcome = await runToolCall(call, {
-            ...config, tools, context: { messages: [system, ...checkpoint.messages], tools }, assistantMessage, signal: nestedSignal,
+            ...config,
+            beforeToolCall: async (nestedEvent, nestedBeforeSignal) => {
+              if (mcpResultUncertain) return { block: true, reason: uncertainConnectorResult, terminate: true }
+              if (searchReceiptPending) return { block: true, reason: searchReceiptPending, terminate: true }
+              if (missingNativeContinuation(checkpoint.messages, promptIndex, ephemeralReasoning)) {
+                return { block: true, reason: nativeContinuationUnavailable }
+              }
+              recordExecution({ kind: 'tool', id: nestedEvent.toolCall.id, state: 'ready' })
+              await save({ quiet: true })
+              return piExtensions.beforeToolCall(nestedEvent, nestedBeforeSignal ?? signal)
+            },
+            tools, context: { messages: [system, ...checkpoint.messages], tools }, assistantMessage, signal: nestedSignal,
           })
           recordExecution({ kind: 'tool', id: call.id, state: nestedSignal.aborted ? 'stopped' : outcome.isError ? 'failed' : 'completed' })
           await save({ quiet: true })
@@ -770,7 +786,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     async prepareRequest({ context }) {
       signal.throwIfAborted()
       if (checkpoint.delegatedOperations?.length) throw new Error('子任务原调用待确认。')
-      if (checkpoint.modelCalls >= policy.maxModelCalls && !checkpoint.pending) throw new Error('这轮已达到模型调用上限。')
+      if (enforceRunLimits && checkpoint.modelCalls >= policy.maxModelCalls && !checkpoint.pending) throw new Error('这轮已达到模型调用上限。')
       const messages = checkpoint.pending ? checkpoint.messages :
         await loadConversationImageInputs(lease, checkpoint, { request, signal, cache: historyImages })
       if (!checkpoint.pending && hasExtensionGuidance) {
@@ -807,7 +823,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       }
       const alreadyPrepared = checkpoint.execution?.items.some(item => item.kind === 'tool' && item.id === toolCall.id)
       if (!alreadyPrepared) checkpoint.toolCalls++
-      if (checkpoint.toolCalls > policy.maxToolCalls) return { block: true, reason: '这轮已达到工具调用上限。', terminate: true }
+      if (enforceRunLimits && checkpoint.toolCalls > policy.maxToolCalls) return { block: true, reason: '这轮已达到工具调用上限。', terminate: true }
       if (!alreadyPrepared) {
         recordExecution({ kind: 'tool', id: toolCall.id, state: 'ready' })
         await save({ quiet: true })
@@ -851,15 +867,15 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         finishWithoutContinuation(toolResults)
         return { action: 'end' }
       }
-      if (message.role === 'assistant' && (message.stopReason === 'length' || checkpoint.toolCalls > policy.maxToolCalls)) {
+      if (message.role === 'assistant' && (message.stopReason === 'length' || (enforceRunLimits && checkpoint.toolCalls > policy.maxToolCalls))) {
         checkpoint.status = 'partial'
         // 写明提前结束的真实原因，否则界面只会显示笼统的“保留了已完成的内容”
-        checkpoint.error = checkpoint.toolCalls > policy.maxToolCalls
+        checkpoint.error = enforceRunLimits && checkpoint.toolCalls > policy.maxToolCalls
           ? `这轮已用完 ${policy.maxToolCalls} 次工具调用额度，已保留已完成的内容。发送“继续”即可在新一轮里接着做。`
           : '模型单次输出达到长度上限，内容可能不完整。发送“继续”即可接着生成。'
         return { action: 'end' }
       }
-      const stalled = stalledFileReadReason(checkpoint.messages, toolResults)
+      const stalled = stalledFileReadReason(checkpoint.messages, toolResults) ?? stalledToolLoopReason(checkpoint.messages, toolResults)
       if (stalled) {
         await steeringWrites
         if (signal.aborted || promptMetadata().queuedSteering?.length) return
@@ -995,7 +1011,9 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         checkpoint.pending = undefined
         if (preparedTools.size) {
           const timings = promptMetadata().toolPreparationMs ??= Object.create(null) as Record<string, number>
-          for (const [id, ms] of preparedTools) if (Object.keys(timings).length < policy.maxToolCalls) timings[id] = ms
+          // 无硬上限模式下也封顶 256 条准备耗时记录，避免检查点随长任务无限膨胀
+          const timingCap = Math.min(policy.maxToolCalls, 256)
+          for (const [id, ms] of preparedTools) if (Object.keys(timings).length < timingCap) timings[id] = ms
         }
         if (message.stopReason !== 'length' && message.content.some(part => part.type === 'toolCall')) {
           const phase = modelPhase === 'preparing-file' || modelPhase === 'preparing-patch' ? modelPhase : 'preparing-tools'
@@ -1364,6 +1382,82 @@ function stalledFileReadReason(messages: readonly Message[], results: readonly T
           : '连续三次未能读取工作区文件，本轮已结束。请确认文件已导入工作区，再指定文件继续。'
       }
       failedBatch = false
+    }
+  }
+}
+
+function stableJsonValue(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? ''
+  if (Array.isArray(value)) return `[${value.map(stableJsonValue).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableJsonValue(entry)}`).join(',')}}`
+}
+
+function batchToolSignature(assistant: AssistantMessage | undefined, results: readonly ToolResultMessage[]): string {
+  const callsById = new Map<string, ToolCall>()
+  if (assistant) {
+    for (const part of assistant.content) {
+      if (part.type === 'toolCall') callsById.set(part.id, part)
+    }
+  }
+  return results.map(result => {
+    const call = callsById.get(result.toolCallId)
+    return call ? `${call.name}:${stableJsonValue(call.arguments)}` : result.toolName
+  }).sort().join('\n')
+}
+
+// 通用死循环与空转熔断：替代按总次数的生硬打断，仅在连续多批全失败或重复相同失败调用时暂停本轮。
+function stalledToolLoopReason(messages: readonly Message[], results: readonly ToolResultMessage[]): string | undefined {
+  if (!results.length || !results.every(result => result.isError)) return
+  // 收集当前轮（最后一个 user 消息之后）的所有 (assistant, toolResults[]) 批次
+  let turnStart = 0
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role === 'user') {
+      turnStart = index + 1
+      break
+    }
+  }
+  const batches: Array<{ assistant?: AssistantMessage; results: ToolResultMessage[] }> = []
+  for (let index = turnStart; index < messages.length; index++) {
+    const entry = messages[index]!
+    if (entry.role === 'assistant') {
+      batches.push({ assistant: entry, results: [] })
+    } else if (entry.role === 'toolResult') {
+      const current = batches.at(-1)
+      if (current) current.results.push(entry)
+    }
+  }
+  const latestBatch = batches.at(-1)
+  if (latestBatch && latestBatch.results.length === 0) {
+    latestBatch.results = [...results]
+  } else {
+    batches.push({ results: [...results] })
+  }
+
+  let failedBatches = 0
+  let repeatedBatches = 0
+  let latestSignature: string | undefined
+  let repeatBroken = false
+  for (let index = batches.length - 1; index >= 0; index--) {
+    const batch = batches[index]!
+    if (!batch.results.length || !batch.results.every(result => result.isError)) break
+    failedBatches++
+    const signature = batchToolSignature(batch.assistant, batch.results)
+    if (latestSignature === undefined) {
+      latestSignature = signature
+      repeatedBatches = 1
+    } else if (!repeatBroken && signature === latestSignature) {
+      repeatedBatches++
+    } else {
+      repeatBroken = true
+    }
+    if (repeatedBatches >= maxRepeatedFailedBatches) {
+      return '模型连续重复执行相同且失败的工具调用，已自动暂停。你可以调整指令或换一种方式继续。'
+    }
+    if (failedBatches >= maxConsecutiveFailedBatches) {
+      return '连续多批工具调用均未成功，已自动暂停以避免空转。你可以调整指令后继续。'
     }
   }
 }

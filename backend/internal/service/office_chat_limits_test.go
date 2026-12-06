@@ -75,6 +75,7 @@ func TestBrowserNativeStatusDisablesLegacyExecutionAndUsesLocalOfficeTools(t *te
 	require.False(t, status.UploadsEnabled)
 	require.Contains(t, status.OfficeFileExtensions, ".xlsx")
 	require.Contains(t, status.OfficeFileExtensions, ".pptx")
+	require.Equal(t, workbenchRunLimitUnlimited, status.BrowserRunLimitMode)
 	require.Equal(t, WorkbenchDefaultBrowserModelCalls, status.BrowserMaxModelCalls)
 	require.Equal(t, WorkbenchDefaultBrowserToolCalls, status.BrowserMaxToolCalls)
 	require.False(t, svc.LegacyExecutionEnabled(context.Background()))

@@ -430,4 +430,51 @@ describe('native conversation rounds', () => {
     expect(saved.messages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
     expect(saved.messages[0]!.text).toMatch(/^<".+…$/s)
   })
+
+  it('aligns cloud tool sync to 128 items and preserves deliveries, failures, and the latest steps', () => {
+    const source = checkpoint().messages[2]!
+    if (source.role !== 'assistant') throw new Error('Expected a fixture assistant message')
+    const fileId = 'f89b60f1-1c9d-4c8f-8e0a-111111111111'
+    const calls: Array<{ type: 'toolCall'; id: string; name: string; arguments: Record<string, string> }> = []
+    const results: Array<{ role: 'toolResult'; toolCallId: string; toolName: string; isError: boolean; content: Array<{ type: 'text'; text: string }>; details?: Record<string, unknown>; timestamp: number }> = []
+    for (let index = 0; index < 140; index++) {
+      const id = `call-${index}`
+      const isDelivery = index === 1
+      const isFailure = index === 5
+      calls.push({ type: 'toolCall', id, name: isDelivery ? 'deliver_files' : 'web_search', arguments: { query: `q-${index}` } })
+      results.push({
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: isDelivery ? 'deliver_files' : 'web_search',
+        isError: isFailure,
+        content: [{ type: 'text', text: isFailure ? '失败原因' : 'ok' }],
+        ...(isDelivery ? { details: { delivered_version_ids: [fileId], files: [] } } : {}),
+        timestamp: 10 + index,
+      })
+    }
+    const local = checkpoint({
+      runId: turnId,
+      pending: undefined,
+      turnsByMessage: { 0: { runId: turnId, deliveryVersionIds: [fileId] } },
+      messages: [
+        { role: 'user', content: '执行大批量调研与交付', timestamp: 2 },
+        { ...source, stopReason: 'toolUse', content: calls },
+        ...results,
+      ],
+    })
+    const saved = completedConversationTurn(
+      local,
+      { promptIndex: 0, deliveryVersionIds: [fileId] },
+      [{ version_id: fileId, name: 'report.md', bytes: 12, sha256: 'a'.repeat(64) }],
+      { revision: 0 },
+    )!
+    expect(saved.tools).toHaveLength(128)
+    const ids = saved.tools!.map(tool => tool.id)
+    // 第 1 条交付步骤、第 5 条失败步骤、以及最后第 139 条最新步骤均须保留，且维持原顺序
+    expect(ids).toContain('tool-1-1')
+    expect(ids).toContain('tool-1-5')
+    expect(ids).toContain('tool-1-139')
+    expect(ids.indexOf('tool-1-1')).toBeLessThan(ids.indexOf('tool-1-5'))
+    expect(ids.indexOf('tool-1-5')).toBeLessThan(ids.indexOf('tool-1-139'))
+  })
 })

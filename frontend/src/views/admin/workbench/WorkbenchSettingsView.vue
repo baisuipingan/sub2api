@@ -95,16 +95,33 @@
             </div>
             <details v-if="config.browser_native_enabled" class="rounded-2xl border border-gray-200/85 bg-[#fafbfe] dark:border-white/[0.07] dark:bg-[#191a28]">
               <summary class="cursor-pointer select-none px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">{{ t(prefix + 'browserRunBudgetTitle') }}</summary>
-              <div class="grid gap-4 border-t border-gray-200/70 p-4 dark:border-white/[0.06] sm:grid-cols-2">
-                <div>
-                  <label for="workbench-browser-model-calls" class="input-label">{{ t(prefix + 'browserMaxModelCalls') }}</label>
-                  <input id="workbench-browser-model-calls" v-model.number="config.browser_max_model_calls" type="number" class="input max-w-56" min="1" max="64" step="1" required />
-                  <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'browserMaxModelCallsHint') }}</p>
+              <div class="space-y-4 border-t border-gray-200/70 p-4 dark:border-white/[0.06]">
+                <div class="max-w-sm">
+                  <label for="workbench-browser-run-limit-mode" class="input-label">{{ t(prefix + 'browserRunLimitMode') }}</label>
+                  <Select
+                    id="workbench-browser-run-limit-mode"
+                    :model-value="config.browser_run_limit_mode"
+                    :options="browserRunLimitModeOptions"
+                    :aria-label="t(prefix + 'browserRunLimitMode')"
+                    :searchable="false"
+                    :disabled="busy"
+                    @update:model-value="setBrowserRunLimitMode"
+                  />
                 </div>
-                <div>
-                  <label for="workbench-browser-tool-calls" class="input-label">{{ t(prefix + 'browserMaxToolCalls') }}</label>
-                  <input id="workbench-browser-tool-calls" v-model.number="config.browser_max_tool_calls" type="number" class="input max-w-56" min="1" max="128" step="1" required />
-                  <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'browserMaxToolCallsHint') }}</p>
+                <p v-if="config.browser_run_limit_mode !== 'capped'" class="text-xs leading-5 text-gray-500 dark:text-dark-400">
+                  {{ t(prefix + 'browserRunLimitUnlimitedHint') }}
+                </p>
+                <div v-else class="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label for="workbench-browser-model-calls" class="input-label">{{ t(prefix + 'browserMaxModelCalls') }}</label>
+                    <input id="workbench-browser-model-calls" v-model.number="config.browser_max_model_calls" type="number" class="input max-w-56" min="1" :max="maxBrowserModelCalls" step="1" required />
+                    <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'browserMaxModelCallsHint', { max: maxBrowserModelCalls, default: defaultBrowserMaxModelCalls }) }}</p>
+                  </div>
+                  <div>
+                    <label for="workbench-browser-tool-calls" class="input-label">{{ t(prefix + 'browserMaxToolCalls') }}</label>
+                    <input id="workbench-browser-tool-calls" v-model.number="config.browser_max_tool_calls" type="number" class="input max-w-56" min="1" :max="maxBrowserToolCalls" step="1" required />
+                    <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">{{ t(prefix + 'browserMaxToolCallsHint', { max: maxBrowserToolCalls, default: defaultBrowserMaxToolCalls }) }}</p>
+                  </div>
                 </div>
               </div>
             </details>
@@ -260,12 +277,17 @@ import Toggle from '@/components/common/Toggle.vue'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores'
 import type { AdminGroup } from '@/types'
+import {
+  defaultBrowserMaxModelCalls,
+  defaultBrowserMaxToolCalls,
+  defaultBrowserRunLimitMode,
+  maxBrowserModelCalls,
+  maxBrowserToolCalls,
+} from '@/workbench-native/runLimits'
 
 const prefix = 'admin.workbenchSettings.'
 const maxModels = 128
 const maxOutputTokens = 2_000_000
-const defaultBrowserMaxModelCalls = 24
-const defaultBrowserMaxToolCalls = 64
 const features = [
   { key: 'chat_enabled', label: 'chatEnabled', hint: 'chatHint' },
   { key: 'browser_native_enabled', label: 'browserNativeEnabled', hint: 'browserNativeHint' },
@@ -301,6 +323,14 @@ const outputModeOptions = computed(() => [
   { value: 'provider', label: t(prefix + 'providerOutputMode') },
   { value: 'custom', label: t(prefix + 'customOutputMode') },
 ])
+const browserRunLimitModeOptions = computed(() => [
+  { value: 'unlimited', label: t(prefix + 'browserRunLimitModeUnlimited') },
+  { value: 'capped', label: t(prefix + 'browserRunLimitModeCapped') },
+])
+function setBrowserRunLimitMode(value: string | number | boolean | null) {
+  if (!config.value || (value !== 'unlimited' && value !== 'capped')) return
+  config.value.browser_run_limit_mode = value
+}
 const globalOutput = computed(() => {
   if (config.value?.output_limit_mode === 'provider') return 0
   const value = globalOutputDraft.value
@@ -361,10 +391,14 @@ const validation = computed(() => {
   const value = config.value
   if (!value) return ''
   if (globalOutput.value === undefined) return t(prefix + 'globalOutputInvalid', globalOutputRange.value)
-  const modelCalls = value.browser_max_model_calls ?? defaultBrowserMaxModelCalls
-  const toolCalls = value.browser_max_tool_calls ?? defaultBrowserMaxToolCalls
-  if (!Number.isInteger(modelCalls) || modelCalls < 1 || modelCalls > 64 ||
-      !Number.isInteger(toolCalls) || toolCalls < 1 || toolCalls > 128) return t(prefix + 'browserRunBudgetInvalid')
+  if (value.browser_run_limit_mode === 'capped') {
+    const modelCalls = value.browser_max_model_calls ?? defaultBrowserMaxModelCalls
+    const toolCalls = value.browser_max_tool_calls ?? defaultBrowserMaxToolCalls
+    if (!Number.isInteger(modelCalls) || modelCalls < 1 || modelCalls > maxBrowserModelCalls ||
+        !Number.isInteger(toolCalls) || toolCalls < 1 || toolCalls > maxBrowserToolCalls) {
+      return t(prefix + 'browserRunBudgetInvalid', { maxModel: maxBrowserModelCalls, maxTool: maxBrowserToolCalls })
+    }
+  }
   if (value.chat_enabled && !value.browser_native_enabled) return t(prefix + 'browserNativeRequired')
   if (value.search_enabled && !value.chat_enabled) return t(prefix + 'searchNeedsChat')
   if (value.office_enabled && (!value.chat_enabled || (!value.browser_native_enabled && !value.files_enabled))) return t(prefix + 'officeNeedsChatFiles')
@@ -481,6 +515,7 @@ function apply(value: WorkbenchConfig) {
   config.value = {
     ...value,
     output_limit_mode: value.output_limit_mode ?? (value.max_output_tokens > 0 ? 'custom' : 'provider'),
+    browser_run_limit_mode: value.browser_run_limit_mode === 'capped' ? 'capped' : defaultBrowserRunLimitMode,
     browser_max_model_calls: value.browser_max_model_calls || defaultBrowserMaxModelCalls,
     browser_max_tool_calls: value.browser_max_tool_calls || defaultBrowserMaxToolCalls,
     models: value.models ?? [],

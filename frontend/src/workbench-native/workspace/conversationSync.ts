@@ -4,6 +4,7 @@ import { readRecords } from './database'
 import { safeFileName } from './files'
 import { restoreNativeReplayTurn } from '../context'
 import type { NativeCheckPoint, NativeRunPolicy, NativeTurnMetadata } from '../protocol'
+import { defaultBrowserMaxModelCalls, defaultBrowserMaxToolCalls, defaultBrowserRunLimitMode } from '../runLimits'
 import { activityReferences, type NativePresentedTurn } from '../presentation'
 import { createWorkbenchAccountRequest, isRetryableWorkbenchRequest } from './cloud'
 import {
@@ -124,7 +125,10 @@ export function restoreConversationCheckpoint(
     model: policy?.model.id === model ? policy.model : { id: model, protocol: 'responses' },
     reasoning: latest.policy?.reasoning ?? policy?.reasoning ?? '',
     webSearch: latest.policy?.web_search ?? policy?.webSearch ?? false,
-    office: policy?.office ?? false, maxModelCalls: policy?.maxModelCalls ?? 24, maxToolCalls: policy?.maxToolCalls ?? 64,
+    office: policy?.office ?? false,
+    unlimitedRunLimits: policy?.unlimitedRunLimits ?? (defaultBrowserRunLimitMode === 'unlimited'),
+    maxModelCalls: policy?.maxModelCalls ?? defaultBrowserMaxModelCalls,
+    maxToolCalls: policy?.maxToolCalls ?? defaultBrowserMaxToolCalls,
   }
   const messages: Message[] = []
   const turnsByMessage: Record<number, NativeTurnMetadata> = {}

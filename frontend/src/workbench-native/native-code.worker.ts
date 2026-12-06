@@ -7,7 +7,7 @@ self.addEventListener('message', async ({ data }: MessageEvent<{ request: Codemo
   active = true
   const { request, port } = data
   let id = 0
-  let remainingOutput = 24_000
+  let remainingOutput = 48_000
   let tooMuchOutput = false
   const pending = new Map<number, (reply: CodemodeRemoteReply) => void>()
   port.onmessage = ({ data }: MessageEvent<{ id: number; reply: CodemodeRemoteReply }>) => {
@@ -38,7 +38,7 @@ self.addEventListener('message', async ({ data }: MessageEvent<{ request: Codemo
   }
   try {
     const wasm = await WebAssembly.compile(data.wasm)
-    await serveCodemodeRemote(request, exchange, { wasm, maxInterruptBudget: 70_000, maxMemoryLimitBytes: 16 * 1024 * 1024 })
+    await serveCodemodeRemote(request, exchange, { wasm, maxInterruptBudget: 200_000, maxMemoryLimitBytes: 32 * 1024 * 1024 })
   } catch {
     await exchange([{ type: 'failure', error: { kind: 'sandbox', message: '无法初始化浏览器代码执行环境。' } }])
   } finally {
