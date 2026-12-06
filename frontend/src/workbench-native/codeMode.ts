@@ -249,19 +249,30 @@ export function createCodeModeTool(options: CodeModeOptions): AgentTool<typeof p
         const run = await sandbox.execute(code, { signal: lifetime.signal })
         signal?.throwIfAborted()
         const stdout = run.output.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
+        const executedCalls = calls.filter(Boolean)
+        // 脚本未暂存新文件且所有嵌套工具调用均失败时，显式标记给模型与死循环熔断器，避免 Promise.allSettled 吞掉连续失败
+        const allNestedCallsFailed = executedCalls.length > 0 && executedCalls.every(call => call.state === 'failed') && drafts.size === 0
+        const allFailedWarning = allNestedCallsFailed
+          ? '本次脚本中的全部工具调用均失败，请更换检索关键词或换用其他公开可访问来源，避免重复抓取无法访问的网站。'
+          : undefined
         const output = JSON.stringify({
           status: run.ok ? 'completed' : 'failed',
           ...(run.ok ? { value: run.value } : { error: run.error.message.slice(0, 600) }),
+          ...(allFailedWarning && { warning: allFailedWarning }),
           ...(stdout && { stdout }),
         })
         const sources = [...collectedSources.values()]
         const result: AgentToolResult = {
           content: [{ type: 'text', text: output.length <= maxToolOutput ? output : JSON.stringify({
-            status: run.ok ? 'completed' : 'failed', excerpt: output.slice(0, 12_000), truncated: true,
+            status: run.ok ? 'completed' : 'failed',
+            ...(allFailedWarning && { warning: allFailedWarning }),
+            excerpt: output.slice(0, 12_000),
+            truncated: true,
           }) }],
           details: {
-            code_mode_calls: [...calls.filter(Boolean), ...(run.ok ? [...drafts.values()].map(() =>
+            code_mode_calls: [...executedCalls, ...(run.ok ? [...drafts.values()].map(() =>
               ({ tool_name: 'stage_text', state: 'done' as const })) : [])],
+            ...(allNestedCallsFailed ? { all_nested_calls_failed: true } : {}),
             ...(sources.length ? { sources } : {}),
             ...(!run.ok && run.error.message ? { script_error: run.error.message.slice(0, 240) } : {}),
           },

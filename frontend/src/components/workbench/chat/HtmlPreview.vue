@@ -20,12 +20,11 @@ import { readPlayableHtml } from './playableHtml'
 import { previewMarkup, previewScripts } from './htmlPreviewDocument'
 import { canRunIsolatedHTML } from './htmlPreviewProtocol'
 
-const props = defineProps<{ html: string; title: string }>()
+const props = defineProps<{ html: string; title: string; autoRun?: boolean }>()
 const PlayableHtmlPreview = defineAsyncComponent(() => import('./PlayableHtmlPreview.vue'))
 const InteractiveHtmlPreview = defineAsyncComponent(() => import('./InteractiveHtmlPreview.vue'))
 const showSource = ref(false)
 const running = ref(false)
-watch([() => props.title, () => props.html], () => { showSource.value = false; running.value = false })
 
 const documentFragment = computed(() => {
   // The inert template owner is never loaded or rendered by the parent page.
@@ -38,6 +37,11 @@ const playable = computed(() => readPlayableHtml(documentFragment.value))
 const scripts = computed(() => previewScripts(documentFragment.value))
 const interactive = computed(() => !playable.value && scripts.value.scripts.length > 0 && canRunIsolatedHTML())
 const markup = computed(() => previewMarkup(documentFragment.value))
+// 仅在首次挂载或切换文件时按 autoRun 自动进入隔离交互预览，用户点击「停止运行」后不会反复拉起
+watch([() => props.title, () => props.html], () => {
+  showSource.value = false
+  running.value = Boolean(props.autoRun && (interactive.value || playable.value))
+}, { immediate: true })
 const previewNote = computed(() => {
   if (interactive.value || playable.value) return '静态预览 · 选择运行预览开始交互'
   if (scripts.value.limitation) return scripts.value.limitation

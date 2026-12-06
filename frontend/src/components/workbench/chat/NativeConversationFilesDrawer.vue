@@ -81,7 +81,7 @@
           <p v-else class="native-subtle native-preview-note" role="status">{{ t('workbench.chat.comparingVersions') }}</p>
         </template>
         <iframe v-else-if="previewMarkup" class="native-preview-document" title="Word 阅读预览" sandbox="" :srcdoc="previewMarkup" />
-        <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="previewName" />
+        <HtmlPreview v-else-if="previewHTML" :html="previewHTML" :title="previewName" auto-run />
         <div v-else-if="previewImage" class="native-preview-image"><img :src="previewImage" :alt="previewName" /></div>
         <pre v-else-if="previewText" class="native-preview-text">{{ previewText }}</pre>
         <p v-else-if="!fileError" class="native-subtle native-preview-note" role="status">{{ previewNote }}</p>

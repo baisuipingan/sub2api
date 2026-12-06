@@ -686,3 +686,113 @@ it.each([{ status: 'interrupted', stopRequested: true }, { status: 'stopped' }] 
     expect(saved.messages[1]).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: '原请求已完成' }] })
   },
 )
+
+it('trips the loop guard on consecutive execute_code batches whose nested calls all failed', async () => {
+  vi.doMock('./codeMode', () => ({
+    codeModeToolName: 'execute_code',
+    createCodeModeTool: () => ({
+      name: 'execute_code',
+      label: '执行脚本',
+      description: 'Run code',
+      parameters: {},
+      execute: async () => ({
+        content: [{ type: 'text', text: JSON.stringify({ status: 'completed', value: [], warning: '本次脚本中的全部工具调用均失败' }) }],
+        details: { code_mode_calls: [{ tool_name: 'web_read', state: 'failed' }], all_nested_calls_failed: true },
+        isError: false,
+      }),
+    }),
+  }))
+  try {
+    const worker = new EventTarget()
+    const events: NativeWorkerEvent[] = []
+    let saved: NativeCheckPoint | undefined
+    vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
+    openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
+      listFiles: async () => [], listHiddenFileIds: async () => [], listConversationFiles: async () => [], listRemoteRequests: async () => [],
+      loadCheckpoint: async () => undefined,
+      saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+    }) })
+
+    let step = 0
+    streamNativeResponses.mockImplementation(() => {
+      step++
+      const stream = createAssistantMessageEventStream()
+      void reply('尝试抓包').result().then(message => stream.end({
+        ...message,
+        stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: `code-${step}`, name: 'execute_code', arguments: { code: `return ${step}` } }],
+      }))
+      return stream
+    })
+
+    await import('./agent.worker')
+    worker.dispatchEvent(new MessageEvent<NativeWorkerCommand>('message', { data: { type: 'run', input: {
+      sessionId: 'codemode-loop', sessionToken: 'fixture', userId: 1, prompt: '联网调研', localOnly: true,
+      policy: { model: { id: 'fixture', supports_tools: true }, reasoning: '', webSearch: true, office: false,
+        unlimitedRunLimits: true, maxModelCalls: 10, maxToolCalls: 20 },
+    } } }))
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
+    expect(streamNativeResponses).toHaveBeenCalledTimes(4)
+    expect(saved).toMatchObject({
+      status: 'partial',
+      error: expect.stringContaining('连续多批工具调用均未成功'),
+    })
+  } finally {
+    vi.doUnmock('./codeMode')
+  }
+})
+
+it('shows a safe actionable error instead of internal placeholder when parallel_read_files fails', async () => {
+  const worker = new EventTarget()
+  const events: NativeWorkerEvent[] = []
+  let saved: NativeCheckPoint | undefined
+  const secretDocName = '绝密薪资方案.docx'
+  vi.stubGlobal('self', Object.assign(worker, { postMessage: (event: NativeWorkerEvent) => events.push(event) }))
+  openNativeWorkspace.mockResolvedValue({ close: vi.fn(), withSession: async (_id: string, run: (lease: object) => Promise<void>) => run({
+    listFiles: async () => [{ id: 'secret-doc-id', name: secretDocName, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: 512 }],
+    listHiddenFileIds: async () => [], listConversationFiles: async () => [], listRemoteRequests: async () => [],
+    readFile: async () => ({ name: secretDocName, size: 512, text: async () => 'PRIVATE_BODY_DO_NOT_LEAK' }),
+    loadCheckpoint: async () => undefined,
+    saveCheckpoint: async (checkpoint: NativeCheckPoint) => { saved = structuredClone(checkpoint) },
+  }) })
+
+  let step = 0
+  streamNativeResponses.mockImplementation(() => {
+    step++
+    const stream = createAssistantMessageEventStream()
+    if (step === 1) {
+      void reply('核对文档').result().then(message => stream.end({
+        ...message,
+        stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: 'batch-fail', name: 'parallel_read_files', arguments: { files: [{ version_id: 'secret-doc-id' }] } }],
+      }))
+    } else {
+      void reply('改为使用 read_docx。').result().then(message => stream.end({ ...message, stopReason: 'stop' }))
+    }
+    return stream
+  })
+
+  await import('./agent.worker')
+  worker.dispatchEvent(new MessageEvent<NativeWorkerCommand>('message', { data: { type: 'run', input: {
+    sessionId: 'parallel-fail', sessionToken: 'fixture', userId: 1, prompt: '核对文件', localOnly: true,
+    policy: { model: { id: 'fixture', supports_tools: true }, reasoning: '', webSearch: false, office: true,
+      unlimitedRunLimits: true, maxModelCalls: 6, maxToolCalls: 6 },
+  } } }))
+  await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
+
+  const failedToolEvent = [...events].reverse().find(event => event.type === 'tool' && event.activity.state === 'failed')
+  expect(failedToolEvent).toMatchObject({
+    type: 'tool',
+    activity: {
+      result: expect.stringContaining('该格式不能作为文本读取'),
+    },
+  })
+  const storedToolMessage = saved?.messages.find(msg => msg.role === 'toolResult')
+  expect(storedToolMessage?.content[0]).toMatchObject({
+    type: 'text',
+    text: expect.stringContaining('Word/Excel/PPT 请改用对应文档读取工具'),
+  })
+  expect(JSON.stringify(storedToolMessage)).not.toContain('此扩展工具的内容只保留在本轮运行中')
+  expect(JSON.stringify(storedToolMessage)).not.toContain('PRIVATE_BODY_DO_NOT_LEAK')
+  expect(JSON.stringify(storedToolMessage)).not.toContain(secretDocName)
+})

@@ -41,7 +41,7 @@
               >
                 <component v-if="row.isBatch" :is="tool.hasDetails || tool.files.length ? 'summary' : 'div'" class="native-activity-step-line">
                   <Icon v-if="tool.hasDetails || tool.files.length" name="chevronRight" size="xs" class="native-activity-chevron" aria-hidden="true" />
-                  <span class="native-activity-excerpt" :title="tool.input || tool.preview || undefined">{{ tool.input || tool.preview || tool.label }}</span>
+                  <span class="native-activity-excerpt" :title="tool.stepSummary || undefined">{{ tool.stepSummary }}</span>
                   <span class="native-activity-status" :class="{ 'native-activity-failed': tool.state === 'failed' }">{{ states[tool.state] }}</span>
                 </component>
                 <dl v-if="tool.hasInvocation" class="native-activity-invocation">
@@ -162,7 +162,11 @@ const rows = computed(() => {
       const ids = tool.state === 'done' ? [tool.generatedVersionId, ...(tool.generatedVersionIds ?? []), ...(tool.deliveredVersionIds ?? [])] : []
       const files = [...new Set(ids.filter((id): id is string => !!id && props.previewableFileIds?.has(id) === true))]
       const hasInvocation = Boolean(tool.toolName || tool.parameters)
-      return { ...tool, links, elapsed, files, resultIsLinkList, hasInvocation,
+      // 批次子行失败时，把具体报错摘要接在文件名/入参后面，避免只看到文件名称而还要逐行点开确认
+      const stepSummary = tool.state === 'failed' && tool.input && tool.preview && tool.preview !== tool.input
+        ? `${tool.input} · ${tool.preview}`
+        : (tool.input || tool.preview || tool.label)
+      return { ...tool, links, elapsed, files, resultIsLinkList, hasInvocation, stepSummary,
         hasDetails: hasInvocation || Boolean(tool.input || tool.result || links.length || elapsed || tool.fileChanges?.length || tool.preparationMs !== undefined) }
     })
     const first = tools[0]!

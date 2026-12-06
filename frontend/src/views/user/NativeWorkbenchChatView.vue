@@ -934,7 +934,9 @@ async function initialize() {
     }
     status.value = config
     models.value = catalog?.models.filter(m => m.protocol === 'responses') ?? []
-    modelId.value = models.value.find(m => m.id === catalog?.default_model)?.id ?? models.value[0]?.id ?? ''
+    if (!applyRememberedPolicy(false)) {
+      modelId.value = models.value.find(m => m.id === catalog?.default_model)?.id ?? models.value[0]?.id ?? ''
+    }
     const sync = createNativeConversationSync(account, opened, {
       policy, beforeDelete: cleanupModelOperations,
       async onDeleted(id) {
@@ -1059,7 +1061,10 @@ watch(modelId, () => {
   effort.value = model.value?.default_reasoning_effort ?? ''
 }, { flush: 'sync' })
 let pendingHandoffDraft = ''
+let justCreatedSessionId = ''
 watch(sessionId, () => {
+  const newlyCreated = Boolean(sessionId.value && sessionId.value === justCreatedSessionId)
+  if (newlyCreated) justCreatedSessionId = ''
   autoGoalSession = ''
   draftGoal.value = undefined
   actionError.value = ''
@@ -1084,7 +1089,7 @@ watch(sessionId, () => {
   clearPreview()
   deleteOpen.value = false
   deletePreviewLoading.value = false
-  void openConversation()
+  void openConversation(!newlyCreated, newlyCreated)
 })
 onBeforeRouteLeave(to => {
   if (to.name === 'WorkbenchSkills' && auth.user?.id && !pending.value) {
@@ -1338,7 +1343,22 @@ async function loadConversationList(append = false) {
     if (!signal?.aborted && append) report(error)
   } finally { if (!signal?.aborted) listLoading.value = false }
 }
-async function openConversation(restorePolicy = true) {
+// 从本地检查点恢复会话记忆的模型、推理深度与联网偏好，避免先闪现系统默认模型
+function applyRememberedPolicy(notifyUnavailable = false): boolean {
+  const remembered = diskCheckpoint.value?.policy
+  conversationSearchPreference.value = remembered?.webSearch
+  if (!remembered?.model.id) return false
+  if (models.value.some(item => item.id === remembered.model.id)) {
+    modelId.value = remembered.model.id
+    if (model.value?.reasoning_efforts?.includes(remembered.reasoning)) effort.value = remembered.reasoning
+    return true
+  }
+  if (notifyUnavailable && models.value.length) {
+    actionError.value = '此对话之前使用的模型已不可用，请选择当前可用的模型继续。'
+  }
+  return false
+}
+async function openConversation(restorePolicy = true, skipRemoteOpen = false) {
   selectionScope?.abort()
   const controller = new AbortController()
   selectionScope = controller
@@ -1346,10 +1366,12 @@ async function openConversation(restorePolicy = true) {
   const sync = conversationSync.value
   const projects = projectSync.value
   const id = sessionId.value
-  checkingSession.value = Boolean(id && workspace.value)
+  checkingSession.value = Boolean(id && workspace.value && !skipRemoteOpen)
   try {
     await refresh()
     if (signal.aborted) return
+    if (restorePolicy) applyRememberedPolicy(false)
+    if (skipRemoteOpen) return
     if (sync && id) {
       const result = await sync.open(id, signal)
       if (signal.aborted) return
@@ -1362,14 +1384,7 @@ async function openConversation(restorePolicy = true) {
       await refreshProject()
     }
     if (signal.aborted || !restorePolicy) return
-    const remembered = diskCheckpoint.value?.policy
-    conversationSearchPreference.value = remembered?.webSearch
-    if (remembered?.model.id && models.value.some(model => model.id === remembered.model.id)) {
-      modelId.value = remembered.model.id
-      if (model.value?.reasoning_efforts?.includes(remembered.reasoning)) effort.value = remembered.reasoning
-    } else if (remembered?.model.id && models.value.length) {
-      actionError.value = '此对话之前使用的模型已不可用，请选择当前可用的模型继续。'
-    }
+    applyRememberedPolicy(true)
   } catch (error) { if (!signal.aborted) report(error) }
   finally { if (!signal.aborted) checkingSession.value = false }
 }
@@ -1519,6 +1534,8 @@ async function submit() {
       }
       if (current !== workspace.value || sessionId.value || project !== draftProjectId.value) return
       id = session.id
+      // 刚创建的本地会话尚未同步到服务端，跳过首次跳转触发的远端 sync.open 以避免必现 404
+      justCreatedSessionId = id
       await router.push(sessionRoute(id))
     } else if (await conversationSync.value?.open(id) === 'deleted') {
       throw new Error('此对话已在其他设备删除。')
@@ -1578,6 +1595,7 @@ async function submit() {
       report(error)
     }
   } finally {
+    if (id && justCreatedSessionId === id && sessionId.value !== id) justCreatedSessionId = ''
     if (current === workspace.value) {
       preparingAttachments.value = false
       pending.value = false

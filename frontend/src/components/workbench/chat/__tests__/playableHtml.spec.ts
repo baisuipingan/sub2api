@@ -71,3 +71,16 @@ it('opens the trusted renderer only on explicit action and keeps the original HT
   expect(wrapper.get('pre').element.textContent).toBe(game)
   wrapper.unmount()
 })
+
+it('starts isolated interactive preview automatically when autoRun is enabled on scripted HTML', async () => {
+  const animated = '<svg viewBox="0 0 10 10"></svg><script>requestAnimationFrame(() => {})</script>'
+  const wrapper = mount(HtmlPreview, { props: { html: animated, title: 'pelican.html', autoRun: true } })
+  const button = (text: string) => wrapper.findAll('button').find(value => value.text() === text)
+  expect(wrapper.find('.bso-html-preview-note').text()).toBe('隔离交互预览')
+  expect(button('停止运行')).toBeDefined()
+  expect(button('运行预览')).toBeUndefined()
+  await button('停止运行')!.trigger('click')
+  expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
+  expect(button('运行预览')).toBeDefined()
+  wrapper.unmount()
+})

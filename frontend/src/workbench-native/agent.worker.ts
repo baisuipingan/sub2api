@@ -32,6 +32,7 @@ import { checkDelegatedWorkspace, createMergeChildPatchTool, mergeChildPatchTool
 import { createHtmlInteractionTool } from './htmlInteractionTool'
 import { htmlInteractionToolName, type HtmlInteractionStep } from './htmlPreviewProtocol'
 import { createWebProjectBuildTool, createWebProjectValidationTool, webProjectBuildToolName, webProjectValidationToolName } from './webProjectValidation'
+import { workspaceReadErrorCode, workspaceReadErrorLabels } from './workspaceReadErrors'
 
 const post = (event: NativeWorkerEvent) => self.postMessage(event)
 const fileWritingTools = new Set(['write_text', ...Object.entries(officeActions).flatMap(([name, action]) => 'output' in action ? [name] : [])])
@@ -951,7 +952,9 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         result.toolName === readonlyDelegationToolName || result.toolName === webProjectValidationToolName ||
         result.toolName === webProjectBuildToolName || result.toolName === htmlInteractionToolName) return result
     const connector = isNativeMCPTool(result.toolName)
-    const summary = connector ? result.isError ? result.content.find(part => part.type === 'text')?.text : '外部工具已返回成功。' : undefined
+    const parallelReadError = safeParallelReadErrorSummary(result)
+    const summary = connector ? result.isError ? result.content.find(part => part.type === 'text')?.text : '外部工具已返回成功。'
+      : parallelReadError
     const safe: ToolResultMessage = { ...result,
       content: [{ type: 'text', text: summary || '[此扩展工具的内容只保留在本轮运行中]' }], details: undefined }
     privateOutputs.set(safe, result)
@@ -1058,8 +1061,14 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       updateTool(event.toolCallId, 'running', event.partialResult)
     }
     if (event.type === 'tool_execution_end') {
+      const liveSummary = event.toolName === 'parallel_read_files' && event.isError
+        ? safeParallelReadErrorSummary({ role: 'toolResult', toolCallId: event.toolCallId, toolName: event.toolName,
+            content: event.result.content, details: event.result.details, isError: true, timestamp: Date.now() })
+        : undefined
       updateTool(event.toolCallId, signal.aborted ? 'stopped' : event.isError ? 'failed' : 'done', {
-        content: event.result.content, details: event.result.details, durationMs: event.durationMs,
+        content: liveSummary ? [{ type: 'text', text: liveSummary }] : event.result.content,
+        details: liveSummary ? undefined : event.result.details,
+        durationMs: event.durationMs,
       })
       await extensionRuntime.lifecycle({ type: 'tool-settled', turnId: checkpoint.runId, toolCallId: event.toolCallId, toolName: event.toolName,
         durationMs: event.durationMs }, { result: event.result, isError: event.isError }, signal)
@@ -1408,9 +1417,36 @@ function batchToolSignature(assistant: AssistantMessage | undefined, results: re
   }).sort().join('\n')
 }
 
+// 仅提取受控白名单错误码映射出的静态中文提示，绝不向持久层或 UI 泄露私密路径与文本内容
+function safeParallelReadErrorSummary(result: ToolResultMessage): string | undefined {
+  if (result.toolName !== 'parallel_read_files' || !result.isError) return
+  const entries = (result.details && typeof result.details === 'object' && 'results' in result.details &&
+    Array.isArray(result.details.results)) ? result.details.results : []
+  const labels = new Set<string>()
+  let unsupportedText = false
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object' || (entry as { status?: unknown }).status !== 'failed') continue
+    const code = workspaceReadErrorCode((entry as { workspace_error_code?: unknown }).workspace_error_code)
+    if (!code) continue
+    if (code === 'UNSUPPORTED_TEXT') unsupportedText = true
+    labels.add(workspaceReadErrorLabels[code])
+  }
+  if (!labels.size) return '并行读取未完成，请核对文件版本或仅传入纯文本文件。'
+  return `${[...labels].join('；')}${unsupportedText ? '（Word/Excel/PPT 请改用对应文档读取工具）' : ''}`
+}
+
+// 认定一次工具步骤为失败：包含工具自身报错，或 Code Mode 内部嵌套工具调用全部失败且未产出暂存文件
+function isFailedToolStep(result: ToolResultMessage): boolean {
+  if (result.isError) return true
+  return result.toolName === codeModeToolName && Boolean(
+    result.details && typeof result.details === 'object' &&
+    (result.details as { all_nested_calls_failed?: unknown }).all_nested_calls_failed === true,
+  )
+}
+
 // 通用死循环与空转熔断：替代按总次数的生硬打断，仅在连续多批全失败或重复相同失败调用时暂停本轮。
 function stalledToolLoopReason(messages: readonly Message[], results: readonly ToolResultMessage[]): string | undefined {
-  if (!results.length || !results.every(result => result.isError)) return
+  if (!results.length || !results.every(isFailedToolStep)) return
   // 收集当前轮（最后一个 user 消息之后）的所有 (assistant, toolResults[]) 批次
   let turnStart = 0
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -1442,7 +1478,7 @@ function stalledToolLoopReason(messages: readonly Message[], results: readonly T
   let repeatBroken = false
   for (let index = batches.length - 1; index >= 0; index--) {
     const batch = batches[index]!
-    if (!batch.results.length || !batch.results.every(result => result.isError)) break
+    if (!batch.results.length || !batch.results.every(isFailedToolStep)) break
     failedBatches++
     const signature = batchToolSignature(batch.assistant, batch.results)
     if (latestSignature === undefined) {

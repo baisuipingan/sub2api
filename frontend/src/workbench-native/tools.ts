@@ -144,7 +144,12 @@ export function localTools(
     const file = await allowedFile(id, signal, projectVersion)
     if (file.size > maxTextFileBytes) throw new WorkspaceReadError('FILE_TOO_LARGE')
     if (!(projectVersion ? isWorkbenchProjectTextFile(file.name) : isTextFile(file.name))) {
-      throw new WorkspaceReadError('UNSUPPORTED_TEXT')
+      const lower = file.name.toLowerCase()
+      const officeHint = lower.endsWith('.docx') ? '该格式不能作为文本读取，请改用 read_docx 读取 Word 文档。'
+        : lower.endsWith('.xlsx') ? '该格式不能作为文本读取，请改用 read_xlsx 读取 Excel 工作簿。'
+        : lower.endsWith('.pptx') ? '该格式不能作为文本读取，请改用 read_pptx 读取演示文稿。'
+        : undefined
+      throw new WorkspaceReadError('UNSUPPORTED_TEXT', officeHint)
     }
     return { file, projectVersion }
   }
@@ -221,7 +226,7 @@ export function localTools(
   }
   const readFiles: AgentTool<typeof batchReadSchema> = {
     name: 'parallel_read_files', label: '并行核对文件',
-    description: 'Read up to four short text excerpts from exact workspace versions in one call. Use to check related edits or review an HTML artifact before delivery. Each excerpt is at most 40 lines.',
+    description: 'Read up to four short plain-text/code/HTML/Markdown/CSV/JSON excerpts from exact workspace versions in one call. Do NOT pass Office (.docx/.xlsx/.pptx), PDF, or image files (use read_docx, read_xlsx, or read_pptx instead). Each excerpt is at most 40 lines.',
     parameters: batchReadSchema, replay: 'safe', executionMode: 'sequential',
     async execute(id, { files }, signal) {
       if (files.length < 1 || files.length > 4) throw new Error('请选择 1 至 4 个文件片段。')

@@ -195,4 +195,52 @@ describe('full browser code mode', () => {
       ]),
     })
   })
+
+  it('marks all_nested_calls_failed and warns when Promise.allSettled swallows 100% tool failures', async () => {
+    const tools = fixtureTools()
+    const invoke = vi.fn(async () => ({
+      result: { content: [{ type: 'text' as const, text: '读取网页失败：HTTP 403' }] },
+      isError: true,
+      durationMs: 2,
+    }))
+
+    const codeMode = createCodeModeTool({
+      tools,
+      invoke,
+      getReceipt: async () => undefined,
+      commit: async (_id, result) => result,
+    })
+
+    const code = `
+      const settled = await Promise.allSettled([
+        tools.web_read({ url: 'https://blocked-a.test' }),
+        tools.web_read({ url: 'https://blocked-b.test' }),
+      ]);
+      return settled.map(item => item.status);
+    `
+    const result = await codeMode.execute('parent-all-failed', { code })
+    expect(result.isError).toBe(false)
+    expect(result.details).toMatchObject({ all_nested_calls_failed: true })
+    expect(result.content[0]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('全部工具调用均失败'),
+    })
+
+    // 若脚本至少有一次成功调用，或通过 stage_text 暂存了输出，则不误标 all_nested_calls_failed
+    let callCount = 0
+    const partialCodeMode = createCodeModeTool({
+      tools,
+      invoke: vi.fn(async () => {
+        callCount++
+        if (callCount === 1) {
+          return { result: { content: [{ type: 'text' as const, text: 'HTTP 403' }] }, isError: true, durationMs: 1 }
+        }
+        return { result: { content: [{ type: 'text' as const, text: '{"title":"Ok","text":"data"}' }] }, isError: false, durationMs: 1 }
+      }),
+      getReceipt: async () => undefined,
+      commit: async (_id, res) => res,
+    })
+    const partialResult = await partialCodeMode.execute('parent-partial', { code })
+    expect(partialResult.details).not.toHaveProperty('all_nested_calls_failed')
+  })
 })

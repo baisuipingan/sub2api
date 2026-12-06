@@ -286,4 +286,20 @@ describe('native turn activity', () => {
     expect(wrapper.text()).toContain('WEB_READ_ACCESS_DENIED')
     expect(wrapper.get('.native-activity-sources a').attributes('href')).toBe('https://cursor.com/pricing')
   })
+
+  it('surfaces the failure preview right on the collapsed batch step summary line', () => {
+    const okStep: NativeToolActivity = {
+      kind: 'tool', id: 'step-1', batchId: 'html-batch', label: '运行网页交互测试', state: 'done',
+      input: 'pomodoro.html', preview: '5 步通过', result: '5 步通过', sources: [],
+    }
+    const failStep: NativeToolActivity = {
+      kind: 'tool', id: 'step-2', batchId: 'html-batch', label: '运行网页交互测试', state: 'failed',
+      input: 'pomodoro.html', preview: '第 2 步未通过 · 期望文本 "试听中"，实际为 "试听"',
+      result: '第 2 步未通过 · 期望文本 "试听中"，实际为 "试听"', sources: [],
+    }
+    const wrapper = mount(NativeTurnActivity, { props: { items: [okStep, failStep] } })
+    const summaries = wrapper.findAll('.native-activity-step-line .native-activity-excerpt').map(el => el.text())
+    expect(summaries[0]).toBe('pomodoro.html')
+    expect(summaries[1]).toBe('pomodoro.html · 第 2 步未通过 · 期望文本 "试听中"，实际为 "试听"')
+  })
 })

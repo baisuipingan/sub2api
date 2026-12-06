@@ -33,12 +33,15 @@ const mocks = vi.hoisted(() => ({
   hydrate: vi.fn(),
   renderDocument: vi.fn(),
   media: vi.fn(),
+  syncOpen: vi.fn(),
+  createSession: vi.fn(),
+  routerPush: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
   onBeforeRouteLeave: vi.fn(),
   useRoute: () => route,
-  useRouter: () => ({}),
+  useRouter: () => ({ push: mocks.routerPush, replace: mocks.routerPush }),
 }))
 vi.mock('@vueuse/core', async importOriginal => ({
   ...await importOriginal<typeof import('@vueuse/core')>(),
@@ -55,7 +58,13 @@ vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: re
 vi.mock('@/api/workbenchChat', () => ({
   workbenchChatApi: {
     status: async () => ({ browser_native_enabled: true, agent_group_id: 1, files_enabled: true, uploads_enabled: true }),
-    models: async () => ({ models: [{ id: 'gpt', name: 'GPT', protocol: 'responses' }] }),
+    models: async () => ({
+      default_model: 'gpt',
+      models: [
+        { id: 'gpt', name: 'GPT', protocol: 'responses', default_reasoning_effort: 'high', reasoning_efforts: ['low', 'high'] },
+        { id: 'deepseek', name: 'DeepSeek', protocol: 'responses', default_reasoning_effort: 'medium', reasoning_efforts: ['low', 'medium'] },
+      ],
+    }),
   },
 }))
 vi.mock('@/workbench-native/workspace', () => ({ openNativeWorkspace: mocks.openWorkspace }))
@@ -72,7 +81,7 @@ vi.mock('@/workbench-native/workspace/cloud', async importOriginal => ({
 }))
 vi.mock('@/workbench-native/workspace/conversationSync', () => ({
   createNativeConversationSync: () => ({
-    open: async () => 'synced',
+    open: (...args: unknown[]) => mocks.syncOpen(...args),
     list: async () => ({ more: false }),
     loadEarlier: mocks.earlier,
     flush: async () => {},
@@ -150,11 +159,25 @@ beforeEach(() => {
   mocks.version.mockImplementation(async id => id === local.id ? local : undefined)
   mocks.read.mockResolvedValue({ name: local.name, arrayBuffer: async () => new ArrayBuffer(12) })
   mocks.renderDocument.mockResolvedValue('<p>Preview</p>')
+  mocks.media.mockReturnValue(compact)
+  mocks.syncOpen.mockResolvedValue('synced')
+  mocks.createSession.mockImplementation(async (title: string) => ({
+    id: 'created-session', title, createdAt, updatedAt: createdAt,
+  }))
+  mocks.routerPush.mockImplementation(async (to: string | { path?: string; params?: { conversationId?: string } }) => {
+    if (typeof to === 'string') {
+      const match = to.match(/\/workbench\/native\/([^/?#]+)/)
+      route.params.conversationId = match ? decodeURIComponent(match[1]!) : ''
+    } else if (to?.params?.conversationId !== undefined) {
+      route.params.conversationId = to.params.conversationId
+    }
+  })
   mocks.observe.mockReturnValue(() => {})
   mocks.openWorkspace.mockResolvedValue({
     listSessions: mocks.listSessions,
     getSession: mocks.getSession,
     getProject: mocks.getProject,
+    createSession: mocks.createSession,
     listFiles: mocks.files,
     loadCheckpoint: mocks.checkpoint,
     conversationState: mocks.conversationState,
@@ -497,5 +520,59 @@ describe('native workbench document preview', () => {
     expect(signal.aborted).toBe(true)
     expect(view.find('aside').exists()).toBe(false)
     expect(document.activeElement).toBe(panelToggle)
+  })
+
+  it('skips remote sync.open when creating and submitting a brand-new local conversation', async () => {
+    route.params.conversationId = ''
+    const view = await setup()
+    expect(mocks.syncOpen).not.toHaveBeenCalled()
+
+    const composer = view.getComponent(ChatComposer)
+    composer.vm.$emit('update:modelValue', '你好')
+    await nextTick()
+    composer.vm.$emit('send')
+    await flushPromises()
+
+    expect(mocks.createSession).toHaveBeenCalledTimes(1)
+    expect(mocks.routerPush).toHaveBeenCalled()
+    expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'created-session',
+      prompt: '你好',
+    }))
+    // 刚创建的本地会话尚未同步到服务端，不应立即发 GET ?view=sync 导致必现 404
+    expect(mocks.syncOpen).not.toHaveBeenCalled()
+  })
+
+  it('restores remembered model and reasoning effort immediately without flashing the default catalog model', async () => {
+    const policy = {
+      model: { id: 'deepseek', supports_tools: true },
+      reasoning: 'low',
+      webSearch: false,
+      office: false,
+      maxModelCalls: 8,
+      maxToolCalls: 8,
+    }
+    mocks.checkpoint.mockResolvedValue({
+      version: 1,
+      status: 'completed',
+      runId: 'prev-turn',
+      modelCalls: 1,
+      toolCalls: 0,
+      policy,
+      messages: [{ role: 'user', content: '测试问题', timestamp: 1 }],
+    })
+    const seenModels: string[] = []
+    mocks.syncOpen.mockImplementationOnce(async () => {
+      // 在远端 sync.open 完成前，本地已恢复记忆模型
+      const currentComposer = wrapper?.findComponent(ChatComposer)
+      if (currentComposer?.exists()) seenModels.push(String(currentComposer.props('model')))
+      return 'synced'
+    })
+
+    const view = await setup()
+    const composer = view.getComponent(ChatComposer)
+    expect(seenModels).toEqual(['deepseek'])
+    expect(composer.props('model')).toBe('deepseek')
+    expect(composer.props('effort')).toBe('low')
   })
 })

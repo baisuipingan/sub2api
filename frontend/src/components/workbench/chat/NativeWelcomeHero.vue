@@ -35,7 +35,7 @@ import Icon from '@/components/icons/Icon.vue'
 
 interface SuggestionItem {
   id: string
-  icon: 'globe' | 'document' | 'search' | 'target'
+  icon: 'globe' | 'sparkles' | 'document' | 'search' | 'target'
   titleKey: string
   descKey: string
   promptKey?: string
@@ -64,6 +64,13 @@ const suggestions = computed<SuggestionItem[]>(() => [
     titleKey: 'workbench.chat.quickPrompts.webTitle',
     descKey: 'workbench.chat.quickPrompts.webDesc',
     promptKey: 'workbench.chat.quickPrompts.webPrompt',
+  },
+  {
+    id: 'pelican',
+    icon: 'sparkles',
+    titleKey: 'workbench.chat.quickPrompts.pelicanTitle',
+    descKey: 'workbench.chat.quickPrompts.pelicanDesc',
+    promptKey: 'workbench.chat.quickPrompts.pelicanPrompt',
   },
   {
     id: 'doc',

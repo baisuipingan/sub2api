@@ -249,4 +249,22 @@ describe('workspace text reading', () => {
     ] })
     expect(readFile.mock.calls).toEqual([['page']])
   })
+
+  it('rejects Office binary files in parallel_read_files with a clear tool-switch hint', async () => {
+    const docx = { name: '报告.docx', size: 1024, text: async () => 'binary' }
+    const lease = {
+      listFiles: vi.fn().mockResolvedValue([{ id: 'doc-v1', name: docx.name, bytes: docx.size }]),
+      listConversationFiles: vi.fn().mockResolvedValue([]),
+      listHiddenFileIds: vi.fn().mockResolvedValue([]),
+      readFile: vi.fn().mockResolvedValue(docx),
+    } as unknown as NativeSessionLease
+    const input = { policy: { webSearch: false, office: true, model: { supports_tools: true } } } as NativeRunInput
+    const batch = localTools(lease, input, 'turn', ['doc-v1'], {} as BrowserOfficeClient, vi.fn())
+      .find(tool => tool.name === 'parallel_read_files')!
+    const result = await batch.execute('batch-docx', { files: [{ version_id: 'doc-v1' }] })
+    expect(result.isError).toBe(true)
+    expect(result.details).toMatchObject({
+      results: [{ status: 'failed', version_id: 'doc-v1', workspace_error_code: 'UNSUPPORTED_TEXT', text: expect.stringContaining('read_docx') }],
+    })
+  })
 })
