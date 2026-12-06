@@ -56,7 +56,16 @@
             </button>
           </div>
         </header>
-        <NativeApprovalDialogs :active="active" />
+        <NativeApprovalDialogs :active="active" :session-id="sessionId" />
+        <div
+          v-for="item in backgroundApprovalSessions"
+          :key="item.id"
+          class="native-bg-notice is-approval"
+          role="status"
+        >
+          <span>后台对话「{{ item.title }}」正在等待你确认操作。</span>
+          <RouterLink :to="sessionRoute(item.id)" class="wb-mono-btn is-ghost">前往处理</RouterLink>
+        </div>
         <NativeDirectoryDialog v-if="directoryOpen && !activeProjectId && auth.user?.id" :show="directoryOpen" :user-id="auth.user.id"
           :session-id="sessionId" :busy="active" @close="directoryOpen = false" />
 
@@ -92,15 +101,15 @@
                         class="native-turn-response wb-assistant-body"
                         :has-process="part.process.length > 0"
                         :running="part.running"
-                        :started-at="part.running ? turn.user.timestamp || runtime.startedAt : undefined"
+                        :started-at="part.running ? turn.user.timestamp || activeStartedAt : undefined"
                         :elapsed-ms="part.elapsedMs"
                         :progress-label="liveProgressLabel"
                       >
                         <template #process>
                           <template v-for="block in part.process" :key="block.id">
                             <NativeTurnActivity v-if="block.kind === 'activity'" :items="block.items" :previewable-file-ids="previewableFileIds"
-                              :can-stop-child="part.running && !!turn.runId && runtime.phase?.kind !== 'stopping'"
-                              @stop-child="turn.runId && runtime.stopChild(turn.runId, $event)"
+                              :can-stop-child="part.running && !!turn.runId && activePhase?.kind !== 'stopping'"
+                              @stop-child="turn.runId && runtime.stopChild(turn.runId, $event, sessionId)"
                               :local-patch-file-ids="localPatchFileIds" :load-patch-diff="loadPatchDiff" @preview="showVersion($event)" />
                             <div v-else class="bs-chat-step-commentary">
                               <ChatMarkdown :content="block.text" :files="fileLinks" @preview="showVersion($event.version_id)" />
@@ -108,7 +117,7 @@
                           </template>
                         </template>
                         <template #live>
-                          <ChatMarkdown v-if="runtime.commentary" class="bs-chat-step-commentary" :content="runtime.commentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
+                          <ChatMarkdown v-if="activeCommentary" class="bs-chat-step-commentary" :content="activeCommentary" :files="fileLinks" @preview="showVersion($event.version_id)" />
                         </template>
 
                         <!-- 直出任务计划清单：运行中或中断待继续时无需翻 JSON 即可一目了然看到当前步骤 -->
@@ -133,9 +142,9 @@
                         </div>
 
                         <ResultSection
-                          v-if="part.text || part.files.length || (part.running && runtime.output)"
+                          v-if="part.text || part.files.length || (part.running && activeOutput)"
                           class="bs-chat-assistant-message native-message"
-                          :text="part.running && runtime.output ? [part.text, runtime.output].filter(Boolean).join('\n\n') : part.text"
+                          :text="part.running && activeOutput ? [part.text, activeOutput].filter(Boolean).join('\n\n') : part.text"
                           :files="part.files"
                           :linked-files="fileLinks"
                           :citations="part.running ? undefined : part.citations"
@@ -177,7 +186,7 @@
                   </div>
                 </section>
                 <div v-if="active && !hasLiveTurn" class="wb-assistant-turn is-latest is-running">
-                  <TurnProcess class="native-turn-response wb-assistant-body" :has-process="false" running :started-at="runtime.startedAt" :progress-label="liveProgressLabel" />
+                  <TurnProcess class="native-turn-response wb-assistant-body" :has-process="false" running :started-at="activeStartedAt" :progress-label="liveProgressLabel" />
                 </div>
                 <div v-if="checkpoint?.status === 'partial'" class="wb-resume-strip native-partial" role="status">
                   <div class="wb-resume-copy">
@@ -185,7 +194,7 @@
                     <p>{{ checkpoint.error || '这轮保留了已完成的内容，你可以继续追问。' }}</p>
                   </div>
                   <div v-if="canContinuePartial" class="wb-resume-actions">
-                    <button type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="continuePartialTurn()">
+                    <button type="button" class="wb-mono-btn is-primary" :disabled="pending || Boolean(runBlockedReason)" @click="continuePartialTurn()">
                       继续执行
                     </button>
                   </div>
@@ -201,12 +210,12 @@
                     </p>
                   </div>
                   <div class="wb-resume-actions">
-                    <button v-if="checkpoint?.stopRequested" type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="resume(true)">确认停止状态</button>
+                    <button v-if="checkpoint?.stopRequested" type="button" class="wb-mono-btn is-primary" :disabled="pending || Boolean(runBlockedReason)" @click="resume(true)">确认停止状态</button>
                     <template v-else>
-                      <button v-if="!pausedGoalTurn" type="button" class="wb-mono-btn is-primary" :disabled="pending || runtime.busy" @click="resume()">
+                      <button v-if="!pausedGoalTurn" type="button" class="wb-mono-btn is-primary" :disabled="pending || Boolean(runBlockedReason)" @click="resume()">
                         {{ checkpoint?.pending ? t('workbench.chat.resumeTask') : t('workbench.chat.retryCurrentStep') }}
                       </button>
-                      <button type="button" class="wb-mono-btn is-ghost" :disabled="pending || runtime.busy" @click="resume(true)">结束这轮</button>
+                      <button type="button" class="wb-mono-btn is-ghost" :disabled="pending || Boolean(runBlockedReason)" @click="resume(true)">结束这轮</button>
                     </template>
                   </div>
                 </div>
@@ -223,30 +232,40 @@
                 :site-logo="siteLogo"
                 :draft-project-unavailable="draftProjectUnavailable"
                 :new-chat-route="sessionRoute()"
-                :disabled="pending || runtime.busy || checkingSession"
+                :disabled="pending || Boolean(runBlockedReason) || checkingSession"
                 @pick-prompt="applyQuickPrompt"
                 @start-goal="startQuickGoal"
               />
+              <div v-if="runBlockedReason" class="native-blocked-strip" role="status">
+                <span>{{ runBlockedReason.message }}</span>
+                <RouterLink
+                  v-if="runBlockedReason.targetSessionId"
+                  :to="sessionRoute(runBlockedReason.targetSessionId)"
+                  class="wb-mono-btn is-ghost"
+                >
+                  查看运行中对话
+                </RouterLink>
+              </div>
               <div v-if="runtime.recoverableSteering.has(sessionId)" class="native-actions native-steering">
                 <button type="button" class="bs-chat-text-button" @click="restoreSteeringDraft">{{ t('workbench.chat.restoreSteering') }}</button>
               </div>
               <NativeGoalControls v-if="goal" ref="goalControls" :key="sessionId"
-                :goal="goal" :locked="runtime.busy || pending || checkingSession"
+                :goal="goal" :locked="active || Boolean(runBlockedReason) || pending || checkingSession"
                 :own-run="goalRunning" :incomplete-turn="resumable"
                 :can-continue="canContinueGoal"
                 :change="changeGoal" :run="continueGoal" />
               <ChatComposer
                 ref="composer"
                 v-model="draft"
-                v-model:model="modelId"
-                v-model:effort="effort"
+                :model="modelId"
+                :effort="effort"
                 v-model:web-search="webSearch"
                 :models="models"
                 :attachments="attachments"
                 :busy="active"
-                :disabled="!active && (pending || resumable || runtime.busy || checkingSession || draftProjectUnavailable)"
-                :steering-pending="runtime.steeringPending"
-                :steering-disabled="!runtime.checkpoint?.runId || runtime.phase?.kind === 'stopping' || draft.trim().length > 16_000"
+                :disabled="!active && (pending || resumable || Boolean(runBlockedReason) || checkingSession || draftProjectUnavailable)"
+                :steering-pending="activeSteeringPending"
+                :steering-disabled="!activeCheckpoint?.runId || activePhase?.kind === 'stopping' || draft.trim().length > 16_000"
                 :commands="composerCommands"
                 :command-menu-placement="landing ? 'below' : 'above'"
                 :context-usage="landing ? undefined : contextUsage"
@@ -261,10 +280,12 @@
                 :attachment-extensions="extensions"
                 :attachment-availability="attachmentUnavailableReason"
                 :error="composerErrorMessage"
+                @update:model="handleUserModelChange"
+                @update:effort="handleUserEffortChange"
                 @send="submit"
                 @steer="steer"
                 @command="selectComposerCommand"
-                @stop="runtime.stop"
+                @stop="runtime.stop(sessionId)"
                 @files="stageFiles"
                 @select-resources="stageAccountFiles"
                 @remove-attachment="removeAttachment"
@@ -282,7 +303,7 @@
                 section="suggestions"
                 :draft-project-unavailable="draftProjectUnavailable"
                 :new-chat-route="sessionRoute()"
-                :disabled="pending || runtime.busy || checkingSession"
+                :disabled="pending || Boolean(runBlockedReason) || checkingSession"
                 @pick-prompt="applyQuickPrompt"
                 @start-goal="startQuickGoal"
               />
@@ -432,6 +453,7 @@ const deliveries = shallowRef<ReturnType<typeof createNativeDeliveries>>()
 const status = shallowRef<ChatStatus>()
 const sessions = ref<NativeSession[]>([])
 const models = ref<ChatModel[]>([])
+const catalogDefaultModel = ref('')
 const modelId = ref('')
 const effort = ref('')
 const searchPreference = ref(true)
@@ -450,6 +472,14 @@ const extensionCatalogRevision = ref(0)
 const draft = ref('')
 const sessionFiles = ref<NativeFileVersion[]>([])
 const staged = shallowRef(new Map<string, NativeSkillDraftAttachment>())
+const sessionDrafts = new Map<string, string>()
+let activeDraftKey = ''
+let pendingHandoffDraft = ''
+let justCreatedSessionId = ''
+function sessionDraftKey(userId: number | undefined, id: string, projectId: string | undefined) {
+  if (!userId) return ''
+  return `${userId}:${id || '__new__'}:${id ? '' : (projectId || '')}`
+}
 const preparingAttachments = ref(false)
 const diskCheckpoint = shallowRef<NativePresentedCheckPoint>()
 const goal = shallowRef<NativeWorkspaceGoal>()
@@ -523,15 +553,59 @@ const conversationSyncLabel = computed(() => {
     default: return t('workbench.sync.localTemp')
   }
 })
-const active = computed(() => runtime.busy && runtime.sessionId === sessionId.value)
+const defaultMaxConcurrentRuns = 3
+const currentRun = computed(() => {
+  if (typeof runtime.getSessionRun === 'function') {
+    return sessionId.value ? runtime.getSessionRun(sessionId.value) : undefined
+  }
+  return runtime.sessionId === sessionId.value ? runtime : undefined
+})
+const active = computed(() => Boolean(currentRun.value?.busy))
+const activeOutput = computed(() => currentRun.value?.output ?? '')
+const activeCommentary = computed(() => currentRun.value?.commentary ?? '')
+const activePhase = computed(() => currentRun.value?.phase)
+const activeStartedAt = computed(() => currentRun.value?.startedAt)
+const activeSteeringPending = computed(() => currentRun.value?.steeringPending ?? false)
+const activeCheckpoint = computed(() => currentRun.value?.checkpoint)
+const runBlockedReason = computed<{ message: string; targetSessionId?: string } | undefined>(() => {
+  if (active.value) return undefined
+  const pid = activeProjectId.value
+  if (pid && typeof runtime.runningProjectSessionId === 'function') {
+    const occupiedId = runtime.runningProjectSessionId(pid)
+    if (occupiedId && occupiedId !== sessionId.value) {
+      return { message: '当前项目已有另一条对话正在运行，避免并发修改同一项目文件。', targetSessionId: occupiedId }
+    }
+  }
+  const atCapacity = typeof runtime.atCapacity === 'boolean' ? runtime.atCapacity : runtime.busy
+  if (atCapacity) {
+    const limit = runtime.maxConcurrentRuns ?? defaultMaxConcurrentRuns
+    const targetSessionId = typeof runtime.getSessionRun === 'function'
+      ? runtime.runningSessionIds?.[0]
+      : (runtime.sessionId || undefined)
+    const message = typeof runtime.getSessionRun === 'function'
+      ? `当前标签页已有 ${limit} 个对话并行运行，等待其中一项完成或停止后再发新消息。`
+      : '当前标签页已有其他对话正在运行，请等待完成或停止后再发新消息。'
+    return { message, targetSessionId }
+  }
+  return undefined
+})
+const backgroundApprovalSessions = computed(() => {
+  const ids = runtime.waitingApprovalSessionIds ?? []
+  return ids
+    .filter(id => id && id !== sessionId.value)
+    .map(id => ({
+      id,
+      title: sessions.value.find(item => item.id === id)?.title || '后台对话',
+    }))
+})
 const landing = computed(() => !currentSession.value && !active.value)
 const siteLogo = computed(() => sanitizeUrl(app.siteLogo || '', { allowRelative: true, allowDataUrl: true }) || '/logo.svg')
-const checkpoint = computed(() => active.value && runtime.checkpoint ? runtime.checkpoint : diskCheckpoint.value)
+const checkpoint = computed(() => active.value && activeCheckpoint.value ? activeCheckpoint.value : diskCheckpoint.value)
 const resumable = computed(() => !active.value && (checkpoint.value?.stopRequested || checkpoint.value?.status === 'running' || checkpoint.value?.status === 'interrupted'))
-const goalRunning = computed(() => active.value && !!goal.value?.lastRunId && goal.value.lastRunId === runtime.checkpoint?.runId)
+const goalRunning = computed(() => active.value && !!goal.value?.lastRunId && goal.value.lastRunId === activeCheckpoint.value?.runId)
 const pausedGoalTurn = computed(() => goal.value?.status === 'paused' && goal.value.lastRunId === checkpoint.value?.runId)
-const turns = computed(() => syncTurnPresentation(active.value && runtime.checkpoint ? runtime.turns : diskCheckpoint.value?.turns ?? [], conversationChanges.value))
-const hasLiveTurn = computed(() => active.value && !!runtime.checkpoint && turns.value.at(-1)?.runId === runtime.checkpoint.runId)
+const turns = computed(() => syncTurnPresentation(active.value && activeCheckpoint.value ? (currentRun.value?.turns ?? []) : diskCheckpoint.value?.turns ?? [], conversationChanges.value))
+const hasLiveTurn = computed(() => active.value && !!activeCheckpoint.value && turns.value.at(-1)?.runId === activeCheckpoint.value.runId)
 const syncedFailedErrors = computed(() => {
   const map = new Map<string, string>()
   for (const turn of selectedConversationTurns(conversationChanges.value)) {
@@ -541,9 +615,7 @@ const syncedFailedErrors = computed(() => {
   }
   return map
 })
-const activeSessionRuntimeError = computed(() => (
-  runtime.sessionId === sessionId.value && runtime.error ? runtime.error : ''
-))
+const activeSessionRuntimeError = computed(() => currentRun.value?.error ?? '')
 const latestFailedTurnError = computed(() => {
   if (active.value || resumable.value) return ''
   if (activeSessionRuntimeError.value) return activeSessionRuntimeError.value
@@ -606,10 +678,10 @@ const latestTurnShowsInlineError = computed(() => Boolean(
   latestFailedTurnError.value && turnViews.value.at(-1)?.parts.some(part => Boolean(part.error)),
 ))
 const liveProgressLabel = computed(() => {
-  const phase = runtime.phase
+  const phase = activePhase.value
   switch (phase?.kind) {
     case 'reasoning': return '模型正在推理…'
-    case 'streaming-answer': return runtime.output || runtime.commentary ? undefined : '正在接收回答…'
+    case 'streaming-answer': return activeOutput.value || activeCommentary.value ? undefined : '正在接收回答…'
     case 'preparing-tools': return '模型正在准备工具参数…'
     case 'preparing-file': return '模型正在编写文件内容…'
     case 'preparing-patch': return '模型正在生成文件补丁…'
@@ -668,13 +740,14 @@ const composerCommands = computed<ComposerCommand[]>(() => {
   } catch { /* Keep goal commands available if the extension snapshot exceeds its limit. */ }
   return commands
 })
-const canContinueGoal = computed(() => !runtime.busy && !pending.value && !checkingSession.value &&
+const canContinueGoal = computed(() => !active.value && !runBlockedReason.value && !pending.value && !checkingSession.value &&
   !checkpoint.value?.stopRequested &&
   (resumable.value ? !!goal.value?.lastRunId && checkpoint.value?.runId === goal.value.lastRunId : !!model.value))
 // 当任务因上限、截断或死循环保护提前停在 partial 时，提供一键「继续执行」（不覆盖输入框草稿）
 const canContinuePartial = computed(() => Boolean(
   checkpoint.value?.status === 'partial' &&
   !active.value &&
+  !runBlockedReason.value &&
   !resumable.value &&
   !checkingSession.value &&
   !draftProjectUnavailable.value &&
@@ -692,7 +765,7 @@ const composerErrorMessage = computed(() => {
   if (actionError.value) return actionError.value
   // 当最新失败轮次已在助手回复位内联展示报错卡片时，不再在底部输入框重复显示第二遍错误
   if (latestTurnShowsInlineError.value) return ''
-  if (runtime.sessionId === sessionId.value && runtime.error && !resumable.value) return runtime.error
+  if (activeSessionRuntimeError.value && !resumable.value) return activeSessionRuntimeError.value
   // partial 的原因已在对话区的提示行展示，不再在输入框底部重复
   if (!resumable.value && checkpoint.value?.status !== 'partial' && checkpoint.value?.error) return checkpoint.value.error
   return ''
@@ -863,10 +936,17 @@ async function initialize() {
   const revision = ++initializeRevision
   const account = auth.user?.id
   accountScope?.abort()
+  runtime.setViewedSession?.('')
   selectionScope?.abort()
   loading.value = true
-  if (runtime.busy && runtime.accountId !== account) await runtime.stopAndWait()
+  if (typeof runtime.stopAllAndWait === 'function') {
+    if (runtime.activeRunCount && runtime.activeRunCount > 0) await runtime.stopAllAndWait()
+  } else if (runtime.busy && runtime.accountId !== account) {
+    await runtime.stopAndWait()
+  }
   if (revision !== initializeRevision) return
+  sessionDrafts.clear()
+  activeDraftKey = sessionDraftKey(account, sessionId.value, draftProjectId.value)
   unobserve?.()
   projectSync.value?.close()
   projectSync.value = undefined
@@ -934,14 +1014,17 @@ async function initialize() {
     }
     status.value = config
     models.value = catalog?.models.filter(m => m.protocol === 'responses') ?? []
+    catalogDefaultModel.value = catalog?.default_model ?? ''
     if (!applyRememberedPolicy(false)) {
-      modelId.value = models.value.find(m => m.id === catalog?.default_model)?.id ?? models.value[0]?.id ?? ''
+      applyPreferredOrDefaultModel()
     }
     const sync = createNativeConversationSync(account, opened, {
       policy, beforeDelete: cleanupModelOperations,
       async onDeleted(id) {
         forgetWorkbenchConversation(account, id)
-        if (runtime.sessionId === id && runtime.busy) await runtime.stopAndWait()
+        if (runtime.isSessionBusy ? runtime.isSessionBusy(id) : (runtime.sessionId === id && runtime.busy)) {
+          await runtime.stopAndWait(id)
+        }
         if (!signal.aborted && sessionId.value === id) void router.replace(sessionRoute())
       },
       onBranch(original, branch) {
@@ -1060,11 +1143,66 @@ watch(() => auth.user?.id, initialize, { immediate: true })
 watch(modelId, () => {
   effort.value = model.value?.default_reasoning_effort ?? ''
 }, { flush: 'sync' })
-let pendingHandoffDraft = ''
-let justCreatedSessionId = ''
-watch(sessionId, () => {
-  const newlyCreated = Boolean(sessionId.value && sessionId.value === justCreatedSessionId)
+watch(sessionId, id => {
+  runtime.setViewedSession?.(id)
+}, { immediate: true })
+
+// 按用户持久化模型与推理深度偏好，仅在用户主动切换时保存，打开历史旧对话不会覆盖
+function modelPreferenceKey(userId: number | undefined): string {
+  return userId ? `hahacode:workbench:model-pref:${userId}` : ''
+}
+function readModelPreference(userId: number | undefined): { modelId: string; reasoning: string } | undefined {
+  const key = modelPreferenceKey(userId)
+  if (!key) return undefined
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as { modelId?: unknown; reasoning?: unknown }
+    if (typeof parsed?.modelId !== 'string') return undefined
+    return { modelId: parsed.modelId, reasoning: typeof parsed.reasoning === 'string' ? parsed.reasoning : '' }
+  } catch {
+    return undefined
+  }
+}
+function saveModelPreference(userId: number | undefined, nextModelId: string, nextReasoning: string) {
+  const key = modelPreferenceKey(userId)
+  if (!key || !nextModelId) return
+  try {
+    localStorage.setItem(key, JSON.stringify({ modelId: nextModelId, reasoning: nextReasoning }))
+  } catch { /* 浏览器禁止存储时保持会话内有效 */ }
+}
+function applyPreferredOrDefaultModel() {
+  const saved = readModelPreference(auth.user?.id)
+  if (saved?.modelId && models.value.some(item => item.id === saved.modelId)) {
+    modelId.value = saved.modelId
+    if (saved.reasoning && model.value?.reasoning_efforts?.includes(saved.reasoning)) {
+      effort.value = saved.reasoning
+    }
+    return
+  }
+  modelId.value = models.value.find(m => m.id === catalogDefaultModel.value)?.id ?? models.value[0]?.id ?? ''
+}
+function handleUserModelChange(nextModelId: string) {
+  modelId.value = nextModelId
+  saveModelPreference(auth.user?.id, nextModelId, effort.value)
+}
+function handleUserEffortChange(nextEffort: string) {
+  effort.value = nextEffort
+  saveModelPreference(auth.user?.id, modelId.value, nextEffort)
+}
+
+watch(sessionId, (nextId) => {
+  const newlyCreated = Boolean(nextId && nextId === justCreatedSessionId)
   if (newlyCreated) justCreatedSessionId = ''
+  const nextDraftKey = sessionDraftKey(auth.user?.id, nextId, draftProjectId.value)
+  if (activeDraftKey) {
+    if (newlyCreated) sessionDrafts.delete(activeDraftKey)
+    else if (draft.value.trim()) sessionDrafts.set(activeDraftKey, draft.value)
+    else sessionDrafts.delete(activeDraftKey)
+  }
+  activeDraftKey = nextDraftKey
+  if (newlyCreated && nextDraftKey) sessionDrafts.delete(nextDraftKey)
+
   autoGoalSession = ''
   draftGoal.value = undefined
   actionError.value = ''
@@ -1074,7 +1212,7 @@ watch(sessionId, () => {
   staged.value = new Map()
   const handoff = pendingHandoffDraft
   pendingHandoffDraft = ''
-  draft.value = handoff
+  draft.value = handoff || (!newlyCreated && nextDraftKey ? (sessionDrafts.get(nextDraftKey) ?? '') : '')
   diskCheckpoint.value = undefined
   goal.value = undefined
   sessionFiles.value = []
@@ -1098,8 +1236,13 @@ onBeforeRouteLeave(to => {
 })
 watch(draftProjectId, (current, previous) => {
   if (sessionId.value || current === previous) return
+  if (activeDraftKey) {
+    if (draft.value.trim()) sessionDrafts.set(activeDraftKey, draft.value)
+    else sessionDrafts.delete(activeDraftKey)
+  }
+  activeDraftKey = sessionDraftKey(auth.user?.id, '', current)
   draftGoal.value = undefined
-  draft.value = ''
+  draft.value = activeDraftKey ? (sessionDrafts.get(activeDraftKey) ?? '') : ''
   staged.value = new Map()
 })
 watch([composer, () => auth.user?.id, sessionId, checkingSession, loading, draftProjectId], async ([input, userId, id, checking, opening, projectId]) => {
@@ -1114,20 +1257,33 @@ watch([composer, () => auth.user?.id, sessionId, checkingSession, loading, draft
   await nextTick()
   if (composer.value === input && auth.user?.id === userId && sessionId.value === id) input.focus()
 }, { immediate: true, flush: 'post' })
-watch(() => [runtime.output, runtime.commentary, runtime.phase, turnViews.value], async () => {
+watch(() => [activeOutput.value, activeCommentary.value, activePhase.value, turnViews.value], async () => {
   if (!follow.value) return
   await nextTick()
   if (scroll.value && follow.value) scroll.value.scrollTop = scroll.value.scrollHeight
 })
-watch(() => runtime.busy, busy => {
-  if (busy) return
+watch(active, (running, wasRunning) => {
+  if (running || !wasRunning) return
+  if (activeCheckpoint.value && currentRun.value?.accountId === auth.user?.id) {
+    diskCheckpoint.value = activeCheckpoint.value
+  }
+  void refresh().catch(report)
+  void pumpSync()
+})
+watch(() => runtime.completedRunCounter, () => {
+  if (runtime.completedRunCounter === undefined) return
+  void refresh().catch(report)
+  void pumpSync()
+})
+watch(() => runtime.busy, (busy, wasBusy) => {
+  if (typeof runtime.getSessionRun === 'function' || busy || !wasBusy) return
   if (runtime.sessionId === sessionId.value && runtime.accountId === auth.user?.id && runtime.checkpoint) {
     diskCheckpoint.value = runtime.checkpoint
   }
   void refresh().catch(report)
   void pumpSync()
 })
-watch([goal, () => runtime.busy, sessionId, checkingSession, pending], scheduleAutomaticGoal)
+watch([goal, active, () => Boolean(runBlockedReason.value), sessionId, checkingSession, pending], scheduleAutomaticGoal)
 
 function scheduleAutomaticGoal() {
   if (autoGoalTimer) clearTimeout(autoGoalTimer)
@@ -1197,6 +1353,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('online', onConnection)
   window.removeEventListener('storage', onExtensionCatalogStorage)
   document.removeEventListener('visibilitychange', onForeground)
+  runtime.setViewedSession?.('')
   selectionScope?.abort()
   accountScope?.abort()
   unregisterChatHost()
@@ -1259,11 +1416,12 @@ async function changeGoal(change: NativeGoalChange): Promise<NativeWorkspaceGoal
   if (!current || !id || !userId || pending.value || checkingSession.value) throw new Error('请先打开对话。')
   assertWorkbenchAccountToken(userId)
   if (change.kind === 'pause' || change.kind === 'complete') autoGoalSession = ''
-  if (runtime.busy) {
+  const isTargetBusy = runtime.isSessionBusy ? runtime.isSessionBusy(id) : runtime.busy
+  if (isTargetBusy) {
     if (change.kind !== 'pause' || !goalRunning.value) throw new Error('请等待当前任务结束。')
     pending.value = true
     try {
-      await runtime.stopAndWait()
+      await runtime.stopAndWait(id)
     } finally {
       if (current === workspace.value && id === sessionId.value) pending.value = false
     }
@@ -1359,6 +1517,7 @@ function applyRememberedPolicy(notifyUnavailable = false): boolean {
   return false
 }
 async function openConversation(restorePolicy = true, skipRemoteOpen = false) {
+  runtime.setViewedSession?.('')
   selectionScope?.abort()
   const controller = new AbortController()
   selectionScope = controller
@@ -1370,7 +1529,10 @@ async function openConversation(restorePolicy = true, skipRemoteOpen = false) {
   try {
     await refresh()
     if (signal.aborted) return
-    if (restorePolicy) applyRememberedPolicy(false)
+    if (restorePolicy) {
+      if (!id) applyPreferredOrDefaultModel()
+      else applyRememberedPolicy(false)
+    }
     if (skipRemoteOpen) return
     if (sync && id) {
       const result = await sync.open(id, signal)
@@ -1384,7 +1546,8 @@ async function openConversation(restorePolicy = true, skipRemoteOpen = false) {
       await refreshProject()
     }
     if (signal.aborted || !restorePolicy) return
-    applyRememberedPolicy(true)
+    if (!id) applyPreferredOrDefaultModel()
+    else applyRememberedPolicy(true)
   } catch (error) { if (!signal.aborted) report(error) }
   finally { if (!signal.aborted) checkingSession.value = false }
 }
@@ -1442,7 +1605,7 @@ async function loadEarlier() {
   }
 }
 function enterGoalMode() {
-  if (pending.value || runtime.busy || resumable.value || checkingSession.value) return false
+  if (pending.value || active.value || Boolean(runBlockedReason.value) || resumable.value || checkingSession.value) return false
   const existing = goal.value
   if (existing && existing.status !== 'completed' && !draftGoal.value) {
     goalControls.value?.open()
@@ -1497,7 +1660,7 @@ async function submit() {
     draft.value = prompt
   }
   const goalMode = draftGoal.value
-  if (!current || !selected || !prompt || pending.value || runtime.busy || resumable.value || checkingSession.value || draftProjectUnavailable.value) return
+  if (!current || !selected || !prompt || pending.value || active.value || resumable.value || Boolean(runBlockedReason.value) || checkingSession.value || draftProjectUnavailable.value) return
   if (new TextEncoder().encode(prompt).length > 32 * 1024) { report(new Error('消息过长，请分段发送或添加为文件。')); return }
   let goalChange: Extract<NativeGoalChange, { kind: 'set' }> | undefined
   if (goalMode) {
@@ -1585,6 +1748,7 @@ async function submit() {
       await startRun(id, { policy: selected, prompt, files: versions })
     }
     draft.value = ''
+    if (activeDraftKey) sessionDrafts.delete(activeDraftKey)
     draftGoal.value = undefined
     staged.value = new Map()
   } catch (error) {
@@ -1616,7 +1780,7 @@ async function resume(stop = false) {
 function steer() {
   const text = draft.value.trim()
   if (!active.value || !text || text.length > 16_000) return
-  if (runtime.steer(text)) draft.value = ''
+  if (runtime.steer(text, sessionId.value)) draft.value = ''
 }
 function restoreSteeringDraft() {
   const text = runtime.takeRecoverableSteering(sessionId.value)
@@ -1624,9 +1788,11 @@ function restoreSteeringDraft() {
 }
 function newConversation() {
   pendingHandoffDraft = ''
+  sessionDrafts.delete(sessionDraftKey(auth.user?.id, '', undefined))
+  const wasLanding = !sessionId.value
   void router.push(sessionRoute())
   actionError.value = ''
-  draft.value = ''
+  if (wasLanding) draft.value = ''
   draftGoal.value = undefined
   staged.value = new Map()
 }
@@ -2106,6 +2272,29 @@ function userText(message: Extract<NativeCheckPoint['messages'][number], { role:
 .native-turn .bs-chat-user-files button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .native-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .native-steering { margin-bottom: 6px; }
+.native-bg-notice,
+.native-blocked-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 13px;
+  color: var(--bc-ink);
+}
+.native-bg-notice {
+  flex-shrink: 0;
+  padding: 8px clamp(14px, 2.5vw, 28px);
+  border-bottom: 1px solid var(--bc-border);
+  background: var(--bc-fill);
+}
+.native-blocked-strip {
+  margin-bottom: 8px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--bc-border);
+  background: var(--bc-fill);
+}
 .native-goal-mode {
   display: inline-flex;
   align-items: center;

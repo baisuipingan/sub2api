@@ -11,6 +11,8 @@ export default {
       archived: '已归档',
       loadMore: '更多对话',
       running: '正在运行',
+      waitingApproval: '等待确认',
+      completedUnread: '已完成',
     },
     project: {
       createTitle: '创建项目',

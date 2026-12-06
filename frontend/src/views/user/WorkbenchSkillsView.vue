@@ -388,7 +388,9 @@ const targetProjectId = computed(() => {
   if (typeof route.query.project === 'string' && projects.value.some(project => project.id === route.query.project)) return route.query.project
   return undefined
 })
-const targetRunning = computed(() => runtime.busy && runtime.accountId === userId.value && runtime.sessionId === targetId.value)
+const targetRunning = computed(() => Boolean(targetId.value && (runtime.isSessionBusy
+  ? runtime.isSessionBusy(targetId.value)
+  : (runtime.busy && runtime.accountId === userId.value && runtime.sessionId === targetId.value))))
 
 const items = computed<MarketItem[]>(() => {
   const entries = new Map(catalog.value?.plugins.map(entry => [entry.plugin.id, entry]))

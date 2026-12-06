@@ -111,9 +111,36 @@ let wrapper: VueWrapper | undefined
 let pinia = createPinia()
 const compact = ref(false)
 const runtime = reactive({
-  approvals: [],
-  busy: false, accountId: 42, sessionId: 'thread-1', phase: undefined as NativeRunPhase | undefined,
-  commentary: '', output: '', recoverableSteering: new Map(), start: vi.fn(),
+  approvals: [] as unknown[],
+  busy: false,
+  accountId: 42,
+  sessionId: 'thread-1',
+  phase: undefined as NativeRunPhase | undefined,
+  commentary: '',
+  output: '',
+  startedAt: undefined as number | undefined,
+  steeringPending: false,
+  checkpoint: undefined as unknown,
+  turns: [] as unknown[],
+  error: '',
+  recoverableSteering: new Map<string, string>(),
+  runningSessionIds: [] as string[],
+  waitingApprovalSessionIds: [] as string[],
+  unreadCompletedSessionIds: new Set<string>(),
+  activeRunCount: 0,
+  atCapacity: false,
+  completedRunCounter: 0,
+  maxConcurrentRuns: 3,
+  viewedSessionId: '',
+  setViewedSession: vi.fn((id: string) => { runtime.viewedSessionId = id }),
+  getSessionRun: vi.fn((id: string): unknown => undefined),
+  isSessionBusy: vi.fn((id: string) => runtime.runningSessionIds.includes(id)),
+  runningProjectSessionId: vi.fn((_projectId: string): string | undefined => undefined),
+  start: vi.fn(),
+  stop: vi.fn(),
+  stopChild: vi.fn(),
+  stopAndWait: vi.fn(async () => {}),
+  stopAllAndWait: vi.fn(async () => {}),
 })
 
 async function setup() {
@@ -124,7 +151,9 @@ async function setup() {
     global: {
       plugins: [pinia, i18n],
       stubs: {
-        BaseDialog: true, ChatComposer: true, ChatExportDialog: true, Icon: true, RouterLink: true, WorkbenchSessionMenu: true,
+        BaseDialog: true, ChatComposer: true, ChatExportDialog: true, Icon: true,
+        RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' },
+        WorkbenchSessionMenu: true,
         ProjectFilesDrawer: true, NativeDirectoryDialog: true,
       },
     },
@@ -143,10 +172,37 @@ async function activate(view: VueWrapper, selector: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   route.params.conversationId = session.id
   route.query = {}
   compact.value = false
-  Object.assign(runtime, { busy: false, phase: undefined, commentary: '', output: '' })
+  Object.assign(runtime, {
+    busy: false,
+    sessionId: 'thread-1',
+    phase: undefined,
+    commentary: '',
+    output: '',
+    startedAt: undefined,
+    steeringPending: false,
+    checkpoint: undefined,
+    turns: [],
+    error: '',
+    runningSessionIds: [],
+    waitingApprovalSessionIds: [],
+    unreadCompletedSessionIds: new Set(),
+    activeRunCount: 0,
+    atCapacity: false,
+    completedRunCounter: 0,
+    viewedSessionId: '',
+  })
+  runtime.getSessionRun.mockImplementation((id: string) => {
+    if (!id || (!runtime.busy && runtime.sessionId !== id)) return undefined
+    return runtime.sessionId === id ? runtime : undefined
+  })
+  runtime.isSessionBusy.mockImplementation((id: string) => (
+    runtime.runningSessionIds.includes(id) || (runtime.busy && runtime.sessionId === id)
+  ))
+  runtime.runningProjectSessionId.mockReturnValue(undefined)
   mocks.media.mockReturnValue(compact)
   mocks.files.mockResolvedValue([local])
   mocks.checkpoint.mockResolvedValue(undefined)
@@ -572,6 +628,84 @@ describe('native workbench document preview', () => {
     const view = await setup()
     const composer = view.getComponent(ChatComposer)
     expect(seenModels).toEqual(['deepseek'])
+    expect(composer.props('model')).toBe('deepseek')
+    expect(composer.props('effort')).toBe('low')
+  })
+
+  it('keeps new conversation composer interactive while another background conversation is running', async () => {
+    route.params.conversationId = ''
+    runtime.busy = true
+    runtime.sessionId = 'thread-1'
+    runtime.runningSessionIds = ['thread-1']
+    runtime.activeRunCount = 1
+    runtime.atCapacity = false
+
+    const view = await setup()
+    const composer = view.getComponent(ChatComposer)
+    expect(composer.props('disabled')).toBe(false)
+    expect(view.find('.native-blocked-strip').exists()).toBe(false)
+
+    composer.vm.$emit('update:modelValue', '并行的新问题')
+    await nextTick()
+    composer.vm.$emit('send')
+    await flushPromises()
+
+    expect(mocks.createSession).toHaveBeenCalledTimes(1)
+    expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'created-session',
+      prompt: '并行的新问题',
+    }))
+  })
+
+  it('shows clear capacity / background approval strips when blocked or waiting approval', async () => {
+    route.params.conversationId = ''
+    runtime.runningSessionIds = ['thread-1', 'thread-2', 'thread-3']
+    runtime.activeRunCount = 3
+    runtime.atCapacity = true
+    runtime.waitingApprovalSessionIds = ['thread-1']
+
+    const view = await setup()
+    expect(view.getComponent(ChatComposer).props('disabled')).toBe(true)
+    expect(view.get('.native-blocked-strip').text()).toContain('已有 3 个对话并行运行')
+    expect(view.get('.native-blocked-strip').text()).toContain('查看运行中对话')
+    expect(view.get('.native-blocked-strip').findComponent({ name: 'RouterLink' }).props('to')).toEqual({
+      name: 'NativeWorkbenchChat',
+      params: { conversationId: 'thread-1' },
+    })
+    expect(view.get('.native-bg-notice').text()).toContain('测试对话')
+    expect(view.get('.native-bg-notice').text()).toContain('前往处理')
+    expect(view.get('.native-bg-notice').findComponent({ name: 'RouterLink' }).props('to')).toEqual({
+      name: 'NativeWorkbenchChat',
+      params: { conversationId: 'thread-1' },
+    })
+  })
+
+  it('preserves unsent drafts across conversation switches and remembers user model preference', async () => {
+    const secondSession = { id: 'thread-2', title: '第二个对话', createdAt, updatedAt: createdAt }
+    mocks.listSessions.mockResolvedValue([session, secondSession])
+    const view = await setup()
+    const composer = view.getComponent(ChatComposer)
+
+    composer.vm.$emit('update:modelValue', '留在 thread-1 的草稿')
+    composer.vm.$emit('update:model', 'deepseek')
+    await nextTick()
+    composer.vm.$emit('update:effort', 'low')
+    await nextTick()
+
+    route.params.conversationId = 'thread-2'
+    await flushPromises()
+    expect(composer.props('modelValue')).toBe('')
+
+    composer.vm.$emit('update:modelValue', '留在 thread-2 的草稿')
+    await nextTick()
+
+    route.params.conversationId = 'thread-1'
+    await flushPromises()
+    expect(composer.props('modelValue')).toBe('留在 thread-1 的草稿')
+
+    // 切回新对话（无历史 checkpoint）时应自动沿用用户偏好 deepseek / low
+    route.params.conversationId = ''
+    await flushPromises()
     expect(composer.props('model')).toBe('deepseek')
     expect(composer.props('effort')).toBe('low')
   })

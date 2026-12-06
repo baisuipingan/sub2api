@@ -87,6 +87,9 @@
         :project-error="workbenchStore.projectError"
         :current-id="activeConversationId"
         :running-id="runningConversationId"
+        :running-ids="runningConversationIds"
+        :approval-ids="waitingApprovalIds"
+        :completed-ids="completedUnreadIds"
         :more="workbenchStore.moreSessions"
         :loading="workbenchStore.listLoading"
         @navigate="emit('navigate')"
@@ -161,9 +164,12 @@ const activeConversationId = computed(() => {
     : undefined
 })
 
+const runningConversationIds = computed(() => runtime.runningSessionIds ?? [])
 const runningConversationId = computed(() =>
-  runtime.busy && runtime.accountId === authStore.user?.id ? runtime.sessionId : undefined,
+  runningConversationIds.value[0] ?? (runtime.busy && runtime.accountId === authStore.user?.id ? runtime.sessionId : undefined),
 )
+const waitingApprovalIds = computed(() => runtime.waitingApprovalSessionIds ?? [])
+const completedUnreadIds = computed(() => [...(runtime.unreadCompletedSessionIds ?? [])])
 
 const chatDestination = computed(() =>
   rememberedConversationId.value ? workbenchConversationRoute(rememberedConversationId.value) : '/workbench/native',

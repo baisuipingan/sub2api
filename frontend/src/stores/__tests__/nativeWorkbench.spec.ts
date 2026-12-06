@@ -10,11 +10,13 @@ vi.mock('../auth', () => ({ useAuthStore: () => ({ user: { id: 1 } }) }))
 
 class TestWorker {
   static instance: TestWorker | undefined
+  static instances: TestWorker[] = []
   onmessage?: (event: MessageEvent<NativeWorkerEvent>) => void
   postMessage = vi.fn<(command: NativeWorkerCommand) => void>()
 
   constructor() {
     TestWorker.instance = this
+    TestWorker.instances.push(this)
   }
 
   terminate() {}
@@ -96,6 +98,7 @@ afterEach(() => {
   refreshAuthTokens.mockReset()
   localStorage.clear()
   TestWorker.instance = undefined
+  TestWorker.instances = []
   vi.unstubAllGlobals()
 })
 
@@ -255,4 +258,98 @@ it('does not recover a steering draft the worker has already saved', () => {
   expect(store.steeringPending).toBe(false)
   worker.emit({ type: 'idle' })
   expect(store.recoverableSteering.has(input.sessionId)).toBe(false)
+})
+
+describe('multi-session concurrent runtime', () => {
+  it('runs multiple conversations concurrently with isolated outputs, checkpoints, and stop controls', async () => {
+    const store = useNativeWorkbenchStore()
+    store.setViewedSession('chat-a')
+    store.start({ ...input, sessionId: 'chat-a' })
+    store.start({ ...input, sessionId: 'chat-b' })
+
+    expect(store.runningSessionIds).toEqual(['chat-a', 'chat-b'])
+    expect(store.activeRunCount).toBe(2)
+    expect(store.atCapacity).toBe(false)
+
+    const [workerA, workerB] = TestWorker.instances
+    expect(workerA).toBeDefined()
+    expect(workerB).toBeDefined()
+
+    workerA!.emit({ type: 'state', checkpoint: {
+      version: 1, runId: 'run-a', status: 'running', policy: input.policy, modelCalls: 1, toolCalls: 0, messages: [], turns: [],
+    } })
+    workerB!.emit({ type: 'state', checkpoint: {
+      version: 1, runId: 'run-b', status: 'running', policy: input.policy, modelCalls: 2, toolCalls: 1, messages: [], turns: [],
+    } })
+    workerA!.emit({ type: 'output', index: 0, placement: 'answer', text: 'A-回答' })
+    workerB!.emit({ type: 'output', index: 0, placement: 'answer', text: 'B-回答' })
+
+    await vi.waitFor(() => expect(store.getSessionRun('chat-a')?.output).toBe('A-回答'))
+    expect(store.getSessionRun('chat-b')?.output).toBe('B-回答')
+    expect(store.getSessionRun('chat-a')?.checkpoint?.runId).toBe('run-a')
+    expect(store.getSessionRun('chat-b')?.checkpoint?.runId).toBe('run-b')
+
+    // 仅停止 chat-a，chat-b 不受影响
+    store.stop('chat-a')
+    expect(workerA!.postMessage).toHaveBeenLastCalledWith({ type: 'stop', expectedTurnId: 'run-a' })
+    expect(workerB!.postMessage).not.toHaveBeenCalledWith({ type: 'stop', expectedTurnId: 'run-b' })
+
+    workerB!.emit({ type: 'state', checkpoint: {
+      version: 1, runId: 'run-b', status: 'completed', policy: input.policy, modelCalls: 2, toolCalls: 1, messages: [], turns: [],
+    } })
+    workerB!.emit({ type: 'idle' })
+
+    // 正在查看 chat-a，后台完成的 chat-b 应进入未读完成集合，切入查看后清除
+    expect(store.unreadCompletedSessionIds.has('chat-b')).toBe(true)
+    store.setViewedSession('chat-b')
+    expect(store.unreadCompletedSessionIds.has('chat-b')).toBe(false)
+
+    workerA!.emit({ type: 'idle' })
+    expect(store.activeRunCount).toBe(0)
+  })
+
+  it('enforces same-project mutual exclusion and max 3 concurrent runs limit', () => {
+    const store = useNativeWorkbenchStore()
+    store.start({ ...input, sessionId: 'proj-1' }, { id: 'project-alpha' })
+    expect(() => store.start({ ...input, sessionId: 'proj-2' }, { id: 'project-alpha' }))
+      .toThrow('当前项目已有另一条对话正在运行')
+
+    store.start({ ...input, sessionId: 'chat-2' })
+    store.start({ ...input, sessionId: 'chat-3' })
+    expect(store.activeRunCount).toBe(3)
+    expect(store.atCapacity).toBe(true)
+    expect(() => store.start({ ...input, sessionId: 'chat-4' }))
+      .toThrow('当前标签页已有 3 个对话并行运行')
+
+    for (const worker of TestWorker.instances) worker.emit({ type: 'idle' })
+    expect(store.activeRunCount).toBe(0)
+  })
+
+  it('tracks background approvals and registers beforeunload protection while tasks run', () => {
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const store = useNativeWorkbenchStore()
+
+    store.start({ ...input, sessionId: 'bg-session' })
+    expect(addSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function))
+
+    const worker = TestWorker.instance!
+    worker.emit({ type: 'state', checkpoint: {
+      version: 1, runId: 'bg-turn', status: 'running', policy: input.policy, modelCalls: 1, toolCalls: 1, messages: [], turns: [],
+    } })
+    const approval = { turnId: 'bg-turn', itemId: 'mcp-1', connector: { endpoint: 'https://mcp.test', name: 'read', arguments: '{}' } }
+    worker.emit({ type: 'approval', approval })
+    expect(store.waitingApprovalSessionIds).toEqual(['bg-session'])
+
+    store.decideApproval(approval, true)
+    expect(worker.postMessage).toHaveBeenLastCalledWith({
+      type: 'approval-decision', turnId: 'bg-turn', itemId: 'mcp-1', allowed: true,
+    })
+    expect(store.waitingApprovalSessionIds).toEqual([])
+
+    worker.emit({ type: 'idle' })
+    expect(removeSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function))
+    addSpy.mockRestore()
+    removeSpy.mockRestore()
+  })
 })

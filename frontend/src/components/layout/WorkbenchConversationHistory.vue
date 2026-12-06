@@ -64,9 +64,13 @@
               :class="{ active: session.id === currentId }"
             >
               <RouterLink class="workbench-project-chat-link" :to="workbenchConversationRoute(session.id)" @click="emit('navigate')">
-                <span class="workbench-project-chat-dot" :class="{ 'workbench-history-running': runningId === session.id }" aria-hidden="true" />
+                <span
+                  class="workbench-project-chat-dot"
+                  :class="sessionStatusClass(session.id)"
+                  aria-hidden="true"
+                />
                 <span class="workbench-project-chat-title" :title="session.title">{{ session.title }}</span>
-                <span v-if="runningId === session.id" class="sr-only">{{ t('workbench.sidebar.running') }}</span>
+                <span v-if="sessionStatusLabel(session.id)" class="sr-only">{{ sessionStatusLabel(session.id) }}</span>
                 <time class="workbench-project-chat-time" :datetime="session.updatedAt" :title="formatDateTime(session.updatedAt)">{{ formatRelativeTime(session.updatedAt) }}</time>
               </RouterLink>
               <div v-if="$slots.actions" class="workbench-project-chat-actions"><slot name="actions" :session="session" /></div>
@@ -89,7 +93,13 @@
         <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
           {{ session.title }}
         </RouterLink>
-        <span v-if="runningId === session.id" class="workbench-history-running" :aria-label="t('workbench.sidebar.running')" />
+        <span
+          v-if="sessionStatusClass(session.id)"
+          class="workbench-history-status"
+          :class="sessionStatusClass(session.id)"
+          :title="sessionStatusLabel(session.id)"
+          :aria-label="sessionStatusLabel(session.id)"
+        />
         <slot name="actions" :session="session" />
       </div>
 
@@ -104,7 +114,13 @@
           <RouterLink class="bs-chat-history-title" :to="workbenchConversationRoute(session.id)" :title="session.title" @click="emit('navigate')">
             {{ session.title }}
           </RouterLink>
-          <span v-if="runningId === session.id" class="workbench-history-running" :aria-label="t('workbench.sidebar.running')" />
+          <span
+            v-if="sessionStatusClass(session.id)"
+            class="workbench-history-status"
+            :class="sessionStatusClass(session.id)"
+            :title="sessionStatusLabel(session.id)"
+            :aria-label="sessionStatusLabel(session.id)"
+          />
           <slot name="actions" :session="session" />
         </div>
       </details>
@@ -146,11 +162,36 @@ const props = withDefaults(defineProps<{
   projectError?: string
   currentId?: string
   runningId?: string
+  runningIds?: string[]
+  approvalIds?: string[]
+  completedIds?: string[]
   more?: boolean
   loading?: boolean
 }>(), { sessions: () => [] })
 const emit = defineEmits<{ loadMore: []; navigate: [] }>()
 defineSlots<{ actions?(props: { session: NativeSession }): unknown }>()
+
+const runningSet = computed(() => {
+  const set = new Set(props.runningIds ?? [])
+  if (props.runningId) set.add(props.runningId)
+  return set
+})
+const approvalSet = computed(() => new Set(props.approvalIds ?? []))
+const completedSet = computed(() => new Set(props.completedIds ?? []))
+
+function sessionStatusClass(id: string): string {
+  if (approvalSet.value.has(id)) return 'workbench-history-approval'
+  if (runningSet.value.has(id)) return 'workbench-history-running'
+  if (completedSet.value.has(id)) return 'workbench-history-completed'
+  return ''
+}
+
+function sessionStatusLabel(id: string): string | undefined {
+  if (approvalSet.value.has(id)) return t('workbench.sidebar.waitingApproval')
+  if (runningSet.value.has(id)) return t('workbench.sidebar.running')
+  if (completedSet.value.has(id)) return t('workbench.sidebar.completedUnread')
+  return undefined
+}
 
 const auth = useAuthStore()
 const workbenchStore = useWorkbenchStore()
@@ -239,7 +280,9 @@ watchEffect(() => {
 .workbench-project-chat-link { display: flex; min-width: 0; min-height: 32px; flex: 1; align-items: center; gap: 8px; padding: 4px 7px 4px 8px; border-radius: inherit; color: inherit; }
 .workbench-project-chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .workbench-project-chat-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; opacity: .44; }
-.workbench-project-chat-dot.workbench-history-running { background: #22a875; opacity: 1; }
+.workbench-project-chat-dot.workbench-history-running { background: #22a875; opacity: 1; animation: workbench-dot-pulse 1.6s ease-in-out infinite; }
+.workbench-project-chat-dot.workbench-history-approval { background: #d97706; opacity: 1; animation: workbench-dot-pulse 1.2s ease-in-out infinite; }
+.workbench-project-chat-dot.workbench-history-completed { background: #2563eb; opacity: 1; }
 .workbench-project-chat-time { flex: 0 1 auto; min-width: 29px; max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: end; font-size: 11px; color: var(--bc-muted); }
 .workbench-project-chat-actions { position: absolute; inset-inline-end: 3px; display: flex; pointer-events: none; }
 .workbench-project-chat-actions :deep(.workbench-history-trigger) { width: 26px; height: 26px; pointer-events: auto; }
@@ -271,5 +314,20 @@ watchEffect(() => {
 .workbench-threads-heading { padding-bottom: 4px; }
 .workbench-history-archive { margin: 8px 0; }
 .workbench-history-archive > summary { cursor: pointer; color: var(--bc-muted); padding: 6px 10px; font-size: 12px; }
-.workbench-history-running { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #22a875; }
+.workbench-history-status { width: 7px; height: 7px; flex: none; border-radius: 50%; }
+.workbench-history-status.workbench-history-running { background: #22a875; animation: workbench-dot-pulse 1.6s ease-in-out infinite; }
+.workbench-history-status.workbench-history-approval { background: #d97706; animation: workbench-dot-pulse 1.2s ease-in-out infinite; }
+.workbench-history-status.workbench-history-completed { background: #2563eb; }
+@keyframes workbench-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.25); opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workbench-history-status.workbench-history-running,
+  .workbench-history-status.workbench-history-approval,
+  .workbench-project-chat-dot.workbench-history-running,
+  .workbench-project-chat-dot.workbench-history-approval {
+    animation: none;
+  }
+}
 </style>

@@ -11,6 +11,8 @@ export default {
       archived: 'Archived',
       loadMore: 'Load more',
       running: 'Running',
+      waitingApproval: 'Needs approval',
+      completedUnread: 'Completed',
     },
     project: {
       createTitle: 'Create Project',
