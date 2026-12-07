@@ -54,6 +54,7 @@ export default {
         waitingForConfig: '当前网关节点正在应用已保存的设置。',
         counters: '已保存 {saved} · 已丢弃 {dropped} · 待上传 {pending} · 已上传 {uploaded}',
         uploadError: '有 S3 文件上传失败，请检查存储配置和待上传文件。',
+        cleanupError: '本地文件清理已失败 {count} 次，请检查存储卷。',
         noBatches: '当前网关节点暂无采集文件。',
         file: '文件',
         captureDetails: '记录与模型',

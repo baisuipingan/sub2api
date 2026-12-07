@@ -40,6 +40,7 @@ export interface RawdataStatus {
     saved: number
     dropped: Record<string, number> | null
     spool_bytes: number
+    cleanup_failures?: number
     pending: number
     uploaded: number
     last_upload_error?: string

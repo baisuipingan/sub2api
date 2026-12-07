@@ -54,6 +54,7 @@ export default {
         waitingForConfig: 'This gateway node is still applying the saved settings.',
         counters: 'Saved {saved} · Dropped {dropped} · Pending upload {pending} · Uploaded {uploaded}',
         uploadError: 'An S3 upload failed. Check the storage settings and pending files.',
+        cleanupError: 'Local file cleanup has failed {count} time(s). Check the storage volume.',
         noBatches: 'No captured files on this gateway node.',
         file: 'File',
         captureDetails: 'Records and models',

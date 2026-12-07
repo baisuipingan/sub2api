@@ -17,12 +17,10 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/lib/pq"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
 	rawdataSettingKey           = "gateway_rawdata_v1"
-	rawdataReloadKey            = "sub2api:gateway_rawdata:config"
 	rawdataConfigLock     int64 = 0x5241574441544131
 	rawdataReloadInterval       = 5 * time.Second
 	rawdataStaleAfter           = 15 * time.Second
@@ -95,6 +93,11 @@ type RawdataObjectStore interface {
 
 type RawdataStoreFactory func(context.Context, RawdataS3Config) (RawdataObjectStore, error)
 
+type RawdataConfigNotifications interface {
+	Publish(context.Context, int64) error
+	Subscribe(context.Context) <-chan int64
+}
+
 type rawdataStoredConfig struct {
 	RawdataConfigView
 	SecretCiphertext string `json:"secret_ciphertext,omitempty"`
@@ -102,7 +105,7 @@ type rawdataStoredConfig struct {
 
 type RawdataControl struct {
 	db               *sql.DB
-	redis            *redis.Client
+	notifications    RawdataConfigNotifications
 	encryptor        SecretEncryptor
 	durableSecretKey bool
 	factory          RawdataStoreFactory
@@ -120,10 +123,10 @@ type RawdataControl struct {
 	done            chan struct{}
 }
 
-func NewRawdataControl(db *sql.DB, redisClient *redis.Client, encryptor SecretEncryptor, durableSecretKey bool, dir func() string, node string, factory RawdataStoreFactory) *RawdataControl {
+func NewRawdataControl(db *sql.DB, notifications RawdataConfigNotifications, encryptor SecretEncryptor, durableSecretKey bool, dir func() string, node string, factory RawdataStoreFactory) *RawdataControl {
 	disabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_DISABLED")))
 	return &RawdataControl{
-		db: db, redis: redisClient, encryptor: encryptor, durableSecretKey: durableSecretKey,
+		db: db, notifications: notifications, encryptor: encryptor, durableSecretKey: durableSecretKey,
 		factory: factory, dir: dir, node: node, disabled: disabled, done: make(chan struct{}),
 	}
 }
@@ -280,8 +283,8 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	s.apply(reloadCtx, next)
-	if s.redis != nil {
-		_ = s.redis.Publish(reloadCtx, rawdataReloadKey, strconv.FormatInt(next.Version, 10)).Err()
+	if s.notifications != nil {
+		_ = s.notifications.Publish(reloadCtx, next.Version)
 	}
 	return next.public(), nil
 }
@@ -502,11 +505,9 @@ func (s *RawdataControl) reload(ctx context.Context) {
 }
 
 func (s *RawdataControl) watch(ctx context.Context) {
-	var updates <-chan *redis.Message
-	if s.redis != nil {
-		subscription := s.redis.Subscribe(ctx, rawdataReloadKey)
-		defer func() { _ = subscription.Close() }()
-		updates = subscription.Channel()
+	var updates <-chan int64
+	if s.notifications != nil {
+		updates = s.notifications.Subscribe(ctx)
 	}
 	ticker := time.NewTicker(rawdataReloadInterval)
 	defer ticker.Stop()
@@ -516,15 +517,13 @@ func (s *RawdataControl) watch(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.reload(ctx)
-		case message, ok := <-updates:
+		case version, ok := <-updates:
 			if !ok {
 				updates = nil
 				continue
 			}
-			if version, err := strconv.ParseInt(message.Payload, 10, 64); err == nil {
-				s.observeVersion(version)
-				s.reload(ctx)
-			}
+			s.observeVersion(version)
+			s.reload(ctx)
 		}
 	}
 }

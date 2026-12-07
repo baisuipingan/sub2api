@@ -936,11 +936,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
 	if rawdata.HasSocketScope(ctx) {
+		credentials := append(rawdata.Credentials(&http.Request{Header: headers}), token)
+		credentials = append(credentials, rawdata.Credentials(&http.Request{Header: handshakeHeaders})...)
+		credentials = append(credentials, rawdata.ProxyCredentials(proxyURL)...)
 		captureConn := &openAIWSRawdataFrameConn{
 			FrameConn:   upstreamFrameConn,
 			scope:       ctx,
 			provider:    account.Platform,
-			credentials: append(rawdata.Credentials(&http.Request{Header: headers}), token),
+			credentials: credentials,
 			models:      usageMeta.turnModels,
 		}
 		defer captureConn.endAttempt()

@@ -26,9 +26,10 @@ const (
 	maxSpoolBytes = 512 << 20
 	maxSpoolFiles = 4096
 	minFreeSpace  = 128 << 20
+	deletedSuffix = ".deleted"
 )
 
-var ErrBatchInUse = errors.New("Rawdata batch in use")
+var ErrBatchInUse = errors.New("rawdata batch in use")
 
 type Batch struct {
 	ID          string         `json:"id"`
@@ -50,26 +51,29 @@ type manifest struct {
 }
 
 type spool struct {
-	dir      string
-	lock     *os.File
-	mu       sync.Mutex
-	items    map[string]Batch
-	refs     map[string]int
-	bytes    int64
-	openSize int64
-	fault    atomic.Bool
+	dir                string
+	lock               *os.File
+	mu                 sync.Mutex
+	items              map[string]Batch
+	refs               map[string]int
+	tombstones         map[string]int64
+	tombstonesNeedSync bool
+	bytes              int64
+	openSize           int64
+	fault              atomic.Bool
+	cleanupFailures    atomic.Uint64
 }
 
 func openSpool(dir string) (*spool, error) {
 	if dir == "" {
-		return nil, errors.New("Rawdata directory required")
+		return nil, errors.New("rawdata directory required")
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("Rawdata directory must be private")
+		return nil, errors.New("rawdata directory must be private")
 	}
 	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
@@ -79,7 +83,10 @@ func openSpool(dir string) (*spool, error) {
 		_ = lock.Close()
 		return nil, err
 	}
-	s := &spool{dir: dir, lock: lock, items: make(map[string]Batch), refs: make(map[string]int)}
+	s := &spool{
+		dir: dir, lock: lock, items: make(map[string]Batch),
+		refs: make(map[string]int), tombstones: make(map[string]int64),
+	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		_ = lock.Close()
@@ -91,6 +98,14 @@ func openSpool(dir string) (*spool, error) {
 			continue
 		}
 		id, partial := strings.CutSuffix(name, ".partial")
+		if deletedID, deleted := strings.CutSuffix(name, deletedSuffix); deleted && validBatchID(deletedID) {
+			// Cleanup may have been interrupted midway. Reserve capacity until
+			// the remaining files are gone because their size is uncertain.
+			s.tombstones[deletedID] = maxSpoolBytes
+			s.tombstonesNeedSync = true
+			s.bytes += maxSpoolBytes
+			continue
+		}
 		if !validBatchID(id) {
 			continue
 		}
@@ -108,14 +123,10 @@ func openSpool(dir string) (*spool, error) {
 			s.fault.Store(true)
 			continue
 		}
-		if !time.Now().Before(entry.ExpiresAt) {
-			if err := os.RemoveAll(filepath.Join(dir, id)); err == nil {
-				continue
-			}
-		}
 		s.items[id] = entry
 		s.bytes += entry.Bytes
 	}
+	s.expire(time.Now())
 	return s, nil
 }
 
@@ -130,7 +141,7 @@ func (s *spool) load(id string) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var entry manifest
 	if err := json.NewDecoder(io.LimitReader(file, 256<<10)).Decode(&entry); err != nil {
 		return Batch{}, err
@@ -149,10 +160,10 @@ func (s *spool) load(id string) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	defer data.Close()
+	defer func() { _ = data.Close() }()
 	digest := sha256.New()
 	if length, err := io.Copy(digest, io.LimitReader(data, maxBatchBytes+1)); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
-		return Batch{}, errors.New("Rawdata batch checksum mismatch")
+		return Batch{}, errors.New("rawdata batch checksum mismatch")
 	}
 	batch.Destination = entry.Target
 	batch.Status = statusFor(batch.Destination)
@@ -172,7 +183,7 @@ func statusFor(destination string) string {
 func (s *spool) capacity(bytes int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.fault.Load() && s.bytes+s.openSize+bytes <= maxSpoolBytes && len(s.items) < maxSpoolFiles &&
+	return !s.fault.Load() && s.bytes+s.openSize+bytes <= maxSpoolBytes && len(s.items)+len(s.tombstones) < maxSpoolFiles &&
 		diskAvailable(s.dir, minFreeSpace+bytes)
 }
 
@@ -180,7 +191,11 @@ func (s *spool) stats() (int64, int, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var pending, uploaded int
+	now := time.Now()
 	for _, batch := range s.items {
+		if !now.Before(batch.ExpiresAt) {
+			continue
+		}
 		switch batch.Status {
 		case "pending":
 			pending++
@@ -195,7 +210,11 @@ func (s *spool) list() []Batch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]Batch, 0, len(s.items))
+	now := time.Now()
 	for _, item := range s.items {
+		if !now.Before(item.ExpiresAt) {
+			continue
+		}
 		item.Models = maps.Clone(item.Models)
 		out = append(out, item)
 	}
@@ -241,18 +260,18 @@ func (s *spool) exists(id string) bool {
 	return ok
 }
 
-func (s *spool) expired(id string, now time.Time) bool {
-	batch, ok := s.items[id]
-	return ok && !now.Before(batch.ExpiresAt)
-}
-
 func (s *spool) remove(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.removeLocked(id)
+	if _, pending := s.tombstones[id]; !pending {
+		if err := s.tombstoneLocked(id); err != nil {
+			return err
+		}
+	}
+	return s.syncTombstonesLocked()
 }
 
-func (s *spool) removeLocked(id string) error {
+func (s *spool) tombstoneLocked(id string) error {
 	batch, ok := s.items[id]
 	if !ok {
 		return os.ErrNotExist
@@ -260,21 +279,46 @@ func (s *spool) removeLocked(id string) error {
 	if s.refs[id] > 0 {
 		return ErrBatchInUse
 	}
-	if err := os.RemoveAll(filepath.Join(s.dir, id)); err != nil {
+	if err := os.Rename(filepath.Join(s.dir, id), filepath.Join(s.dir, id+deletedSuffix)); err != nil {
+		s.cleanupFailures.Add(1)
 		return err
 	}
 	delete(s.items, id)
-	s.bytes -= batch.Bytes
+	s.tombstones[id] = batch.Bytes
+	s.tombstonesNeedSync = true
+	return nil
+}
+
+func (s *spool) syncTombstonesLocked() error {
+	if !s.tombstonesNeedSync {
+		return nil
+	}
+	if err := syncFolder(s.dir); err != nil {
+		s.cleanupFailures.Add(1)
+		return err
+	}
+	s.tombstonesNeedSync = false
 	return nil
 }
 
 func (s *spool) expire(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id := range s.items {
-		if s.expired(id, now) {
-			_ = s.removeLocked(id)
+	for id, batch := range s.items {
+		if !now.Before(batch.ExpiresAt) {
+			_ = s.tombstoneLocked(id)
 		}
+	}
+	if err := s.syncTombstonesLocked(); err != nil {
+		return
+	}
+	for id, size := range s.tombstones {
+		if err := os.RemoveAll(filepath.Join(s.dir, id+deletedSuffix)); err != nil {
+			s.cleanupFailures.Add(1)
+			continue
+		}
+		s.bytes -= size
+		delete(s.tombstones, id)
 	}
 }
 
@@ -364,7 +408,7 @@ func (b *batchWriter) prepare() error {
 	hash := sha256.New()
 	size, err := io.Copy(hash, b.file)
 	if err != nil || size != b.Bytes {
-		return errors.New("Rawdata batch checksum failed")
+		return errors.New("rawdata batch checksum failed")
 	}
 	b.Checksum = hex.EncodeToString(hash.Sum(nil))
 	if err := b.file.Sync(); err != nil {
@@ -433,9 +477,9 @@ func syncFolder(path string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("sync Rawdata directory: %w", err)
+		return fmt.Errorf("sync rawdata directory: %w", err)
 	}
 	return nil
 }

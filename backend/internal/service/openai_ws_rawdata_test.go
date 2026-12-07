@@ -73,7 +73,7 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	require.Eventually(t, func() bool { return len(manager.Batches()) == 1 }, 2*time.Second, 10*time.Millisecond)
 	file, err := manager.OpenBatch(manager.Batches()[0].ID)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var batch []struct {
 		Attempts []struct {
 			Request  []string

@@ -105,7 +105,7 @@ func (h *RawdataHandler) Download(c *gin.Context) {
 		rawdataBatchError(c, err)
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		rawdataBatchError(c, err)

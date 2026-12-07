@@ -42,7 +42,7 @@ func (match rawdataPayloadArgument) Match(value driver.Value) bool {
 func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	control := NewRawdataControl(db, nil, rawdataTestEncryptor{}, true, t.TempDir, "test", nil)
 	manager := rawdata.New(filepath.Join(t.TempDir(), "rawdata"), nil)
 	t.Cleanup(manager.Close)
@@ -104,7 +104,7 @@ func TestRawdataEnableRequiresReadyLocalSpool(t *testing.T) {
 func TestRawdataClearS3SecretOnlyInLocalMode(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	control := NewRawdataControl(db, nil, rawdataTestEncryptor{}, true, t.TempDir, "test", nil)
 	req := RawdataUpdateRequest{ExpectedVersion: 10, StorageMode: "s3", ClearSecretAccessKey: true}
 	_, err = control.Save(context.Background(), req)

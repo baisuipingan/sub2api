@@ -48,7 +48,7 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 		ctx := manager.Begin(context.Background(), 42, 1, "", "public-model", "fake-sensitive-key")
 		req, err := rawdata.NewModelRequest(ctx, http.MethodPost, upstream.URL+path, []byte(requestJSON), "openai", "")
 		require.NoError(t, err)
-		resp, err := doUpstreamRequest(upstream.Client(), req)
+		resp, err := doUpstreamRequest(upstream.Client(), req, "", 0)
 		require.NoError(t, err)
 		if path == "/stream" {
 			reader := bufio.NewReader(resp.Body)
@@ -69,7 +69,7 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 	require.Eventually(t, func() bool { return len(manager.Batches()) == 1 }, 2*time.Second, 10*time.Millisecond)
 	file, err := manager.OpenBatch(manager.Batches()[0].ID)
 	require.NoError(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	var batch []struct {
 		Attempts []struct {
 			Request    string
@@ -108,7 +108,7 @@ func TestRawdataHTTPRejectsUnsentExpectBody(t *testing.T) {
 	req, err := rawdata.NewModelRequest(ctx, http.MethodPost, upstream.URL, []byte(`{"model":"gpt-6.2-sol","input":"not sent"}`), "openai", "gpt-6.2-sol")
 	require.NoError(t, err)
 	req.Header.Set("Expect", "100-continue")
-	resp, err := doUpstreamRequest(upstream.Client(), req)
+	resp, err := doUpstreamRequest(upstream.Client(), req, "", 0)
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)

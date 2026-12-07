@@ -1061,6 +1061,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			captureAttempt = rawdata.Start(turnCaptureCtx, account.Platform, model, "websocket", "upstream")
 			if captureAttempt != nil {
 				captureAttempt.AddCredentials(append(rawdata.Credentials(&http.Request{Header: baseAcquireReq.Headers}), token)...)
+				captureAttempt.AddCredentials(rawdata.ProxyCredentials(baseAcquireReq.ProxyURL)...)
 			}
 		}
 		defer captureAttempt.End(http.StatusSwitchingProtocols, "closed")

@@ -159,6 +159,9 @@
         <p v-if="status.stats.last_upload_error" class="text-sm text-amber-700 dark:text-amber-400">
           {{ t('admin.settings.rawdata.uploadError') }}
         </p>
+        <p v-if="status.stats.cleanup_failures" class="text-sm text-amber-700 dark:text-amber-400">
+          {{ t('admin.settings.rawdata.cleanupError', { count: status.stats.cleanup_failures }) }}
+        </p>
       </template>
       <p v-if="batchNode" class="text-xs text-gray-500 dark:text-gray-400">
         {{ t('admin.settings.rawdata.batchNode', { node: batchNode }) }}

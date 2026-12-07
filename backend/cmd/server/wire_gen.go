@@ -457,7 +457,8 @@ func provideRawdataControl(db *sql.DB, rdb *redis.Client, encryptor service.Secr
 	if node == "" {
 		node, _ = os.Hostname()
 	}
-	return service.NewRawdataControl(db, rdb, encryptor, cfg.Totp.EncryptionKeyConfigured, resolveDir, node, repository.NewRawdataS3Store)
+	notifications := repository.NewRawdataConfigNotifications(rdb)
+	return service.NewRawdataControl(db, notifications, encryptor, cfg.Totp.EncryptionKeyConfigured, resolveDir, node, repository.NewRawdataS3Store)
 }
 
 func provideCleanup(

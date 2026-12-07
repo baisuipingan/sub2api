@@ -21,6 +21,7 @@ type Stats struct {
 	Saved           uint64            `json:"saved"`
 	Dropped         map[string]uint64 `json:"dropped"`
 	SpoolBytes      int64             `json:"spool_bytes"`
+	CleanupFailures uint64            `json:"cleanup_failures"`
 	Pending         int               `json:"pending"`
 	Uploaded        int               `json:"uploaded"`
 	LastUploadError string            `json:"last_upload_error,omitempty"`
@@ -186,7 +187,9 @@ func (m *Manager) drop(reason string) {
 	if !ok {
 		v, _ = m.drops.LoadOrStore(reason, new(atomic.Uint64))
 	}
-	v.(*atomic.Uint64).Add(1)
+	if counter, ok := v.(*atomic.Uint64); ok {
+		counter.Add(1)
+	}
 }
 
 func (m *Manager) Stats() Stats {
@@ -197,11 +200,16 @@ func (m *Manager) Stats() Stats {
 		s.Enabled = s.Ready && m.accepts(cfg.Version)
 	}
 	m.drops.Range(func(key, count any) bool {
-		s.Dropped[key.(string)] = count.(*atomic.Uint64).Load()
+		reason, reasonOK := key.(string)
+		counter, counterOK := count.(*atomic.Uint64)
+		if reasonOK && counterOK {
+			s.Dropped[reason] = counter.Load()
+		}
 		return true
 	})
 	if m.spool != nil {
 		s.SpoolBytes, s.Pending, s.Uploaded = m.spool.stats()
+		s.CleanupFailures = m.spool.cleanupFailures.Load()
 	}
 	if m.uploadError.Load() {
 		s.LastUploadError = "upload_failed"
@@ -435,9 +443,9 @@ type retry struct {
 }
 
 // ErrUploadRejected holds a batch until the operator updates its destination configuration.
-var ErrUploadRejected = errors.New("Rawdata storage rejected upload")
+var ErrUploadRejected = errors.New("rawdata storage rejected upload")
 
-var errUploadPaused = errors.New("Rawdata uploads paused")
+var errUploadPaused = errors.New("rawdata uploads paused")
 
 func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 	batch, dataPath, err := m.spool.retain(id)

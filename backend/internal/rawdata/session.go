@@ -2,7 +2,9 @@ package rawdata
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -314,16 +316,34 @@ func Credentials(req *http.Request) []string {
 		return nil
 	}
 	var values []string
-	for _, name := range []string{"Authorization", "Proxy-Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "Cookie"} {
-		for _, value := range req.Header.Values(name) {
+	// Several providers intentionally write noncanonical header names to
+	// preserve wire casing. Header.Get and Header.Values miss those entries.
+	for name, entries := range req.Header {
+		lower := strings.ToLower(name)
+		if !credentialKey(lower) && !customAuthHeader(lower) {
+			continue
+		}
+		for _, value := range entries {
 			values = append(values, value)
-			if _, token, ok := strings.Cut(value, " "); ok && name != "Cookie" {
-				values = append(values, token)
+			switch lower {
+			case "authorization", "proxy-authorization", "x-authorization":
+				if separator := strings.IndexAny(value, " \t"); separator != -1 {
+					values = append(values, strings.TrimSpace(value[separator+1:]))
+				}
+			case "cookie":
+				// Parse each pair independently so one malformed pair does
+				// not hide neighboring cookies from credential matching.
+				for part := range strings.SplitSeq(value, ";") {
+					if cookies, err := http.ParseCookie(strings.TrimSpace(part)); err == nil {
+						values = append(values, cookies[0].Value)
+					}
+				}
+			case "set-cookie":
+				if cookie, err := http.ParseSetCookie(value); err == nil {
+					values = append(values, cookie.Value)
+				}
 			}
 		}
-	}
-	for _, cookie := range req.Cookies() {
-		values = append(values, cookie.Value)
 	}
 	if req.URL != nil {
 		if password, ok := req.URL.User.Password(); ok {
@@ -336,4 +356,30 @@ func Credentials(req *http.Request) []string {
 		}
 	}
 	return values
+}
+
+// customAuthHeader covers common credential names used by upstream relays and
+// configurable account header overrides.
+func customAuthHeader(name string) bool {
+	switch name {
+	case "x-authorization", "token", "x-token", "x-auth-token", "x-access-token", "x-session-token", "x-auth-key":
+		return true
+	}
+	return false
+}
+
+// ProxyCredentials are checked against captured bodies, never archived.
+func ProxyCredentials(proxyURL string) []string {
+	if proxyURL == "" {
+		return nil
+	}
+	parsed, err := url.Parse(proxyURL)
+	if err != nil || parsed.User == nil {
+		return nil
+	}
+	password, ok := parsed.User.Password()
+	if !ok || password == "" {
+		return nil
+	}
+	return []string{password, base64.StdEncoding.EncodeToString([]byte(parsed.User.Username() + ":" + password))}
 }

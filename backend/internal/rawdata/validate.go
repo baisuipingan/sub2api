@@ -12,7 +12,7 @@ import (
 
 const maxScanValue = 1 << 20
 
-var credentialPattern = regexp.MustCompile("(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{30,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[a-z0-9_-]{7,}\\.[a-z0-9_-]{8,}\\.[a-z0-9_-]{8,}|Bearer[[:space:]]+[a-z0-9_.+/-]{12,}|[?&](?:key|api[-_]?key|access_token|x-amz-(?:credential|signature|security-token)|x-goog-(?:credential|signature)|signature|sig)=|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+var credentialPattern = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{30,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[a-z0-9_-]{7,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|Bearer[[:space:]]+[a-z0-9_.+/-]{12,}|[?&](?:key|api[-_]?key|access_token|x-amz-(?:credential|signature|security-token)|x-goog-(?:credential|signature)|signature|sig)=|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
 
 func credentialKey(key string) bool {
 	var normalized [64]byte
@@ -111,6 +111,11 @@ type credentialScanner struct {
 }
 
 func (s credentialScanner) inspect(data []byte) bool {
+	// The gateway's rotating AgentAssertion wraps a signed JSON envelope in
+	// base64url. Detect the envelope prefix even if an upstream omits the scheme.
+	if bytes.Contains(data, []byte("eyJhZ2VudF9ydW50aW1lX2lkIjoi")) {
+		return true
+	}
 	for _, value := range s.known {
 		if bytes.Contains(data, []byte(value)) {
 			return true

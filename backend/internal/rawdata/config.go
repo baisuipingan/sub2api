@@ -40,7 +40,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		return Config{}, errors.New("invalid Rawdata user scope")
 	}
 	if len(cfg.GroupIDs) > 1000 || len(cfg.UserIDs) > 5000 || len(cfg.ModelAllowlist) > 500 {
-		return Config{}, errors.New("Rawdata capture scope exceeds the limit")
+		return Config{}, errors.New("rawdata capture scope exceeds the limit")
 	}
 	for _, set := range [][]int64{cfg.GroupIDs, cfg.UserIDs} {
 		for _, id := range set {
