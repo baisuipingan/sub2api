@@ -112,18 +112,8 @@ func (c *capture) setModel(model string) {
 	}
 }
 
-func (c *capture) addSecrets(values ...string) {
-	for _, value := range values {
-		if value == "" {
-			continue
-		}
-		if len(value) > 8192 || len(c.record.secrets) >= 128 {
-			c.breakLocked("credential_limit")
-			return
-		}
-		c.record.secrets = append(c.record.secrets, value)
-	}
-}
+// addSecrets 保留方法签名以兼容上游调用方；网关不采集 HTTP 认证头，且正文脱敏交由下游专门服务处理，不再因请求头长度触发 credential_limit 丢弃。
+func (c *capture) addSecrets(_ ...string) {}
 
 func Start(ctx context.Context, provider, model, protocol, boundary string, credentials ...string) *Attempt {
 	c := session(ctx)

@@ -109,32 +109,31 @@ func TestCaptureScopeBatchAndPreservesOriginalBody(t *testing.T) {
 	}
 }
 
-func TestCaptureRejectsCredentialsAndIncompleteStreams(t *testing.T) {
+func TestCaptureRejectsIncompleteStreamsAndPreservesCompleteBodies(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
-	manager.Configure(testConfig())
-	for _, tc := range []struct{ response, reason, secret string }{
-		{"data: {\"type\":\"response.completed\"}\n", "incomplete", ""},
-		{"data: {\"type\":\"response.output_text.delta\",\"delta\":\"sk-long-\"}\n\n" +
-			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"abcdefghij12345678\"}\n\n" +
-			"data: {\"type\":\"response.completed\"}\n\n", "credential_detected", ""},
-		{"data: {\"type\":\"response.completed\",\"text\":\"private-key\\u002d12345\"}\n\n", "credential_detected", "private-key-12345"},
+	cfg := testConfig()
+	cfg.RecordsPerFile = 2
+	manager.Configure(cfg)
+	// 1. 未完整结束的 SSE 仍按 incomplete 丢弃
+	// 2. 完整的 SSE 请求（即便正文包含 sk-、图片 Base64 等内容）全部完整保留，脱敏交由下游服务处理
+	for _, response := range []string{
+		"data: {\"type\":\"response.completed\"}\n",
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"sk-long-abcdefghij12345678\"}\n\n" +
+			"data: {\"type\":\"response.completed\"}\n\n",
+		"data: {\"type\":\"response.completed\",\"image\":\"data:image/png;base64,iVBORw0KGgo=\"}\n\n",
 	} {
-		ctx := manager.Begin(context.Background(), 12, 9, "", "", tc.secret)
+		ctx := manager.Begin(context.Background(), 12, 9, "", "", "")
 		attempt := Start(ctx, "openai", "gpt-6-astra", "sse", "upstream_http_entity")
-		attempt.Request([]byte("{}"))
+		attempt.Request([]byte(`{"input":"check task-management-service and Bearer token"}`))
 		attempt.RequestEnd()
-		attempt.Response([]byte(tc.response[:3]))
-		attempt.Response([]byte(tc.response[3:]))
+		attempt.Response([]byte(response[:3]))
+		attempt.Response([]byte(response[3:]))
 		attempt.End(200, "closed")
 		Finish(ctx)
 	}
 	waitUntil(t, func() bool {
-		dropped := manager.Stats().Dropped
-		return dropped["credential_detected"] == 2 && dropped["incomplete"] == 1
+		return manager.Stats().Dropped["incomplete"] == 1 && manager.Stats().Saved == 2 && len(manager.Batches()) == 1
 	})
-	if len(manager.Batches()) != 0 {
-		t.Fatal("excluded samples were sealed")
-	}
 }
 
 func TestCaptureConfigChangeInvalidatesOldSamples(t *testing.T) {
