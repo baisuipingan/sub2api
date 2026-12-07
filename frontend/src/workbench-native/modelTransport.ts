@@ -891,10 +891,10 @@ export async function cancelModelOperation(id: string, token: string,
   if (!data?.cancel_requested) throw new Error('模型取消未确认。')
   if (data.status === 'cancelled' || data.status === 'failed' || data.status === 'succeeded' || data.status === 'unknown') return data.status
   if (data.status !== 'running') throw new Error('模型取消回执状态无效。')
-  const signal = AbortSignal.timeout(4_500)
+  const signal = AbortSignal.timeout(1_200)
   const operation = { id, attempts: 0 }
   for (;;) {
-    await delay(250, signal)
+    await delay(100, signal)
     const receipt = await readReceipt(operation, session, '', signal)
     if (!receipt?.cancel_requested) throw new Error('模型取消未确认。')
     if (receipt.status !== 'running') return receipt.status
@@ -923,8 +923,9 @@ async function mutateModelOperation(
   suffix: string,
 ) {
   const url = `${endpoint(id)}${suffix ? `/${suffix}` : ''}`
+  const timeoutMs = suffix === 'cancel' ? 2_500 : 8_000
   const response = await authenticatedFetch(session, '', sessionRequest(session, '', url, {
-    method, signal: AbortSignal.timeout(8_000),
+    method, signal: AbortSignal.timeout(timeoutMs),
   }))
   if (!response.ok && (method !== 'DELETE' || response.status !== 404)) {
     throw new Error(method === 'DELETE' ? '模型回放内容删除未确认。' : '模型取消未确认。')

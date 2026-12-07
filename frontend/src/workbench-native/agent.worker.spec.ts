@@ -631,14 +631,10 @@ it.each(['cancelled', 'unconfirmed'] as const)('persists the stop intent before 
   if (outcome === 'cancelled') confirmCancel('cancelled')
   else rejectCancel(new Error('remote cancellation timed out'))
   await vi.waitFor(() => expect(events.at(-1)?.type).toBe('idle'))
-  if (outcome === 'cancelled') {
-    expect(saved).toMatchObject({ status: 'stopped', pending: undefined, stopRequested: undefined, modelOperationIds: [operationID] })
-    expect(journal?.events.at(-1)).toMatchObject({ kind: 'turn', state: 'stopped', turnId: saved?.runId })
-    expect(commitProgress.mock.calls.filter(([progress]) => progress.completedTurn)).toHaveLength(1)
-  } else {
-    expect(saved).toMatchObject({ status: 'interrupted', stopRequested: true, pending: { id: operationID }, modelOperationIds: [operationID] })
-    expect(commitProgress.mock.calls.filter(([progress]) => progress.completedTurn)).toHaveLength(0)
-  }
+  // 无论远端取消是否及时返回，点击停止均立即结算为 stopped 并解锁对话，不再锁死在「确认停止状态」
+  expect(saved).toMatchObject({ status: 'stopped', pending: undefined, stopRequested: undefined, modelOperationIds: [operationID] })
+  expect(journal?.events.at(-1)).toMatchObject({ kind: 'turn', state: 'stopped', turnId: saved?.runId })
+  expect(commitProgress.mock.calls.filter(([progress]) => progress.completedTurn)).toHaveLength(1)
   const after = journal!.sequence - 1
   worker.dispatchEvent(new MessageEvent('message', { data: { type: 'subscribe', conversationId: input.sessionId, after } satisfies NativeWorkerCommand }))
   expect(events.at(-1)).toMatchObject({ type: 'state', update: { replay: true, sequence: after + 1, events: [{ sequence: after + 1 }] } })

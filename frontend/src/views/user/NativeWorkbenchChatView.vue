@@ -101,7 +101,7 @@
                         class="native-turn-response wb-assistant-body"
                         :has-process="part.process.length > 0"
                         :running="part.running"
-                        :started-at="part.running ? turn.user.timestamp || activeStartedAt : undefined"
+                        :started-at="part.running && activePhase?.kind !== 'stopping' ? (turn.user.timestamp || activeStartedAt) : undefined"
                         :elapsed-ms="part.elapsedMs"
                         :progress-label="liveProgressLabel"
                       >
@@ -272,6 +272,7 @@
                 :models="models"
                 :attachments="attachments"
                 :busy="active"
+                :stopping="activePhase?.kind === 'stopping'"
                 :disabled="!active && (pending || resumable || Boolean(runBlockedReason) || checkingSession || draftProjectUnavailable)"
                 :steering-pending="activeSteeringPending"
                 :steering-disabled="!activeCheckpoint?.runId || activePhase?.kind === 'stopping' || draft.trim().length > 16_000"

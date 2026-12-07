@@ -1266,7 +1266,11 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
 
   async function settleStop() {
-    const outcome = await startStop()
+    // 桌面端一按即停：最多等待 1.5s 远端取消回执；超时不再锁死对话或弹出「确认停止状态」
+    const outcome = await Promise.race<NativeCancelOutcome | undefined>([
+      startStop(),
+      new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1_500)),
+    ])
     if (resuming) {
       const assistant = checkpoint.messages[lastMessageIndex(checkpoint.messages, 'assistant')]
       if (assistant?.role === 'assistant') {
@@ -1277,12 +1281,13 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
         }
       }
     }
-    if (checkpoint.delegatedOperations?.length) await Promise.all(checkpoint.delegatedOperations.map(id => delegatedModels.reconcile(id)))
-    const operation = checkpoint.pending
-    if ((operation && outcome === undefined) || checkpoint.delegatedOperations?.length) {
-      await save()
-      return
+    if (checkpoint.delegatedOperations?.length) {
+      await Promise.race([
+        Promise.all(checkpoint.delegatedOperations.map(id => delegatedModels.reconcile(id))),
+        new Promise<void>(resolve => setTimeout(resolve, 1_000)),
+      ])
     }
+    const operation = checkpoint.pending
     let error: string | undefined = mcpResultUncertain ? uncertainConnectorResult : undefined
     if (operation && outcome === 'succeeded') {
       error = await restoreStoppedAnswer(operation.id)
@@ -1298,6 +1303,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
       const state = outcome === 'succeeded' ? 'completed' : outcome === 'failed' ? 'failed' : 'stopped'
       recordExecution({ kind: 'model', id: operation.id, state })
     }
+    checkpoint.delegatedOperations = undefined
     checkpoint.pending = undefined
     checkpoint.stopRequested = undefined
     checkpoint.status = outcome === 'failed' ? 'failed' : 'stopped'
@@ -1306,7 +1312,7 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
   }
 
   async function restoreStoppedAnswer(id: string) {
-    const deadline = AbortSignal.timeout(8_000)
+    const deadline = AbortSignal.timeout(2_500)
     try {
       const response = await replayCompletedModelOperation(id, task.token,
         failedToken => refreshSessionToken(task, input.userId, failedToken), deadline)

@@ -342,11 +342,29 @@ func (s *BrowserModelOperations) Cancel(ctx context.Context, userID int64, id st
 		key := browserModelKey{userID: userID, id: id}
 		s.mu.Lock()
 		delete(s.hot, key)
-		if stream := s.live[key]; stream != nil {
+		stream := s.live[key]
+		if stream != nil {
 			stream.markCancelled(purge)
 			stream.cancel()
 		}
 		s.mu.Unlock()
+		// 取消信号下发后在服务端短等上游流收敛（最长 1 秒），直接返回终态减少前端轮询等待
+		if stream != nil && receipt.Status == BrowserModelRunning {
+			waitCtx, stopWait := context.WithTimeout(ctx, time.Second)
+			defer stopWait()
+			for {
+				latest, _, changed := stream.eventsAfter(math.MaxInt)
+				if latest.Status != BrowserModelRunning {
+					receipt = latest
+					break
+				}
+				select {
+				case <-changed:
+				case <-waitCtx.Done():
+					return receipt, nil
+				}
+			}
+		}
 	}
 	return receipt, err
 }

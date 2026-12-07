@@ -42,6 +42,7 @@ interface RunController {
   pendingReplay: boolean
   waitingToFinish: boolean
   replayTimeout?: number
+  stopForceTimer?: number
   suppressUnread?: boolean
   finishedAt?: number
 }
@@ -293,6 +294,8 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     if (controller.subscribeToRun) document.removeEventListener('visibilitychange', controller.subscribeToRun)
     controller.subscribeToRun = undefined
     window.clearTimeout(controller.replayTimeout)
+    window.clearTimeout(controller.stopForceTimer)
+    controller.stopForceTimer = undefined
     current.terminate()
     controller.worker = undefined
     controller.finishedAt = Date.now()
@@ -751,8 +754,29 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   function stop(targetSessionId?: string) {
     const slot = resolveSlotForSession(targetSessionId)
     if (!slot) return
-    slot.controller.extensionScope?.abort()
-    slot.controller.worker?.postMessage({ type: 'stop', expectedTurnId: slot.run.checkpoint?.runId } satisfies NativeWorkerCommand)
+    const { run, controller } = slot
+    controller.extensionScope?.abort()
+    // 点击停止立即切到 stopping 阶段提供即时 UI 反馈，不等 Worker 往返
+    if (run.busy && run.phase?.kind !== 'stopping') {
+      setPhase(run, controller, { kind: 'stopping' })
+    }
+    const current = controller.worker
+    current?.postMessage({ type: 'stop', expectedTurnId: run.checkpoint?.runId } satisfies NativeWorkerCommand)
+    // 兜底硬杀：若 Worker 卡在慢工具、同步计算或网络回执中超过 2.5 秒仍未退出，直接强杀并立即解锁对话
+    if (current && controller.stopForceTimer === undefined) {
+      controller.stopForceTimer = window.setTimeout(() => {
+        if (controller.worker !== current) return
+        if (run.checkpoint) {
+          run.checkpoint = {
+            ...run.checkpoint,
+            status: 'stopped',
+            stopRequested: undefined,
+            pending: undefined,
+          }
+        }
+        finishWorker(run, controller, current, true)
+      }, 2_500)
+    }
   }
 
   function stopChild(expectedTurnId: string, childId: string, targetSessionId?: string) {

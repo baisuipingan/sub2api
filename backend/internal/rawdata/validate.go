@@ -12,7 +12,35 @@ import (
 
 const maxScanValue = 1 << 20
 
-var credentialPattern = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{30,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[a-z0-9_-]{7,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}|Bearer[[:space:]]+[a-z0-9_.+/-]{12,}|[?&](?:key|api[-_]?key|access_token|x-amz-(?:credential|signature|security-token)|x-goog-(?:credential|signature)|signature|sig)=|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+// 仅匹配带左边界、大小写精确的真实密钥/凭据特征，避免将 task-xxx / disk-xxx / risk-xxx 等正常代码词误判为 sk- 密钥
+var credentialPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})|(?i:[?&](?:api[-_]?key|access_token|x-amz-(?:credential|signature|security-token)|x-goog-(?:credential|signature))=)|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----`)
+
+// bodyCredentialKey 仅拦截正文中明确的密钥字段（且要求值为非空字符串，不误杀 tool schema 的对象定义或普通 password/cookie/authorization 字段）
+func bodyCredentialKey(key string) bool {
+	var normalized [64]byte
+	size := 0
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		switch {
+		case ch >= 'A' && ch <= 'Z':
+			ch += 'a' - 'A'
+		case ch == '-' || ch == '_' || ch == ' ':
+			continue
+		}
+		if size == len(normalized) {
+			return false
+		}
+		normalized[size] = ch
+		size++
+	}
+	switch string(normalized[:size]) {
+	case "apikey", "xapikey", "xgoogapikey", "secretaccesskey", "clientsecret", "privatekey", "proxycredentials",
+		"xamzcredential", "xamzsignature", "xamzsecuritytoken", "xgoogcredential", "xgoogsignature":
+		return true
+	default:
+		return false
+	}
+}
 
 func credentialKey(key string) bool {
 	var normalized [64]byte
@@ -152,9 +180,10 @@ func (s credentialScanner) json(data []byte) string {
 		}
 		if next := bytes.TrimLeft(data[end+1:], " \r\n\t"); len(next) > 0 && next[0] == ':' {
 			key := string(value)
-			if credentialKey(key) {
+			if bodyCredentialKey(key) {
 				field := bytes.TrimLeft(next[1:], " \r\n\t")
-				if !bytes.HasPrefix(field, []byte("null")) && !bytes.HasPrefix(field, []byte("\"\"")) {
+				// 仅当值为非空字符串字面量时拦截，避免把工具定义里的 JSON Schema 对象误判为凭据泄漏
+				if len(field) >= 3 && field[0] == '"' && !bytes.HasPrefix(field, []byte("\"\"")) {
 					return "credential_detected"
 				}
 			}

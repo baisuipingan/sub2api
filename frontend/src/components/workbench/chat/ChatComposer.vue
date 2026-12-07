@@ -69,7 +69,15 @@
               />
             </svg>
           </button>
-          <button type="button" class="bs-chat-submit" :title="submitTitle" :aria-label="submitLabel" :disabled="!showStop && !canSend" @click="pressAction">
+          <button
+            type="button"
+            class="bs-chat-submit"
+            :class="{ 'opacity-60 cursor-wait': showStop && stopping }"
+            :title="submitTitle"
+            :aria-label="submitLabel"
+            :disabled="(showStop && stopping) || (!showStop && !canSend)"
+            @click="pressAction"
+          >
             <span v-if="showStop" class="bs-chat-stop-square" aria-hidden="true"></span>
             <Icon v-else name="arrowUp" size="md" />
           </button>
@@ -151,7 +159,7 @@ import type { AccountFile } from '@/api/workbenchChat'
 import { formatScaled } from '@/utils/pricing'
 import './composer.css'
 
-const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; waiting?: boolean; steeringPending?: boolean; steeringDisabled?: boolean; elevated?: boolean; uploading?: boolean; preparingAttachments?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[]; attachmentAvailability?: (file: ChatResource) => string; commands?: ComposerCommand[]; commandMenuPlacement?: 'above' | 'below'; placeholderOverride?: string; contextUsage?: ContextUsageInfo }>(), { maxFiles: 10 })
+const props = withDefaults(defineProps<{ modelValue: string; model: string; models: ChatModel[]; effort: string; webSearch: boolean; attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; busy?: boolean; stopping?: boolean; waiting?: boolean; steeringPending?: boolean; steeringDisabled?: boolean; elevated?: boolean; uploading?: boolean; preparingAttachments?: boolean; error?: string; searchEnabled?: boolean; searchUnavailableReason?: string; searchPricePer1000Usd?: number; uploadsEnabled?: boolean; resourcesEnabled?: boolean; workspaceFilesEnabled?: boolean; maxFiles?: number; attachmentExtensions?: string[]; attachmentAvailability?: (file: ChatResource) => string; commands?: ComposerCommand[]; commandMenuPlacement?: 'above' | 'below'; placeholderOverride?: string; contextUsage?: ContextUsageInfo }>(), { maxFiles: 10 })
 const emit = defineEmits<{ 'update:modelValue': [value: string]; 'update:model': [value: string]; 'update:effort': [value: string]; 'update:webSearch': [value: boolean]; send: []; steer: []; stop: []; files: [files: File[]]; selectResources: [files: AccountFile[]]; removeAttachment: [id: string]; clearEdit: []; openWorkspaceFiles: []; command: [id: string]; compactContext: [] }>()
 const editor = ref<InstanceType<typeof ComposerEditor> | null>(null), fileInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false), pickerOpen = ref(false)
@@ -191,7 +199,7 @@ const effortOptions = computed(() => {
 })
 const hasDraft = computed(() => Boolean(props.modelValue.trim()))
 const showStop = computed(() => props.busy && !props.waiting && !hasDraft.value)
-const submitLabel = computed(() => showStop.value ? '停止生成' : props.busy && !props.waiting ? '发送引导' : '发送消息')
+const submitLabel = computed(() => showStop.value ? (props.stopping ? '正在停止…' : '停止生成') : props.busy && !props.waiting ? '发送引导' : '发送消息')
 const submitTitle = computed(() => {
   if (submitLabel.value === '发送引导' && props.steeringPending) return '正在发送引导'
   return submitLabel.value
@@ -212,8 +220,11 @@ function send() {
 }
 
 function pressAction() {
-  if (showStop.value) emit('stop')
-  else send()
+  if (showStop.value) {
+    if (!props.stopping) emit('stop')
+  } else {
+    send()
+  }
 }
 function toggleSearch() {
   if (props.disabled || props.busy || props.waiting) return

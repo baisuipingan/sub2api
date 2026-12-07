@@ -76,3 +76,32 @@ func TestCaptureRejectsRotatedAgentAssertionAndProxyCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialScannerAvoidsCodingPromptFalsePositives(t *testing.T) {
+	scanner := credentialScanner{known: []string{"sk-real-gateway-secret-999999"}}
+	// 正常代码/提示词（含 task-xxx、risk-xxx、工具 JSON Schema、文档 URL ?key=、示例代码 Bearer 占位符）不应被误杀
+	safeSamples := []string{
+		`{"input":"check task-management-service and disk-usage-report and risk-control-panel"}`,
+		`{"tools":[{"type":"function","name":"login","parameters":{"type":"object","properties":{"password":{"type":"string"},"authorization":{"type":"string"},"api_key":{"type":"string"}}}}]}`,
+		`{"input":"fetch https://example.com/docs?key=demo&sig=preview with Authorization: Bearer your_token_placeholder"}`,
+		`{"input":"ASK-12345678901234567890 is an uppercase issue code"}`,
+	}
+	for _, sample := range safeSamples {
+		if reason := scanner.json([]byte(sample)); reason != "" {
+			t.Fatalf("expected safe coding prompt to pass, got %q for %s", reason, sample)
+		}
+	}
+
+	// 真实密钥仍必须严格拦截
+	unsafeSamples := []string{
+		`{"input":"leak sk-real-gateway-secret-999999"}`,
+		`{"input":"key=sk-proj-1234567890abcdefghij"}`,
+		`{"api_key":"real-secret-value"}`,
+		`{"input":"-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"}`,
+	}
+	for _, sample := range unsafeSamples {
+		if reason := scanner.json([]byte(sample)); reason != "credential_detected" {
+			t.Fatalf("expected secret sample to be rejected, got %q for %s", reason, sample)
+		}
+	}
+}
