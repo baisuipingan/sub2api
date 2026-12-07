@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/googleapi"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -341,6 +340,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	// 检查平台：优先使用强制平台（/antigravity 路由，中间件已设置 request.Context），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
+	if service.IsWorkbenchGatewayRequest(c.Request.Context()) && effectivePlatform != service.PlatformGemini {
+		service.MarkWorkbenchGatewayFailure(c.Request.Context(), http.StatusServiceUnavailable, "MODEL_ROUTE_CHANGED")
+		googleError(c, http.StatusServiceUnavailable, "Native Gemini route is unavailable")
+		return
+	}
 	if !middleware.HasForcePlatform(c) {
 		if effectivePlatform != service.PlatformGemini &&
 			!servesCompositeAntigravityGemini(apiKey, effectivePlatform) {
@@ -440,7 +444,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	// 2) billing eligibility check (after wait)
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gemini.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := workbenchAwareBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -452,7 +456,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body))
 	if err != nil {
 		reqLog.Info("gemini.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := workbenchAwareBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -462,10 +466,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	defer inflightRelease()
 
 	// 3) select account (sticky session based on request body)
-	// 优先使用 Gemini CLI 的会话标识（privileged-user-id + tmp 目录哈希）
-	sessionHash := ""
+	// 工作台使用对话 ID，其他请求优先使用 Gemini CLI 标识。
+	sessionHash, workbenchSessionHash := "", ""
 	if cachedContentBinding == nil {
-		sessionHash = geminiWorkbenchSessionHash(c, apiKey.ID, urlModel)
+		workbenchSessionHash = workbenchConversationSessionHash(c, apiKey.ID, service.PlatformGemini, urlModel)
+		sessionHash = workbenchSessionHash
 		if sessionHash == "" {
 			sessionHash = extractGeminiCLISessionHash(c, body)
 		}
@@ -523,6 +528,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					platform,
 					modelName,
 				)
+				if workbenchSessionHash != "" {
+					// An exact Workbench conversation owns its digest fallback.
+					geminiPrefixHash += ":" + workbenchSessionHash
+				}
 
 				// 查找会话
 				foundUUID, foundAccountID, foundMatchedChain, found := h.gatewayService.FindGeminiSession(
@@ -616,6 +625,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					diagPlatform = service.PlatformAntigravity
 				}
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, diagPlatform)
+				classifySelectionFailureError(err, cls).markWorkbench(c)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -641,6 +651,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature
@@ -672,6 +685,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
+				markWorkbenchUpstreamUnavailable(c)
 				googleError(c, http.StatusServiceUnavailable, "No available Gemini accounts")
 				return
 			}
@@ -684,6 +698,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					zap.Int64("account_id", account.ID),
 					zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
 				)
+				service.MarkWorkbenchGatewayFailure(c.Request.Context(), http.StatusTooManyRequests, gatewayQueueFullCode)
 				googleError(c, http.StatusTooManyRequests, "Too many pending requests, please retry later")
 				return
 			}
@@ -772,6 +787,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
+		service.MarkWorkbenchGatewayNativeUsage(c.Request.Context(), result)
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
@@ -887,6 +903,7 @@ func (h *GatewayHandler) handleGeminiFailoverExhausted(c *gin.Context, failoverE
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
+	markWorkbenchTerminalUpstreamFailure(c, failoverErr)
 
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
@@ -960,6 +977,7 @@ func googlePlatformError(c *gin.Context, status int, message string) {
 // googleErrorWithType 以 Google 错误格式回写错误，并向 ops 登记错误类型与错误码（Google 错误体没有 type 字段），
 // 与 Claude / OpenAI 格式错误同口径分类；errType 为空时不登记。
 func googleErrorWithType(c *gin.Context, status int, errType, code, message string) {
+	markWorkbenchGatewayResponse(c, status, errType, code)
 	service.SetOpsLocalErrorType(c, errType, code)
 	c.JSON(status, gin.H{
 		"error": gin.H{
@@ -1076,17 +1094,6 @@ func extractGeminiCLISessionHash(c *gin.Context, body []byte) string {
 
 	// 如果没有 privileged-user-id，直接使用 tmp 目录哈希
 	return tmpDirHash
-}
-
-func geminiWorkbenchSessionHash(c *gin.Context, apiKeyID int64, model string) string {
-	// Only the in-process workbench supplies this context value and header.
-	// Keep signed tool exchanges on their supplier when earlier history changes.
-	groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64)
-	sessionID := c.GetHeader("session_id")
-	if !ok || groupID <= 0 || uuid.Validate(sessionID) != nil {
-		return ""
-	}
-	return service.DeriveSessionHashFromSeed("gemini-workbench:" + strconv.FormatInt(apiKeyID, 10) + ":" + model + ":" + sessionID)
 }
 
 // truncateDigestChain 截断摘要链用于日志显示

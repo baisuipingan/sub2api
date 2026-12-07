@@ -1,241 +1,185 @@
 <template>
-  <div v-if="previewFile" class="bs-chat h-[68dvh] overflow-hidden">
-    <ResourcePreview :key="previewFile.version_id" :file="previewFile" :files="[previewFile]"
-      :load-access="getWorkbenchChatResourceAccess" read-only hide-fullscreen @close="previewFile = null"
-      @preview="file => { if (!file) previewFile = null }" />
-  </div>
-  <div v-show="!previewFile" class="min-w-0">
+  <div class="min-w-0">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-3 dark:border-dark-700">
       <div class="min-w-0">
-        <h4 class="break-words text-sm font-semibold">{{ title || '会话记录' }}</h4>
-        <p v-if="trace" class="mt-1 break-all text-xs text-gray-500">{{ trace.user_name || trace.user_email }}</p>
+        <h4 class="break-words text-sm font-semibold">{{ entry.title }}</h4>
+        <p class="mt-1 break-all text-xs text-gray-500">{{ entry.user_name || entry.user_email }}</p>
       </div>
-      <div class="flex gap-1 md:hidden">
+      <div v-if="selected" class="flex gap-1 md:hidden">
         <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :aria-pressed="!showCalls" @click="showCalls = false">会话</button>
         <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :aria-pressed="showCalls" @click="showCalls = true">调用</button>
       </div>
     </header>
 
-    <div class="grid h-[62dvh] min-h-56 min-w-0 md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-      <section ref="scroll" aria-label="会话消息" tabindex="0" class="min-w-0 overflow-auto overscroll-contain py-3 md:pr-4"
-        :class="{ 'hidden md:block': showCalls }" @scroll.passive="onScroll">
-        <div v-if="hasMore || historyError" class="mb-3 flex flex-wrap items-center justify-center gap-2 text-xs">
-          <p v-if="historyError" role="alert" class="text-red-600 dark:text-red-400">{{ historyError }}</p>
-          <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :disabled="historyLoading" @click="loadHistory">
-            {{ historyLoading ? '载入中…' : historyError ? '重试' : '加载更早的消息' }}
+    <div class="bs-chat grid h-[62dvh] min-h-56 min-w-0 md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+      <section ref="scroll" aria-label="会话消息" tabindex="0" class="min-w-0 overflow-auto overscroll-contain py-3 md:pr-4" :class="{ 'hidden md:block': showCalls }">
+        <div v-if="before || error" class="mb-3 flex flex-wrap items-center justify-center gap-2 text-xs">
+          <p v-if="error" role="alert" class="text-red-600 dark:text-red-400">{{ error }}</p>
+          <button type="button" class="btn btn-secondary px-2 py-1 text-xs" :disabled="loading" @click="load">
+            {{ loading ? '载入中…' : error ? '重试' : '加载更早的消息' }}
           </button>
         </div>
-        <LoadingSpinner v-if="historyLoading && !messages.length" />
-        <p v-else-if="!messages.length && !historyError" class="py-6 text-center text-sm text-gray-500">暂无会话消息</p>
+        <LoadingSpinner v-if="loading && !turns.length" />
+        <p v-else-if="!turns.length && !legacy.length && !error" class="py-6 text-center text-sm text-gray-500">暂无会话消息</p>
         <ol class="divide-y divide-gray-100 dark:divide-dark-700">
-          <li v-for="message in messages" :key="message.id" :data-message-id="message.id"
-            class="min-w-0 px-2 py-3 sm:px-3" :class="message.run_id === selectedRun ? 'bg-primary-50/70 dark:bg-primary-950/30' : ''">
-            <div class="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
-              <strong class="text-gray-800 dark:text-gray-200">{{ message.role === 'user' ? '用户' : '助手' }}</strong>
-              <time :datetime="message.created_at">{{ officeTime(message.created_at) }}</time>
-              <span v-if="message.role === 'assistant'">{{ runs.get(message.run_id)?.model }}</span>
-              <span v-if="message.role === 'user' && runs.get(message.run_id)?.regeneration_of">重试</span>
-              <button v-if="message.role === 'user'" type="button" class="ml-auto text-primary-600 hover:underline dark:text-primary-400"
-                :aria-pressed="selectedRun === message.run_id" @click="selectRun(message.run_id)">调用明细</button>
+          <li v-for="message in legacy" :key="message.id" class="min-w-0 px-2 py-3 sm:px-3">
+            <p class="mb-1 text-xs text-gray-500">{{ message.role === 'user' ? '用户' : '助手' }} · {{ displayTime(message.created_at) }}</p>
+            <p v-if="message.role === 'user'" class="whitespace-pre-wrap break-words text-sm">{{ message.text }}</p>
+            <ChatMarkdown v-else :content="message.text" class="text-sm" />
+          </li>
+          <li v-for="turn in turns" :key="turn.id" class="min-w-0 px-2 py-3 sm:px-3" :class="{ 'bg-primary-50/70 dark:bg-primary-950/30': turn.id === selected?.id }">
+            <div class="mb-1 flex flex-wrap items-center gap-2 text-xs text-gray-500">
+              <span v-if="turn.replace_turn_id">重新生成</span>
+              <span v-if="replaced.has(turn.id)">已被替换</span>
+              <button type="button" class="ml-auto text-primary-600 hover:underline dark:text-primary-400" :aria-pressed="turn.id === selected?.id" @click="select(turn)">调用明细</button>
             </div>
-            <p v-if="message.role === 'user'" class="whitespace-pre-wrap break-words text-sm leading-relaxed">{{ chatText(message.content) }}</p>
-            <ChatMarkdown v-else :content="chatText(message.content)" :files="filesFor(message)" class="text-sm" @preview="openPreview" />
-            <div v-if="filesFor(message).length" class="mt-2 flex flex-wrap gap-2">
-              <button v-for="file in filesFor(message)" :key="file.version_id" type="button"
-                class="btn btn-secondary gap-1 px-2 py-1 text-xs" @click="openPreview(file)">
-                <Icon name="document" size="sm" /><span class="break-all">{{ file.name }}</span>
-              </button>
+            <div v-for="message in turn.messages" :key="message.id" class="mb-3">
+              <p class="mb-1 text-xs text-gray-500">
+                <strong class="text-gray-800 dark:text-gray-200">{{ message.role === 'user' ? '用户' : '助手' }}</strong>
+                <time class="ml-2" :datetime="message.created_at">{{ displayTime(message.created_at) }}</time>
+              </p>
+              <p v-if="message.role === 'user'" class="whitespace-pre-wrap break-words text-sm">{{ message.text }}</p>
+              <ChatMarkdown v-else :content="message.text" class="text-sm" />
             </div>
+            <ul v-if="turn.files?.length" class="flex flex-wrap gap-2">
+              <li v-for="file in turn.files" :key="file.version_id" class="flex items-center gap-1.5 rounded-md border border-gray-200 px-2 py-1 text-xs dark:border-dark-700">
+                <Icon name="document" size="sm" class="shrink-0" />
+                <button v-if="file.state === 'synced' && file.cloud_version_id" type="button" class="break-all text-primary-600 hover:underline dark:text-primary-400" @click="openFile(file)">{{ file.name }}</button>
+                <span v-else class="break-all text-gray-500">{{ file.name }} · {{ file.state === 'pending' ? '待同步' : '仅原设备' }}</span>
+              </li>
+            </ul>
+            <details v-if="turn.citations?.length" class="mt-2 text-xs text-gray-600 dark:text-gray-400">
+              <summary class="cursor-pointer">参考资料 {{ turn.citations.length }}</summary>
+              <ul class="mt-1 space-y-1">
+                <li v-for="(citation, index) in turn.citations" :key="index" class="break-all">
+                  <a v-if="safeCitation(citation.url)" :href="safeCitation(citation.url)" target="_blank" rel="noopener noreferrer" class="text-primary-600 hover:underline dark:text-primary-400">{{ citation.title }}</a>
+                  <span v-else>{{ citation.title }}</span>
+                </li>
+              </ul>
+            </details>
           </li>
         </ol>
       </section>
 
-      <aside class="min-w-0 overflow-auto overscroll-contain py-3 md:border-l md:border-gray-200 md:pl-4 md:dark:border-dark-700"
-        :class="{ 'hidden md:block': !showCalls }" aria-label="本轮调用明细">
-        <LoadingSpinner v-if="traceLoading" />
-        <p v-else-if="traceError" role="alert" class="text-sm text-red-600 dark:text-red-400">
-          {{ traceError }} <button type="button" class="font-medium text-primary-600" @click="loadTrace(selectedRun)">重试</button>
-        </p>
-        <template v-else-if="trace">
-          <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h5 class="break-all text-sm font-semibold">{{ trace.run.model }}</h5>
-            <StatusBadge :status="officeStatusVariant(trace.run.status)" :label="officeStatusLabels[trace.run.status] || trace.run.status" />
-          </div>
-          <p class="mt-1 text-xs text-gray-500">{{ officeTime(trace.run.created_at) }} · {{ officeDuration(trace.run) }}</p>
-          <p class="mt-1 text-xs text-gray-500">模型 {{ trace.run.model_calls || 0 }} · 工具 {{ trace.run.tool_calls || 0 }} · {{ officeBilling(totalCredits) }}</p>
-          <p v-if="selectedPromptOutsidePage" class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-2 text-xs text-gray-700 dark:bg-dark-800 dark:text-gray-300">
-            <strong class="mb-1 block">本轮用户输入</strong>{{ chatText(selectedPromptOutsidePage.content) }}
-          </p>
-          <p v-if="trace.run.error_code || trace.run.error_message" class="mt-2 break-words text-xs text-amber-700 dark:text-amber-300">{{ runErrorMessage(trace.run) }}</p>
-          <p v-if="!trace.operations.length" class="mt-4 text-xs text-gray-500">尚无模型或工具调用</p>
-          <ol v-else class="mt-3 divide-y divide-gray-100 border-y border-gray-100 dark:divide-dark-700 dark:border-dark-700">
-            <li v-for="operation in trace.operations" :key="operation.id" class="min-w-0 py-1.5">
-              <ToolOperationDetails v-if="operation.tool" :run-id="trace.run.id" :operation-id="operation.id"
-                :title="operation.tool.title" :status="operation.tool.state" :load-detail="getWorkbenchChatToolDetail"
-                :can-preview="file => !!file.mime" show-version @preview="openPreview" />
-              <details v-else class="py-1 text-xs">
-                <summary class="cursor-pointer break-words leading-relaxed">
-                  <strong>{{ operation.kind === 'model' ? '模型调用' : '工具调用' }}</strong>
-                  <span class="ml-2 text-gray-500">{{ operationLabel(operation) }}<template v-if="operation.usage?.duration_ms != null"> · {{ (operation.usage.duration_ms / 1000).toFixed(1) }} 秒</template></span>
-                  <span v-if="operation.usage?.settled" class="ml-2 text-gray-500">{{ officeBilling(operation.usage.charge_credits) }}</span>
-                </summary>
-                <div class="mt-1.5 space-y-1 pl-4">
-                  <p class="break-all font-mono text-gray-500">{{ operation.id }} · {{ officeTime(operation.dispatched_at || operation.created_at) }}</p>
-                  <p v-for="(upstream, index) in operation.usage?.upstreams" :key="index" class="break-words">
-                    {{ upstream.account_name || '#' + upstream.account_id }}<template v-if="upstream.upstream_model"> · {{ upstream.upstream_model }}</template>
-                    <span v-if="upstream.outcome !== 'usage'" class="text-red-600 dark:text-red-400"> · 调用失败 {{ upstream.status_code || '' }}</span>
-                  </p>
-                  <p v-if="operation.usage?.settled" class="text-gray-600 dark:text-gray-400">
-                    输入 {{ officeNumber(operation.usage.input_tokens) }} · 输出 {{ officeNumber(operation.usage.output_tokens) }} · 缓存命中 {{ officeNumber(operation.usage.cache_read_tokens) }}
-                  </p>
-                  <p v-else-if="operation.kind === 'model'" class="text-gray-500">暂无结算记录</p>
-                </div>
-              </details>
-            </li>
-          </ol>
-        </template>
+      <aside v-if="selected" aria-label="本轮调用明细" class="min-w-0 overflow-auto overscroll-contain py-3 md:border-l md:border-gray-200 md:pl-4 md:dark:border-dark-700" :class="{ 'hidden md:block': !showCalls }">
+        <div class="flex flex-wrap items-center gap-2">
+          <h5 class="break-all text-sm font-semibold">{{ selected.policy?.model || selected.messages.find(message => message.model)?.model || '本轮调用' }}</h5>
+          <span class="rounded-md bg-gray-100 px-2 py-0.5 text-xs dark:bg-dark-700">{{ stateLabel(selected.status) }}</span>
+        </div>
+        <p class="mt-1 text-xs text-gray-500">{{ duration(selected.duration_ms) }} · 模型 {{ selected.model_operation_ids?.length ?? 0 }} · 工具 {{ selected.tools?.length ?? 0 }}</p>
+        <p v-if="combinedCost !== undefined" class="mt-1 text-xs text-gray-500">已结算 {{ formatCostFixed(combinedCost, 6) }}</p>
+        <ul v-if="operations.length || selected.tools?.length" class="mt-3 divide-y divide-gray-100 border-y border-gray-100 dark:divide-dark-700 dark:border-dark-700">
+          <li v-for="operation in operations" :key="operation.kind + operation.operation_id" class="py-1.5 text-xs">
+            <details>
+              <summary class="cursor-pointer break-words"><strong>{{ operation.kind === 'model' ? '模型调用' : '搜索用量' }}</strong> · {{ stateLabel(operation.status) }}</summary>
+              <div class="mt-2 space-y-1 break-all pl-4 text-gray-600 dark:text-gray-400">
+                <p class="font-mono">{{ operation.request_id }}</p>
+                <p v-if="operation.kind === 'model'">输入 {{ operation.input_tokens }} · 输出 {{ operation.output_tokens }} · 缓存读 {{ operation.cache_read_tokens }} · 缓存写 {{ operation.cache_write_tokens }}</p>
+                <p>{{ operation.cost_usd === undefined ? '暂无结算记录' : formatCostFixed(operation.cost_usd, 6) }}<template v-if="operation.duration_ms !== undefined"> · {{ duration(operation.duration_ms) }}</template></p>
+              </div>
+            </details>
+          </li>
+          <li v-for="tool in selected.tools" :key="tool.id" class="py-1.5 text-xs">
+            <details>
+              <summary class="cursor-pointer break-words"><strong>{{ tool.title || tool.name }}</strong> · {{ stateLabel(tool.state) }}</summary>
+              <div class="mt-2 space-y-1 break-words pl-4 text-gray-600 dark:text-gray-400">
+                <p v-if="tool.preview">{{ tool.preview }}</p>
+                <p v-if="tool.duration_ms !== undefined">{{ duration(tool.duration_ms) }}</p>
+                <p v-for="(source, index) in tool.sources" :key="index"><a v-if="safeCitation(source.url)" :href="safeCitation(source.url)" target="_blank" rel="noopener noreferrer" class="break-all text-primary-600 hover:underline dark:text-primary-400">{{ source.title }}</a><span v-else>{{ source.title }}</span></p>
+              </div>
+            </details>
+          </li>
+        </ul>
+        <p v-else class="mt-4 text-xs text-gray-500">暂无调用摘要</p>
       </aside>
     </div>
+    <BaseDialog :show="!!preview" title="查看用户文件" width="extra-wide" @close="preview = undefined">
+      <div v-if="preview" class="bs-chat h-[65dvh] overflow-hidden">
+        <WorkbenchAdminResourcePreview :key="preview.version_id" :file="preview" @close="preview = undefined" />
+      </div>
+    </BaseDialog>
+    <TotpStepUpDialog :controller="stepUp" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import {
-  getWorkbenchChatResourceAccess, getWorkbenchChatRun, getWorkbenchChatToolDetail, getWorkbenchConversationPage,
-  type WorkbenchChatOperation, type WorkbenchChatRunDetail,
-} from '@/api/admin/workbench'
-import Icon from '@/components/icons/Icon.vue'
+import { getWorkbenchConversation, type WorkbenchConversationEntry, type WorkbenchConversationUsage } from '@/api/admin/workbenchConversations'
+import type { WorkbenchAdminResource } from '@/api/admin/workbench'
+import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import WorkbenchAdminResourcePreview from '@/components/admin/workbench/WorkbenchAdminResourcePreview.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import StatusBadge from '@/components/common/StatusBadge.vue'
+import Icon from '@/components/icons/Icon.vue'
 import ChatMarkdown from '@/components/workbench/chat/ChatMarkdown.vue'
-import ResourcePreview from '@/components/workbench/chat/ResourcePreview.vue'
-import ToolOperationDetails from '@/components/workbench/chat/ToolOperationDetails.vue'
-import { runErrorMessage } from '@/components/workbench/chat/chatPresentation'
-import { chatError } from '@/stores/workbenchChat'
-import { chatArtifacts, chatText, type ChatArtifact, type ChatMessage, type ChatRun, type ChatToolArtifact } from '@/types/workbenchChat'
-import { officeBilling, officeDuration, officeNumber, officeStatusLabels, officeStatusVariant, officeTime } from './workbenchChatDisplay'
+import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
+import { formatCostFixed } from '@/utils/format'
+import { sanitizeUrl } from '@/utils/url'
+import { chatError } from '@/utils/workbenchChatError'
+import type { NativeConversationFile, NativeConversationTurn, NativeSyncedMessage } from '@/workbench-native/workspace/conversationRecord'
 import '@/components/workbench/chat/chat.css'
 
-const props = defineProps<{ runId: string }>()
-const title = ref('')
-const messages = ref<ChatMessage[]>([])
-const runs = ref(new Map<string, ChatRun>())
-const cursor = ref<number>()
-const hasMore = ref(false)
-const historyLoading = ref(false)
-const historyError = ref('')
-const initialPrompt = ref<ChatMessage>()
-const scroll = ref<HTMLElement | null>(null)
-const selectedRun = ref(props.runId)
-const trace = ref<WorkbenchChatRunDetail>()
-const traceLoading = ref(false)
-const traceError = ref('')
+const { entry } = defineProps<{ entry: WorkbenchConversationEntry }>()
+const turns = ref<NativeConversationTurn[]>([])
+const legacy = ref<NativeSyncedMessage[]>([])
+const usage = ref<Record<string, WorkbenchConversationUsage[]>>({})
+const selected = ref<NativeConversationTurn>()
+const preview = ref<WorkbenchAdminResource>()
+const scroll = ref<HTMLElement>()
+const before = ref<number>()
+const loading = ref(false)
+const error = ref('')
 const showCalls = ref(false)
-const previewFile = ref<ChatArtifact | null>(null)
-let historyRequest: AbortController | undefined
-let traceRequest: AbortController | undefined
+const stepUp = useStepUp()
+let pending: AbortController | undefined
 
-const selectedPromptOutsidePage = computed(() => {
-  const prompt = initialPrompt.value
-  return prompt?.run_id === selectedRun.value && !messages.value.some(message => message.id === prompt.id) ? prompt : undefined
+const operations = computed(() => selected.value ? usage.value[selected.value.id] ?? [] : [])
+const replaced = computed(() => new Set(turns.value.flatMap(turn => turn.replace_turn_id ? [turn.replace_turn_id] : [])))
+const combinedCost = computed(() => {
+  const costs = operations.value.flatMap(op => op.cost_usd !== undefined ? [op.cost_usd] : [])
+  return costs.length ? costs.reduce((total, cost) => total + cost, 0) : undefined
 })
-const totalCredits = computed(() => trace.value?.operations.reduce((sum, operation) => sum + (operation.usage?.charge_credits || 0), 0) ?? 0)
 
-function filesFor(message: ChatMessage) {
-  if (message.role === 'user') return chatArtifacts(message.content)
-  return runs.value.get(message.run_id)?.artifacts ?? chatArtifacts(message.content)
+function duration(ms?: number) { return ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} 秒` }
+function displayTime(value: string) { return new Date(value).toLocaleString() }
+function safeCitation(url?: string) { return sanitizeUrl(url ?? '') || undefined }
+const stateLabels: Record<string, string> = { completed: '已完成', succeeded: '已完成', done: '已完成', failed: '失败', partial: '部分完成', pending: '等待中', running: '运行中', stopped: '已停止', cancelled: '已取消', unknown: '结果待确认', expired: '已过期' }
+function stateLabel(value: string) { return stateLabels[value] || value }
+function select(turn: NativeConversationTurn) { selected.value = turn; showCalls.value = true }
+
+function openFile(file: NativeConversationFile) {
+  if (!file.resource_id || !file.cloud_version_id) return
+  preview.value = { id: file.resource_id, version_id: file.cloud_version_id, name: file.name, mime: file.mime,
+    bytes: file.bytes ?? 0, source: file.source ?? 'upload', created_at: entry.updated_at,
+    user_id: entry.user_id, user_email: entry.user_email, user_name: entry.user_name }
 }
 
-function openPreview(file: ChatToolArtifact) {
-  if (file.mime) previewFile.value = { ...file, id: file.id || file.version_id, mime: file.mime, bytes: file.bytes ?? 0 }
-}
-
-function operationLabel(operation: WorkbenchChatOperation) {
-  const labels: Record<string, string> = { prepared: '已准备', dispatched: '已派发', completed: '已完成', unknown: '结果待确认' }
-  return labels[operation.state] || operation.state
-}
-
-async function loadHistory() {
-  if (historyLoading.value) return
-  const request = new AbortController()
-  historyRequest = request
-  historyLoading.value = true
-  historyError.value = ''
-  const element = scroll.value
-  const previousHeight = element?.scrollHeight ?? 0
-  const previousTop = element?.scrollTop ?? 0
-  const before = cursor.value
+async function load() {
+  if (loading.value) return
+  const controller = pending = new AbortController()
+  const cursor = before.value
+  const priorHeight = scroll.value?.scrollHeight ?? 0
+  const priorTop = scroll.value?.scrollTop ?? 0
+  loading.value = true
+  error.value = ''
   try {
-    const result = await getWorkbenchConversationPage(props.runId, before, request.signal)
-    if (request.signal.aborted) return
-    title.value = result.conversation_title
-    if (result.selected_user_message) initialPrompt.value = result.selected_user_message
-    for (const run of result.runs) runs.value.set(run.id, run)
-    const existing = new Set(messages.value.map(message => message.id))
-    messages.value = [...result.messages.filter(message => !existing.has(message.id)), ...messages.value]
-    cursor.value = result.next_before
-    hasMore.value = Boolean(result.has_more && result.next_before && result.next_before !== before)
+    const detail = await stepUp.run(() => getWorkbenchConversation(entry, cursor, controller.signal))
+    if (controller.signal.aborted) return
+    turns.value = [...detail.turns, ...turns.value]
+    if (detail.legacy_snapshot) legacy.value = detail.legacy_snapshot.messages
+    usage.value = { ...usage.value, ...detail.usage }
+    before.value = detail.previous_before_revision
+    selected.value ??= turns.value.at(-1)
     await nextTick()
-    if (!element || request.signal.aborted) return
-    if (before) {
-      element.scrollTop = previousTop + element.scrollHeight - previousHeight
-      return
-    }
-    const focus = [...element.querySelectorAll<HTMLElement>('[data-message-id]')]
-      .find(item => item.dataset.messageId === initialPrompt.value?.id)
-    element.scrollTop = focus ? focus.getBoundingClientRect().top - element.getBoundingClientRect().top : element.scrollHeight
+    const element = scroll.value
+    if (element && !controller.signal.aborted) element.scrollTop = cursor ? priorTop + element.scrollHeight - priorHeight : element.scrollHeight
   } catch (cause) {
-    if (!request.signal.aborted) historyError.value = chatError(cause)
+    if (!controller.signal.aborted) error.value = isStepUpCancelled(cause) ? '验证已取消。' : chatError(cause)
   } finally {
-    if (historyRequest === request) {
-      historyRequest = undefined
-      historyLoading.value = false
-    }
+    if (pending === controller) loading.value = false
   }
 }
 
-function onScroll() {
-  if (scroll.value && scroll.value.scrollTop <= 72 && hasMore.value && !historyError.value) void loadHistory()
-}
-
-async function loadTrace(id: string) {
-  traceRequest?.abort()
-  const request = new AbortController()
-  traceRequest = request
-  trace.value = undefined
-  traceError.value = ''
-  traceLoading.value = true
-  try {
-    const result = await getWorkbenchChatRun(id, request.signal)
-    if (!request.signal.aborted) trace.value = result
-  } catch (cause) {
-    if (!request.signal.aborted) traceError.value = chatError(cause)
-  } finally {
-    if (traceRequest === request) {
-      traceRequest = undefined
-      traceLoading.value = false
-    }
-  }
-}
-
-function selectRun(id: string) {
-  showCalls.value = true
-  if (selectedRun.value === id) return
-  selectedRun.value = id
-  void loadTrace(id)
-}
-
-onMounted(() => {
-  void loadHistory()
-  void loadTrace(props.runId)
-})
-onBeforeUnmount(() => {
-  historyRequest?.abort()
-  traceRequest?.abort()
-})
+onMounted(() => { void load() })
+onBeforeUnmount(() => pending?.abort())
 </script>
-
-<style scoped>
-section[aria-label="会话消息"] { overflow-anchor: none; }
-</style>

@@ -1,15 +1,21 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import zhWorkbench from '@/i18n/locales/zh/workbench'
 import ComposerFilePicker from '../ComposerFilePicker.vue'
 import { workbenchChatApi } from '@/api/workbenchChat'
 import type { ChatArtifact } from '@/types/workbenchChat'
 
-vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { resources: vi.fn(), access: vi.fn(), attachGalleryImage: vi.fn() } }))
+vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { resources: vi.fn(), access: vi.fn() } }))
+const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: zhWorkbench } })
 const first: ChatArtifact = { id: 'resource-1', version_id: 'version-1', name: '说明.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: 1024 }
 const second: ChatArtifact = { id: 'resource-2', version_id: 'version-2', name: '图片.png', mime: 'image/png', bytes: 2000 }
 const third: ChatArtifact = { id: 'resource-3', version_id: 'version-3', name: '数据.xlsx', mime: 'application/octet-stream', bytes: 3000 }
 let wrapper: ReturnType<typeof mount> | undefined
-const global = { stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }, SearchInput: { props: ['modelValue'], emits: ['update:modelValue'], template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' } } }
+const global = {
+  plugins: [i18n],
+  stubs: { BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' }, Select: true },
+}
 beforeEach(() => { vi.mocked(workbenchChatApi.resources).mockResolvedValue({ items: [first, second, third] }) })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.clearAllMocks() })
 
@@ -35,10 +41,17 @@ describe('Authorized composer file selection', () => {
     await flushPromises()
     await wrapper.find('.bs-composer-picker-more').trigger('click')
     await flushPromises()
-    expect(workbenchChatApi.resources).toHaveBeenLastCalledWith('next')
+    expect(workbenchChatApi.resources).toHaveBeenLastCalledWith('next', expect.any(Object), expect.any(AbortSignal))
     expect(wrapper.findAll('input[type=checkbox]')).toHaveLength(3)
     await wrapper.findAll('input[type=checkbox]')[0]!.setValue(true)
-    await wrapper.find('input:not([type=checkbox])').setValue('图片')
+    vi.mocked(workbenchChatApi.resources).mockResolvedValueOnce({ items: [second] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await wrapper.find('input:not([type=checkbox])').setValue('图片')
+      await vi.advanceTimersByTimeAsync(250)
+    } finally { vi.useRealTimers() }
+    await flushPromises()
+    expect(workbenchChatApi.resources).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ q: '图片' }), expect.any(AbortSignal))
     expect(wrapper.findAll('input[type=checkbox]')).toHaveLength(1)
     await wrapper.find('.btn-primary').trigger('click')
     expect(wrapper.emitted('select')).toEqual([[[first]]])
@@ -57,20 +70,4 @@ describe('Authorized composer file selection', () => {
     expect(wrapper.text()).not.toContain('说明.docx')
   })
 
-  it('adopts only a confirmed gallery selection', async () => {
-    const image = { ...second, id: 'studio-image', source: 'gallery' as const }
-    vi.mocked(workbenchChatApi.resources).mockResolvedValueOnce({ items: [first] }).mockResolvedValueOnce({ items: [image] })
-    vi.mocked(workbenchChatApi.attachGalleryImage).mockResolvedValue({ ...image, id: 'office-image' })
-    wrapper = mount(ComposerFilePicker, { props: { show: true, attachments: [], attachmentExtensions: ['.docx', '.png'] }, global })
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '云端图库')!.trigger('click')
-    await flushPromises()
-    await wrapper.get<HTMLInputElement>('input[type=checkbox]').setValue(true)
-    expect(workbenchChatApi.resources).toHaveBeenLastCalledWith(undefined, 'gallery')
-    expect(workbenchChatApi.attachGalleryImage).not.toHaveBeenCalled()
-    await wrapper.get('.btn-primary').trigger('click')
-    await flushPromises()
-    expect(workbenchChatApi.attachGalleryImage).toHaveBeenCalledWith('studio-image')
-    expect(wrapper.emitted('select')).toEqual([[[{ ...image, id: 'office-image' }]]])
-  })
 })

@@ -46,6 +46,7 @@ type dashboardSnapshotV2Filters struct {
 	Stream                *bool
 	NativeCompactionV2    *bool
 	BillingType           *int8
+	BillingMode           string
 	UpstreamModelMismatch *bool
 }
 
@@ -62,6 +63,7 @@ type dashboardSnapshotV2CacheKey struct {
 	Stream                *bool  `json:"stream"`
 	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
 	BillingType           *int8  `json:"billing_type"`
+	BillingMode           string `json:"billing_mode,omitempty"`
 	UpstreamModelMismatch *bool  `json:"upstream_model_mismatch"`
 	IncludeStats          bool   `json:"include_stats"`
 	IncludeTrend          bool   `json:"include_trend"`
@@ -109,6 +111,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		Stream:                filters.Stream,
 		NativeCompactionV2:    filters.NativeCompactionV2,
 		BillingType:           filters.BillingType,
+		BillingMode:           filters.BillingMode,
 		UpstreamModelMismatch: filters.UpstreamModelMismatch,
 		IncludeStats:          includeStats,
 		IncludeTrend:          includeTrend,
@@ -161,7 +164,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	resp := &dashboardSnapshotV2Response{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		StartDate:   startTime.Format("2006-01-02"),
-		EndDate:     endTime.Add(-24 * time.Hour).Format("2006-01-02"),
+		EndDate:     endTime.AddDate(0, 0, -1).Format("2006-01-02"),
 		Granularity: granularity,
 	}
 
@@ -191,6 +194,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.Stream,
 			filters.NativeCompactionV2,
 			filters.BillingType,
+			filters.BillingMode,
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
@@ -208,11 +212,13 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.APIKeyID,
 			filters.AccountID,
 			filters.GroupID,
+			filters.Model,
 			usagestats.ModelSourceRequested,
 			filters.RequestType,
 			filters.Stream,
 			filters.NativeCompactionV2,
 			filters.BillingType,
+			filters.BillingMode,
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
@@ -230,10 +236,12 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.APIKeyID,
 			filters.AccountID,
 			filters.GroupID,
+			filters.Model,
 			filters.RequestType,
 			filters.Stream,
 			filters.NativeCompactionV2,
 			filters.BillingType,
+			filters.BillingMode,
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
@@ -255,7 +263,8 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 
 func parseDashboardSnapshotV2Filters(c *gin.Context) (*dashboardSnapshotV2Filters, error) {
 	filters := &dashboardSnapshotV2Filters{
-		Model: strings.TrimSpace(c.Query("model")),
+		Model:       strings.TrimSpace(c.Query("model")),
+		BillingMode: strings.TrimSpace(c.Query("billing_mode")),
 	}
 
 	if userIDStr := strings.TrimSpace(c.Query("user_id")); userIDStr != "" {

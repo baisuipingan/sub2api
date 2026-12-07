@@ -13,37 +13,11 @@ import {
   type ReleaseInfo
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
-import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
-
-/**
- * 侧栏折叠状态的持久化键。
- * 存在 store 外部，避免 defineStore 内的初始化顺序问题。
- */
-const SIDEBAR_COLLAPSED_KEY = 'sidebar_collapsed'
-
-/** 读取持久化的折叠状态；无记录或读取失败时默认展开 */
-function readSidebarCollapsed(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-/** 写入折叠状态；隐私模式等 localStorage 不可用时静默失败 */
-function persistSidebarCollapsed(collapsed: boolean): void {
-  try {
-    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0')
-  } catch {
-    // 忽略：存储不可用不应影响交互
-  }
-}
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
 
-  // 侧栏折叠状态：默认展开，用户选择会持久化到 localStorage
-  const sidebarCollapsed = ref<boolean>(readSidebarCollapsed())
+  const sidebarCollapsed = ref<boolean>(false)
   const mobileOpen = ref<boolean>(false)
   const sidebarScrollTop = ref<number>(0)
   const loading = ref<boolean>(false)
@@ -54,10 +28,6 @@ export const useAppStore = defineStore('app', () => {
   const publicSettingsLoading = ref<boolean>(false)
   const siteName = ref<string>('Sub2API')
   const siteLogo = ref<string>('')
-  /** 充值按钮跳转模式：internal 走站内 /purchase，custom 走自定义链接（如卡网） */
-  const rechargeLinkMode = ref<'internal' | 'custom'>('internal')
-  /** 自定义充值链接 */
-  const rechargeCustomUrl = ref<string>('')
   const siteVersion = ref<string>('')
   const contactInfo = ref<string>('')
   const apiBaseUrl = ref<string>('')
@@ -71,12 +41,12 @@ export const useAppStore = defineStore('app', () => {
   const currentVersion = ref<string>('')
   const upstreamVersion = ref<string>('')
   const latestVersion = ref<string>('')
+  const versionWarning = ref<string>('')
   const hasUpdate = ref<boolean>(false)
   const buildType = ref<string>('source')
-  const updateMode = ref<'self' | 'external' | 'manual'>('self')
-  const canSelfUpdate = ref<boolean>(true)
   const releaseInfo = ref<ReleaseInfo | null>(null)
-  const versionWarning = ref<string>('')
+  let lastVersionCheck = 0
+  const versionCacheTTL = 20 * 60 * 1000
 
   // Auto-incrementing ID for toasts
   let toastIdCounter = 0
@@ -95,7 +65,6 @@ export const useAppStore = defineStore('app', () => {
    */
   function toggleSidebar(): void {
     sidebarCollapsed.value = !sidebarCollapsed.value
-    persistSidebarCollapsed(sidebarCollapsed.value)
   }
 
   /**
@@ -104,7 +73,6 @@ export const useAppStore = defineStore('app', () => {
    */
   function setSidebarCollapsed(collapsed: boolean): void {
     sidebarCollapsed.value = collapsed
-    persistSidebarCollapsed(collapsed)
   }
 
   /**
@@ -278,15 +246,13 @@ export const useAppStore = defineStore('app', () => {
    */
   async function fetchVersion(force = false): Promise<VersionInfo | null> {
     // Return cached data if available and not forcing refresh
-    if (versionLoaded.value && !force) {
+    if (versionLoaded.value && !force && Date.now() - lastVersionCheck < versionCacheTTL) {
       return {
         current_version: currentVersion.value,
         upstream_version: upstreamVersion.value || undefined,
         latest_version: latestVersion.value,
         has_update: hasUpdate.value,
         build_type: buildType.value,
-        update_mode: updateMode.value,
-        can_self_update: canSelfUpdate.value,
         release_info: releaseInfo.value || undefined,
         warning: versionWarning.value || undefined,
         cached: true
@@ -304,21 +270,15 @@ export const useAppStore = defineStore('app', () => {
       currentVersion.value = data.current_version
       upstreamVersion.value = data.upstream_version || ''
       latestVersion.value = data.latest_version
+      versionWarning.value = data.warning || ''
       hasUpdate.value = data.has_update
       buildType.value = data.build_type || 'source'
-      updateMode.value =
-        data.update_mode ||
-        (data.build_type === 'fork'
-          ? 'external'
-          : data.build_type === 'release'
-            ? 'self'
-            : 'manual')
-      canSelfUpdate.value = data.can_self_update !== false
       releaseInfo.value = data.release_info || null
-      versionWarning.value = data.warning || ''
       versionLoaded.value = true
+      lastVersionCheck = Date.now()
       return data
     } catch (error) {
+      versionWarning.value = i18n.global.t('version.forkCheckFailed')
       console.error('Failed to fetch version:', error)
       return null
     } finally {
@@ -345,15 +305,12 @@ export const useAppStore = defineStore('app', () => {
       window.__APP_CONFIG__ = { ...config }
     }
     cachedPublicSettings.value = config
-    setCurrentBillingCurrencySettings(config)
     siteName.value = config.site_name || 'Sub2API'
     siteLogo.value = config.site_logo || ''
     siteVersion.value = config.version || ''
     contactInfo.value = config.contact_info || ''
     apiBaseUrl.value = config.api_base_url || ''
     docUrl.value = config.doc_url || ''
-    rechargeLinkMode.value = config.recharge_link_mode === 'custom' ? 'custom' : 'internal'
-    rechargeCustomUrl.value = config.recharge_custom_url || ''
     publicSettingsLoaded.value = true
   }
 
@@ -394,8 +351,6 @@ export const useAppStore = defineStore('app', () => {
         aliyun_captcha_prefix: '',
         aliyun_captcha_region: 'cn',
         site_name: siteName.value,
-        recharge_link_mode: rechargeLinkMode.value,
-        recharge_custom_url: rechargeCustomUrl.value,
         site_logo: siteLogo.value,
         site_subtitle: '',
         api_base_url: apiBaseUrl.value,
@@ -408,6 +363,8 @@ export const useAppStore = defineStore('app', () => {
         table_default_page_size: 20,
         table_page_size_options: [10, 20, 50, 100],
         custom_menu_items: [],
+        media_bar_enabled: false,
+        media_bar_items: [],
         custom_endpoints: [],
         linuxdo_oauth_enabled: false,
         wechat_oauth_enabled: false,
@@ -504,8 +461,6 @@ export const useAppStore = defineStore('app', () => {
     // Public settings state
     publicSettingsLoaded,
     siteName,
-    rechargeLinkMode,
-    rechargeCustomUrl,
     siteLogo,
     siteVersion,
     contactInfo,
@@ -519,12 +474,10 @@ export const useAppStore = defineStore('app', () => {
     currentVersion,
     upstreamVersion,
     latestVersion,
+    versionWarning,
     hasUpdate,
     buildType,
-    updateMode,
-    canSelfUpdate,
     releaseInfo,
-    versionWarning,
 
     // Computed
     hasActiveToasts,

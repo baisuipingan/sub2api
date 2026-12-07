@@ -4,53 +4,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
-func TestWorkbenchPublicModelAliasCapabilityPrecedence(t *testing.T) {
-	profiles := desktopAgentBuiltinProfiles()
-	const alias = "公司办公助理"
-	legacy := map[string]DesktopAgentModelProfileBinding{
-		alias:         {ProfileID: "gpt-6-luna"},
-		"gpt-6.1-sol": {ProfileID: "gpt-6-luna"},
-	}
-	agent := map[string]DesktopAgentModelProfileBinding{alias: {ProfileID: "gpt-6.1-sol", Override: true}}
-	profile := workbenchModelProfile(alias, agent, legacy, profiles)
-	require.NotNil(t, profile)
-	require.Equal(t, "gpt-6.1-sol", profile.ID)
-	require.EqualValues(t, 1050000, *profile.OfficialContextWindow)
-	require.EqualValues(t, 128000, *profile.OfficialMaxOutputTokens)
-	require.Equal(t, "gpt-6-luna", workbenchModelProfile(alias, nil, legacy, profiles).ID)
-
-	agent[alias] = DesktopAgentModelProfileBinding{ProfileID: "missing-profile"}
-	require.Nil(t, workbenchModelProfile(alias, agent, legacy, profiles), "an explicit Agent binding takes precedence")
-	legacy[alias] = DesktopAgentModelProfileBinding{ProfileID: "gpt-6-luna", Override: true}
-	require.Nil(t, workbenchModelProfile(alias, nil, legacy, profiles))
-	require.Equal(t, "gpt-6.1-sol", workbenchModelProfile("gpt-6.1-sol", nil, legacy, profiles).ID)
-	require.Nil(t, workbenchModelProfile("gpt-6.1-sol-provider-suffix", nil, nil, profiles))
-}
-
 func TestWorkbenchDeepSeekV41FlashUsesOfficialFlashProfile(t *testing.T) {
-	profiles := desktopAgentBuiltinProfiles()
+	profiles := workbenchBuiltinProfiles()
 	const publicID = "deepseek-v4.1-flash"
-	profile := workbenchModelProfile(publicID, nil, nil, profiles)
+	profile := workbenchModelProfile(publicID, profiles)
 	require.NotNil(t, profile)
 	require.Equal(t, "deepseek-flash", profile.ID)
 	require.Equal(t, []string{"none", "low", "high", "max"}, profile.OfficialReasoningLevels)
 	require.True(t, *profile.Model.SupportsToolCall)
-	require.Nil(t, workbenchModelProfile(publicID+"-custom", nil, nil, profiles))
+	require.Nil(t, workbenchModelProfile(publicID+"-custom", profiles))
 
-	// A saved administrator binding remains authoritative for a public alias.
-	bindings := map[string]DesktopAgentModelProfileBinding{publicID: {ProfileID: "deepseek-v4-pro"}}
-	require.Equal(t, "deepseek-v4-pro", workbenchModelProfile(publicID, bindings, nil, profiles).ID)
 }
 
 func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {
@@ -61,8 +37,8 @@ func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {
 	svc.groups = NewGroupService(&workbenchGroupStub{group: &Group{
 		ID: 12, Status: StatusActive, Platform: PlatformComposite, SubscriptionType: SubscriptionTypeStandard,
 	}}, nil)
-	accounts := &desktopModelAccounts{accounts: []Account{
-		desktopModelAccount(PlatformOpenAI, map[string]any{
+	accounts := &workbenchFixtureModelAccounts{accounts: []Account{
+		workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{
 			"deepseek-asr": "deepseek-asr", "deepseek-tts": "deepseek-tts", "deepseek-ocr": "deepseek-ocr",
 			"deepseek-fetch": "deepseek-fetch", "deepseek-search": "deepseek-search", "gpt-image-2": "gpt-image-2",
 			"deepseek-search-assistant": preferred, "deepseek-v4.1-flash": "deepseek-v4.1-flash", preferred: preferred,
@@ -74,32 +50,26 @@ func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {
 		models, efforts               []string
 	}{
 		{
-			name: "saved order, defaults and Agent alias profile",
-			config: `{"enabled":true,"group_id":12,"default_model_id":"deepseek-search-assistant",
-				"models":[{"id":"gpt-6.1-sol","default_reasoning":"high"},{"id":"deepseek-search-assistant","default_reasoning":"low"}],
-				"model_profiles":{"deepseek-search-assistant":{"profile_id":"gpt-6.1-sol"}}}`,
-			expectedDefault: "deepseek-search-assistant",
-			models:          []string{preferred, "deepseek-search-assistant"}, efforts: []string{"high", "low"},
-		},
-		{
-			name:            "legacy model",
-			config:          `{"enabled":true,"group_id":12,"model":{"id":"gpt-6.1-sol","default_reasoning":"medium"}}`,
-			expectedDefault: preferred, models: []string{preferred}, efforts: []string{"medium"},
+			name: "saved order and defaults",
+			config: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"default_model_id":"deepseek-v4.1-flash",
+				"models":[{"id":"gpt-6.1-sol","default_reasoning":"high"},{"id":"deepseek-v4.1-flash","default_reasoning":"low"}]}`,
+			expectedDefault: "deepseek-v4.1-flash",
+			models:          []string{preferred, "deepseek-v4.1-flash"}, efforts: []string{"high", "low"},
 		},
 		{
 			name: "lost route and incompatible reasoning",
-			config: `{"enabled":true,"group_id":12,"default_model_id":"not-routed",
+			config: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"default_model_id":"not-routed",
 				"models":[{"id":"not-routed"},{"id":"gpt-6.1-sol","default_reasoning":"minimal"}]}`,
 			models: []string{preferred}, efforts: []string{""},
 		},
 		{
 			name:   "empty selection does not expose all group models",
-			config: `{"enabled":true,"group_id":12,"models":[]}`,
+			config: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"models":[]}`,
 			models: []string{}, efforts: []string{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			settings.values[SettingKeyDesktopAgentConfig] = tc.config
+			settings.values[SettingKeyWorkbenchConfig] = tc.config
 			catalog, err := svc.ChatModels(context.Background())
 			require.NoError(t, err)
 			ids := make([]string, 0, len(catalog.Models))
@@ -115,6 +85,181 @@ func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {
 	}
 }
 
+func TestWorkbenchAdminModelOptionsUseGroupRoutesBeforeEnablingChat(t *testing.T) {
+	ctx := context.Background()
+	group := &Group{ID: 12, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard}
+	svc := &OfficeAgentService{
+		groups: NewGroupService(&workbenchGroupStub{group: group}, nil),
+		catalog: NewWorkbenchChatModelCatalog(&workbenchFixtureModelAccounts{accounts: []Account{
+			workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{
+				"my-chat-alias": "gpt-6.1-sol", "gpt-image-2": "gpt-image-2", "another-model": "another-model",
+			}),
+		}}, nil, nil),
+	}
+	models, err := svc.AdminChatModelOptions(ctx, group.ID)
+	require.NoError(t, err)
+	require.Len(t, models, 2)
+	require.Equal(t, "another-model", models[0].ID)
+	require.Equal(t, "my-chat-alias", models[1].ID)
+	require.Equal(t, "my-chat-alias", models[1].DisplayName)
+	require.Equal(t, "gpt-6.1-sol", models[1].profileModel)
+	require.Equal(t, "gpt-6.1-sol", models[1].ProfileID)
+	require.Equal(t, "upstream", models[1].ProfileMatch)
+	require.Contains(t, models[1].ReasoningEfforts, "high")
+	require.True(t, models[1].SupportsTools)
+
+	_, err = svc.AdminChatModelOptions(ctx, group.ID+1)
+	require.ErrorIs(t, err, ErrWorkbenchInvalid)
+	group.SubscriptionType = SubscriptionTypeSubscription
+	_, err = svc.AdminChatModelOptions(ctx, group.ID)
+	require.ErrorIs(t, err, ErrWorkbenchInvalid)
+}
+
+func TestWorkbenchOfficialProfileBindingAndRestrictionsReachRunBudget(t *testing.T) {
+	ctx := context.Background()
+	const publicID = "my-chat-alias"
+	settings := NewSettingService(&workbenchSettingsStub{values: map[string]string{}}, nil)
+	group := &Group{ID: 7, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard}
+	agent, _ := officeBridgeFixture(http.NotFoundHandler())
+	agent.settings = settings
+	agent.groups = NewGroupService(&workbenchGroupStub{group: group}, nil)
+	agent.catalog = &workbenchCatalogStub{models: []string{publicID, "gpt-6.2-sol"}}
+	agent.workbenchKey = func(context.Context, int64, *Group) (int64, error) { return 5, nil }
+	admin := NewWorkbenchAdminService(settings, agent, nil)
+	profiles, err := admin.ModelProfiles(ctx)
+	require.NoError(t, err)
+	require.Zero(t, profiles.DeploymentMaxOutputTokens)
+	require.Equal(t, config.OfficeAgentMaxOutputTokens, profiles.DeploymentMaxOutputTokensMax)
+	var official WorkbenchAdminModelProfile
+	for _, candidate := range profiles.Profiles {
+		if candidate.ID == "gpt-6.2-sol" {
+			official = candidate
+			break
+		}
+	}
+	require.NotEmpty(t, official.SourceURL)
+	require.Equal(t, 128000, *official.OfficialMaxOutputTokens)
+	require.Contains(t, official.ReasoningEffortsByProtocol[workbenchProtocolResponses], "high")
+
+	reasoning := []string{"high"}
+	disabled := false
+	cfg := WorkbenchConfig{ChatEnabled: true, BrowserNativeEnabled: true, AgentGroupID: group.ID, DefaultModelID: publicID,
+		Models: []WorkbenchAgentModel{{ID: publicID, ProfileID: official.ID, DisplayName: "Office chat",
+			DefaultReasoning: "high", DefaultMaxOutputTokens: 128000,
+			ProfileOverrides: &WorkbenchProfileOverrides{
+				MaxOutputTokens: workbenchProfileTokenLimit(6000), MaxInputTokens: workbenchProfileTokenLimit(50000),
+				SupportsTools: &disabled, SupportsVision: &disabled, ReasoningEfforts: &reasoning,
+			}}}}
+	_, err = admin.UpdateConfig(ctx, cfg)
+	require.NoError(t, err)
+	saved, err := admin.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, cfg.Models, saved.Models)
+
+	catalog, err := agent.ChatModels(ctx)
+	require.NoError(t, err)
+	require.Len(t, catalog.Models, 1)
+	model := catalog.Models[0]
+	require.Equal(t, publicID, model.ID)
+	require.Equal(t, "Office chat", model.DisplayName)
+	require.Equal(t, []string{"high"}, model.ReasoningEfforts)
+	require.False(t, model.SupportsTools)
+	require.False(t, model.SupportsVision)
+	require.Equal(t, 6000, model.DefaultMaxOutputTokens)
+	data, err := json.Marshal(model)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(data, "profile_id").Exists())
+	for protocol, capPath := range map[workbenchProtocol]string{
+		workbenchProtocolResponses: "max_output_tokens", workbenchProtocolChatCompletions: "max_tokens",
+		workbenchProtocolAnthropic: "max_tokens", workbenchProtocolGemini: "generationConfig.maxOutputTokens",
+	} {
+		_, request, err := buildWorkbenchNativeRequest(workbenchNativeRequest{
+			Protocol: protocol, Model: publicID, History: []workbenchNativeMessage{{Role: "user", Text: "Hi"}},
+			MaxOutputTokens: model.DefaultMaxOutputTokens,
+		})
+		require.NoError(t, err)
+		require.EqualValues(t, 6000, gjson.GetBytes(request, capPath).Int(), protocol)
+	}
+}
+
+func TestWorkbenchRejectsInvalidProfileRestrictions(t *testing.T) {
+	profiles := workbenchBuiltinProfiles()
+	contextWindow := workbenchProfileTokenLimit(2048)
+	maxOutput := workbenchProfileTokenLimit(128001)
+	enable := true
+	reasoning := []string{"max", "max"}
+	cases := []WorkbenchAgentModel{
+		{ID: "gpt-6.2-sol", ProfileID: "gpt-6.2-astra"},
+		{ID: "unknown-alias", ProfileID: "missing-profile"},
+		{ID: "unknown-alias", ProfileOverrides: &WorkbenchProfileOverrides{MaxOutputTokens: maxOutput}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{MaxOutputTokens: maxOutput}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{ContextWindow: contextWindow}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{SupportsTools: &enable}},
+		{ID: "gpt-6.2-sol", ProfileOverrides: &WorkbenchProfileOverrides{ReasoningEfforts: &reasoning}},
+	}
+	for _, model := range cases {
+		require.ErrorIs(t, validateWorkbenchProfileConfig(model, workbenchModelRoute{}, true, profiles, 8192), ErrWorkbenchProfileInvalid, "%+v", model)
+	}
+	empty := []string{}
+	configured := WorkbenchAgentModel{ID: "gpt-6.2-sol", DefaultMaxOutputTokens: 1024,
+		ProfileOverrides: &WorkbenchProfileOverrides{ContextWindow: contextWindow, ReasoningEfforts: &empty}}
+	require.NoError(t, validateWorkbenchProfileConfig(configured, workbenchModelRoute{}, true, profiles, 8192))
+	model, _ := workbenchChatModelInfo(configured, workbenchModelRoute{}, profiles)
+	require.Empty(t, model.ReasoningEfforts)
+}
+
+func TestWorkbenchProviderOutputIsProtocolAware(t *testing.T) {
+	for _, test := range []struct {
+		name, model, field string
+		protocol           workbenchProtocol
+		want               int
+	}{
+		{"Responses", "gpt-6.2-sol", "max_output_tokens", workbenchProtocolResponses, 0},
+		{"Chat Completions", "gpt-6.2-sol", "max_tokens", workbenchProtocolChatCompletions, 0},
+		{"Gemini", "gemini-4-carbon", "generationConfig.maxOutputTokens", workbenchProtocolGemini, 0},
+		{"Anthropic", "claude-sonnet-4-6", "max_tokens", workbenchProtocolAnthropic, 16384},
+		{"Anthropic without profile", "unknown-claude", "max_tokens", workbenchProtocolAnthropic, 8192},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			selection := WorkbenchAgentModel{ID: test.model}
+			model, _ := workbenchChatModelInfo(selection, workbenchModelRoute{protocol: test.protocol}, workbenchBuiltinProfiles())
+			limit := model.requestOutputLimit(0, selection)
+			require.Equal(t, test.want, limit)
+			_, body, err := buildWorkbenchNativeRequest(workbenchNativeRequest{
+				Protocol: test.protocol, Model: test.model, MaxOutputTokens: limit,
+				History: []workbenchNativeMessage{{Role: "user", Text: "Hello"}},
+			})
+			require.NoError(t, err)
+			value := gjson.GetBytes(body, test.field)
+			require.Equal(t, test.want > 0, value.Exists())
+			require.EqualValues(t, test.want, value.Int())
+		})
+	}
+}
+
+func TestWorkbenchGeminiReasoningRestrictionUsesProviderDefault(t *testing.T) {
+	levels := []string{"low"}
+	model, _ := workbenchChatModelInfo(
+		WorkbenchAgentModel{ID: "gemini-4-carbon", ProfileOverrides: &WorkbenchProfileOverrides{ReasoningEfforts: &levels}},
+		workbenchModelRoute{protocol: workbenchProtocolGemini}, workbenchBuiltinProfiles(),
+	)
+	require.Equal(t, levels, model.ReasoningEfforts)
+	input := workbenchNativeRequest{Protocol: model.Protocol, Model: model.ID,
+		History: []workbenchNativeMessage{{Role: "user", Text: "Hi"}},
+	}
+	_, body, err := buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.Equal(t, "MEDIUM", gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").String())
+	input.UseProviderDefaultReasoning = model.useProviderReasoning
+	_, body, err = buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").Exists())
+	input.ReasoningEffort = "low"
+	_, body, err = buildWorkbenchNativeRequest(input)
+	require.NoError(t, err)
+	require.Equal(t, "LOW", gjson.GetBytes(body, "generationConfig.thinkingConfig.thinkingLevel").String())
+}
+
 func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {
 	const carbon = "gemini-4-carbon"
 	const carbonAlias = "carbon-office"
@@ -123,7 +268,7 @@ func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {
 	svc, _ := officeBridgeFixture(http.NotFoundHandler())
 	svc.settings = NewSettingService(&workbenchSettingsStub{values: map[string]string{
 		"workbench_chat_enabled": "true",
-		SettingKeyDesktopAgentConfig: `{"enabled":true,"group_id":12,"models":[
+		SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"agent_group_id":12,"models":[
 			{"id":"gemini-4-carbon"},{"id":"carbon-office","default_reasoning":"low"},
 			{"id":"gemini-4-carbon-low"},{"id":"carbon-responses"}]}`,
 		"workbench_model_profiles_v1": `{"carbon-office":{"profile_id":"gemini-4-carbon"},"carbon-responses":{"profile_id":"gemini-4-carbon"}}`,
@@ -131,9 +276,9 @@ func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {
 	svc.groups = NewGroupService(&workbenchGroupStub{group: &Group{
 		ID: 12, Status: StatusActive, Platform: PlatformComposite, SubscriptionType: SubscriptionTypeStandard,
 	}}, nil)
-	accounts := &desktopModelAccounts{accounts: []Account{
-		desktopModelAccount(PlatformGemini, map[string]any{carbon: carbon, carbonTier: carbonTier}),
-		desktopModelAccount(PlatformOpenAI, map[string]any{"openai-target": "openai-target"}),
+	accounts := &workbenchFixtureModelAccounts{accounts: []Account{
+		workbenchFixtureModelAccount(PlatformGemini, map[string]any{carbon: carbon, carbonTier: carbonTier}),
+		workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{"openai-target": "openai-target"}),
 	}}
 	routes := compositeRouteRepoStub{routes: []CompositeModelRoute{
 		{ID: 1, GroupID: 12, Enabled: true, MatchType: CompositeRouteMatchExact, PublicModel: carbonAlias, Endpoint: CompositeRouteEndpointGemini, TargetPlatform: PlatformGemini, UpstreamModel: carbon},
@@ -171,7 +316,7 @@ func TestWorkbenchGeminiCatalogDefaultMatchesNativeRequest(t *testing.T) {
 	require.Equal(t, workbenchProtocolGemini, models[carbonTier].Protocol)
 	require.Empty(t, models[carbonTier].ReasoningEfforts)
 	require.Equal(t, workbenchProtocolResponses, models[responsesAlias].Protocol)
-	require.NotEmpty(t, models[responsesAlias].ReasoningEfforts)
+	require.Empty(t, models[responsesAlias].ReasoningEfforts)
 	for _, id := range []string{carbonTier, responsesAlias} {
 		catalog, err := json.Marshal(models[id])
 		require.NoError(t, err)
@@ -221,27 +366,22 @@ func TestWorkbenchDeepSeekReasoningAndToolsReachRawGateway(t *testing.T) {
 	}
 }
 
-func TestWorkbenchLegacyModelBindingsAreReadOnly(t *testing.T) {
-	ctx := context.Background()
-	const key = "workbench_model_profiles_v1"
-	const legacy = `{"my-office-model":{"profile_id":"removed-profile"}}`
-	repo := &workbenchSettingsStub{values: map[string]string{
-		key: legacy, SettingKeyDesktopAgentProfileCatalog: "unchanged-catalog", SettingKeyDesktopAgentConfig: "unchanged-desktop",
-	}}
-	settings := NewSettingService(repo, nil)
-	svc := NewWorkbenchAdminService(nil, settings, nil)
-	saved, err := svc.UpdateConfig(ctx, WorkbenchConfig{FilesEnabled: true})
-	require.NoError(t, err)
-	require.True(t, saved.FilesEnabled)
-	require.Equal(t, "removed-profile", saved.ModelProfiles["my-office-model"].ProfileID)
-	require.Equal(t, legacy, repo.values[key])
-	require.Equal(t, "unchanged-catalog", repo.values[SettingKeyDesktopAgentProfileCatalog])
-	require.Equal(t, "unchanged-desktop", repo.values[SettingKeyDesktopAgentConfig])
-	require.NotContains(t, repo.written, key)
+type workbenchFixtureModelAccounts struct {
+	AccountRepository
+	accounts     []Account
+	err          error
+	queriedGroup int64
+}
 
-	repo.values[key] = "invalid legacy data"
-	saved, err = svc.UpdateConfig(ctx, WorkbenchConfig{})
-	require.NoError(t, err)
-	require.Empty(t, saved.ModelProfiles)
-	require.Equal(t, "invalid legacy data", repo.values[key])
+func (r *workbenchFixtureModelAccounts) ListModelAvailabilityCandidates(_ context.Context, group *int64, platforms []string, includeGrouped bool) ([]Account, error) {
+	if group != nil {
+		r.queriedGroup = *group
+	}
+	if includeGrouped {
+		return nil, errors.New("catalog must remain group scoped")
+	}
+	return r.accounts, r.err
+}
+func workbenchFixtureModelAccount(platform string, mapping map[string]any) Account {
+	return Account{Platform: platform, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"model_mapping": mapping}}
 }

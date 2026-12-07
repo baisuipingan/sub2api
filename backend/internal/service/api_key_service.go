@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"html"
 	"math"
@@ -98,18 +97,6 @@ type APIKeyRepository interface {
 	// Update 只写 fields 中显式声明的列，其余列保持库中当前值。
 	Update(ctx context.Context, key *APIKey, fields APIKeyUpdateFields) error
 	Delete(ctx context.Context, id int64) error
-
-	// 系统托管密钥（生图工作台专用）
-	//
-	// 单独一组方法而不是复用 Create/Update：系统密钥不参与用户配额、
-	// 不做分组权限校验，且必须能按 (userID, name) 幂等查找。
-	GetSystemKey(ctx context.Context, userID int64, name string) (*APIKey, error)
-	// ListSystemKeyIDs 返回该用户名下所有系统托管密钥的 id。
-	// 列表查询走 ent（无 key_type 字段），用它补标，前端才能禁用相关操作。
-	ListSystemKeyIDs(ctx context.Context, userID int64) (map[int64]struct{}, error)
-	CreateSystemKey(ctx context.Context, key *APIKey) error
-	UpdateSystemKeyGroup(ctx context.Context, id int64, groupID *int64) error
-	IsSystemKey(ctx context.Context, id int64) (bool, error)
 	// DeleteWithAudit keeps the legacy interface name for rolling-upgrade compatibility.
 	// Implementations must tombstone the key and soft-delete it atomically without
 	// retaining the deleted credential material.
@@ -614,83 +601,6 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 }
 
 // List 获取用户的API Key列表
-/* ────────────────────────────────────────────────────────────────
- * 生图工作台：系统托管密钥
- * ──────────────────────────────────────────────────────────────── */
-
-// ImageStudioKeyName 是生图工作台专用密钥的固定名称。
-// 用它做幂等键：同一用户重复进入页面只会有一把。
-const ImageStudioKeyName = "生图工作台专用"
-
-// GetOrCreateImageStudioKey 返回当前用户的生图工作台密钥，不存在则创建。
-//
-// 设计要点：
-//   - 幂等：以 (user_id, name, key_type=system) 为唯一性依据
-//   - 分组跟随系统配置；管理员改动配置后，下次访问自动同步
-//   - 不计配额（Quota=0 表示无限），避免和用户自建密钥的额度互相干扰
-//   - 扣费仍走用户余额，与正常 API 调用完全一致
-func (s *APIKeyService) GetOrCreateImageStudioKey(ctx context.Context, userID int64, groupID *int64) (*APIKey, error) {
-	existing, err := s.apiKeyRepo.GetSystemKey(ctx, userID, ImageStudioKeyName)
-	if err != nil {
-		return nil, fmt.Errorf("get image studio key: %w", err)
-	}
-
-	if existing != nil {
-		// 管理员改过分组 → 同步，避免继续按旧分组调度
-		if !sameGroupID(existing.GroupID, groupID) {
-			if err := s.apiKeyRepo.UpdateSystemKeyGroup(ctx, existing.ID, groupID); err != nil {
-				return nil, fmt.Errorf("sync image studio key group: %w", err)
-			}
-			s.InvalidateAuthCacheByKey(ctx, existing.Key)
-			existing.GroupID = groupID
-		}
-		return existing, nil
-	}
-
-	key, err := s.GenerateKey()
-	if err != nil {
-		return nil, fmt.Errorf("generate image studio key: %w", err)
-	}
-
-	created := &APIKey{
-		UserID:  userID,
-		Key:     key,
-		Name:    ImageStudioKeyName,
-		GroupID: groupID,
-		Status:  StatusActive,
-		Quota:   0,
-		KeyType: APIKeyTypeSystem,
-	}
-	if err := s.apiKeyRepo.CreateSystemKey(ctx, created); err != nil {
-		// 并发下另一个请求刚插入同一用途的密钥（唯一索引拦下），
-		// 回读那条即可，不算错误 —— 幂等性是这里的关键语义。
-		if errors.Is(err, ErrAPIKeyExists) {
-			if existing, getErr := s.apiKeyRepo.GetSystemKey(ctx, userID, ImageStudioKeyName); getErr == nil && existing != nil {
-				return existing, nil
-			}
-		}
-		return nil, fmt.Errorf("create image studio key: %w", err)
-	}
-
-	return created, nil
-}
-
-// IsSystemKey 判断密钥是否为系统托管（用户不可删除/改分组）。
-func (s *APIKeyService) IsSystemKey(ctx context.Context, id int64) (bool, error) {
-	return s.apiKeyRepo.IsSystemKey(ctx, id)
-}
-
-// sameGroupID 比较两个可空分组 ID。
-func sameGroupID(a, b *int64) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
-}
-
 func (s *APIKeyService) List(ctx context.Context, userID int64, params pagination.PaginationParams, filters APIKeyListFilters) ([]APIKey, *pagination.PaginationResult, error) {
 	if normalizedAPIKeySortBy(params.SortBy) == apiKeySortCurrentConcurrency {
 		return s.listByCurrentConcurrency(ctx, userID, params, filters)
@@ -895,17 +805,8 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
 	}
-
-	// 托管密钥由各自的系统流程维护。生图工作台还依赖固定名称查找密钥。
-	if apiKey.Purpose == APIKeyPurposeDesktopAgent {
-		return nil, ErrSystemKeyProtected
-	}
-	isSystem, err := s.apiKeyRepo.IsSystemKey(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("load API key management type: %w", err)
-	}
-	if isSystem {
-		return nil, ErrSystemKeyProtected
+	if apiKey.Purpose == APIKeyPurposeWorkbench {
+		return nil, ErrInsufficientPerms
 	}
 
 	// 验证 IP 白名单格式
@@ -1058,15 +959,12 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	if ownerID != userID {
 		return ErrInsufficientPerms
 	}
-
-	// 系统托管密钥（生图工作台专用）不允许用户删除：
-	// 删掉会让工作台立即不可用，而用户通常不知道自己依赖它。
-	isSystem, err := s.apiKeyRepo.IsSystemKey(ctx, id)
+	existingKey, err := s.apiKeyRepo.GetByID(ctx, id)
 	if err != nil {
-		return fmt.Errorf("load API key management type: %w", err)
+		return err
 	}
-	if isSystem {
-		return ErrSystemKeyProtected
+	if existingKey.Purpose == APIKeyPurposeWorkbench {
+		return ErrInsufficientPerms
 	}
 
 	// 事务内:写审计 + 软删除(tombstone)。
@@ -1153,6 +1051,22 @@ func (s *APIKeyService) IncrementUsage(ctx context.Context, keyID int64) error {
 		_ = s.cache.SetDailyUsageExpiry(ctx, cacheKey, 24*time.Hour)
 	}
 	return nil
+}
+
+// BillingGroupInfo contains the display text for the group bound to an API key.
+type BillingGroupInfo struct {
+	Name        string `json:"group_name"`
+	Description string `json:"group_description"`
+}
+
+// GetBillingGroupInfo loads display text only when requested by the billing endpoint.
+func (s *APIKeyService) GetBillingGroupInfo(ctx context.Context, groupID int64, language string) (*BillingGroupInfo, error) {
+	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	name, description := group.I18n.Localize(language, group.Name, group.Description)
+	return &BillingGroupInfo{Name: name, Description: description}, nil
 }
 
 // GetAvailableGroups 获取用户有权限绑定的分组列表

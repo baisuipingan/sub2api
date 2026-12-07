@@ -176,12 +176,8 @@ func (r replayTestImageRepo) GetResourceVersion(_ context.Context, _ int64, id s
 	return &r.version, nil
 }
 
-type replayTestSettings struct{ SettingRepository }
-
-func (replayTestSettings) GetValue(context.Context, string) (string, error) { return "", nil }
-
 type replayTestImageStore struct {
-	GalleryObjectStore
+	PrivateObjectStore
 	reads int
 	key   string
 	limit int64
@@ -204,9 +200,9 @@ func newReplayImageFixture(t *testing.T, previewBytes int64, data []byte) (*Offi
 		PreviewKey: "preview", PreviewBytes: previewBytes, PreviewMIME: "image/jpeg", PreviewSHA256: officeResourceHash(data),
 	}
 	store := &replayTestImageStore{data: data}
-	settings := NewImageStorageSettingService(replayTestSettings{}, nil, nil, nil, storage)
+	settings := workbenchPrivateStorageFixture(OfficeStorageSettings{Source: privateStorageCustom, Endpoint: storage.Endpoint, Region: storage.Region, Bucket: storage.Bucket, AccessKeyID: storage.AccessKeyID, SecretAccessKey: storage.SecretAccessKey})
 	resourceService := NewOfficeResourcesService(replayTestImageRepo{version: version}, settings,
-		func(context.Context, *config.ImageStorageConfig) (GalleryObjectStore, error) { return store, nil }, nil)
+		func(context.Context, *config.ImageStorageConfig) (PrivateObjectStore, error) { return store, nil })
 	svc := &OfficeAgentService{resources: resourceService, modelRequestBodyLimit: 4096}
 	params := workbenchBrowserParameters{HistoryVersion: 2, Protocol: workbenchProtocolResponses, ContextWindow: 100000, SupportsVision: true}
 	run := OfficeRun{ID: "current", Model: "gpt-6-sol", GroupID: 3}
@@ -269,7 +265,7 @@ func TestWorkbenchReplayRejectsCurrentImageOverBudgetBeforeDownload(t *testing.T
 
 func TestWorkbenchReplayKeepsReferenceWhenHistoricalImageExpires(t *testing.T) {
 	svc, repo, store, run, params := newReplayImageFixture(t, 100, nil)
-	store.err = ErrGalleryNotFound
+	store.err = ErrPrivateObjectNotFound
 	input, err := svc.replayTestInput(t, repo, run, params, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, store.reads)

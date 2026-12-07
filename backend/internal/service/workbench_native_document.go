@@ -74,7 +74,7 @@ func (s *OfficeResourcesService) readWorkbenchDOCX(ctx context.Context, userID i
 	if err != nil {
 		return nil, nil, err
 	}
-	reader, ok := store.(GalleryObjectReader)
+	reader, ok := store.(PrivateObjectReader)
 	if !ok {
 		return nil, nil, ErrOfficeStorageUnavailable
 	}

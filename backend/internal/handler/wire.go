@@ -12,14 +12,15 @@ import (
 // ProvideAdminHandlers creates the AdminHandlers struct
 func ProvideAdminHandlers(
 	dashboardHandler *admin.DashboardHandler,
-	workbenchHandler *admin.WorkbenchHandler,
 	userHandler *admin.UserHandler,
 	groupHandler *admin.GroupHandler,
 	accountHandler *admin.AccountHandler,
 	announcementHandler *admin.AnnouncementHandler,
 	ticketHandler *admin.TicketHandler,
+	workbenchHandler *admin.WorkbenchHandler,
 	dataManagementHandler *admin.DataManagementHandler,
 	backupHandler *admin.BackupHandler,
+	rawdataHandler *admin.RawdataHandler,
 	oauthHandler *admin.OAuthHandler,
 	openaiOAuthHandler *admin.OpenAIOAuthHandler,
 	geminiOAuthHandler *admin.GeminiOAuthHandler,
@@ -60,14 +61,15 @@ func ProvideAdminHandlers(
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
 	return &AdminHandlers{
 		Dashboard:              dashboardHandler,
-		Workbench:              workbenchHandler,
 		User:                   userHandler,
 		Group:                  groupHandler,
 		Account:                accountHandler,
 		Announcement:           announcementHandler,
+		Workbench:              workbenchHandler,
 		Ticket:                 ticketHandler,
 		DataManagement:         dataManagementHandler,
 		Backup:                 backupHandler,
+		Rawdata:                rawdataHandler,
 		OAuth:                  oauthHandler,
 		OpenAIOAuth:            openaiOAuthHandler,
 		GeminiOAuth:            geminiOAuthHandler,
@@ -162,28 +164,6 @@ func ProvideBatchImageHandler(
 	return h
 }
 
-// ProvideDesktopAgentHandler keeps policy configuration separate from the
-// credential implementation; an absent provider cannot make bootstrap ready.
-func ProvideDesktopAgentHandler(settings *service.SettingService, users *service.UserService, groups *service.GroupService, keys *service.APIKeyService, accounts service.AccountRepository, routes service.CompositeModelRouteRepository, channels *service.ChannelService, profiles *service.DesktopAgentProfileCatalogService) *DesktopAgentHandler {
-	return NewDesktopAgentHandler(service.NewDesktopAgentService(settings, users, groups, keys, service.NewDesktopAgentModelCatalog(accounts, routes, channels)).WithProfileCatalog(profiles))
-}
-
-// ProvideImageStudioHandler 装配生图工作台 handler。
-//
-// 依赖 APIKey / Setting / Group 三个服务：
-//   - APIKey：幂等创建「生图工作台专用」系统密钥
-//   - Setting：读取启用开关与使用分组
-//   - Group：校验分组存在且可用，避免配错后请求必然失败
-func ProvideImageStudioHandler(
-	apiKeyService *service.APIKeyService,
-	settingService *service.SettingService,
-	groupService *service.GroupService,
-	pricingService *service.ImageStudioPricingService,
-	gatewayService *service.GatewayService,
-) *ImageStudioHandler {
-	return NewImageStudioHandler(apiKeyService, settingService, groupService, pricingService, gatewayService)
-}
-
 // ProvideSystemHandler creates admin.SystemHandler with UpdateService
 func ProvideSystemHandler(updateService *service.UpdateService, lockService *service.SystemOperationLockService) *admin.SystemHandler {
 	return admin.NewSystemHandler(updateService, lockService)
@@ -215,7 +195,16 @@ func ProvideHandlers(
 	redeemHandler *RedeemHandler,
 	subscriptionHandler *SubscriptionHandler,
 	announcementHandler *AnnouncementHandler,
-	ticketUserHandler *TicketHandler,
+	ticketHandler *TicketHandler,
+	haHaSearchHandler *HaHaSearchHandler,
+	browserModelOperationHandler *BrowserModelOperationHandler,
+	nativeConversationSyncHandler *NativeConversationSyncHandler,
+	nativeProjectsHandler *NativeProjectsHandler,
+	nativeProjectFilesHandler *NativeProjectFilesHandler,
+	nativeWebReadHandler *NativeWebReadHandler,
+	nativeOperationPayloadHandler *NativeOperationPayloadHandler,
+	officeAgentHandler *OfficeAgentHandler,
+	officeResourcesHandler *OfficeResourcesHandler,
 	channelMonitorUserHandler *ChannelMonitorUserHandler,
 	channelMonitorV2Handler *ChannelMonitorV2Handler,
 	adminHandlers *AdminHandlers,
@@ -230,50 +219,43 @@ func ProvideHandlers(
 	modelPlazaHandler *ModelPlazaHandler,
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
-	desktopAgentHandler *DesktopAgentHandler,
-	desktopReleaseStorageHandler *DesktopReleaseStorageHandler,
-	desktopAuthHandler *DesktopAuthHandler,
-	imageStudioHandler *ImageStudioHandler,
-	imageStudioGalleryHandler *ImageStudioGalleryHandler,
-	studioJobHandler *StudioJobHandler,
-	officeAgentHandler *OfficeAgentHandler,
-	officeResourcesHandler *OfficeResourcesHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
-		Auth:                  authHandler,
-		User:                  userHandler,
-		MCPOAuth:              mcpOAuthHandler,
-		APIKey:                apiKeyHandler,
-		Usage:                 usageHandler,
-		Redeem:                redeemHandler,
-		Subscription:          subscriptionHandler,
-		Announcement:          announcementHandler,
-		Ticket:                ticketUserHandler,
-		ChannelMonitor:        channelMonitorUserHandler,
-		ChannelMonitorV2:      channelMonitorV2Handler,
-		Admin:                 adminHandlers,
-		Gateway:               gatewayHandler,
-		OpenAIGateway:         openaiGatewayHandler,
-		Setting:               settingHandler,
-		Totp:                  totpHandler,
-		Passkey:               passkeyHandler,
-		Payment:               paymentHandler,
-		PaymentWebhook:        paymentWebhookHandler,
-		AvailableChannel:      availableChannelHandler,
-		ModelPlaza:            modelPlazaHandler,
-		AsyncImage:            asyncImageHandler,
-		BatchImage:            batchImageHandler,
-		DesktopAgent:          desktopAgentHandler,
-		DesktopReleaseStorage: desktopReleaseStorageHandler,
-		DesktopAuth:           desktopAuthHandler,
-		ImageStudio:           imageStudioHandler,
-		ImageStudioGallery:    imageStudioGalleryHandler,
-		ImageStudioJobs:       studioJobHandler,
-		OfficeAgent:           officeAgentHandler,
-		OfficeResources:       officeResourcesHandler,
+		Auth:                   authHandler,
+		User:                   userHandler,
+		MCPOAuth:               mcpOAuthHandler,
+		APIKey:                 apiKeyHandler,
+		Usage:                  usageHandler,
+		Redeem:                 redeemHandler,
+		Subscription:           subscriptionHandler,
+		Announcement:           announcementHandler,
+		Ticket:                 ticketHandler,
+		HaHaSearch:             haHaSearchHandler,
+		BrowserModel:           browserModelOperationHandler,
+		NativeConversationSync: nativeConversationSyncHandler,
+		NativeProjects:         nativeProjectsHandler,
+		NativeProjectFiles:     nativeProjectFilesHandler,
+		NativeWebRead:          nativeWebReadHandler,
+		NativeOperationPayload: nativeOperationPayloadHandler,
+		OfficeAgent:            officeAgentHandler,
+		OfficeResources:        officeResourcesHandler,
+		ChannelMonitor:         channelMonitorUserHandler,
+		ChannelMonitorV2:       channelMonitorV2Handler,
+		Admin:                  adminHandlers,
+		Gateway:                gatewayHandler,
+		OpenAIGateway:          openaiGatewayHandler,
+		Setting:                settingHandler,
+		Totp:                   totpHandler,
+		Passkey:                passkeyHandler,
+		Payment:                paymentHandler,
+		PaymentWebhook:         paymentWebhookHandler,
+		AvailableChannel:       availableChannelHandler,
+		ModelPlaza:             modelPlazaHandler,
+		AsyncImage:             asyncImageHandler,
+		BatchImage:             batchImageHandler,
 	}
 }
 
@@ -289,6 +271,16 @@ var ProviderSet = wire.NewSet(
 	NewSubscriptionHandler,
 	NewAnnouncementHandler,
 	NewTicketHandler,
+	NewHaHaSearchHandler,
+	NewBrowserModelOperationHandler,
+	NewNativeConversationSyncHandler,
+	NewNativeProjectsHandler,
+	NewNativeProjectFilesHandler,
+	NewNativeWebReadHandler,
+	NewNativeOperationPayloadHandler,
+	NewOfficeAgentHandler,
+	NewOfficeResourcesHandler,
+	admin.NewWorkbenchHandler,
 	NewChannelMonitorUserHandler,
 	NewChannelMonitorV2Handler,
 	ProvideGatewayHandler,
@@ -302,18 +294,9 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
-	ProvideDesktopAgentHandler,
-	NewDesktopReleaseStorageHandler,
-	NewDesktopAuthHandler,
-	ProvideImageStudioHandler,
-	ProvideImageStudioGalleryHandler,
-	NewStudioJobHandler,
-	NewOfficeAgentHandler,
-	NewOfficeResourcesHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,
-	admin.NewWorkbenchHandler,
 	admin.NewUserHandler,
 	admin.NewGroupHandlerWithConfig,
 	admin.ProvideAccountHandler,
@@ -349,6 +332,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewAffiliateHandler,
 	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,
+	admin.NewRawdataHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

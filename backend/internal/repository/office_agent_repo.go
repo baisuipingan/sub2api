@@ -144,7 +144,9 @@ func validOfficeAdmission(in service.OfficeRunAdmission) bool {
 		return false
 	}
 	l := in.Limits
-	if l.MaxModelCalls < 1 || l.MaxModelCalls > 64 || l.MaxToolCalls < 0 || l.MaxToolCalls > 128 || l.MaxOutputTokens < 1 || l.MaxOutputTokens > 2_000_000 || l.MaxRunSeconds < 1 || l.MaxRunSeconds > 3600 || l.MaxChargeCredits < 0 || l.MaxChargeCredits > 9_007_199_254_740_991 || len(in.InputResources) > 64 {
+	if l.MaxModelCalls < 1 || l.MaxModelCalls > 64 || l.MaxToolCalls < 0 || l.MaxToolCalls > 128 ||
+		l.MaxOutputTokens < 0 || l.MaxOutputTokens == 0 && !in.BrowserDriven || l.MaxOutputTokens > 2_000_000 ||
+		l.MaxRunSeconds < 1 || l.MaxRunSeconds > 3600 || len(in.InputResources) > 64 {
 		return false
 	}
 	for _, ref := range in.InputResources {
@@ -178,7 +180,7 @@ func (r *officeAgentRepository) AdmitRun(ctx context.Context, in service.OfficeR
 	}
 	defer func() { _ = tx.Rollback() }()
 	if len(in.InputResources) > 0 {
-		if err = galleryLockUser(ctx, tx, in.UserID); err != nil {
+		if err = officeLockUser(ctx, tx, in.UserID); err != nil {
 			return nil, false, err
 		}
 	}
@@ -203,13 +205,26 @@ func (r *officeAgentRepository) AdmitRun(ctx context.Context, in service.OfficeR
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
 	}
+	if in.ProfileCatalogDigest != "" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, workbenchPolicyLockID); err != nil {
+			return nil, false, err
+		}
+		var digest string
+		if err := tx.QueryRowContext(ctx, `SELECT encode(sha256(convert_to(COALESCE((SELECT value FROM settings WHERE key=$1),''),'UTF8')),'hex')`,
+			service.SettingKeyWorkbenchProfileCatalog).Scan(&digest); err != nil {
+			return nil, false, err
+		}
+		if digest != in.ProfileCatalogDigest {
+			return nil, false, service.ErrOfficeRouteChanged
+		}
+	}
 	if in.AgentConfigRevision != "" {
 		// Keep the same Agent config that supplied the model and group until
 		// admission commits, even when an edit does not move the API key.
 		var matched int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM settings WHERE key=$1
 			AND encode(sha256(convert_to(value,'UTF8')),'hex')=$2 FOR SHARE`,
-			service.SettingKeyDesktopAgentConfig, in.AgentConfigRevision).Scan(&matched)
+			service.SettingKeyWorkbenchConfig, in.AgentConfigRevision).Scan(&matched)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, service.ErrOfficeRouteChanged
 		}

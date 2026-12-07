@@ -156,18 +156,15 @@ type BackupDownloadResponse struct {
 // BackupService 数据库备份恢复服务
 type BackupService struct {
 	settingRepo SettingRepository
-	galleryRepo GalleryRepository
-	// asyncImageSettings is set after construction and serializes backup target
-	// changes with native async image task admission when credentials are reused.
-	asyncImageSettings *ImageStorageSettingService
-	dbCfg              *config.DatabaseConfig
-	encryptor          SecretEncryptor
+	dbCfg       *config.DatabaseConfig
+	encryptor   SecretEncryptor
 	// encryptionKeyConfigured mirrors cfg.Totp.EncryptionKeyConfigured: false
 	// means the secret encryption key was auto-generated and does not survive a
 	// restart. Durable-secret writers must refuse to persist new secrets in that
 	// mode (#4524).
 	encryptionKeyConfigured bool
 	storeFactory            BackupObjectStoreFactory
+	privateFileStorage      *PrivateFileStorageService
 	dumper                  DBDumper
 
 	opMu      sync.Mutex // 保护 backingUp/restoring 标志
@@ -197,14 +194,6 @@ type BackupService struct {
 	bgCtx         context.Context    // 所有后台操作的 parent context
 	bgCancel      context.CancelFunc // 取消所有活跃后台操作
 	partSizeBytes int64              // 分卷阈值；生产使用 4 GiB，测试可注入更小值
-}
-
-func (s *BackupService) SetGalleryRepository(repo GalleryRepository) { s.galleryRepo = repo }
-
-func (s *BackupService) setAsyncImageStorageSettings(settings *ImageStorageSettingService) {
-	if s != nil {
-		s.asyncImageSettings = settings
-	}
 }
 
 func NewBackupService(
@@ -404,98 +393,6 @@ func (s *BackupService) GetS3Config(ctx context.Context) (*BackupS3Config, error
 }
 
 func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) (*BackupS3Config, error) {
-	if s.galleryRepo != nil {
-		release, err := s.galleryRepo.LockTarget(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer release()
-	}
-	if s.asyncImageSettings != nil {
-		s.asyncImageSettings.mu.Lock()
-		defer s.asyncImageSettings.mu.Unlock()
-	}
-	hasAssets := false
-	if s.galleryRepo != nil {
-		var err error
-		hasAssets, err = s.galleryRepo.HasAssets(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	activeAsync := s.asyncImageSettings != nil && s.asyncImageSettings.activeAsyncTasks > 0
-	activeStudio := false
-	activeTickets := false
-	if s.asyncImageSettings != nil && s.asyncImageSettings.studioJobs != nil {
-		var err error
-		activeStudio, err = s.asyncImageSettings.studioJobs.HasActive(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if s.asyncImageSettings != nil {
-		activeTickets = s.asyncImageSettings.activeTicketStorage > 0
-		if s.asyncImageSettings.ticketStorageUsage != nil {
-			hasTickets, err := s.asyncImageSettings.ticketStorageUsage(ctx)
-			if err != nil {
-				return nil, err
-			}
-			activeTickets = activeTickets || hasTickets
-		}
-	}
-	if hasAssets || activeAsync || activeStudio || activeTickets {
-		raw, err := s.settingRepo.GetValue(ctx, settingKeyImageStorageConfig)
-		if err != nil && !errors.Is(err, ErrSettingNotFound) {
-			return nil, err
-		}
-		var imageSettings ImageStorageSettings
-		if raw != "" && json.Unmarshal([]byte(raw), &imageSettings) != nil {
-			if hasAssets {
-				return nil, ErrGalleryStorageTargetInUse
-			}
-			if activeStudio {
-				return nil, ErrStudioJobStorageTargetInUse
-			}
-			if activeTickets {
-				return nil, ErrTicketStorageTargetInUse
-			}
-			return nil, ErrAsyncImageStorageTargetInUse
-		}
-		if imageSettings.ReuseBackupS3 {
-			if activeTickets && strings.TrimSpace(cfg.AccessKeyID) == "" {
-				return nil, ErrTicketStorageUnavailable
-			}
-			old, err := s.loadS3Config(ctx)
-			if err != nil || old == nil {
-				if hasAssets {
-					return nil, ErrGalleryStorageTargetInUse
-				}
-				if activeStudio {
-					return nil, ErrStudioJobStorageTargetInUse
-				}
-				if activeTickets {
-					return nil, ErrTicketStorageTargetInUse
-				}
-				return nil, ErrAsyncImageStorageTargetInUse
-			}
-			oldBucket, newBucket := old.Bucket, cfg.Bucket
-			if imageSettings.Bucket != "" {
-				oldBucket, newBucket = imageSettings.Bucket, imageSettings.Bucket
-			}
-			if old.Endpoint != cfg.Endpoint || old.Region != cfg.Region || oldBucket != newBucket || old.ForcePathStyle != cfg.ForcePathStyle {
-				if hasAssets {
-					return nil, ErrGalleryStorageTargetInUse
-				}
-				if activeStudio {
-					return nil, ErrStudioJobStorageTargetInUse
-				}
-				if activeTickets {
-					return nil, ErrTicketStorageTargetInUse
-				}
-				return nil, ErrAsyncImageStorageTargetInUse
-			}
-		}
-	}
 	// 如果没提供 secret，保留原有值。loadS3Config 会解密，所以这里拿到的是明文，
 	// 和调用方新填的 secret 一样，都必须走下面的加密再落库。
 	if cfg.SecretAccessKey == "" {
@@ -504,10 +401,13 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 			cfg.SecretAccessKey = old.SecretAccessKey
 		}
 	}
-	if s.asyncImageSettings != nil {
-		if err := s.asyncImageSettings.checkOfficeBackupChange(ctx, &cfg); err != nil {
+
+	if s.privateFileStorage != nil {
+		unlock, err := s.privateFileStorage.lockBackupChange(ctx, &cfg)
+		if err != nil {
 			return nil, err
 		}
+		defer unlock()
 	}
 
 	// 加密 SecretAccessKey。这一步不能只在“调用方填了新 secret”时做：表单保存成功
@@ -533,14 +433,6 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	}
 	if err := s.settingRepo.Set(ctx, settingKeyBackupS3Config, string(data)); err != nil {
 		return nil, fmt.Errorf("save s3 config: %w", err)
-	}
-	// The image-storage resolver may reuse this S3 target or its credentials.
-	// Keep existing task bindings untouched while making the next admission
-	// rebuild its client from the saved backup configuration.
-	if s.asyncImageSettings != nil {
-		s.asyncImageSettings.resolved = false
-		s.asyncImageSettings.uploader = nil
-		s.asyncImageSettings.enabled = false
 	}
 
 	// 清除缓存的 S3 客户端

@@ -1,0 +1,319 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createI18n } from 'vue-i18n'
+import type { RawdataConfig } from '@/api/admin/rawdata'
+import Select from '@/components/common/Select.vue'
+import adminSettings from '@/i18n/locales/en/admin/settings'
+import common from '@/i18n/locales/en/common'
+import RawdataSettings from '../RawdataSettings.vue'
+
+const mocks = vi.hoisted(() => ({
+  getConfig: vi.fn(),
+  updateConfig: vi.fn(),
+  getStatus: vi.fn(),
+  listBatches: vi.fn(),
+  flushBatch: vi.fn(),
+  deleteBatch: vi.fn(),
+  batchDeleteBatches: vi.fn(),
+  listS3Objects: vi.fn(),
+  deleteS3Objects: vi.fn(),
+  testStorage: vi.fn(),
+  getGroups: vi.fn(),
+  showError: vi.fn(),
+  showSuccess: vi.fn(),
+}))
+
+vi.mock('@/api/admin/rawdata', () => mocks)
+vi.mock('@/api/admin', () => ({ adminAPI: { groups: { getAll: mocks.getGroups } } }))
+vi.mock('@/stores', () => ({ useAppStore: () => mocks }))
+
+const initial: RawdataConfig = {
+  version: 3,
+  enabled: false,
+  group_ids: [5],
+  user_scope: 'all',
+  user_ids: [],
+  model_allowlist: [],
+  records_per_file: 100,
+  archive_format: 'zip',
+  retention_hours: 24,
+  pause_upload: false,
+  storage_mode: 'local',
+}
+
+const savedS3 = {
+  endpoint: 'https://objects.example.invalid',
+  region: 'auto',
+  bucket: 'gateway-samples',
+  prefix: 'rawdata',
+  access_key_id: 'test-id',
+  force_path_style: true,
+  secret_access_key_configured: true,
+}
+
+function mountSettings(props: { section?: 'all' | 'batches' | 'config' } = {}) {
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: {
+      en: { ...common, admin: { ...adminSettings, backup: { s3: { testConnection: 'Test connection', testSuccess: 'Passed' } } } },
+    },
+    missingWarn: false,
+  })
+  return mount(RawdataSettings, {
+    props,
+    global: {
+      plugins: [i18n],
+      stubs: {
+        GroupSelector: true,
+        OpenAIFastPolicyUserSelector: true,
+        TotpStepUpDialog: true,
+        ConfirmDialog: {
+          template: '<div v-if="show" class="confirm-dialog"><slot /><button class="confirm-ok" @click="$emit(\'confirm\')">ok</button></div>',
+          props: ['show', 'title', 'message', 'confirmText', 'danger'],
+          emits: ['confirm', 'cancel'],
+        },
+        teleport: true,
+      },
+    },
+  })
+}
+
+describe('RawdataSettings', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    mocks.getConfig.mockResolvedValue(initial)
+    mocks.getGroups.mockResolvedValue([{ id: 5, name: 'Production', status: 'active' }])
+    mocks.getStatus.mockResolvedValue({
+      node: 'gateway-1',
+      active_version: 3,
+      ready: true,
+      stats: { saved: 0, open_records: 0, pending: 0, uploaded: 0, dropped: {} },
+    })
+    mocks.listBatches.mockResolvedValue({ node: 'gateway-2', batches: [] })
+    mocks.listS3Objects.mockResolvedValue({
+      objects: [],
+      s3_capabilities: { checked: true, can_list: true, can_delete: true },
+    })
+  })
+
+  it('使用站内 Select 与 Toggle 组件库，配置区无原生 select/checkbox，并正确提交白名单', async () => {
+    mocks.updateConfig.mockResolvedValue({ ...initial, version: 4, enabled: true, model_allowlist: ['gpt-6-astra', 'gemini-4-carbon'] })
+    const wrapper = mountSettings()
+    await flushPromises()
+
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(wrapper.find('fieldset input[type="checkbox"]').exists()).toBe(false)
+    expect(wrapper.findAllComponents(Select)).toHaveLength(3)
+
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
+    // 未修改时保存按钮禁用
+    expect(save.attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[role="switch"]').trigger('click')
+    expect(save.attributes('disabled')).toBeDefined()
+
+    // 含空格的非法模型 ID 会直接点名具体项
+    await wrapper.get('#rawdata-models').setValue('gpt-6-astra\nGemini 4 Carbon')
+    expect(wrapper.text()).toContain('Gemini 4 Carbon')
+    expect(save.attributes('disabled')).toBeDefined()
+
+    await wrapper.get('#rawdata-models').setValue('gpt-6-astra, gemini-4-carbon\ngpt-6-astra')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateConfig).toHaveBeenCalledWith({
+      expected_version: 3,
+      enabled: true,
+      group_ids: [5],
+      user_scope: 'all',
+      user_ids: [],
+      model_allowlist: ['gpt-6-astra', 'gemini-4-carbon'],
+      records_per_file: 100,
+      archive_format: 'zip',
+      retention_hours: 24,
+      storage_mode: 'local',
+      pause_upload: false,
+      clear_secret_access_key: undefined,
+      s3: undefined,
+    })
+    wrapper.unmount()
+  })
+
+  it('requires a new S3 secret before testing a different storage destination', async () => {
+    mocks.getConfig.mockResolvedValue({ ...initial, storage_mode: 's3', s3: savedS3 })
+    mocks.testStorage.mockResolvedValue({ ok: true, s3_capabilities: { checked: true, can_list: true, can_delete: false } })
+    const wrapper = mountSettings()
+    await flushPromises()
+
+    const test = wrapper.findAll('button').find(button => button.text() === 'Test connection')!
+    expect(test.attributes('disabled')).toBeUndefined()
+    await wrapper.get('#rawdata-s3-bucket').setValue('another-bucket')
+    expect(test.attributes('disabled')).toBeDefined()
+
+    await wrapper.get('#rawdata-s3-secret').setValue('new-test-secret')
+    await test.trigger('click')
+    await flushPromises()
+    expect(mocks.testStorage).toHaveBeenCalledWith(3, {
+      endpoint: savedS3.endpoint,
+      region: 'auto',
+      bucket: 'another-bucket',
+      prefix: savedS3.prefix,
+      access_key_id: savedS3.access_key_id,
+      force_path_style: true,
+      secret_access_key: 'new-test-secret',
+    })
+    expect(mocks.showSuccess).toHaveBeenCalledWith(
+      'S3 write test succeeded (no delete permission detected; remote delete buttons will be disabled).',
+    )
+    wrapper.unmount()
+  })
+
+  it('asks to clear the saved secret via Toggle only when local-storage action is enabled', async () => {
+    mocks.getConfig.mockResolvedValue({ ...initial, s3: savedS3 })
+    mocks.updateConfig.mockResolvedValue({ ...initial, version: 4, s3: { ...savedS3, secret_access_key_configured: false } })
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Files on gateway node gateway-2')
+
+    const clearSwitch = wrapper.get('[aria-labelledby="rawdata-clear-secret-label"]')
+    await clearSwitch.trigger('click')
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      storage_mode: 'local',
+      clear_secret_access_key: true,
+      s3: undefined,
+    }))
+    expect(wrapper.find('[aria-labelledby="rawdata-clear-secret-label"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('展示凑包进度、支持手动封存与本机多选批量删除', async () => {
+    mocks.getStatus.mockResolvedValue({
+      node: 'gateway-1',
+      active_version: 3,
+      ready: true,
+      stats: { saved: 100, open_records: 34, pending: 0, uploaded: 1, dropped: {} },
+    })
+    mocks.listBatches.mockResolvedValue({
+      node: 'gateway-1',
+      batches: [
+        {
+          id: 'b-1',
+          filename: 'b-1.zip',
+          created_at: '2026-12-07T02:00:00Z',
+          expires_at: '2026-12-08T02:00:00Z',
+          records: 100,
+          bytes: 102400,
+          models: { 'gpt-6.2-sol': 60, 'claude-opus-5-5': 40 },
+          status: 'local',
+          checksum: 'abc',
+        },
+        {
+          id: 'b-2',
+          filename: 'b-2.zip',
+          created_at: '2026-12-07T03:00:00Z',
+          expires_at: '2026-12-08T03:00:00Z',
+          records: 100,
+          bytes: 204800,
+          models: { 'gpt-6.2-sol': 100 },
+          status: 'local',
+          checksum: 'def',
+        },
+      ],
+    })
+    mocks.flushBatch.mockResolvedValue({ flushed: true })
+    mocks.batchDeleteBatches.mockResolvedValue({ deleted_ids: ['b-1', 'b-2'], s3_deleted: [] })
+
+    const wrapper = mountSettings({ section: 'batches' })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('34')
+    expect(wrapper.text()).toContain('gpt-6.2-sol')
+    expect(wrapper.text()).toContain('160')
+    expect(wrapper.text()).toContain('claude-opus-5-5')
+
+    const flushBtn = wrapper.findAll('button').find(button => button.text() === 'Seal current batch')!
+    expect(flushBtn.attributes('disabled')).toBeUndefined()
+    await flushBtn.trigger('click')
+    await flushPromises()
+    expect(mocks.flushBatch).toHaveBeenCalledOnce()
+
+    // 全选当前页并触发批量删除
+    await wrapper.get('input[aria-label="Select all"]').trigger('change')
+    const batchDelBtn = wrapper.findAll('button').find(button => button.text().includes('Delete selected (2)'))!
+    expect(batchDelBtn.attributes('disabled')).toBeUndefined()
+    await batchDelBtn.trigger('click')
+    await wrapper.get('.confirm-ok').trigger('click')
+    await flushPromises()
+
+    expect(mocks.batchDeleteBatches).toHaveBeenCalledWith(['b-1', 'b-2'], false)
+    wrapper.unmount()
+  })
+
+  it('S3 无删除权限时自动置灰远端删除按钮与联动删除开关，有权限时允许批量删除 S3 文件', async () => {
+    mocks.getConfig.mockResolvedValue({ ...initial, storage_mode: 's3', s3: savedS3 })
+    mocks.getStatus.mockResolvedValue({
+      node: 'gateway-1',
+      active_version: 3,
+      ready: true,
+      s3_capabilities: { checked: true, can_list: true, can_delete: false },
+      stats: { saved: 100, open_records: 0, pending: 0, uploaded: 1, dropped: {} },
+    })
+    mocks.listS3Objects.mockResolvedValue({
+      objects: [
+        { key: 'rawdata/b-1.zip', filename: 'b-1.zip', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
+      ],
+      s3_capabilities: { checked: true, can_list: true, can_delete: false },
+    })
+
+    const noDeleteWrapper = mountSettings({ section: 'batches' })
+    await flushPromises()
+
+    // 无删除权限：S3 批量删除按钮、行删除按钮、行复选框全部置灰禁用
+    const s3BatchBtn = noDeleteWrapper.findAll('button').find(b => b.text().includes('Delete selected S3'))!
+    expect(s3BatchBtn.attributes('disabled')).toBeDefined()
+    const s3RowCheckbox = noDeleteWrapper.get('input[aria-label="b-1.zip"]')
+    expect(s3RowCheckbox.attributes('disabled')).toBeDefined()
+    expect(noDeleteWrapper.text()).toContain('Current S3 credential lacks delete permission')
+    noDeleteWrapper.unmount()
+
+    // 有删除权限：勾选并批量删除 S3 对象成功
+    mocks.getStatus.mockResolvedValue({
+      node: 'gateway-1',
+      active_version: 3,
+      ready: true,
+      s3_capabilities: { checked: true, can_list: true, can_delete: true },
+      stats: { saved: 100, open_records: 0, pending: 0, uploaded: 1, dropped: {} },
+    })
+    mocks.listS3Objects.mockResolvedValue({
+      objects: [
+        { key: 'rawdata/b-1.zip', filename: 'b-1.zip', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
+      ],
+      s3_capabilities: { checked: true, can_list: true, can_delete: true },
+    })
+    mocks.deleteS3Objects.mockResolvedValue({
+      deleted: ['b-1.zip'],
+      s3_capabilities: { checked: true, can_list: true, can_delete: true },
+    })
+
+    const fullWrapper = mountSettings({ section: 'batches' })
+    await flushPromises()
+
+    const checkbox = fullWrapper.get('input[aria-label="b-1.zip"]')
+    expect(checkbox.attributes('disabled')).toBeUndefined()
+    await checkbox.trigger('change')
+    const deleteS3Btn = fullWrapper.findAll('button').find(b => b.text().includes('Delete selected S3 (1)'))!
+    expect(deleteS3Btn.attributes('disabled')).toBeUndefined()
+    await deleteS3Btn.trigger('click')
+    await fullWrapper.get('.confirm-ok').trigger('click')
+    await flushPromises()
+
+    expect(mocks.deleteS3Objects).toHaveBeenCalledWith(['b-1.zip'])
+    fullWrapper.unmount()
+  })
+})

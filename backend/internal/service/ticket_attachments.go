@@ -108,7 +108,7 @@ type TicketStorageResolver func(context.Context, bool) (*config.ImageStorageConf
 type TicketAttachmentService struct {
 	repo                      TicketAttachmentRepository
 	resolver                  TicketStorageResolver
-	factory                   GalleryObjectStoreFactory
+	factory                   PrivateObjectStoreFactory
 	uploadSlots, convertSlots chan struct{}
 	stop                      chan struct{}
 	startOnce, stopOnce       sync.Once
@@ -119,7 +119,7 @@ type TicketAttachmentService struct {
 	cleanupWG                 sync.WaitGroup
 }
 
-func NewTicketAttachmentService(repo TicketAttachmentRepository, resolver TicketStorageResolver, factory GalleryObjectStoreFactory) *TicketAttachmentService {
+func NewTicketAttachmentService(repo TicketAttachmentRepository, resolver TicketStorageResolver, factory PrivateObjectStoreFactory) *TicketAttachmentService {
 	cleanupCtx, cancel := context.WithCancel(context.Background())
 	return &TicketAttachmentService{repo: repo, resolver: resolver, factory: factory, uploadSlots: make(chan struct{}, 2), convertSlots: make(chan struct{}, 2), stop: make(chan struct{}), cleanupCtx: cleanupCtx, cleanupCancel: cancel}
 }
@@ -187,11 +187,8 @@ func (s *TicketService) replyWithAttachments(ctx context.Context, ticketID, send
 	if err != nil {
 		return nil, err
 	}
-	if ticket == nil {
+	if ticket == nil || (role == TicketSenderRoleUser && ticket.UserID != senderID) {
 		return nil, NewTicketNotFoundError(ticketID)
-	}
-	if role == TicketSenderRoleUser && ticket.UserID != senderID {
-		return nil, infraerrors.Forbidden("TICKET_FORBIDDEN", "ticket does not belong to current user")
 	}
 	// Persistent operation replay runs before status checks: an accepted reply
 	// remains replayable if an administrator closed the ticket during a retry.
@@ -282,7 +279,7 @@ func (s *TicketAttachmentService) submit(ctx context.Context, input TicketSubmis
 		idSum := sha256.Sum256([]byte(input.OperationID + ":" + strconv.Itoa(i)))
 		id := hex.EncodeToString(idSum[:])
 		base := "tickets/v1/" + strconv.FormatInt(input.OwnerID, 10) + "/" + id + "/"
-		asset := TicketStoredAttachment{TicketAttachment: TicketAttachment{ID: id, MIME: mime, Bytes: int64(len(normal)), Width: w, Height: h, CacheVersion: digest, ThumbnailWidth: tw, ThumbnailHeight: th}, OwnerID: input.OwnerID, OperationID: input.OperationID, Digest: digest, Ordinal: i, State: "pending", ImageKey: base + "image" + galleryImageExtension(mime), ThumbnailKey: base + "thumbnail" + galleryImageExtension(tmime), ThumbnailMIME: tmime, ThumbnailBytes: int64(len(thumb))}
+		asset := TicketStoredAttachment{TicketAttachment: TicketAttachment{ID: id, MIME: mime, Bytes: int64(len(normal)), Width: w, Height: h, CacheVersion: digest, ThumbnailWidth: tw, ThumbnailHeight: th}, OwnerID: input.OwnerID, OperationID: input.OperationID, Digest: digest, Ordinal: i, State: "pending", ImageKey: base + "image" + privateImageExtension(mime), ThumbnailKey: base + "thumbnail" + privateImageExtension(tmime), ThumbnailMIME: tmime, ThumbnailBytes: int64(len(thumb))}
 		prepared = append(prepared, preparedImage{asset, normal, thumb})
 	}
 	if s.resolver == nil || s.factory == nil {
@@ -347,10 +344,17 @@ func (s *TicketAttachmentService) submit(ctx context.Context, input TicketSubmis
 // memory before decoding. Re-encoding strips metadata and creates two variants.
 func prepareTicketImage(data []byte) (normal, thumbnail []byte, w, h int, mime string, tw, th int, tmime string, err error) {
 	cfg, format, decodeErr := image.DecodeConfig(bytes.NewReader(data))
-	if decodeErr != nil || (format != "png" && format != "jpeg" && format != "webp") || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > ticketMaxImagePixels || ticketImageAnimated(data, format) {
+	pixels, valid := privateImagePixels(cfg.Width, cfg.Height)
+	if decodeErr != nil || (format != "png" && format != "jpeg" && format != "webp") || !valid || pixels > ticketMaxImagePixels || ticketImageAnimated(data, format) {
 		err = ErrTicketAttachmentInvalid
 		return
 	}
+	release, capacityErr := acquirePrivateImageMemory(cfg.Width, cfg.Height)
+	if capacityErr != nil {
+		err = ErrTicketAttachmentBusy
+		return
+	}
+	defer release()
 	decoded, _, decodeErr := image.Decode(bytes.NewReader(data))
 	if decodeErr != nil {
 		err = ErrTicketAttachmentInvalid
@@ -360,7 +364,7 @@ func prepareTicketImage(data []byte) (normal, thumbnail []byte, w, h int, mime s
 	if err != nil {
 		return
 	}
-	thumbnail, tw, th, tmime, err = galleryVariant(decoded, 480)
+	thumbnail, tw, th, tmime, err = privateImageVariant(decoded, 480)
 	return
 }
 
@@ -515,7 +519,7 @@ func (s *TicketAttachmentService) Stop() {
 	s.cleanupWG.Wait()
 }
 func (s *TicketAttachmentService) StopCleaner() { s.Stop() }
-func (s *TicketAttachmentService) cleanupOperation(ctx context.Context, store GalleryObjectStore, operationID string) {
+func (s *TicketAttachmentService) cleanupOperation(ctx context.Context, store PrivateObjectStore, operationID string) {
 	release, err := s.repo.LockTicketAttachmentCleanup(ctx)
 	if err != nil {
 		return

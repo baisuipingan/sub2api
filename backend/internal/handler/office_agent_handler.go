@@ -329,7 +329,7 @@ func (h *OfficeAgentHandler) CompleteTool(c *gin.Context) {
 
 func (h *OfficeAgentHandler) enabled(c *gin.Context) bool {
 	c.Header("Cache-Control", "no-store")
-	if h == nil || !h.service.Enabled() {
+	if h == nil || !h.service.LegacyExecutionEnabled(c.Request.Context()) {
 		officeHandlerError(c, service.ErrOfficeDisabled)
 		return false
 	}
@@ -418,7 +418,7 @@ func officeHandlerError(c *gin.Context, err error) bool {
 		status, code, message = http.StatusNotFound, "OFFICE_DISABLED", "办公试验入口尚未启用"
 	case errors.Is(err, service.ErrOfficeSearchUnavailable):
 		status, code, message = http.StatusConflict, "WORKBENCH_SEARCH_UNAVAILABLE", "联网搜索暂不可用，请检查工作台的搜索开关和供应商配置"
-	case errors.Is(err, service.ErrWorkbenchSearchPriceChanged):
+	case errors.Is(err, service.ErrHaHaSearchPriceChanged):
 		status, code, message = http.StatusConflict, "WORKBENCH_SEARCH_PRICE_CHANGED", "联网搜索价格已更新，请刷新工作台查看新价格后再发送"
 	case errors.Is(err, service.ErrOfficeSearchModelUnsupported):
 		status, code, message = http.StatusBadRequest, "WORKBENCH_SEARCH_MODEL_UNSUPPORTED", "当前模型未确认支持工具调用，请选择可使用联网搜索的模型"
@@ -435,14 +435,20 @@ func officeHandlerError(c *gin.Context, err error) bool {
 		status, code, message = http.StatusConflict, "NEEDS_CONFIRMATION", "这一步可能已经调用上游，但结果尚未确认；已停止自动重试，避免重复计费"
 	case errors.Is(err, service.ErrOfficeRouteChanged):
 		status, code, message = http.StatusConflict, "MODEL_ROUTE_CHANGED", "工作台模型、密钥或分组配置已变化，未发起新的模型调用"
+	case errors.Is(err, service.ErrAPIKeyExpired):
+		status, code, message = http.StatusForbidden, "API_KEY_EXPIRED", "工作台的 API Key 已过期，请联系管理员"
+	case errors.Is(err, service.ErrOfficeAgentKeyDisabled):
+		status, code, message = http.StatusForbidden, "API_KEY_DISABLED", "工作台的 API Key 已停用，请联系管理员"
+	case errors.Is(err, service.ErrAPIKeyQuotaExhausted):
+		status, code, message = http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", "工作台 API Key 总额度已用完，请联系管理员"
+	case errors.Is(err, service.ErrUserNotActive):
+		status, code, message = http.StatusForbidden, "USER_INACTIVE", "当前账号无法使用工作台，请联系管理员"
 	case errors.Is(err, service.ErrGroupNotAllowed), errors.Is(err, service.ErrInsufficientPerms):
 		status, code, message = http.StatusForbidden, "WORKBENCH_AGENT_GROUP_FORBIDDEN", "当前账号无权使用工作台的 Agent 分组"
 	case errors.Is(err, service.ErrOfficeModelInputTooLarge):
 		status, code, message = http.StatusRequestEntityTooLarge, "MODEL_INPUT_TOO_LARGE", "模型请求超过网关允许的请求体大小，尚未发起这一步模型调用"
 	case errors.Is(err, service.ErrOfficeBudgetExceeded):
 		status, code, message = http.StatusUnprocessableEntity, "RUN_LIMIT_EXCEEDED", "本次任务已达到模型、工具或输入输出预算限制"
-	case errors.Is(err, service.ErrOfficeSettlementPending):
-		status, code, message = http.StatusConflict, "BILLING_PENDING", "上一轮模型已完成，计费记录仍在入账；本步骤尚未调用，任务已暂停"
 	case errors.Is(err, service.ErrOfficeActiveRun), errors.Is(err, service.ErrOfficeConflict):
 		status, code, message = http.StatusConflict, "OFFICE_CONFLICT", "已有活动任务，或同一请求编号对应的内容不同"
 	case errors.Is(err, service.ErrOfficeResourceType):
@@ -455,4 +461,8 @@ func officeHandlerError(c *gin.Context, err error) bool {
 	}
 	c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message, "retryable": retryable, "needs_confirmation": code == "NEEDS_CONFIRMATION"}})
 	return true
+}
+
+func (h *OfficeAgentHandler) BindGatewayRouter(router http.Handler) {
+	h.service.BindGatewayRouter(router)
 }

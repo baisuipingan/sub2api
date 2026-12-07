@@ -2,14 +2,13 @@ package service
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/tidwall/gjson"
 )
 
 type workbenchProtocol string
@@ -23,17 +22,20 @@ const (
 
 type workbenchNativeRequest struct {
 	ConstrainGeminiThinkingBudget bool
+	UseProviderDefaultReasoning   bool
 	Protocol                      workbenchProtocol
 	Model                         string
 	ProfileModel                  string // Canonical capability profile, including when Model is a public alias.
 	System                        string
 	ReasoningEffort               string
 	StableDeveloperInstructions   bool
+	ExplicitResponsesToolChoice   bool
 	ReplayToolReasoning           bool // Chat Completions suppliers that require reasoning_content replay.
 	History                       []workbenchNativeMessage
 	Tools                         []workbenchNativeTool
 	Transcript                    []workbenchNativeExchange
 	MaxOutputTokens               int
+	OutputContextReserve          int // Input sizing only. Never sent to the model.
 }
 
 type workbenchNativeMessage struct {
@@ -89,11 +91,6 @@ type workbenchNativeDelta struct {
 type workbenchGeminiContent struct {
 	Role  string            `json:"role,omitempty"`
 	Parts []json.RawMessage `json:"parts"`
-}
-
-func isWorkbenchGatewayRequest(ctx context.Context) bool {
-	groupID, _ := ctx.Value(ctxkey.WorkbenchGroupID).(int64)
-	return groupID > 0
 }
 
 func buildWorkbenchNativeRequest(in workbenchNativeRequest) (string, []byte, error) {
@@ -230,7 +227,7 @@ func workbenchGeminiThinking(in workbenchNativeRequest) map[string]any {
 		model = strings.ToLower(in.Model)
 	}
 	effort := in.ReasoningEffort
-	if effort == "" {
+	if effort == "" && !in.UseProviderDefaultReasoning {
 		effort = workbenchGeminiDefaultReasoningEffort(model)
 	}
 	if strings.HasPrefix(model, "gemini-2.5") {
@@ -328,6 +325,10 @@ func buildWorkbenchResponsesRequest(in workbenchNativeRequest) (map[string]any, 
 			tools = append(tools, map[string]any{"type": "function", "name": tool.Name, "description": tool.Description, "parameters": tool.Schema, "strict": false})
 		}
 		body["tools"] = tools
+		if in.ExplicitResponsesToolChoice {
+			body["tool_choice"] = "auto"
+			body["parallel_tool_calls"] = true
+		}
 	}
 	return body, nil
 }
@@ -463,12 +464,20 @@ func workbenchNativeImageURL(image workbenchNativeImage) string {
 	return "data:" + image.MIME + ";base64," + image.Data
 }
 
+type workbenchNativeParseFailure struct{ reason string }
+
+func (e workbenchNativeParseFailure) Error() string {
+	return ErrOfficeResultUnknown.Error() + ": " + e.reason
+}
+func (workbenchNativeParseFailure) Unwrap() error { return ErrOfficeResultUnknown }
+
 func workbenchNativeParseError(reason string) error {
-	return fmt.Errorf("%w: %s", ErrOfficeResultUnknown, reason)
+	return workbenchNativeParseFailure{reason: reason}
 }
 
 type workbenchNativeUpstreamError struct {
 	Reason string
+	Code   string
 }
 
 func (e *workbenchNativeUpstreamError) Error() string { return "model stream ended with " + e.Reason }
@@ -477,16 +486,23 @@ func (e *workbenchNativeUpstreamError) Error() string { return "model stream end
 // and opaque reasoning stay server-side. Only text and public summaries are
 // returned from Write.
 type workbenchNativeStream struct {
-	protocol workbenchProtocol
-	pending  []byte
-	frame    []byte
-	text     strings.Builder
-	summary  strings.Builder
-	finish   string
+	preserveResponsesPartial bool
+	protocol                 workbenchProtocol
+	pending                  []byte
+	frame                    []byte
+	text                     strings.Builder
+	summary                  strings.Builder
+	finish                   string
+	errorCode                string
+	sawEvent                 bool
+	done                     bool
+	completed                bool
+	hasUsage                 bool
 
 	geminiParts   []json.RawMessage
 	responseItems map[int]json.RawMessage
 	finalOutput   []json.RawMessage
+	responseDelta bool
 	chatReasoning strings.Builder
 	chatToolCalls map[int]*workbenchChatToolCall
 	anthropic     workbenchAnthropicStream
@@ -494,10 +510,14 @@ type workbenchNativeStream struct {
 
 func parseWorkbenchNativeResponse(protocol workbenchProtocol, body []byte) (workbenchNativeReply, error) {
 	stream := &workbenchNativeStream{protocol: protocol}
-	if _, err := stream.Write(body); err != nil {
+	return stream.readResponse(body)
+}
+
+func (s *workbenchNativeStream) readResponse(body []byte) (workbenchNativeReply, error) {
+	if _, err := s.Write(body); err != nil {
 		return workbenchNativeReply{}, err
 	}
-	return stream.Result()
+	return s.Result()
 }
 
 func (s *workbenchNativeStream) Write(data []byte) (workbenchNativeDelta, error) {
@@ -544,7 +564,20 @@ func (s *workbenchNativeStream) readLine(line []byte) (workbenchNativeDelta, err
 
 func (s *workbenchNativeStream) readFrame(payload []byte) (workbenchNativeDelta, error) {
 	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
+		s.done = true
 		return workbenchNativeDelta{}, nil
+	}
+	for _, path := range []string{"usage", "response.usage", "message.usage", "usageMetadata"} {
+		usage := gjson.GetBytes(payload, path)
+		if usage.IsObject() {
+			usage.ForEach(func(_, value gjson.Result) bool {
+				if value.Type == gjson.Number && value.Int() > 0 {
+					s.hasUsage = true
+					return false
+				}
+				return true
+			})
+		}
 	}
 	switch s.protocol {
 	case workbenchProtocolGemini:
@@ -560,6 +593,12 @@ func (s *workbenchNativeStream) readFrame(payload []byte) (workbenchNativeDelta,
 	}
 }
 
+func (s *workbenchNativeStream) hasResponseOutput() bool {
+	return s.text.Len() > 0 || s.summary.Len() > 0 || s.chatReasoning.Len() > 0 ||
+		len(s.chatToolCalls) > 0 || len(s.geminiParts) > 0 || len(s.responseItems) > 0 ||
+		len(s.finalOutput) > 0 || s.responseDelta || s.anthropic.block != nil || len(s.anthropic.blocks) > 0
+}
+
 func (s *workbenchNativeStream) Result() (workbenchNativeReply, error) {
 	if len(s.pending) > 0 {
 		if _, err := s.readLine(bytes.TrimSuffix(s.pending, []byte{'\r'})); err != nil {
@@ -573,8 +612,15 @@ func (s *workbenchNativeStream) Result() (workbenchNativeReply, error) {
 	if s.protocol == workbenchProtocolAnthropic {
 		return s.anthropic.result(s.text.String())
 	}
+	if s.finish == "" && s.protocol == workbenchProtocolChatCompletions && s.done &&
+		s.text.Len() > 0 && len(s.chatToolCalls) == 0 {
+		s.finish = "stop"
+	}
 	if s.finish == "" {
-		return workbenchNativeReply{}, workbenchNativeParseError("missing stream finish event")
+		if !s.sawEvent {
+			return workbenchNativeReply{}, workbenchNativeParseError("no model stream events")
+		}
+		return workbenchNativeReply{}, workbenchNativeParseError(workbenchMissingFinish)
 	}
 	reply := workbenchNativeReply{Text: s.text.String(), ReasoningSummary: s.summary.String(), FinishReason: s.finish}
 	var calls []workbenchProtocolCall
@@ -593,12 +639,32 @@ func (s *workbenchNativeStream) Result() (workbenchNativeReply, error) {
 		if len(items) > 0 {
 			reply.Native = workbenchNativeJSON(items)
 			var evidence workbenchNativeDelta
-			evidence, err = workbenchResponsesText(items)
+			evidence, err = workbenchResponsesText(items, s.preserveResponsesPartial)
 			if evidence.Text != "" {
 				reply.Text = evidence.Text
 			}
 			if evidence.ReasoningSummary != "" {
 				reply.ReasoningSummary = evidence.ReasoningSummary
+			}
+		}
+		if s.preserveResponsesPartial && s.finish == "max_output_tokens" {
+			// The provider ended the step explicitly. Preserve displayable text,
+			// and keep incomplete items out of the callable or replayable transcript.
+			reply.Native = nil
+			if strings.TrimSpace(reply.Text) != "" {
+				return reply, nil
+			}
+			return reply, &workbenchNativeUpstreamError{Reason: s.finish, Code: s.errorCode}
+		}
+		if s.preserveResponsesPartial && s.finish == "completed" {
+			for _, item := range items {
+				if gjson.GetBytes(item, "type").String() != "function_call" {
+					continue
+				}
+				status := gjson.GetBytes(item, "status").String()
+				if status != "" && status != "completed" {
+					return reply, workbenchNativeParseError(workbenchInvalidCall)
+				}
 			}
 		}
 		if err == nil {
@@ -621,7 +687,7 @@ func (s *workbenchNativeStream) Result() (workbenchNativeReply, error) {
 		if (s.finish == "MAX_TOKENS" || s.finish == "max_output_tokens" || s.finish == "length") && len(calls) == 0 && reply.Text != "" {
 			return reply, nil
 		}
-		return reply, &workbenchNativeUpstreamError{Reason: s.finish}
+		return reply, &workbenchNativeUpstreamError{Reason: s.finish, Code: s.errorCode}
 	}
 	return finishWorkbenchNativeReply(reply, calls)
 }
@@ -630,7 +696,7 @@ func finishWorkbenchNativeReply(reply workbenchNativeReply, calls []workbenchPro
 	seen := make(map[string]bool, len(calls))
 	for _, call := range calls {
 		if call.ID == "" || call.Name == "" || !workbenchJSONObject(call.Arguments) || seen[call.ID] {
-			return reply, workbenchNativeParseError("invalid function call")
+			return reply, workbenchNativeParseError(workbenchInvalidCall)
 		}
 		seen[call.ID] = true
 	}
@@ -684,6 +750,7 @@ func (s *workbenchNativeStream) readGeminiFrame(payload []byte) (workbenchNative
 	if json.Unmarshal(payload, &frame) != nil {
 		return delta, workbenchNativeParseError("invalid Gemini SSE data")
 	}
+	s.sawEvent = s.sawEvent || len(frame.Candidates) > 0
 	if len(frame.Error) > 0 && string(frame.Error) != "null" {
 		s.finish = "upstream_error"
 	}
@@ -740,6 +807,7 @@ func workbenchGeminiCalls(parts []json.RawMessage) ([]workbenchProtocolCall, err
 
 type workbenchResponsesItem struct {
 	Type      string `json:"type"`
+	Phase     string `json:"phase"`
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
@@ -772,11 +840,16 @@ func (s *workbenchNativeStream) readResponsesFrame(payload []byte) (workbenchNat
 	if json.Unmarshal(payload, &frame) != nil {
 		return delta, workbenchNativeParseError("invalid Responses SSE data")
 	}
+	s.sawEvent = s.sawEvent || strings.HasPrefix(frame.Type, "response.")
 	switch frame.Type {
 	case "response.output_text.delta", "response.refusal.delta":
 		delta.Text = frame.Delta
 	case "response.reasoning_summary_text.delta":
 		delta.ReasoningSummary = frame.Delta
+	case "response.function_call_arguments.delta", "response.reasoning_text.delta":
+		s.responseDelta = s.responseDelta || frame.Delta != ""
+	case "response.output_item.added":
+		s.responseDelta = s.responseDelta || gjson.GetBytes(frame.Item, "type").String() == "function_call"
 	case "response.output_item.done":
 		if len(frame.Item) > 0 && string(frame.Item) != "null" {
 			if s.responseItems == nil {
@@ -786,6 +859,7 @@ func (s *workbenchNativeStream) readResponsesFrame(payload []byte) (workbenchNat
 		}
 	case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
 		s.finalOutput = frame.Response.Output
+		s.errorCode = workbenchStreamErrorCode(payload, "response.error.code", "response.error.type")
 		s.finish = frame.Response.Status
 		if s.finish == "" {
 			s.finish = strings.TrimPrefix(frame.Type, "response.")
@@ -796,8 +870,10 @@ func (s *workbenchNativeStream) readResponsesFrame(payload []byte) (workbenchNat
 		if s.finish == "incomplete" && frame.Response.IncompleteDetails.Reason != "" {
 			s.finish = frame.Response.IncompleteDetails.Reason
 		}
+		s.completed = s.completed || s.finish == "completed"
 	case "error":
 		s.finish = "upstream_error"
+		s.errorCode = workbenchStreamErrorCode(payload, "code", "error.code", "error.type")
 	}
 	return delta, nil
 }
@@ -820,8 +896,9 @@ func workbenchResponsesCalls(items []json.RawMessage) ([]workbenchProtocolCall, 
 	return calls, nil
 }
 
-func workbenchResponsesText(items []json.RawMessage) (workbenchNativeDelta, error) {
+func workbenchResponsesText(items []json.RawMessage, preferFinal bool) (workbenchNativeDelta, error) {
 	var content workbenchNativeDelta
+	var allText, finalText strings.Builder
 	for _, raw := range items {
 		var item workbenchResponsesItem
 		if json.Unmarshal(raw, &item) != nil {
@@ -829,11 +906,16 @@ func workbenchResponsesText(items []json.RawMessage) (workbenchNativeDelta, erro
 		}
 		if item.Type == "message" {
 			for _, part := range item.Content {
+				var text string
 				switch part.Type {
 				case "output_text":
-					content.Text += part.Text
+					text = part.Text
 				case "refusal":
-					content.Text += part.Refusal
+					text = part.Refusal
+				}
+				_, _ = allText.WriteString(text)
+				if preferFinal && item.Phase == "final_answer" {
+					_, _ = finalText.WriteString(text)
 				}
 			}
 		}
@@ -844,6 +926,10 @@ func workbenchResponsesText(items []json.RawMessage) (workbenchNativeDelta, erro
 				}
 			}
 		}
+	}
+	content.Text = allText.String()
+	if finalText.Len() > 0 {
+		content.Text = finalText.String()
 	}
 	return content, nil
 }
@@ -880,13 +966,16 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 			} `json:"delta"`
 		} `json:"choices"`
 		Error json.RawMessage `json:"error"`
+		Usage json.RawMessage `json:"usage"`
 	}
 	var delta workbenchNativeDelta
 	if json.Unmarshal(payload, &frame) != nil {
 		return delta, workbenchNativeParseError("invalid Chat Completions SSE data")
 	}
+	s.sawEvent = s.sawEvent || len(frame.Choices) > 0 || workbenchJSONObject(frame.Usage)
 	if len(frame.Error) > 0 && string(frame.Error) != "null" {
 		s.finish = "upstream_error"
+		s.errorCode = workbenchStreamErrorCode(payload, "error.code", "error.type")
 	}
 	for _, choice := range frame.Choices {
 		if choice.Index != 0 {
@@ -896,6 +985,7 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 		_, _ = s.chatReasoning.WriteString(choice.Delta.Reasoning)
 		if choice.FinishReason != "" {
 			s.finish = choice.FinishReason
+			s.completed = true
 		}
 		for _, part := range choice.Delta.ToolCalls {
 			if s.chatToolCalls == nil {
@@ -917,6 +1007,74 @@ func (s *workbenchNativeStream) readChatFrame(payload []byte) (workbenchNativeDe
 		}
 	}
 	return delta, nil
+}
+
+func workbenchStreamErrorCode(payload []byte, paths ...string) string {
+	for _, path := range paths {
+		code := strings.TrimSpace(gjson.GetBytes(payload, path).String())
+		if code == "" {
+			continue
+		}
+		if isWorkbenchModelStreamReadError(code) {
+			return strings.ToUpper(code)
+		}
+		switch strings.ToLower(code) {
+		case "rate_limit", "rate_limit_error", "rate_limit_exceeded", "too_many_requests":
+			return "MODEL_UPSTREAM_RATE_LIMITED"
+		case "server_error", "overloaded", "overloaded_error", "temporarily_unavailable", "service_unavailable", "bad_gateway", "gateway_timeout", "upstream_error":
+			return "MODEL_UPSTREAM_UNAVAILABLE"
+		case "context_length_exceeded", "string_above_max_length", "max_tokens_exceeded":
+			return "MODEL_CONTEXT_TOO_LARGE"
+		case "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached":
+			return "MODEL_QUOTA_EXHAUSTED"
+		case "permission_denied", "access_denied", "forbidden", "authentication_error":
+			return "MODEL_UPSTREAM_ACCESS_DENIED"
+		}
+	}
+	return ""
+}
+
+// classifyWorkbenchStreamError 仅在工作台层对 SSE response.failed / error 帧做语义归类，
+// 不修改核心 sub2api 网关响应体，将上游常见文案映射为统一的工作台错误码以便前端精准翻译。
+func classifyWorkbenchStreamError(payload []byte) string {
+	if code := workbenchStreamErrorCode(
+		payload,
+		"response.error.code",
+		"response.error.type",
+		"error.code",
+		"error.type",
+		"code",
+	); code != "" {
+		return code
+	}
+	for _, path := range []string{"response.error.message", "error.message", "message"} {
+		msg := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String()))
+		if msg == "" {
+			continue
+		}
+		switch {
+		case strings.Contains(msg, "rate limit") || strings.Contains(msg, "too many requests"):
+			return "MODEL_UPSTREAM_RATE_LIMITED"
+		case strings.Contains(msg, "service is busy") ||
+			strings.Contains(msg, "please retry later") ||
+			strings.Contains(msg, "try again later") ||
+			strings.Contains(msg, "overloaded") ||
+			strings.Contains(msg, "temporarily unavailable") ||
+			strings.Contains(msg, "service unavailable"):
+			return "MODEL_UPSTREAM_UNAVAILABLE"
+		case strings.Contains(msg, "context length") ||
+			strings.Contains(msg, "context_length") ||
+			strings.Contains(msg, "context window") ||
+			strings.Contains(msg, "maximum context") ||
+			strings.Contains(msg, "too many tokens"):
+			return "MODEL_CONTEXT_TOO_LARGE"
+		case strings.Contains(msg, "insufficient quota") || strings.Contains(msg, "quota exceeded"):
+			return "MODEL_QUOTA_EXHAUSTED"
+		case strings.Contains(msg, "access denied") || strings.Contains(msg, "permission denied"):
+			return "MODEL_UPSTREAM_ACCESS_DENIED"
+		}
+	}
+	return ""
 }
 
 func workbenchChatCalls(native []*workbenchChatToolCall) []workbenchProtocolCall {

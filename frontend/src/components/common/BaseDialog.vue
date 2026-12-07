@@ -1,9 +1,9 @@
 <template>
   <Teleport to="body">
-    <Transition name="modal">
+    <Transition :name="variant === 'filter' ? 'oxa-filter' : 'modal'">
       <div
         v-if="show"
-        class="modal-overlay"
+        :class="variant === 'filter' ? 'oxa-filter-overlay' : 'modal-overlay'"
         :style="zIndexStyle"
         :aria-labelledby="dialogId"
         role="dialog"
@@ -11,29 +11,30 @@
         @click.self="handleClose"
       >
         <!-- Modal panel -->
-        <div ref="dialogRef" :class="['modal-content', widthClasses]" @click.stop>
+        <div ref="dialogRef" :class="variant === 'filter' ? 'oxa-filter-card' : ['modal-content', widthClasses]" @click.stop @keydown.tab="cycleFilterFocus">
           <!-- Header -->
-          <div class="modal-header">
+          <div :class="variant === 'filter' ? 'oxa-filter-head' : 'modal-header'">
             <h3 :id="dialogId" class="modal-title">
               {{ title }}
             </h3>
             <button
               v-if="showCloseButton"
+              type="button"
               @click="emit('close')"
-              class="-mr-2 rounded-xl p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/30 focus-visible:ring-offset-2 dark:text-dark-500 dark:hover:bg-dark-700 dark:hover:text-dark-300 dark:focus-visible:ring-offset-dark-900"
-              aria-label="Close modal"
+              :class="variant === 'filter' ? 'oxa-filter-x' : 'flex h-8 w-8 items-center justify-center rounded-full bg-[#f9fafb] text-[#5f6276] transition-colors hover:bg-[#ebedf1] hover:text-[#121537] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4b90f1]/40 dark:bg-[#151520] dark:text-[#a2a5b5] dark:hover:bg-[#262636] dark:hover:text-white'"
+              :aria-label="closeLabel"
             >
-              <Icon name="x" size="md" />
+              <Icon name="x" size="sm" />
             </button>
           </div>
 
           <!-- Body -->
-          <div ref="modalBodyRef" class="modal-body">
+          <div ref="modalBodyRef" :class="variant === 'filter' ? 'oxa-filter-body' : 'modal-body'">
             <slot></slot>
           </div>
 
           <!-- Footer -->
-          <div v-if="$slots.footer" class="modal-footer">
+          <div v-if="$slots.footer" :class="variant === 'filter' ? 'oxa-filter-foot' : 'modal-footer'">
             <slot name="footer"></slot>
           </div>
         </div>
@@ -68,7 +69,9 @@ interface Props {
   closeOnEscape?: boolean
   closeOnClickOutside?: boolean
   showCloseButton?: boolean
+  closeLabel?: string
   zIndex?: number
+  variant?: 'default' | 'filter'
 }
 
 interface Emits {
@@ -80,7 +83,9 @@ const props = withDefaults(defineProps<Props>(), {
   closeOnEscape: true,
   closeOnClickOutside: false,
   showCloseButton: true,
-  zIndex: 50
+  closeLabel: 'Close modal',
+  zIndex: 50,
+  variant: 'default'
 })
 
 const emit = defineEmits<Emits>()
@@ -112,9 +117,23 @@ const handleClose = () => {
 }
 
 const handleEscape = (event: KeyboardEvent) => {
-  if (props.show && props.closeOnEscape && event.key === 'Escape' && [...openDialogs].pop() === dialogId) {
+  if (!event.defaultPrevented && props.show && props.closeOnEscape && event.key === 'Escape' && [...openDialogs].pop() === dialogId) {
     emit('close')
   }
+}
+
+function cycleFilterFocus(event: KeyboardEvent) {
+  const controls = dialogRef.value?.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+  )
+  const focusable = Array.from(controls ?? []).filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0)
+  const first = focusable[0]
+  const last = focusable.at(-1)
+  if (!first || !last || document.activeElement !== (event.shiftKey ? first : last)) return
+
+  event.preventDefault()
+  const target = event.shiftKey ? last : first
+  target.focus()
 }
 
 const updateScrollLock = (isOpen: boolean) => {

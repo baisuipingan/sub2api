@@ -19,7 +19,6 @@ import { nextTick } from 'vue'
 import en from '@/i18n/locales/en/admin/resources'
 import zh from '@/i18n/locales/zh/admin/resources'
 import UsageTable from '../UsageTable.vue'
-import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
 
 let locale: 'en' | 'zh' = 'en'
 const localizedMessages: Record<'en' | 'zh', Record<string, string>> = {
@@ -55,6 +54,8 @@ const messages: Record<string, string> = {
   'usage.userBilled': 'User billed',
   'usage.accountBilled': 'Account billed',
   'usage.imageUnit': ' images',
+  'usage.webSearch': 'Web Search',
+  'usage.oneWebSearch': '1 search',
   'usage.imageCount': 'Image count',
   'usage.imageBillingSize': 'Billing size',
   'usage.imageInputSize': 'Input size',
@@ -76,8 +77,6 @@ const messages: Record<string, string> = {
   'usage.nativeCompactionV2': 'Compaction',
   'admin.usage.billingModeToken': 'Token',
   'admin.usage.billingModePerRequest': 'Per request',
-  'usage.webSearch': 'Web search',
-  'usage.oneWebSearch': '1 search',
   'admin.usage.billingModeImage': 'Image',
 	'admin.usage.requestIdCopied': 'Request ID copied',
 	'admin.usage.upstreamRequestIdCopied': 'Upstream ID copied',
@@ -148,27 +147,23 @@ const baseImageRow = {
 }
 
 describe('admin UsageTable tooltip', () => {
-  it('renders billed costs in the configured CNY display currency', () => {
-    const previousConfig = window.__APP_CONFIG__
-    window.__APP_CONFIG__ = {
-      ...(previousConfig ?? {}),
-      billing_display_currency: 'CNY',
-      billing_usd_to_cny: 7.2,
-    } as any
-
-    try {
-      setCurrentBillingCurrencySettings(window.__APP_CONFIG__)
-      const wrapper = mount(UsageTable, {
-        props: { data: [{ ...baseImageRow, image_count: 0 }], loading: false, columns: [] },
-        global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
-      })
-
-      expect(wrapper.text()).toContain('¥2.880000')
-      expect(wrapper.text()).not.toContain('$0.400000')
-    } finally {
-      window.__APP_CONFIG__ = previousConfig
-      setCurrentBillingCurrencySettings(previousConfig)
+  it('shows a separately billed search with its real provider and no account cost', () => {
+    const row = {
+      ...baseImageRow, model: 'workbench-web-search', search_provider: 'exa', image_count: 0,
+      billing_mode: 'per_request', account_id: 0, actual_cost: 0.00000113, duration_ms: 200,
     }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row as any], columns: [], showAccountBilling: true },
+      global: { stubs: { DataTable: DataTableStub } },
+    })
+    const text = wrapper.text()
+    expect(text).toContain('Web Search')
+    expect(text).toContain('Exa')
+    expect(text).toContain('1 search')
+    expect(text).toContain('0.00000113')
+    expect(text).not.toContain('workbench-web-search')
+    expect(text).not.toContain('A $')
+    wrapper.unmount()
   })
 
   it('shows the two OpenAI cache-write buckets without Anthropic lifetime labels', async () => {
@@ -331,6 +326,37 @@ describe('admin UsageTable tooltip', () => {
     wrapper.unmount()
   })
 
+  it('keeps the cost tooltip inside a narrow mobile viewport', async () => {
+    const originalWidth = window.innerWidth
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      // 浮层宽 260，触发图标贴在 375px 视口右侧
+      if (this.classList.contains('fixed')) return { left: 0, top: 0, right: 260, bottom: 200, width: 260, height: 200 } as DOMRect
+      return { left: 340, top: 100, right: 356, bottom: 116, width: 16, height: 16 } as DOMRect
+    })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+    const wrapper = mount(UsageTable, {
+      props: { data: [{ ...baseImageRow, billing_mode: 'token', image_count: 0, input_cost: 0.01, input_tokens: 100 }], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    try {
+      const triggers = wrapper.findAll('.group.relative')
+      await triggers[triggers.length - 1].trigger('mouseenter')
+      await nextTick()
+      await nextTick()
+      const style = wrapper.get('.fixed').attributes('style') ?? ''
+      const left = Number(style.match(/left:\s*([\d.]+)px/)?.[1])
+      const top = Number(style.match(/top:\s*([\d.]+)px/)?.[1])
+      expect(left).toBe(340 - 8 - 260)
+      expect(left + 260).toBeLessThanOrEqual(375)
+      // 与图标垂直居中（108 - 100），再夹到视口上边距 8
+      expect(top).toBe(8)
+    } finally {
+      wrapper.unmount()
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
+    }
+  })
+
   it('shows service tier and billing breakdown in cost tooltip', async () => {
     const row = {
       request_id: 'req-admin-1',
@@ -428,26 +454,6 @@ describe('admin UsageTable tooltip', () => {
     wrapper.unmount()
   })
 
-  it('renders a workbench search as ordinary per-request usage with its provider and one call', () => {
-    const wrapper = mount(UsageTable, {
-      props: {
-        data: [{ ...baseImageRow, model: 'workbench-web-search', search_provider: 'deepseek',
-          billing_mode: 'per_request', image_count: 0, total_cost: 0.005, actual_cost: 0.005 }],
-        loading: false,
-        columns: [],
-      },
-      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
-    })
-    expect(wrapper.text()).toContain('Web search')
-    expect(wrapper.text()).toContain('DeepSeek')
-    expect(wrapper.text()).toContain('1 search')
-    expect(wrapper.text()).toContain('Per request')
-    expect(wrapper.text()).not.toContain('workbench-web-search')
-    expect(wrapper.text()).not.toContain('A $')
-    expect(wrapper.find('[data-testid="output-tps"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
   it('shows requested and upstream models separately for admin rows', () => {
     const row = {
       request_id: 'req-admin-model-1',
@@ -484,6 +490,47 @@ describe('admin UsageTable tooltip', () => {
     const text = wrapper.text()
     expect(text).toContain('claude-sonnet-4')
     expect(text).toContain('claude-sonnet-4-20250514')
+  })
+
+  it.each([
+    ['shows', 'gpt-5.5-2026-01-01', true],
+    ['hides', null, false],
+  ])('%s the actual response model for user rows', (_label, responseModel, visible) => {
+    const row = {
+      request_id: 'req-user-model-1',
+      model: 'gpt-5.5',
+      response_model: responseModel,
+      actual_cost: 0,
+      total_cost: 0,
+      rate_multiplier: 1,
+      input_cost: 0,
+      output_cost: 0,
+      cache_creation_cost: 0,
+      cache_read_cost: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+    }
+
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [row],
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('gpt-5.5')
+    expect(text.includes('↳gpt-5.5-2026-01-01') || text.includes('↳ gpt-5.5-2026-01-01')).toBe(visible)
   })
 
   it('shows requested and forwarded reasoning effort separately when they differ', () => {
@@ -978,5 +1025,44 @@ describe('admin UsageTable deleted-user badge', () => {
 
     expect(wrapper.text()).not.toContain('Deleted')
     expect(wrapper.text()).toContain('active@test.com')
+  })
+})
+
+describe('admin UsageTable username column', () => {
+  const DataTableStubWithUsername = {
+    props: ['data'],
+    template: `
+      <div>
+        <div v-for="row in data" :key="row.request_id" :data-request-id="row.request_id">
+          <slot name="cell-username" :row="row" />
+        </div>
+      </div>
+    `,
+  }
+
+  it('renders trimmed username when present and falls back to "-" when empty or missing', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'req-with-username', user_id: 1, user: { id: 1, email: 'alice@test.com', username: '  Alice  ' } },
+          { ...baseImageRow, request_id: 'req-empty-username', user_id: 2, user: { id: 2, email: 'bob@test.com', username: '   ' } },
+          { ...baseImageRow, request_id: 'req-no-user', user_id: 3 },
+        ],
+        loading: false,
+        columns: [{ key: 'username', label: 'Username' }],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStubWithUsername,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+    expect(wrapper.get('[data-request-id="req-with-username"]').text()).toBe('Alice')
+    expect(wrapper.get('[data-request-id="req-empty-username"]').text()).toBe('-')
+    expect(wrapper.get('[data-request-id="req-no-user"]').text()).toBe('-')
   })
 })

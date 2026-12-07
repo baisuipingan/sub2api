@@ -4,8 +4,9 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly } from 'vue'
+import { ref, computed, readonly, watch } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { clearPrivateImageVariants } from '@/lib/privateImageVariantCache'
 import type {
   User,
   LoginRequest,
@@ -85,6 +86,10 @@ export const useAuthStore = defineStore('auth', () => {
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
   let refreshIntervalId: ReturnType<typeof setInterval> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
+
+  watch(() => user.value?.id, (_, previousViewerId) => {
+    if (previousViewerId) void clearPrivateImageVariants(previousViewerId)
+  }, { flush: 'sync' })
 
   // ==================== Computed ====================
 

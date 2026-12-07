@@ -122,10 +122,17 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 
+		if workbenchAPIKeyOutsideBridge(c, apiKey) {
+			recordInvalidAuthFailure(c, apiKeyService)
+			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
+			AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
+			return
+		}
+
 		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
 		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
 		SetOpsFallbackAPIKey(c, apiKey)
-		if groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64); ok && (apiKey.GroupID == nil || *apiKey.GroupID != groupID) {
+		if workbenchAPIKeyGroupChanged(c, apiKey) {
 			AbortWithError(c, http.StatusConflict, "MODEL_ROUTE_CHANGED", "工作台分组已变化，请重新发送消息")
 			return
 		}
@@ -176,12 +183,15 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
+		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
 		c.Request = c.Request.WithContext(ctx)
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		freeReadRequest := isHaHaSearchRequest(c.Request.Method, c.Request.URL.Path)
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || freeReadRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -206,7 +216,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
 
 		// 倍率自省不需要订阅数据；/v1/usage 仍保留原有订阅读取行为。
-		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest {
+		if isSubscriptionType && subscriptionService != nil && !billingInfoRequest && !freeReadRequest {
 			sub, subErr := subscriptionService.GetActiveSubscription(
 				c.Request.Context(),
 				apiKey.User.ID,
@@ -345,6 +355,14 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 	return false
 }
 
+func isHaHaSearchRequest(method, path string) bool {
+	return (method == http.MethodPost && path == "/v1/hahacode/search") ||
+		(method == http.MethodGet && strings.HasPrefix(path, "/v1/hahacode/search/")) ||
+		(method == http.MethodDelete && strings.HasPrefix(path, "/v1/hahacode/search/")) ||
+		(method == http.MethodPost && path == "/v1/hahacode/read") ||
+		(method == http.MethodGet && strings.HasPrefix(path, "/v1/hahacode/read/"))
+}
+
 func isAsyncImageTaskRead(method, path string) bool {
 	if method != http.MethodGet {
 		return false
@@ -408,6 +426,15 @@ func setGroupContext(c *gin.Context, group *service.Group) {
 // 否则已配置该值的存量部署升级后，0 < balance < reserve 的用户会在所有端点被静默 403。
 func apiKeyBalanceBelowAuthThreshold(balance float64, _ *config.Config) bool {
 	return balance <= 0
+}
+
+func workbenchAPIKeyGroupChanged(c *gin.Context, apiKey *service.APIKey) bool {
+	groupID, ok := c.Request.Context().Value(ctxkey.WorkbenchGroupID).(int64)
+	return ok && (apiKey.GroupID == nil || *apiKey.GroupID != groupID)
+}
+
+func workbenchAPIKeyOutsideBridge(c *gin.Context, apiKey *service.APIKey) bool {
+	return apiKey.Purpose == service.APIKeyPurposeWorkbench && !service.IsWorkbenchGatewayRequest(c.Request.Context())
 }
 
 func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool {

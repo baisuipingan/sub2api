@@ -6,13 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/google/uuid"
 )
 
 type officeResourcesRepository struct{ db *sql.DB }
@@ -21,32 +19,37 @@ func NewOfficeResourcesRepository(db *sql.DB) service.OfficeResourcesRepository 
 	return &officeResourcesRepository{db: db}
 }
 
-const officeResourceColumns = `r.id::text,v.id::text,COALESCE(v.parent_version_id::text,''),v.name,v.mime,v.byte_size,v.sha256,v.preview_kind,r.source,v.created_at,r.user_id,v.state,v.publication_id,COALESCE(v.run_id::text,''),COALESCE(r.gallery_image_id,''),v.storage_endpoint,v.storage_region,v.storage_bucket,v.object_key,v.preview_key,v.preview_mime,v.preview_bytes,v.preview_sha256`
+const officeResourceColumns = `r.id::text,v.id::text,COALESCE(v.parent_version_id::text,''),v.name,v.mime,v.byte_size,v.sha256,v.preview_kind,r.source,v.created_at,r.user_id,v.state,v.publication_id,COALESCE(v.run_id::text,''),v.storage_endpoint,v.storage_region,v.storage_bucket,v.object_key,v.preview_key,v.preview_mime,v.preview_bytes,v.preview_sha256,v.run_released,r.in_library`
 
-func scanOfficeResource(row officeScanner) (*service.OfficeResource, error) {
+func scanOfficeResource(row officeScanner, extra ...any) (*service.OfficeResource, error) {
 	v := &service.OfficeResource{}
-	err := row.Scan(&v.ID, &v.VersionID, &v.ParentVersionID, &v.Name, &v.MIME, &v.Bytes, &v.SHA256, &v.PreviewKind, &v.Source, &v.CreatedAt, &v.UserID, &v.State, &v.PublicationID, &v.RunID, &v.GalleryImageID, &v.Endpoint, &v.Region, &v.Bucket, &v.ObjectKey, &v.PreviewKey, &v.PreviewMIME, &v.PreviewBytes, &v.PreviewSHA256)
-	if v.RunID != "" {
+	var runReleased bool
+	fields := []any{&v.ID, &v.VersionID, &v.ParentVersionID, &v.Name, &v.MIME, &v.Bytes, &v.SHA256, &v.PreviewKind, &v.Source, &v.CreatedAt, &v.UserID, &v.State, &v.PublicationID, &v.RunID, &v.Endpoint, &v.Region, &v.Bucket, &v.ObjectKey, &v.PreviewKey, &v.PreviewMIME, &v.PreviewBytes, &v.PreviewSHA256, &runReleased, &v.InLibrary}
+	err := row.Scan(append(fields, extra...)...)
+	if v.RunID != "" || runReleased {
 		v.Role = "output"
 	} else {
 		v.Role = "input"
 	}
-	if v.Source == "gallery" && v.PreviewKey != "" {
-		v.PreviewMIME = service.GalleryStoredVariantMIME(v.PreviewKey)
-	}
+
 	return v, officeDBError(err)
 }
 
-func officeResourceQuota(ctx context.Context, tx *sql.Tx, userID int64, bytes int64, files int) error {
-	var used, count int64
+func officeFileQuota(ctx context.Context, tx *sql.Tx, userID int64) (service.OfficeFileQuota, error) {
+	quota := service.OfficeFileQuota{MaxBytes: service.OfficeResourceUserBytes, MaxFiles: service.OfficeResourceUserFiles}
 	err := tx.QueryRowContext(ctx, `SELECT
- (SELECT COALESCE(SUM(v.byte_size+v.preview_bytes),0) FROM office_resource_versions v JOIN office_resources r ON r.id=v.resource_id WHERE v.user_id=$1 AND r.source<>'gallery')+
+ (SELECT COALESCE(SUM(v.byte_size+v.preview_bytes),0) FROM office_resource_versions v JOIN office_resources r ON r.id=v.resource_id WHERE v.user_id=$1)+
  (SELECT COALESCE(SUM(byte_size),0) FROM office_workspace_snapshots WHERE user_id=$1),
- (SELECT COUNT(*) FROM office_resources WHERE user_id=$1 AND source<>'gallery')`, userID).Scan(&used, &count)
+ (SELECT COUNT(*) FROM office_resources WHERE user_id=$1)`, userID).Scan(&quota.UsedBytes, &quota.UsedFiles)
+	return quota, err
+}
+
+func officeResourceQuota(ctx context.Context, tx *sql.Tx, userID int64, bytes int64, files int) error {
+	quota, err := officeFileQuota(ctx, tx, userID)
 	if err != nil {
 		return err
 	}
-	if used+bytes > service.OfficeResourceUserBytes || count+int64(files) > service.OfficeResourceUserFiles {
+	if quota.UsedBytes+bytes > quota.MaxBytes || quota.UsedFiles+int64(files) > quota.MaxFiles {
 		return service.ErrOfficeResourceQuota
 	}
 	return nil
@@ -58,10 +61,10 @@ func (r *officeResourcesRepository) StorePrintPreview(ctx context.Context, userI
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = galleryLockUser(ctx, tx, userID); err != nil {
+	if err = officeLockUser(ctx, tx, userID); err != nil {
 		return err
 	}
-	if err = galleryRequireActiveUser(ctx, tx, userID); err != nil {
+	if err = officeRequireActiveUser(ctx, tx, userID); err != nil {
 		return err
 	}
 	var existing string
@@ -101,120 +104,6 @@ WHERE job_key=$1 AND user_id=$2 AND version_id=$3 FOR UPDATE`, assignment.Key, u
 	return tx.Commit()
 }
 
-const officeGalleryImageColumns = "image_id,sha256,mime_type,byte_size,storage_endpoint,storage_region,storage_bucket,original_key,thumbnail_key,thumbnail_byte_size,created_at"
-
-func scanOfficeGalleryImage(row officeScanner, userID int64) (*service.OfficeResource, error) {
-	v := &service.OfficeResource{UserID: userID, Source: "gallery", Role: "input", PreviewKind: "image"}
-	if err := row.Scan(&v.GalleryImageID, &v.SHA256, &v.MIME, &v.Bytes, &v.Endpoint, &v.Region, &v.Bucket, &v.ObjectKey, &v.PreviewKey, &v.PreviewBytes, &v.CreatedAt); err != nil {
-		return nil, officeDBError(err)
-	}
-	if v.PreviewKey != "" {
-		v.PreviewMIME = service.GalleryStoredVariantMIME(v.PreviewKey)
-	}
-	ext := ".png"
-	switch v.MIME {
-	case "image/jpeg":
-		ext = ".jpg"
-	case "image/webp":
-		ext = ".webp"
-	case "image/gif":
-		ext = ".gif"
-	}
-	v.Name = "图片-" + v.GalleryImageID + ext
-	return v, nil
-}
-
-// ListGalleryImages projects selectable images without creating office files or pins.
-func (r *officeResourcesRepository) ListGalleryImages(ctx context.Context, userID int64, cursor string, limit int) ([]service.OfficeResource, string, error) {
-	limit = officeLimit(limit)
-	var c officeResourceCursor
-	if cursor != "" {
-		data, err := base64.RawURLEncoding.DecodeString(cursor)
-		if err != nil || len(data) > 512 || json.Unmarshal(data, &c) != nil || c.At.IsZero() || c.ID == "" || len(c.ID) > 128 {
-			return nil, "", service.ErrOfficeInvalid
-		}
-	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+officeGalleryImageColumns+`
-		FROM image_studio_gallery_assets a WHERE a.user_id=$1 AND a.state='ready'
-		AND EXISTS(SELECT 1 FROM image_studio_gallery_task_assets l WHERE l.user_id=a.user_id AND l.image_id=a.image_id AND l.role='output')
-		AND ($2::timestamptz IS NULL OR (a.created_at,a.image_id)<($2,$3))
-		ORDER BY a.created_at DESC,a.image_id DESC LIMIT $4`, userID, officeNullableTime(c.At), c.ID, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = rows.Close() }()
-	items := make([]service.OfficeResource, 0, limit)
-	for rows.Next() {
-		v, err := scanOfficeGalleryImage(rows, userID)
-		if err != nil {
-			return nil, "", err
-		}
-		v.ID = v.GalleryImageID
-		// Use the same version ID before and after selection so the picker
-		// can recognize images already selected or attached.
-		_, v.VersionID = officeGalleryResourceIDs(userID, v.GalleryImageID)
-		items = append(items, *v)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, "", err
-	}
-	if len(items) <= limit {
-		return items, "", nil
-	}
-	last := items[limit-1]
-	next, _ := json.Marshal(officeResourceCursor{At: last.CreatedAt, ID: last.GalleryImageID})
-	return items[:limit], base64.RawURLEncoding.EncodeToString(next), nil
-}
-
-func officeGalleryResourceIDs(userID int64, imageID string) (string, string) {
-	resourceID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("office-gallery:%d:%s", userID, imageID))).String()
-	return resourceID, uuid.NewSHA1(uuid.NameSpaceOID, []byte(resourceID+":original")).String()
-}
-
-// AttachGalleryImage adopts just the selected image under the gallery's user
-// lock. Its version and pin commit together with the current gallery target.
-func (r *officeResourcesRepository) AttachGalleryImage(ctx context.Context, userID int64, imageID string) (*service.OfficeResource, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = galleryLockUser(ctx, tx, userID); err != nil {
-		return nil, err
-	}
-	if err = galleryRequireActiveUser(ctx, tx, userID); err != nil {
-		if errors.Is(err, service.ErrGalleryGone) {
-			return nil, service.ErrOfficeNotFound
-		}
-		return nil, err
-	}
-	v, err := scanOfficeGalleryImage(tx.QueryRowContext(ctx, `SELECT `+officeGalleryImageColumns+`
-		FROM image_studio_gallery_assets a WHERE a.user_id=$1 AND a.image_id=$2 AND a.state='ready'
-		AND EXISTS(SELECT 1 FROM image_studio_gallery_task_assets l WHERE l.user_id=a.user_id AND l.image_id=a.image_id AND l.role='output')`, userID, imageID), userID)
-	if err != nil {
-		return nil, err
-	}
-	v.ID, v.VersionID = officeGalleryResourceIDs(userID, imageID)
-	_, err = tx.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,gallery_image_id,latest_version_id,created_at)
-		VALUES($1,$2,'gallery',$3,$4,$5) ON CONFLICT (user_id,gallery_image_id) DO UPDATE SET deleted_at=NULL,latest_version_id=EXCLUDED.latest_version_id`, v.ID, userID, imageID, v.VersionID, v.CreatedAt)
-	if err != nil {
-		return nil, officeDBError(err)
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO office_resource_versions(id,user_id,resource_id,publication_id,name,mime,byte_size,sha256,state,storage_endpoint,storage_region,storage_bucket,object_key,preview_key,preview_mime,preview_bytes,preview_kind,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'ready',$9,$10,$11,$12,$13,$14,$15,'image',$16)
-		ON CONFLICT (id) DO UPDATE SET updated_at=NOW(),preview_mime=EXCLUDED.preview_mime`,
-		v.VersionID, userID, v.ID, "gallery:"+v.ID, v.Name, v.MIME, v.Bytes, v.SHA256, v.Endpoint, v.Region, v.Bucket, v.ObjectKey, v.PreviewKey, v.PreviewMIME, v.PreviewBytes, v.CreatedAt)
-	if err != nil {
-		return nil, officeDBError(err)
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO office_gallery_pins(user_id,image_id,resource_id)
-		VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, userID, imageID, v.ID)
-	if err != nil {
-		return nil, err
-	}
-	return v, tx.Commit()
-}
-
 type officeResourceCursor struct {
 	At time.Time `json:"at"`
 	ID string    `json:"id"`
@@ -229,7 +118,7 @@ func (r *officeResourcesRepository) ListResources(ctx context.Context, userID in
 			return nil, "", service.ErrOfficeInvalid
 		}
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resources r JOIN office_resource_versions v ON v.id=r.latest_version_id WHERE r.user_id=$1 AND r.source IN ('upload','generated') AND r.deleted_at IS NULL AND v.state='ready' AND ($2::timestamptz IS NULL OR (r.created_at,r.id)<($2,$3::uuid)) ORDER BY r.created_at DESC,r.id DESC LIMIT $4`, userID, officeNullableTime(c.At), officeNullableUUID(c.ID), limit+1)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resources r JOIN office_resource_versions v ON v.id=r.latest_version_id WHERE r.user_id=$1 AND r.source IN ('upload','generated') AND NOT r.hahacode_delivery AND r.deleted_at IS NULL AND v.state='ready' AND ($2::timestamptz IS NULL OR (r.created_at,r.id)<($2,$3::uuid)) ORDER BY r.created_at DESC,r.id DESC LIMIT $4`, userID, officeNullableTime(c.At), officeNullableUUID(c.ID), limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -326,11 +215,18 @@ func (r *officeResourcesRepository) ReserveVersion(ctx context.Context, in servi
 			return nil, err
 		}
 	}
-	if err = galleryLockUser(ctx, tx, in.UserID); err != nil {
+	if err = officeLockUser(ctx, tx, in.UserID); err != nil {
 		return nil, err
 	}
-	if err = galleryRequireActiveUser(ctx, tx, in.UserID); err != nil {
+	if err = officeRequireActiveUser(ctx, tx, in.UserID); err != nil {
 		return nil, err
+	}
+	if in.Delivery != nil {
+		if existing, err := findNativeDeliveryResource(ctx, tx, in); err != nil {
+			return nil, err
+		} else if existing != nil {
+			return existing, tx.Commit()
+		}
 	}
 	old, e := scanOfficeResource(tx.QueryRowContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resource_versions v JOIN office_resources r ON r.id=v.resource_id WHERE v.user_id=$1 AND v.publication_id=$2 AND r.deleted_at IS NULL`, in.UserID, in.PublicationID))
 	if e == nil {
@@ -342,15 +238,21 @@ func (r *officeResourcesRepository) ReserveVersion(ctx context.Context, in servi
 	if !errors.Is(e, service.ErrOfficeNotFound) {
 		return nil, e
 	}
+	if in.Delivery != nil {
+		if err := resolveNativeDeliveryVersion(ctx, tx, &in); err != nil {
+			return nil, err
+		}
+	}
 	newResource := in.ParentVersionID == ""
 	if newResource {
 		if err = officeResourceQuota(ctx, tx, in.UserID, in.Bytes+in.PreviewBytes, 1); err != nil {
 			return nil, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source) VALUES($1,$2,$3)`, in.ID, in.UserID, in.Source)
+		in.InLibrary = in.Delivery == nil
+		_, err = tx.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,hahacode_delivery,in_library) VALUES($1,$2,$3,$4,$5)`, in.ID, in.UserID, in.Source, in.Delivery != nil, in.InLibrary)
 	} else {
 		var latest string
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(latest_version_id::text,'') FROM office_resources WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL AND source<>'gallery' FOR UPDATE`, in.UserID, in.ID).Scan(&latest)
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(latest_version_id::text,'') FROM office_resources WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, in.UserID, in.ID).Scan(&latest)
 		if err != nil {
 			return nil, officeDBError(err)
 		}
@@ -367,6 +269,12 @@ func (r *officeResourcesRepository) ReserveVersion(ctx context.Context, in servi
 	_, err = tx.ExecContext(ctx, `INSERT INTO office_resource_versions(id,user_id,resource_id,parent_version_id,run_id,publication_id,name,mime,byte_size,sha256,state,storage_endpoint,storage_region,storage_bucket,object_key,preview_key,preview_mime,preview_bytes,preview_kind,preview_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13,$14,$15,$16,$17,$18,$19)`, in.VersionID, in.UserID, in.ID, officeNullableUUID(in.ParentVersionID), officeNullableUUID(in.RunID), in.PublicationID, in.Name, in.MIME, in.Bytes, in.SHA256, in.Endpoint, in.Region, in.Bucket, in.ObjectKey, in.PreviewKey, in.PreviewMIME, in.PreviewBytes, in.PreviewKind, in.PreviewSHA256)
 	if err != nil {
 		return nil, officeDBError(err)
+	}
+	if in.Delivery != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE hahacode_browser_conversation_file_refs SET resource_id=$5,cloud_version_id=$6
+			WHERE user_id=$1 AND conversation_id=$2 AND turn_id=$3 AND local_version_id=$4`, in.UserID, in.Delivery.ConversationID, in.Delivery.TurnID, in.Delivery.LocalVersionID, in.ID, in.VersionID); err != nil {
+			return nil, err
+		}
 	}
 	in.State = "pending"
 	return &in, tx.Commit()
@@ -391,7 +299,7 @@ func (r *officeResourcesRepository) FinishVersion(ctx context.Context, userID in
 			return nil, service.ErrOfficeInvalid
 		}
 	}
-	if err = galleryLockUser(ctx, tx, userID); err != nil {
+	if err = officeLockUser(ctx, tx, userID); err != nil {
 		return nil, err
 	}
 	v, err := scanOfficeResource(tx.QueryRowContext(ctx, `SELECT `+officeResourceColumns+` FROM office_resources r JOIN office_resource_versions v ON v.resource_id=r.id WHERE v.user_id=$1 AND v.id=$2 AND r.deleted_at IS NULL FOR UPDATE OF r,v`, userID, id))
@@ -449,7 +357,7 @@ func officePinRunInputs(ctx context.Context, tx *sql.Tx, run service.OfficeRun) 
 	if len(run.InputResources) == 0 {
 		return nil
 	}
-	if err := galleryLockUser(ctx, tx, run.UserID); err != nil {
+	if err := officeLockUser(ctx, tx, run.UserID); err != nil {
 		return err
 	}
 	var total int64
@@ -492,8 +400,18 @@ func (r *officeResourcesRepository) DeleteResource(ctx context.Context, userID i
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = galleryLockUser(ctx, tx, userID); err != nil {
+	if err = officeLockUser(ctx, tx, userID); err != nil {
 		return err
+	}
+	var inUse bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM hahacode_browser_conversation_file_refs WHERE user_id=$1 AND resource_id=$2
+		UNION ALL SELECT 1 FROM hahacode_browser_legacy_file_refs WHERE user_id=$1 AND resource_id=$2
+	)`, userID, id).Scan(&inUse); err != nil {
+		return err
+	}
+	if inUse {
+		return service.ErrOfficeConflict
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE office_resources SET deleted_at=COALESCE(deleted_at,NOW()) WHERE user_id=$1 AND id=$2`, userID, id)
 	if err != nil {
@@ -542,7 +460,7 @@ func (r *officeResourcesRepository) ReserveSnapshot(ctx context.Context, lease s
 	if _, err = checkOfficeLease(ctx, tx, lease); err != nil {
 		return nil, err
 	}
-	if err = galleryLockUser(ctx, tx, in.UserID); err != nil {
+	if err = officeLockUser(ctx, tx, in.UserID); err != nil {
 		return nil, err
 	}
 	old, e := scanOfficeSnapshot(tx.QueryRowContext(ctx, `SELECT `+officeSnapshotColumns+` FROM office_workspace_snapshots WHERE run_id=$1 AND operation_id=$2`, in.RunID, in.OperationID))
@@ -594,6 +512,21 @@ func (r *officeResourcesRepository) FinishSnapshot(ctx context.Context, lease se
 
 func (r *officeResourcesRepository) HasStorage(ctx context.Context) (bool, error) {
 	var found bool
-	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM office_resource_versions v JOIN office_resources r ON r.id=v.resource_id WHERE r.source<>'gallery' UNION ALL SELECT 1 FROM office_workspace_snapshots)`).Scan(&found)
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM office_resource_versions v JOIN office_resources r ON r.id=v.resource_id UNION ALL SELECT 1 FROM office_workspace_snapshots)`).Scan(&found)
 	return found, err
+}
+
+func officeLockUser(ctx context.Context, tx *sql.Tx, userID int64) error {
+	const lockNamespace int64 = 8_000_000_000_000_000
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, lockNamespace+userID)
+	return err
+}
+
+func officeRequireActiveUser(ctx context.Context, tx *sql.Tx, userID int64) error {
+	var active bool
+	err := tx.QueryRowContext(ctx, `SELECT deleted_at IS NULL AND status = 'active' FROM users WHERE id = $1 FOR SHARE`, userID).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !active) {
+		return service.ErrOfficeUnauthorized
+	}
+	return err
 }

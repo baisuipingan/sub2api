@@ -81,6 +81,14 @@ var ProviderSet = wire.NewSet(
 	NewAnnouncementRepository,
 	NewTicketRepository,
 	NewTicketAttachmentRepository,
+	NewHaHaSearchRepository,
+	NewOfficeAgentRepository,
+	NewBrowserModelOperationRepository,
+	NewNativeConversationSyncRepository,
+	NewNativeProjectsRepository,
+	NewNativeProjectFilesRepository,
+	NewNativeWebReadRepository,
+	NewOfficeResourcesRepository,
 	NewAnnouncementReadRepository,
 	NewUsageLogRepository,
 	NewUsageBillingRepository,
@@ -132,12 +140,6 @@ var ProviderSet = wire.NewSet(
 	NewUpdateCache,
 	NewGeminiTokenCache,
 	NewImageTaskStore,
-	NewImageStudioGalleryRepository,
-	NewStudioJobRepository,
-	NewOfficeAgentRepository,
-	NewOfficeResourcesRepository,
-	NewWorkbenchAdminRepository,
-	NewImageStudioGalleryObjectStoreFactory,
 	NewBatchImageQueue,
 	NewBatchImageDownloadLimiter,
 	NewLeaderLockCache,
@@ -147,7 +149,6 @@ var ProviderSet = wire.NewSet(
 	NewProxyLatencyCache,
 	NewTotpCache,
 	NewRefreshTokenCache,
-	NewDesktopAuthCodeStore,
 	NewErrorPassthroughCache,
 	NewTLSFingerprintProfileCache,
 	NewChannelCache,
@@ -159,10 +160,11 @@ var ProviderSet = wire.NewSet(
 	// Backup infrastructure
 	NewPgDumper,
 	NewS3BackupStoreFactory,
-	NewDesktopReleaseObjectStoreFactory,
 
 	// Image storage (async image task result offload)
 	ProvideImageStorageFactory,
+	NewPrivateObjectStoreFactory,
+	NewPrivateStorageTargetLocker,
 
 	// HTTP service ports (DI Strategy A: return interface directly)
 	NewTurnstileVerifier,

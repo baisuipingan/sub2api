@@ -347,10 +347,8 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyHideCcsImportButton] = strconv.FormatBool(settings.HideCcsImportButton)
 	updates[SettingKeyPurchaseSubscriptionEnabled] = strconv.FormatBool(settings.PurchaseSubscriptionEnabled)
 	updates[SettingKeyPurchaseSubscriptionURL] = strings.TrimSpace(settings.PurchaseSubscriptionURL)
-	updates[SettingKeyRechargeLinkMode] = strings.TrimSpace(settings.RechargeLinkMode)
+	updates[SettingKeyRechargeLinkMode] = settings.RechargeLinkMode
 	updates[SettingKeyRechargeCustomURL] = strings.TrimSpace(settings.RechargeCustomURL)
-	updates[SettingKeyImageStudioEnabled] = strconv.FormatBool(settings.ImageStudioEnabled)
-	updates[SettingKeyImageStudioGroupID] = strconv.FormatInt(settings.ImageStudioGroupID, 10)
 	tableDefaultPageSize, tablePageSizeOptions := normalizeTablePreferences(
 		settings.TableDefaultPageSize,
 		settings.TablePageSizeOptions,
@@ -362,6 +360,12 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyTablePageSizeOptions] = string(tablePageSizeOptionsJSON)
 	updates[SettingKeyCustomMenuItems] = settings.CustomMenuItems
+	updates[SettingKeyMediaBarEnabled] = strconv.FormatBool(settings.MediaBarEnabled)
+	mediaBarItems := strings.TrimSpace(settings.MediaBarItems)
+	if mediaBarItems == "" {
+		mediaBarItems = "[]"
+	}
+	updates[SettingKeyMediaBarItems] = mediaBarItems
 	updates[SettingKeyCustomEndpoints] = settings.CustomEndpoints
 
 	// 默认配置

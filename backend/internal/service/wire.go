@@ -27,12 +27,6 @@ func ProvideGrokOAuthService(proxyRepo ProxyRepository, oauthClient GrokOAuthCli
 	return svc
 }
 
-func ProvideAnnouncementService(repo AnnouncementRepository, reads AnnouncementReadRepository, users UserRepository, subscriptions UserSubscriptionRepository, cfg *config.Config) *AnnouncementService {
-	svc := NewAnnouncementService(repo, reads, users, subscriptions)
-	svc.SetSnapshotKey(cfg.JWT.Secret)
-	return svc
-}
-
 // BuildInfo contains build information
 type BuildInfo struct {
 	Version         string
@@ -48,16 +42,6 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 		println("[Service] Warning: Pricing service initialization failed:", err.Error())
 	}
 	return svc, nil
-}
-
-func ProvideDesktopAgentProfileCatalogService(cfg *config.Config, settings *SettingService) *DesktopAgentProfileCatalogService {
-	svc := NewDesktopAgentProfileCatalogService(cfg, settings)
-	if err := svc.Initialize(context.Background()); err != nil {
-		svc.mu.Lock()
-		svc.status.LastError = "cache_invalid"
-		svc.mu.Unlock()
-	}
-	return svc
 }
 
 // ProvideUpdateService creates UpdateService with BuildInfo
@@ -256,6 +240,7 @@ func ProvideAccountUsageService(
 	identityCache IdentityCache,
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
+	opsService *OpsService,
 ) *AccountUsageService {
 	service := NewAccountUsageService(
 		accountRepo,
@@ -271,6 +256,9 @@ func ProvideAccountUsageService(
 		tlsFPProfileService,
 	)
 	service.agentIdentityWS = openAIGatewayService
+	if opsService != nil {
+		service.opsMonitoring = opsService
+	}
 	return service
 }
 
@@ -714,10 +702,27 @@ func ProvideAPIKeyAuthCacheInvalidator(apiKeyService *APIKeyService) APIKeyAuthC
 //
 // config.yaml 里的 image_storage 作为回落：后台从未保存过设置时沿用它，
 // 使升级前已通过配置文件开启该功能的部署不被打断。
+func ProvideAnnouncementService(repo AnnouncementRepository, reads AnnouncementReadRepository, users UserRepository, subscriptions UserSubscriptionRepository, cfg *config.Config) *AnnouncementService {
+	svc := NewAnnouncementService(repo, reads, users, subscriptions)
+	svc.SetSnapshotKey(cfg.JWT.Secret)
+	return svc
+}
+
+func ProvideTicketAttachmentService(repo TicketAttachmentRepository, settings *PrivateFileStorageService, factory PrivateObjectStoreFactory) *TicketAttachmentService {
+	settings.SetTicketStorageUsage(repo.HasAttachments)
+	svc := NewTicketAttachmentService(repo, settings.AcquireTicketStorage, factory)
+	svc.StartCleaner()
+	return svc
+}
+
+func ProvideTicketService(repo TicketRepository, attachments *TicketAttachmentService) *TicketService {
+	svc := NewTicketService(repo)
+	svc.SetAttachmentService(attachments)
+	return svc
+}
+
 func ProvideImageStorageSettingService(
 	settingRepo SettingRepository,
-	galleryRepo GalleryRepository,
-	studioJobs StudioJobRepository,
 	encryptor SecretEncryptor,
 	backup *BackupService,
 	factory ImageStorageFactory,
@@ -729,23 +734,7 @@ func ProvideImageStorageSettingService(
 		logger.L().Warn("image_storage.enabled is true in config but object storage is not fully configured; configure it in the admin UI or complete the config file",
 			zap.Strings("missing_keys", cfg.ImageStorage.MissingCredentialKeys()))
 	}
-	svc := NewImageStorageSettingService(settingRepo, encryptor, backup, factory, cfg.ImageStorage)
-	svc.SetGalleryRepository(galleryRepo)
-	svc.SetStudioJobRepository(studioJobs)
-	return svc
-}
-
-func ProvideTicketAttachmentService(repo TicketAttachmentRepository, settings *ImageStorageSettingService, factory GalleryObjectStoreFactory) *TicketAttachmentService {
-	settings.SetTicketStorageUsage(repo.HasAttachments)
-	svc := NewTicketAttachmentService(repo, settings.AcquireTicketStorage, factory)
-	svc.StartCleaner()
-	return svc
-}
-
-func ProvideTicketService(repo TicketRepository, attachments *TicketAttachmentService) *TicketService {
-	svc := NewTicketService(repo)
-	svc.SetAttachmentService(attachments)
-	return svc
+	return NewImageStorageSettingService(settingRepo, encryptor, backup, factory, cfg.ImageStorage)
 }
 
 // ProvideImageTaskService 构造异步图片任务服务。
@@ -760,7 +749,6 @@ func ProvideImageTaskService(store ImageTaskStore, settings *ImageStorageSetting
 // ProvideBackupService creates and starts BackupService
 func ProvideBackupService(
 	settingRepo SettingRepository,
-	galleryRepo GalleryRepository,
 	cfg *config.Config,
 	encryptor SecretEncryptor,
 	storeFactory BackupObjectStoreFactory,
@@ -769,7 +757,6 @@ func ProvideBackupService(
 	db *sql.DB,
 ) *BackupService {
 	svc := NewBackupService(settingRepo, cfg, encryptor, storeFactory, dumper)
-	svc.SetGalleryRepository(galleryRepo)
 	svc.SetLeaderLock(lockCache, db)
 	svc.Start()
 	return svc
@@ -834,18 +821,11 @@ func ProvideOpsIngressRejectAggregator(opsRepo OpsRepository, opsService *OpsSer
 }
 
 // ProvideSettingService wires SettingService with group reader and proxy repo.
-func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config, encryptor SecretEncryptor) *SettingService {
+func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config) *SettingService {
 	svc := NewSettingService(settingRepo, cfg)
 	svc.scopedAdminKeyRepo = scopedKeys
-	svc.workbenchSearchEncryptor = encryptor
-	_ = svc.GetBillingCurrencyConfig(context.Background())
-	svc.StartBillingCurrencyRefresh(context.Background())
 	svc.SetDefaultSubscriptionGroupReader(groupRepo)
 	svc.SetProxyRepository(proxyRepo)
-	// Warm the billing-currency snapshot and let the hot path refresh it
-	// asynchronously when another instance updates the shared setting.
-	setBillingCurrencyConfigLoader(svc.GetBillingCurrencyConfig)
-	_ = svc.GetBillingCurrencyConfig(context.Background())
 	if err := svc.LoadForwardedClientIPSettings(context.Background()); err != nil {
 		logger.LegacyPrintf("service.setting", "Warning: load forwarded client IP settings failed: %v", err)
 	}
@@ -906,12 +886,12 @@ func ProvideAPIKeyService(
 
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
+	wire.Bind(new(NativeWebReadSettings), new(*SettingService)),
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,
 	NewUserService,
 	NewMCPOAuthService,
-	NewDesktopAuthService,
 	ProvideAPIKeyService,
 	ProvideAPIKeyAuthCacheInvalidator,
 	ProvideAuthCacheInvalidationWorker,
@@ -923,24 +903,28 @@ var ProviderSet = wire.NewSet(
 	NewPromoService,
 	NewUsageService,
 	NewDashboardService,
-	ProvideWorkbenchAdminService,
 	ProvidePricingService,
-	ProvideDesktopAgentProfileCatalogService,
 	NewBillingService,
-	NewImageStudioPricingService,
 	ProvideBillingCacheService,
 	ProvideAnnouncementService,
 	ProvideTicketService,
+	ProvideHaHaSearchService,
+	ProvideBrowserModelOperations,
+	NewNativeConversationSyncService,
+	NewNativeProjectsService,
+	NewNativeProjectFilesService,
+	ProvideNativeWebReadService,
+	NewNativeOperationPayloadService,
+	ProvideOfficeAgentService,
+	ProvideOfficeResourcesService,
+	NewWorkbenchAdminService,
 	ProvideTicketAttachmentService,
+	NewPrivateFileStorageService,
 	NewAdminService,
 	NewGatewayService,
 	NewOpenAIGatewayService,
 	ProvideImageStorageSettingService,
 	ProvideImageTaskService,
-	ProvideImageStudioGalleryService,
-	NewStudioJobService,
-	ProvideOfficeAgentService,
-	ProvideOfficeResourcesService,
 	ProvideBatchImageModelPricingResolver,
 	NewBatchImagePublicService,
 	NewBatchImageDownloadService,
@@ -981,7 +965,6 @@ var ProviderSet = wire.NewSet(
 	ProvideSettingService,
 	NewDataManagementService,
 	ProvideBackupService,
-	NewDesktopReleaseStorageService,
 	ProvideOpsSystemLogSink,
 	ProvideOpsService,
 	ProvideOpsIngressRejectAggregator,

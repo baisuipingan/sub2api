@@ -1,5 +1,5 @@
 <template>
-  <div class="relative flex min-h-screen flex-col bg-gray-50 dark:bg-dark-950">
+  <div class="key-usage-page relative flex min-h-screen flex-col bg-gray-50 dark:bg-dark-950">
     <!-- Header (same pattern as HomeView) -->
     <header class="relative z-20 px-6 py-4">
       <nav class="mx-auto flex max-w-6xl items-center justify-between">
@@ -22,12 +22,13 @@
             <Icon name="book" size="md" />
           </a>
           <button
-            @click="toggleTheme"
-            class="rounded-lg p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-dark-400 dark:hover:bg-dark-800 dark:hover:text-white"
-            :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
+            type="button"
+            @click="cycleThemePreference"
+            class="rounded-lg p-2 text-gray-500 transition-colors duration-150 hover:bg-[#f4f6fa] hover:text-gray-700 active:bg-[#e9edf5] dark:text-dark-400 dark:hover:bg-[#262633] dark:hover:text-white dark:active:bg-[#2f3040]"
+            :title="themeToggleLabel"
+            :aria-label="themeToggleLabel"
           >
-            <Icon v-if="isDark" name="sun" size="md" />
-            <Icon v-else name="moon" size="md" />
+            <Icon :name="themeIcon" size="md" />
           </button>
         </div>
       </nav>
@@ -426,7 +427,12 @@ import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
 import { sanitizeUrl } from '@/utils/url'
-import { formatCurrentBillingAmount } from '@/utils/billingCurrency'
+import {
+  useTheme,
+  resolvedThemeIconName,
+  themeModeI18nKey,
+  nextThemeSwitchI18nKey,
+} from '@/composables/useTheme'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
@@ -439,15 +445,13 @@ const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_
 const docUrl = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl || ''))
 const githubUrl = 'https://github.com/Wei-Shaw/sub2api'
 
-// ==================== Theme (same as HomeView) ====================
+// ==================== 主题三态循环（跟随系统 → 浅色 → 深色） ====================
 
-const isDark = ref(document.documentElement.classList.contains('dark'))
-
-function toggleTheme() {
-  isDark.value = !isDark.value
-  document.documentElement.classList.toggle('dark', isDark.value)
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
-}
+const { themePreference, isDark, cycleThemePreference, initTheme } = useTheme()
+const themeIcon = computed(() => resolvedThemeIconName(isDark.value))
+const themeToggleLabel = computed(
+  () => `${t(themeModeI18nKey(themePreference.value))} · ${t(nextThemeSwitchI18nKey(themePreference.value))}`,
+)
 
 const currentYear = computed(() => new Date().getFullYear())
 
@@ -530,7 +534,7 @@ function setDailyUsageDays(days: 7 | 30 | 90) {
 
 const CIRCUMFERENCE = 2 * Math.PI * 68
 const RING_GRADIENTS = [
-  { from: '#2563eb', to: '#60a5fa' },
+  { from: '#14b8a6', to: '#5eead4' },
   { from: '#6366F1', to: '#A5B4FC' },
   { from: '#10B981', to: '#6EE7B7' },
   { from: '#F59E0B', to: '#FCD34D' },
@@ -836,7 +840,7 @@ const showDailyUsage = computed(() => Boolean(resultData.value && Array.isArray(
 
 function usd(value: number | null | undefined): string {
   if (value == null || value < 0) return '-'
-  return formatCurrentBillingAmount(Number(value), 2)
+  return '$' + Number(value).toFixed(2)
 }
 
 function fmtNum(val: number | null | undefined): string {
@@ -911,14 +915,6 @@ async function queryKey() {
 
 // ==================== Lifecycle ====================
 
-function initTheme() {
-  const savedTheme = localStorage.getItem('theme')
-  if (savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-    isDark.value = true
-    document.documentElement.classList.add('dark')
-  }
-}
-
 function formatResetTime(resetAt: string | null | undefined): string {
   if (!resetAt) return ''
   const diff = new Date(resetAt).getTime() - now.value.getTime()
@@ -951,7 +947,7 @@ onUnmounted(() => {
 }
 .input-ring:focus {
   box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.2);
-  border-color: #2563eb;
+  border-color: #14b8a6;
   outline: none;
 }
 
@@ -972,10 +968,6 @@ onUnmounted(() => {
   background-size: 200% 100%;
   animation: shimmer-kv 1.8s ease-in-out infinite;
   border-radius: 8px;
-}
-:global(.dark) .skeleton {
-  background: linear-gradient(90deg, #334155 25%, #1e293b 50%, #334155 75%);
-  background-size: 200% 100%;
 }
 
 /* Fade up animation */
@@ -1004,5 +996,13 @@ onUnmounted(() => {
 .tabular-nums {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
+}
+</style>
+
+<style>
+/* 深色骨架屏放在非 scoped 块中，避免 Vue scoped 编译器截断全局深色后代选择器导致样式泄漏 */
+.dark .key-usage-page .skeleton {
+  background: linear-gradient(90deg, #334155 25%, #1e293b 50%, #334155 75%);
+  background-size: 200% 100%;
 }
 </style>

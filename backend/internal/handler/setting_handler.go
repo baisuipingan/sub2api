@@ -42,6 +42,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	mediaBarEnabled, mediaBarItems := dto.PublicMediaBar(settings.MediaBarEnabled, settings.MediaBarItems)
 
 	response.Success(c, dto.PublicSettings{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
@@ -81,11 +82,11 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		PurchaseSubscriptionURL:             settings.PurchaseSubscriptionURL,
 		RechargeLinkMode:                    settings.RechargeLinkMode,
 		RechargeCustomURL:                   settings.RechargeCustomURL,
-		ImageStudioEnabled:                  settings.ImageStudioEnabled,
-		ImageStudioGroupID:                  settings.ImageStudioGroupID,
 		TableDefaultPageSize:                settings.TableDefaultPageSize,
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
 		CustomMenuItems:                     dto.ParseUserVisibleMenuItems(settings.CustomMenuItems),
+		MediaBarEnabled:                     mediaBarEnabled,
+		MediaBarItems:                       mediaBarItems,
 		CustomEndpoints:                     dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		DingTalkOAuthEnabled:                settings.DingTalkOAuthEnabled,
 		LinuxDoOAuthEnabled:                 settings.LinuxDoOAuthEnabled,
@@ -101,12 +102,6 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		MCPEnabled:                          settings.MCPEnabled,
 		PaymentEnabled:                      settings.PaymentEnabled,
 		PaymentBalanceDisabled:              settings.PaymentBalanceDisabled,
-		BillingCurrencyEnabled:              settings.BillingCurrencyEnabled,
-		BillingEngine:                       settings.BillingEngine,
-		BillingCreditsPerUSD:                settings.BillingCreditsPerUSD,
-		BillingDisplayCurrency:              settings.BillingDisplayCurrency,
-		BillingUSDToCNY:                     settings.BillingUSDToCNY,
-		BillingSettingsVersion:              settings.BillingSettingsVersion,
 		Version:                             h.version,
 		ServerTimezone:                      timezone.Name(),
 		ServerUTCOffset:                     timezone.UTCOffset(),

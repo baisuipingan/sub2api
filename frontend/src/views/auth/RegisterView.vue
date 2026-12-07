@@ -3,13 +3,17 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
+        <h1 class="text-[28px] font-semibold tracking-tight text-[#121537] dark:text-white">
           {{ t('auth.createAccount') }}
-        </h2>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        </h1>
+        <p class="mt-2 text-sm text-[#5F6276] dark:text-dark-400">
           {{ t('auth.signUpToStart', { siteName }) }}
         </p>
       </div>
+      <nav v-if="settingsLoaded && registrationEnabled" class="auth-switch">
+        <router-link to="/login" class="auth-switch-item">{{ t('auth.signIn') }}</router-link>
+        <router-link to="/register" class="auth-switch-item is-active">{{ t('auth.signUp') }}</router-link>
+      </nav>
 
       <!-- Registration Disabled Message -->
       <div
@@ -229,7 +233,7 @@
             <div v-if="promoValidation.valid" class="mt-2 flex items-center gap-2 rounded-lg bg-green-50 px-3 py-2 dark:bg-green-900/20">
               <Icon name="gift" size="sm" class="text-green-600 dark:text-green-400" />
               <span class="text-sm text-green-700 dark:text-green-400">
-                {{ t('auth.promoCodeValid', { amount: formatCurrentBillingAmount(promoValidation.bonusAmount ?? 0, 2) }) }}
+                {{ t('auth.promoCodeValid', { amount: promoValidation.bonusAmount?.toFixed(2) }) }}
               </span>
             </div>
           </transition>
@@ -349,17 +353,8 @@
       </div>
     </div>
 
-    <!-- Footer -->
-    <template #footer>
-      <p class="text-gray-500 dark:text-dark-400">
-        {{ t('auth.alreadyHaveAccount') }}
-        <router-link
-          to="/login"
-          class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
-        >
-          {{ t('auth.signIn') }}
-        </router-link>
-      </p>
+    <template v-if="settingsLoaded && !registrationEnabled" #footer>
+      <RouterLink to="/login" class="font-medium text-primary-600 hover:underline dark:text-primary-400">{{ t('auth.signIn') }}</RouterLink>
     </template>
   </AuthLayout>
 </template>
@@ -386,7 +381,6 @@ import {
   validatePromoCode,
   validateInvitationCode
 } from '@/api/auth'
-import { formatCurrentBillingAmount } from '@/utils/billingCurrency'
 import { buildAuthErrorMessage } from '@/utils/authError'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import {

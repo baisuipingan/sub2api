@@ -3,6 +3,7 @@ package routes
 
 import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -38,9 +39,6 @@ func RegisterAdminRoutes(
 
 		// 仪表盘
 		registerDashboardRoutes(admin, h)
-		registerWorkbenchRoutes(admin, h, stepUpAuth, panelRateLimiter)
-		registerOfficePilotRoutes(admin, h)
-		registerDesktopAgentAdminRoutes(admin, h, stepUpAuth)
 
 		// 用户管理
 		registerUserManagementRoutes(admin, h)
@@ -54,6 +52,13 @@ func RegisterAdminRoutes(
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
 		registerTicketRoutes(admin, h)
+		registerWorkbenchAdminRoutes(admin, h, stepUpAuth, panelRateLimiter)
+		if h.HaHaSearch != nil {
+			search := admin.Group("/hahacode/search")
+			search.GET("/settings", h.HaHaSearch.AdminGet)
+			search.PUT("/settings", gin.HandlerFunc(stepUpAuth), h.HaHaSearch.AdminUpdate)
+			search.POST("/test", panelRateLimiter.Heavy(), h.HaHaSearch.AdminTest)
+		}
 
 		// OpenAI OAuth
 		registerOpenAIOAuthRoutes(admin, h)
@@ -139,38 +144,6 @@ func RegisterAdminRoutes(
 	}
 }
 
-func registerWorkbenchRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware, limiter *middleware.PanelRateLimiter) {
-	if h.Admin.Workbench == nil {
-		return
-	}
-	workbench := admin.Group("/workbench")
-	workbench.GET("/overview", limiter.Heavy(), h.Admin.Workbench.Overview)
-	workbench.GET("/tasks", limiter.Heavy(), h.Admin.Workbench.ListTasks)
-	workbench.GET("/gallery", limiter.Heavy(), h.Admin.Workbench.ListGallery)
-	workbench.GET("/gallery/:user_id/tasks/:task_id/images/:image_id/url", limiter.Heavy(), h.Admin.Workbench.GalleryImageURL)
-	workbench.GET("/config", h.Admin.Workbench.GetConfig)
-	workbench.PUT("/config", gin.HandlerFunc(stepUpAuth), h.Admin.Workbench.UpdateConfig)
-	workbench.GET("/search", h.Admin.Workbench.GetSearchConfig)
-	workbench.PUT("/search", gin.HandlerFunc(stepUpAuth), h.Admin.Workbench.UpdateSearchConfig)
-	workbench.POST("/search/test", limiter.Heavy(), gin.HandlerFunc(stepUpAuth), h.Admin.Workbench.TestSearch)
-	if h.OfficeAgent != nil {
-		nodes := workbench.Group("/office-nodes")
-		nodes.GET("", h.OfficeAgent.AdminListOfficeNodes)
-		nodes.POST("", limiter.Heavy(), gin.HandlerFunc(stepUpAuth), h.OfficeAgent.AdminSaveOfficeNode)
-		nodes.PUT("/:id", limiter.Heavy(), gin.HandlerFunc(stepUpAuth), h.OfficeAgent.AdminSaveOfficeNode)
-		nodes.POST("/:id/check", limiter.Heavy(), gin.HandlerFunc(stepUpAuth), h.OfficeAgent.AdminCheckOfficeNode)
-		nodes.DELETE("/:id", gin.HandlerFunc(stepUpAuth), h.OfficeAgent.AdminDeleteOfficeNode)
-		c := workbench.Group("/chat")
-		c.GET("/overview", limiter.Heavy(), h.OfficeAgent.AdminOverview)
-		c.GET("/runs", limiter.Heavy(), h.OfficeAgent.AdminRuns)
-		c.GET("/runs/:id", limiter.Heavy(), h.OfficeAgent.AdminRun)
-		c.GET("/runs/:id/messages", limiter.Heavy(), h.OfficeAgent.AdminRunMessages)
-		c.GET("/runs/:id/tools/:operation", limiter.Heavy(), h.OfficeAgent.AdminToolDetail)
-		c.GET("/resources", limiter.Heavy(), h.OfficeAgent.AdminResources)
-		c.POST("/resources/:version_id/access", limiter.Heavy(), gin.HandlerFunc(stepUpAuth), h.OfficeAgent.AdminResourceAccess)
-	}
-}
-
 func registerPromptAuditRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	promptAudit := admin.Group("/prompt-audit")
 	{
@@ -210,6 +183,7 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 	{
 		risk.GET("/config", h.Admin.ContentModeration.GetConfig)
 		risk.PUT("/config", h.Admin.ContentModeration.UpdateConfig)
+		risk.GET("/accounts/search", h.Admin.ContentModeration.SearchAccounts)
 		risk.POST("/api-keys/test", h.Admin.ContentModeration.TestAPIKeys)
 		risk.GET("/status", h.Admin.ContentModeration.GetStatus)
 		risk.GET("/logs", h.Admin.ContentModeration.ListLogs)
@@ -403,6 +377,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
 		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)
+		accounts.POST("/upstream-billing-probe/group-preview", h.Admin.Account.PreviewUpstreamGroup)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
@@ -481,16 +456,14 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 
 func registerTicketRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	tickets := admin.Group("/tickets")
-	{
-		tickets.GET("", h.Admin.Ticket.List)
-		tickets.GET("/unread-count", h.Admin.Ticket.UnreadCount)
-		tickets.GET("/attachments/status", h.Admin.Ticket.AttachmentStatus)
-		tickets.GET("/:id/attachments/:attachment_id/url", h.Admin.Ticket.AttachmentURL)
-		tickets.GET("/:id", h.Admin.Ticket.Get)
-		tickets.POST("/:id/messages", h.Admin.Ticket.Reply)
-		tickets.PUT("/:id", h.Admin.Ticket.Update)
-		tickets.DELETE("/:id", h.Admin.Ticket.Delete)
-	}
+	tickets.GET("", h.Admin.Ticket.List)
+	tickets.GET("/unread-count", h.Admin.Ticket.UnreadCount)
+	tickets.GET("/attachments/status", h.Admin.Ticket.AttachmentStatus)
+	tickets.GET("/:id/attachments/:attachment_id/url", h.Admin.Ticket.AttachmentURL)
+	tickets.GET("/:id", h.Admin.Ticket.Get)
+	tickets.POST("/:id/messages", h.Admin.Ticket.Reply)
+	tickets.PUT("/:id", h.Admin.Ticket.Update)
+	tickets.DELETE("/:id", h.Admin.Ticket.Delete)
 }
 
 func registerAnnouncementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
@@ -622,11 +595,12 @@ func registerPromoCodeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
+	if h.Admin.Rawdata != nil {
+		registerRawdataRoutes(adminSettings, h.Admin.Rawdata, stepUpAuth)
+	}
 	{
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
-		adminSettings.GET("/billing-currency", h.Admin.Setting.GetBillingCurrencySettings)
-		adminSettings.PUT("/billing-currency", h.Admin.Setting.UpdateBillingCurrencySettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)
 		adminSettings.POST("/send-test-email", h.Admin.Setting.SendTestEmail)
 		adminSettings.GET("/email-templates", h.Admin.Setting.ListEmailTemplates)
@@ -670,6 +644,21 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 	}
 }
 
+func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.RawdataHandler, stepUpAuth middleware.StepUpAuthMiddleware) {
+	group := settings.Group("/rawdata", adminhandler.RequireRawdataAdminSession)
+	group.GET("/config", handler.GetConfig)
+	group.PUT("/config", gin.HandlerFunc(stepUpAuth), handler.UpdateConfig)
+	group.POST("/storage/test", gin.HandlerFunc(stepUpAuth), handler.TestS3)
+	group.GET("/status", handler.Status)
+	group.GET("/batches", handler.Batches)
+	group.POST("/batches/flush", gin.HandlerFunc(stepUpAuth), handler.FlushBatch)
+	group.POST("/batches/delete", gin.HandlerFunc(stepUpAuth), handler.BatchDeleteBatches)
+	group.GET("/batches/:id/download", gin.HandlerFunc(stepUpAuth), handler.Download)
+	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
+	group.GET("/s3/objects", handler.ListS3Objects)
+	group.POST("/s3/objects/delete", gin.HandlerFunc(stepUpAuth), handler.DeleteS3Objects)
+}
+
 func registerDataManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	dataManagement := admin.Group("/data-management")
 	{
@@ -708,10 +697,6 @@ func registerBackupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAut
 		// 同 S3 配置：改写对象存储目标可将生成内容导向外部账号——要求 step-up 2FA
 		backup.PUT("/image-storage", gin.HandlerFunc(stepUpAuth), h.Admin.Backup.UpdateImageStorageConfig)
 		backup.POST("/image-storage/test", h.Admin.Backup.TestImageStorageConnection)
-
-		backup.GET("/office-storage", h.Admin.Backup.GetOfficeStorageConfig)
-		backup.PUT("/office-storage", gin.HandlerFunc(stepUpAuth), h.Admin.Backup.UpdateOfficeStorageConfig)
-		backup.POST("/office-storage/test", h.Admin.Backup.TestOfficeStorageConnection)
 
 		// 定时备份配置
 		backup.GET("/schedule", h.Admin.Backup.GetSchedule)
@@ -772,9 +757,6 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.GET("/stats", h.Admin.Usage.Stats)
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)
 		usage.GET("/search-api-keys", h.Admin.Usage.SearchAPIKeys)
-		if h.OfficeAgent != nil {
-			usage.GET("/workbench-search", h.OfficeAgent.AdminSearchUsage)
-		}
 		usage.GET("/cleanup-tasks", h.Admin.Usage.ListCleanupTasks)
 		usage.POST("/cleanup-tasks", h.Admin.Usage.CreateCleanupTask)
 		usage.POST("/cleanup-tasks/:id/cancel", h.Admin.Usage.CancelCleanupTask)

@@ -1,6 +1,7 @@
 <template>
-  <div class="relative">
+  <div ref="root" class="relative" @keydown.esc="closeDropdown">
     <button
+      ref="trigger"
       type="button"
       data-testid="fork-version-trigger"
       class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors"
@@ -10,7 +11,9 @@
           : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-800 dark:text-dark-400 dark:hover:bg-dark-700'
       "
       :title="triggerTitle"
-      @click="dropdownOpen = !dropdownOpen"
+      :aria-expanded="dropdownOpen"
+      :aria-controls="dropdownOpen ? panelId : undefined"
+      @click="toggleDropdown"
     >
       <span v-if="currentVersion" class="font-medium">v{{ currentVersion }}</span>
       <span v-else class="h-3 w-12 animate-pulse rounded bg-gray-200 dark:bg-dark-600"></span>
@@ -25,8 +28,9 @@
     <transition name="fork-dropdown">
       <div
         v-if="dropdownOpen"
+        :id="panelId"
         data-testid="fork-version-panel"
-        class="absolute left-0 z-50 mt-2 w-80 overflow-hidden whitespace-normal rounded-xl border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800"
+        class="fork-version-panel absolute left-0 z-50 mt-2 w-80 overflow-y-auto whitespace-normal rounded-xl border border-gray-200 bg-white shadow-lg dark:border-dark-700 dark:bg-dark-800"
       >
         <div
           class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-dark-700"
@@ -39,6 +43,7 @@
             class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 disabled:opacity-50 dark:hover:bg-dark-700 dark:hover:text-dark-200"
             :disabled="loading"
             :title="t('version.refresh')"
+            :aria-label="t('version.refresh')"
             @click="refreshVersion"
           >
             <Icon name="refresh" size="sm" :stroke-width="2" :class="{ 'animate-spin': loading }" />
@@ -132,8 +137,8 @@
           </p>
 
           <a
-            v-if="hasUpdate && releaseInfo?.html_url"
-            :href="releaseInfo.html_url"
+            v-if="hasUpdate && officialReleaseURL"
+            :href="officialReleaseURL"
             target="_blank"
             rel="noopener noreferrer"
             class="group flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-800/50 dark:bg-amber-900/20"
@@ -143,7 +148,7 @@
                 {{ t('version.releaseNotes') }}
               </p>
               <p class="mt-1 text-xs text-amber-600/80 dark:text-amber-400/80">
-                {{ releaseInfo.name || `v${latestVersion}` }}
+                {{ releaseInfo?.name || `v${latestVersion}` }}
               </p>
             </div>
             <Icon
@@ -154,27 +159,17 @@
             />
           </a>
 
-          <button
-            v-if="hasUpdate"
-            type="button"
-            disabled
-            data-testid="fork-update-disabled"
-            class="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-gray-200 px-4 py-2 text-sm font-medium text-gray-500 opacity-80 dark:bg-dark-700 dark:text-dark-400"
-            :title="t('version.forkExternalManagedHint')"
-          >
-            {{ t('version.forkUpdateDisabled') }}
-          </button>
-
           <div
             class="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-700 dark:border-blue-800/50 dark:bg-blue-900/20 dark:text-blue-300"
           >
             <p class="font-medium">{{ t('version.forkExternalManaged') }}</p>
             <p class="mt-1 leading-5">{{ t('version.forkExternalManagedHint') }}</p>
-            <code
-              class="mt-2 block select-all whitespace-pre-wrap break-all rounded bg-white/70 p-2 font-mono text-[10px] leading-4 text-blue-800 dark:bg-dark-900/50 dark:text-blue-200"
-            >./scripts/fork-release.sh status
-./scripts/fork-release.sh prepare v{{ latestVersion || upstreamVersion || '<tag>' }}
-./scripts/fork-release.sh publish v{{ latestVersion || upstreamVersion || '<tag>' }}</code>
+            <a
+              href="https://github.com/baisuipingan/hahacode-sub2api/blob/main/deploy/HAHACODE_RELEASE.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="mt-2 inline-block font-medium underline underline-offset-2"
+            >{{ t('version.forkDeployGuide') }}</a>
           </div>
         </div>
       </div>
@@ -183,7 +178,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores'
@@ -195,6 +190,10 @@ const props = defineProps<{
 const { t } = useI18n()
 const appStore = useAppStore()
 const dropdownOpen = ref(false)
+const panelId = useId()
+const root = ref<HTMLElement | null>(null)
+const trigger = ref<HTMLButtonElement | null>(null)
+let interval: ReturnType<typeof setInterval> | undefined
 
 const loading = computed(() => appStore.versionLoading)
 const currentVersion = computed(() => appStore.currentVersion || props.version || '')
@@ -203,8 +202,11 @@ const latestVersion = computed(() => appStore.latestVersion)
 const hasUpdate = computed(() => appStore.hasUpdate)
 const versionWarning = computed(() => appStore.versionWarning)
 const releaseInfo = computed(() => appStore.releaseInfo)
+const officialReleaseURL = computed(() => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(latestVersion.value)
+  ? `https://github.com/Wei-Shaw/sub2api/releases/tag/v${latestVersion.value}`
+  : '')
 const statusHealthy = computed(
-  () => !hasUpdate.value && !versionWarning.value && Boolean(upstreamVersion.value)
+  () => !hasUpdate.value && !versionWarning.value && Boolean(upstreamVersion.value && officialReleaseURL.value)
 )
 
 const triggerTitle = computed(() => {
@@ -217,27 +219,47 @@ async function refreshVersion() {
   await appStore.fetchVersion(true)
 }
 
+function toggleDropdown() {
+  dropdownOpen.value = !dropdownOpen.value
+  if (dropdownOpen.value) void appStore.fetchVersion()
+}
+
+function closeDropdown() {
+  if (!dropdownOpen.value) return
+  dropdownOpen.value = false
+  trigger.value?.focus()
+}
+
 function handleClickOutside(event: MouseEvent) {
-  const target = event.target as Element | null
-  if (
-    !target?.closest('[data-testid="fork-version-trigger"]') &&
-    !target?.closest('[data-testid="fork-version-panel"]')
-  ) {
+  if (event.target instanceof Node && !root.value?.contains(event.target)) {
     dropdownOpen.value = false
   }
 }
 
+function checkWhenVisible() {
+  if (document.visibilityState === 'visible') void appStore.fetchVersion()
+}
+
 onMounted(() => {
-  void appStore.fetchVersion(false)
   document.addEventListener('click', handleClickOutside)
+  document.addEventListener('visibilitychange', checkWhenVisible)
+  // Keep the badge current on a long-lived admin dashboard. The store and API cache checks.
+  interval = setInterval(checkWhenVisible, 5 * 60 * 1000)
 })
 
 onBeforeUnmount(() => {
+  clearInterval(interval)
   document.removeEventListener('click', handleClickOutside)
+  document.removeEventListener('visibilitychange', checkWhenVisible)
 })
 </script>
 
 <style scoped>
+.fork-version-panel {
+  max-width: calc(100vw - 5rem);
+  max-height: calc(100dvh - 5rem);
+}
+
 .fork-dropdown-enter-active,
 .fork-dropdown-leave-active {
   transition: all 0.2s ease;

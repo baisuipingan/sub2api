@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -24,6 +23,9 @@ func officeUser(c *gin.Context) (int64, bool) {
 	return subject.UserID, true
 }
 func (h *OfficeAgentHandler) ChatStatus(c *gin.Context) {
+	if _, ok := officeUser(c); !ok {
+		return
+	}
 	status, e := h.service.ChatStatus(c.Request.Context())
 	if officeHandlerError(c, e) {
 		return
@@ -36,47 +38,6 @@ func (h *OfficeAgentHandler) ChatModels(c *gin.Context) {
 		return
 	}
 	response.Success(c, catalog)
-}
-func (h *OfficeAgentHandler) ChatSearchUsage(c *gin.Context) {
-	user, ok := officeUser(c)
-	if !ok {
-		return
-	}
-	page, pageSize := response.ParsePagination(c)
-	start, end, ok := workbenchSearchUsageDates(c)
-	if !ok {
-		return
-	}
-	items, total, err := h.service.ListSearchCharges(c.Request.Context(), user, page, pageSize, start, end)
-	if officeHandlerError(c, err) {
-		return
-	}
-	response.Paginated(c, items, total, page, pageSize)
-}
-
-func workbenchSearchUsageDates(c *gin.Context) (start, end time.Time, ok bool) {
-	const dateFormat = "2006-01-02"
-	var err error
-	if raw := c.Query("start_date"); raw != "" {
-		start, err = timezone.ParseInUserLocation(dateFormat, raw, c.Query("timezone"))
-		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
-			return start, end, false
-		}
-	}
-	if raw := c.Query("end_date"); raw != "" {
-		end, err = timezone.ParseInUserLocation(dateFormat, raw, c.Query("timezone"))
-		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
-			return start, end, false
-		}
-		end = end.AddDate(0, 0, 1)
-	}
-	if !start.IsZero() && !end.IsZero() && !start.Before(end) {
-		response.BadRequest(c, "Invalid date range")
-		return start, end, false
-	}
-	return start, end, true
 }
 func (h *OfficeAgentHandler) Conversations(c *gin.Context) {
 	u, ok := officeUser(c)
@@ -164,6 +125,9 @@ func (h *OfficeAgentHandler) ConversationMessages(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
+	for i := range runs {
+		runs[i] = *runs[i].ForUser()
+	}
 	response.Success(c, gin.H{"messages": messages, "runs": runs, "has_more": more, "next_before": next})
 }
 func (h *OfficeAgentHandler) SubmitChat(c *gin.Context) {
@@ -179,18 +143,21 @@ func (h *OfficeAgentHandler) SubmitChat(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
-	response.Accepted(c, run)
+	response.Accepted(c, run.ForUser())
 }
 func (h *OfficeAgentHandler) ChatAdvance(c *gin.Context) {
 	u, ok := officeUser(c)
 	if !ok {
 		return
 	}
+	if officeHandlerError(c, h.service.EnsureLegacyChatExecution(c.Request.Context())) {
+		return
+	}
 	run, err := h.service.AdvanceWorkbench(c.Request.Context(), u, c.Param("id"))
 	if officeHandlerError(c, err) {
 		return
 	}
-	response.Success(c, run)
+	response.Success(c, run.ForUser())
 }
 
 func (h *OfficeAgentHandler) ChatRun(c *gin.Context) {
@@ -202,7 +169,7 @@ func (h *OfficeAgentHandler) ChatRun(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
-	response.Success(c, run)
+	response.Success(c, run.ForUser())
 }
 func (h *OfficeAgentHandler) ChatCancel(c *gin.Context) {
 	u, ok := officeUser(c)
@@ -213,7 +180,7 @@ func (h *OfficeAgentHandler) ChatCancel(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
-	response.Success(c, run)
+	response.Success(c, run.ForUser())
 }
 func (h *OfficeAgentHandler) ChatOperations(c *gin.Context) {
 	u, ok := officeUser(c)
@@ -224,7 +191,7 @@ func (h *OfficeAgentHandler) ChatOperations(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
-	items, e := repo.RunUsage(c.Request.Context(), u, c.Param("id"), false)
+	items, e := repo.RunUsage(c.Request.Context(), u, c.Param("id"))
 	if officeHandlerError(c, e) {
 		return
 	}
@@ -260,6 +227,9 @@ func (h *OfficeAgentHandler) Input(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if officeHandlerError(c, h.service.EnsureLegacyChatExecution(c.Request.Context())) {
+		return
+	}
 	var in struct {
 		RequestID string `json:"request_id"`
 		Answers   []struct {
@@ -279,11 +249,14 @@ func (h *OfficeAgentHandler) Input(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
-	response.Success(c, run)
+	response.Success(c, run.ForUser())
 }
 func (h *OfficeAgentHandler) SelectAnswer(c *gin.Context) {
 	u, ok := officeUser(c)
 	if !ok {
+		return
+	}
+	if officeHandlerError(c, h.service.EnsureLegacyChatExecution(c.Request.Context())) {
 		return
 	}
 	repo, e := h.service.ChatRepository()
@@ -294,7 +267,7 @@ func (h *OfficeAgentHandler) SelectAnswer(c *gin.Context) {
 	if officeHandlerError(c, e) {
 		return
 	}
-	response.Success(c, run)
+	response.Success(c, run.ForUser())
 }
 
 // SSE is a read-only subscription. It never owns the run or reissues a model
@@ -353,41 +326,48 @@ func (h *OfficeAgentHandler) Stream(c *gin.Context) {
 	controller := http.NewResponseController(c.Writer)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
-	tick := time.NewTicker(500 * time.Millisecond)
+	tick := time.NewTimer(0)
 	defer tick.Stop()
 	heart := time.NewTicker(15 * time.Second)
 	defer heart.Stop()
-	send := func() bool {
+	send := func() (bool, time.Duration) {
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
-		events, err := h.service.PublicEvents(ctx, u, run.ID, after)
+		status, events, err := h.service.PublicEventSnapshot(ctx, u, run.ID, after)
 		if err != nil {
-			return false
+			return false, 0
 		}
 		for _, event := range events {
 			data, _ := json.Marshal(event)
 			if _, err = fmt.Fprintf(c.Writer, "id: %d\nevent: office\ndata: %s\n\n", event.Sequence, data); err != nil {
-				return false
+				return false, 0
 			}
 			after = event.Sequence
 		}
-		c.Writer.Flush()
-		latest, err := h.service.PublicRun(ctx, u, run.ID)
-		if err != nil {
-			return false
+		if len(events) > 0 {
+			c.Writer.Flush()
 		}
-		// A terminal snapshot can appear while its committed event backlog still
-		// exceeds one page. Drain the next batch before closing this stream.
-		return len(events) > 0 || latest.Status == service.OfficeRunQueued || latest.Status == service.OfficeRunRunning || latest.Status == service.OfficeRunRecovering
+		// Drain any committed events before closing a terminal stream.
+		if len(events) == 100 {
+			return true, 0
+		}
+		active := status == service.OfficeRunQueued || status == service.OfficeRunRunning || status == service.OfficeRunRecovering
+		if len(events) == 0 {
+			return active, time.Second
+		}
+		return active, 500 * time.Millisecond
 	}
 	for {
-		if !send() {
-			return
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			active, delay := send()
+			if !active {
+				return
+			}
+			tick.Reset(delay)
 		case <-heart.C:
+			_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 			if _, e = fmt.Fprint(c.Writer, ": heartbeat\n\n"); e != nil {
 				return
 			}

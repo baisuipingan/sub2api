@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 
 	"github.com/gin-gonic/gin"
 )
@@ -355,7 +356,7 @@ func (s *GatewayService) buildUpstreamRequestBedrock(
 ) (*http.Request, error) {
 	targetURL := BuildBedrockURL(region, modelID, stream)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := rawdata.NewModelRequest(ctx, http.MethodPost, targetURL, body, AccountTypeBedrock, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +383,7 @@ func (s *GatewayService) buildUpstreamRequestBedrockAPIKey(
 ) (*http.Request, error) {
 	targetURL := BuildBedrockURL(region, modelID, stream)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := rawdata.NewModelRequest(ctx, http.MethodPost, targetURL, body, AccountTypeBedrock, modelID)
 	if err != nil {
 		return nil, err
 	}

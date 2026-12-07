@@ -10,6 +10,7 @@ export default {
     docs: '文档',
     switchToLight: '切换到浅色模式',
     switchToDark: '切换到深色模式',
+    switchToSystem: '切换到跟随系统',
     dashboard: '控制台',
     login: '登录',
     getStarted: '立即开始',

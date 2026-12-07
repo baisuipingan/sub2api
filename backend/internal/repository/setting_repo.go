@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -84,6 +83,120 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		Exec(ctx)
 }
 
+// Workbench policy writes and new run admission use the same advisory lock.
+// The lock covers the first write too, when neither settings row may exist.
+const workbenchPolicyLockID = int64(296988277446743117)
+
+func (r *settingRepository) SaveWorkbenchConfig(ctx context.Context, value string, groupID int64, expectedCatalog string) (string, []string, error) {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, workbenchPolicyLockID); err != nil {
+		return "", nil, err
+	}
+	var catalog string
+	if err := scanSingleRow(ctx, tx, `SELECT COALESCE((SELECT value FROM settings WHERE key=$1),'')`, []any{service.SettingKeyWorkbenchProfileCatalog}, &catalog); err != nil {
+		return "", nil, err
+	}
+	if catalog != expectedCatalog {
+		return "", nil, service.ErrWorkbenchProfileCatalogChanged
+	}
+
+	// Key issuance locks the same setting before reading the group or key.
+	// Keep an explicitly selected policy during writes from older clients.
+	var saved string
+	err = scanSingleRow(ctx, tx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2,NOW())
+		ON CONFLICT(key) DO UPDATE SET updated_at=EXCLUDED.updated_at,value=CASE
+			WHEN EXCLUDED.value::jsonb ? 'output_limit_mode' THEN EXCLUDED.value
+			WHEN NULLIF(settings.value,'')::jsonb ? 'output_limit_mode' THEN
+				((EXCLUDED.value::jsonb - 'max_output_tokens') || jsonb_strip_nulls(jsonb_build_object(
+					'output_limit_mode',settings.value::jsonb->'output_limit_mode',
+					'max_output_tokens',settings.value::jsonb->'max_output_tokens')))::text
+			WHEN EXCLUDED.value::jsonb ? 'max_output_tokens' THEN EXCLUDED.value
+			WHEN NULLIF(settings.value,'')::jsonb ? 'max_output_tokens' THEN
+				jsonb_set(EXCLUDED.value::jsonb,'{max_output_tokens}',settings.value::jsonb->'max_output_tokens')::text
+			ELSE EXCLUDED.value
+		END RETURNING value`, []any{service.SettingKeyWorkbenchConfig, value}, &saved)
+	if err != nil {
+		return "", nil, err
+	}
+	var cacheKeys []string
+	if groupID > 0 {
+		cacheKeys, err = rebindWorkbenchKeys(ctx, tx, groupID)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return saved, cacheKeys, tx.Commit()
+}
+
+func (r *settingRepository) SaveWorkbenchProfileCatalog(ctx context.Context, previous, next, configRevision string) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, workbenchPolicyLockID); err != nil {
+		return err
+	}
+	var catalog, revision string
+	if err := scanSingleRow(ctx, tx, `SELECT COALESCE((SELECT value FROM settings WHERE key=$1),''),
+		COALESCE((SELECT encode(sha256(convert_to(NULLIF(value,''),'UTF8')),'hex') FROM settings WHERE key=$2),'')`,
+		[]any{service.SettingKeyWorkbenchProfileCatalog, service.SettingKeyWorkbenchConfig}, &catalog, &revision); err != nil {
+		return err
+	}
+	if catalog != previous || revision != configRevision {
+		return service.ErrWorkbenchProfileCatalogChanged
+	}
+	if next == "" {
+		if _, err := tx.Setting.Delete().Where(setting.KeyEQ(service.SettingKeyWorkbenchProfileCatalog)).Exec(ctx); err != nil {
+			return err
+		}
+	} else if err := tx.Setting.Create().SetKey(service.SettingKeyWorkbenchProfileCatalog).SetValue(next).SetUpdatedAt(time.Now()).
+		OnConflictColumns(setting.FieldKey).UpdateNewValues().Exec(ctx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func rebindWorkbenchKeys(ctx context.Context, tx *ent.Tx, groupID int64) ([]string, error) {
+	var targetID int64
+	err := scanSingleRow(ctx, tx, `SELECT id FROM groups
+		WHERE id=$1 AND deleted_at IS NULL AND status='active'
+		AND subscription_type='standard' AND platform IN ('openai','composite') FOR SHARE`, []any{groupID}, &targetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrWorkbenchInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Binding records the configured group. Individual group permission is
+	// checked when issuing a key or authorizing its use.
+	rows, err := tx.QueryContext(ctx, `WITH moved_keys AS (
+		SELECT id FROM api_keys
+		WHERE purpose=$2 AND deleted_at IS NULL AND group_id IS DISTINCT FROM $1
+		ORDER BY id FOR UPDATE
+	)
+	UPDATE api_keys k SET group_id=$1,updated_at=NOW()
+	FROM moved_keys WHERE moved_keys.id=k.id
+	RETURNING encode(sha256(convert_to(k.key,'UTF8')),'hex')`, targetID, service.APIKeyPurposeWorkbench)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var cacheKeys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		cacheKeys = append(cacheKeys, key)
+	}
+	return cacheKeys, rows.Err()
+}
+
 // ReplaceExistingAdminAPIKey 原子轮换仍存在的旧版管理员密钥。
 // 受影响行数为零表示密钥已被删除或不存在，绝不能通过 upsert 重新创建。
 func (r *settingRepository) ReplaceExistingAdminAPIKey(ctx context.Context, value string) (bool, error) {
@@ -147,136 +260,4 @@ func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, erro
 func (r *settingRepository) Delete(ctx context.Context, key string) error {
 	_, err := r.client.Setting.Delete().Where(setting.KeyEQ(key)).Exec(ctx)
 	return err
-}
-
-// CompareAndSwapDesktopAgentConfig never upserts: a stale disable cannot replace
-// a newer policy or resurrect a configuration removed by another administrator.
-func (r *settingRepository) CompareAndSwapDesktopAgentConfig(ctx context.Context, previous, next string) (bool, error) {
-	count, err := r.client.Setting.Update().Where(setting.KeyEQ(service.SettingKeyDesktopAgentConfig), setting.ValueEQ(previous)).SetValue(next).SetUpdatedAt(time.Now()).Save(ctx)
-	return count == 1, err
-}
-
-// Catalog publication is compare-and-swap: a stale refresh must not overwrite
-// another instance's newer source or last-good snapshot.
-func (r *settingRepository) CompareAndSwapDesktopAgentProfileCatalog(ctx context.Context, previous, next string, configGuard ...string) (bool, error) {
-	tx, err := r.client.Tx(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	row, err := lockDesktopAgentProfileCatalog(ctx, tx)
-	if err != nil {
-		return false, err
-	}
-	if row.Value != previous {
-		return false, nil
-	}
-	if len(configGuard) > 0 {
-		cfg, readErr := tx.Setting.Query().Where(setting.KeyEQ(service.SettingKeyDesktopAgentConfig)).ForShare().Only(ctx)
-		raw := ""
-		if readErr != nil && !ent.IsNotFound(readErr) {
-			return false, readErr
-		}
-		if cfg != nil {
-			raw = cfg.Value
-		}
-		if raw != configGuard[0] {
-			return false, nil
-		}
-	}
-	if _, err = tx.Setting.UpdateOne(row).SetValue(next).SetUpdatedAt(time.Now()).Save(ctx); err != nil {
-		return false, err
-	}
-	if err = tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// Always lock catalog before config in both publication directions. Creating an
-// empty placeholder inside this transaction also serializes first publication.
-func lockDesktopAgentProfileCatalog(ctx context.Context, tx *ent.Tx) (*ent.Setting, error) {
-	// Ent's single-row DO NOTHING still requests RETURNING id and reports
-	// sql.ErrNoRows when the key exists. Ignore preserves existing columns while
-	// returning the locked row's ID in both the insert and conflict cases.
-	if err := tx.Setting.Create().SetKey(service.SettingKeyDesktopAgentProfileCatalog).SetValue("").SetUpdatedAt(time.Now()).OnConflictColumns(setting.FieldKey).Ignore().Exec(ctx); err != nil {
-		return nil, err
-	}
-	return tx.Setting.Query().Where(setting.KeyEQ(service.SettingKeyDesktopAgentProfileCatalog)).ForUpdate().Only(ctx)
-}
-func (r *settingRepository) SaveDesktopAgentConfig(ctx context.Context, value string, expectedCatalog *string) (bool, []string, error) {
-	var policy struct {
-		Enabled bool  `json:"enabled"`
-		GroupID int64 `json:"group_id"`
-	}
-	if json.Unmarshal([]byte(value), &policy) != nil || policy.Enabled && policy.GroupID <= 0 {
-		return false, nil, service.ErrDesktopAgentInvalid
-	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil {
-		return false, nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if expectedCatalog != nil {
-		row, err := lockDesktopAgentProfileCatalog(ctx, tx)
-		if err != nil {
-			return false, nil, err
-		}
-		if row.Value != *expectedCatalog {
-			return false, nil, nil
-		}
-	}
-	if err = tx.Setting.Create().SetKey(service.SettingKeyDesktopAgentConfig).SetValue(value).SetUpdatedAt(time.Now()).OnConflictColumns(setting.FieldKey).UpdateNewValues().Exec(ctx); err != nil {
-		return false, nil, err
-	}
-	var cacheKeys []string
-	if policy.GroupID > 0 {
-		cacheKeys, err = rebindDesktopAgentKeys(ctx, tx, policy.GroupID)
-		if err != nil {
-			return false, nil, err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return false, nil, err
-	}
-	return true, cacheKeys, nil
-}
-
-func rebindDesktopAgentKeys(ctx context.Context, tx *ent.Tx, groupID int64) ([]string, error) {
-	// Key issuance also locks config before group and key. Binding follows the
-	// saved policy; gateway authentication decides whether each key can call.
-	var targetID int64
-	err := scanSingleRow(ctx, tx, `SELECT id FROM groups
-		WHERE id=$1 AND deleted_at IS NULL AND status='active'
-		AND subscription_type='standard' AND platform IN ('openai','composite') FOR SHARE`, []any{groupID}, &targetID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, service.ErrDesktopAgentInvalid
-	}
-	if err != nil {
-		return nil, err
-	}
-	// The existing api_keys trigger enqueues invalidation on group_id changes.
-	// Return hashes for immediate eviction after commit as well.
-	rows, err := tx.QueryContext(ctx, `WITH moved_keys AS (
-		SELECT id FROM api_keys
-		WHERE purpose='desktop_agent' AND key_type='system' AND deleted_at IS NULL
-			AND group_id IS DISTINCT FROM $1
-		ORDER BY id FOR UPDATE
-	)
-	UPDATE api_keys k SET group_id=$1,updated_at=NOW()
-	FROM moved_keys WHERE moved_keys.id=k.id
-	RETURNING encode(sha256(convert_to(k.key,'UTF8')),'hex')`, targetID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var cacheKeys []string
-	for rows.Next() {
-		var cacheKey string
-		if err := rows.Scan(&cacheKey); err != nil {
-			return nil, err
-		}
-		cacheKeys = append(cacheKeys, cacheKey)
-	}
-	return cacheKeys, rows.Err()
 }

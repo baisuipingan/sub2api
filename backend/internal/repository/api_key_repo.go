@@ -13,7 +13,6 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/group"
-	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -87,11 +86,7 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 		}
 		return nil, err
 	}
-	key := apiKeyEntityToService(m)
-	if err := attachAPIKeyManagementMetadata(ctx, r.sql, []*service.APIKey{key}); err != nil {
-		return nil, err
-	}
-	return key, nil
+	return apiKeyEntityToService(m), nil
 }
 
 // GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
@@ -140,6 +135,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			apikey.FieldUserID,
 			apikey.FieldGroupID,
 			apikey.FieldName,
+			apikey.FieldPurpose,
 			apikey.FieldStatus,
 			apikey.FieldIPWhitelist,
 			apikey.FieldIPBlacklist,
@@ -493,10 +489,6 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 		return nil, nil, err
 	}
 
-	if err := attachAPIKeyManagementMetadata(ctx, r.sql, apiKeyPointers(outKeys)); err != nil {
-		return nil, nil, err
-	}
-
 	return outKeys, paginationResultFromTotal(int64(total), params), nil
 }
 
@@ -516,10 +508,6 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 	if err := r.attachLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err
 	}
-	if err := attachAPIKeyManagementMetadata(ctx, r.sql, apiKeyPointers(outKeys)); err != nil {
-		return nil, err
-	}
-
 	return outKeys, nil
 }
 
@@ -662,10 +650,6 @@ func (r *apiKeyRepository) ListByGroupID(ctx context.Context, groupID int64, par
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
 
-	if err := attachAPIKeyManagementMetadata(ctx, r.sql, apiKeyPointers(outKeys)); err != nil {
-		return nil, nil, err
-	}
-
 	return outKeys, paginationResultFromTotal(int64(total), params), nil
 }
 
@@ -736,10 +720,6 @@ func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyw
 	for i := range keys {
 		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
 	}
-	if err := attachAPIKeyManagementMetadata(ctx, r.sql, apiKeyPointers(outKeys)); err != nil {
-		return nil, err
-	}
-
 	return outKeys, nil
 }
 
@@ -756,10 +736,7 @@ func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID in
 func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error) {
 	client := clientFromContext(ctx, r.client)
 	n, err := client.APIKey.Update().
-		// Agent 分组由桌面配置维护，批量“替换用户分组”不能绕过专用入口。
-		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil(), predicate.APIKey(func(sel *entsql.Selector) {
-			sel.Where(entsql.Or(entsql.IsNull(sel.C("purpose")), entsql.NEQ(sel.C("purpose"), service.APIKeyPurposeDesktopAgent)))
-		})).
+		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil(), apikey.PurposeNEQ(service.APIKeyPurposeWorkbench)).
 		SetGroupID(newGroupID).
 		Save(ctx)
 	return int64(n), err
@@ -916,6 +893,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		UserID:        m.UserID,
 		Key:           m.Key,
 		Name:          m.Name,
+		Purpose:       m.Purpose,
 		Status:        m.Status,
 		IPWhitelist:   m.IPWhitelist,
 		IPBlacklist:   m.IPBlacklist,
@@ -965,9 +943,7 @@ func userEntityToService(u *dbent.User) *service.User {
 		PasswordHash:               u.PasswordHash,
 		Role:                       u.Role,
 		Balance:                    u.Balance,
-		BalanceCredits:             u.BalanceCredits,
 		FrozenBalance:              u.FrozenBalance,
-		FrozenBalanceCredits:       u.FrozenBalanceCredits,
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
 		SignupSource:               u.SignupSource,
@@ -1084,132 +1060,4 @@ func derefString(s *string) string {
 		return ""
 	}
 	return *s
-}
-
-/* ────────────────────────────────────────────────────────────────
- * 系统托管密钥（生图工作台专用）
- *
- * 这几处刻意使用原生 SQL 而不走 ent：key_type 是新增列，为它同步
- * ent schema 需要重新生成约 200 个文件，收益远小于风险。
- * 访问面很小（创建 / 查询 / 类型判断），用 SQL 更直接。
- * ──────────────────────────────────────────────────────────────── */
-
-// GetSystemKey 取指定用户在某个用途下的系统密钥。
-// 找不到时返回 (nil, nil)，由调用方决定是否创建。
-func (r *apiKeyRepository) GetSystemKey(ctx context.Context, userID int64, name string) (*service.APIKey, error) {
-	query := `
-		SELECT id, user_id, key, name, group_id, status, quota, quota_used, created_at
-		FROM api_keys
-		WHERE user_id = $1
-		  AND name = $2
-		  AND key_type = $3
-		  AND deleted_at IS NULL
-		LIMIT 1
-	`
-
-	var (
-		id        int64
-		uid       int64
-		key       string
-		keyName   string
-		groupID   *int64
-		status    string
-		quota     float64
-		quotaUsed float64
-		createdAt time.Time
-	)
-
-	err := scanSingleRow(ctx, r.sql, query,
-		[]any{userID, name, service.APIKeyTypeSystem},
-		&id, &uid, &key, &keyName, &groupID, &status, &quota, &quotaUsed, &createdAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	return &service.APIKey{
-		ID:        id,
-		UserID:    uid,
-		Key:       key,
-		Name:      keyName,
-		GroupID:   groupID,
-		Status:    status,
-		Quota:     quota,
-		QuotaUsed: quotaUsed,
-		KeyType:   service.APIKeyTypeSystem,
-		CreatedAt: createdAt,
-	}, nil
-}
-
-// CreateSystemKey 插入一条系统托管密钥。
-func (r *apiKeyRepository) CreateSystemKey(ctx context.Context, key *service.APIKey) error {
-	// ON CONFLICT 对应迁移 250 的部分唯一索引 uq_api_keys_system_key_per_user：
-	// 并发请求同时插入时，后到的那次直接跳过，由调用方回读已存在的那条，
-	// 避免同一用户出现多把系统密钥。
-	query := `
-		INSERT INTO api_keys (user_id, key, name, group_id, status, quota, key_type, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-		ON CONFLICT (user_id, name) WHERE key_type = 'system' AND deleted_at IS NULL
-		DO NOTHING
-		RETURNING id, created_at
-	`
-
-	err := scanSingleRow(ctx, r.sql, query,
-		[]any{key.UserID, key.Key, key.Name, key.GroupID, key.Status, key.Quota, service.APIKeyTypeSystem},
-		&key.ID, &key.CreatedAt)
-	if err == sql.ErrNoRows {
-		// 冲突：说明并发下已有同用途密钥，交给上层回读
-		return service.ErrAPIKeyExists
-	}
-	return err
-}
-
-// UpdateSystemKeyGroup 同步系统密钥的分组（管理员改配置后需要生效）。
-func (r *apiKeyRepository) UpdateSystemKeyGroup(ctx context.Context, id int64, groupID *int64) error {
-	query := `
-		UPDATE api_keys
-		SET group_id = $1, updated_at = NOW()
-		WHERE id = $2 AND key_type = $3 AND deleted_at IS NULL
-	`
-	_, err := r.sql.ExecContext(ctx, query, groupID, id, service.APIKeyTypeSystem)
-	return err
-}
-
-// IsSystemKey 判断某个密钥是否为系统托管类型。
-// 用于在删除/修改前拦截，避免用户误删工作台依赖的密钥。
-// ListSystemKeyIDs 返回用户所有系统托管密钥的 id 集合。
-//
-// 走原生 SQL：key_type 是后加列，ent schema 未包含，列表查询取不到。
-func (r *apiKeyRepository) ListSystemKeyIDs(ctx context.Context, userID int64) (map[int64]struct{}, error) {
-	query := `SELECT id FROM api_keys WHERE user_id = $1 AND key_type = $2 AND deleted_at IS NULL`
-	rows, err := r.sql.QueryContext(ctx, query, userID, service.APIKeyTypeSystem)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	ids := make(map[int64]struct{}, 4)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids[id] = struct{}{}
-	}
-	return ids, rows.Err()
-}
-
-func (r *apiKeyRepository) IsSystemKey(ctx context.Context, id int64) (bool, error) {
-	query := `SELECT key_type FROM api_keys WHERE id = $1 AND deleted_at IS NULL`
-
-	var keyType string
-	if err := scanSingleRow(ctx, r.sql, query, []any{id}, &keyType); err != nil {
-		if err == sql.ErrNoRows {
-			return false, service.ErrAPIKeyNotFound
-		}
-		return false, err
-	}
-	return keyType == service.APIKeyTypeSystem, nil
 }

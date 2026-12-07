@@ -6,7 +6,6 @@ import BackupView from '../BackupView.vue'
 const {
   getS3Config,
   getImageStorageConfig,
-  updateImageStorageConfig,
   getSchedule,
   updateSchedule,
   deleteBackup,
@@ -15,7 +14,6 @@ const {
 } = vi.hoisted(() => ({
   getS3Config: vi.fn(),
   getImageStorageConfig: vi.fn(),
-  updateImageStorageConfig: vi.fn(),
   getSchedule: vi.fn(),
   updateSchedule: vi.fn(),
   deleteBackup: vi.fn(),
@@ -30,7 +28,7 @@ vi.mock('@/api', () => ({
       updateS3Config: vi.fn(),
       testS3Connection: vi.fn(),
       getImageStorageConfig,
-      updateImageStorageConfig,
+      updateImageStorageConfig: vi.fn(),
       testImageStorageConnection: vi.fn(),
       getSchedule,
       updateSchedule,
@@ -85,7 +83,6 @@ function mountBackupView() {
     global: {
       stubs: {
         TotpStepUpDialog: true,
-        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
       },
     },
   })
@@ -97,7 +94,6 @@ describe('admin BackupView', () => {
   beforeEach(() => {
     getS3Config.mockResolvedValue({})
     getImageStorageConfig.mockResolvedValue({ config: {}, secret_configured: false })
-    updateImageStorageConfig.mockReset().mockResolvedValue({})
     getSchedule.mockResolvedValue({ enabled: false, cron_expr: '', retain_days: 14, retain_count: 10 })
     updateSchedule.mockReset().mockResolvedValue({})
     deleteBackup.mockReset().mockResolvedValue(undefined)
@@ -199,17 +195,6 @@ describe('admin BackupView', () => {
     await wrapper.get('[data-testid="backup-schedule"] .btn-primary').trigger('click')
     await flushPromises()
     expect(updateSchedule).toHaveBeenCalledWith(expect.objectContaining({ retain_days: 0, retain_count: 0, monthly_archive: expect.objectContaining({ enabled: false }) }))
-  })
-
-  it('图片存储只保留工作台跳转入口，不在备份页重复加载或保存', async () => {
-    getImageStorageConfig.mockClear()
-    const wrapper = mountBackupView()
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="image-storage-settings-link"]').text()).toContain('admin.workbenchSettings.movedStorageHint')
-    expect(wrapper.find('[data-testid="image-storage-settings"]').exists()).toBe(false)
-    expect(getImageStorageConfig).not.toHaveBeenCalled()
-    expect(updateImageStorageConfig).not.toHaveBeenCalled()
   })
 
   it('多选日期，手填份数；永久保留隐藏数量并在取消后恢复', async () => {

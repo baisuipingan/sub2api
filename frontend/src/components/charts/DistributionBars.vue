@@ -1,7 +1,6 @@
 <template>
   <div class="dist-panel">
-    <!-- 头部：Tab 切换 + 项数 -->
-    <div class="dist-panel-head">
+    <div class="dist-panel-head" :class="{ 'dist-has-sources': showSourceToggle }">
       <div class="dist-tabs" role="tablist">
         <button
           v-for="tab in tabs"
@@ -17,46 +16,40 @@
         </button>
       </div>
 
-      <div class="dist-panel-meta">
-        <span v-if="loading" class="dist-count">加载中…</span>
-        <span v-else class="dist-count">{{ currentItems.length }} 项</span>
-      </div>
-    </div>
-
-    <!-- 指标切换 + 来源切换 -->
-    <div v-if="showMetricToggle || showSourceToggle" class="dist-metric-row">
-      <div v-if="showMetricToggle" class="seg">
+      <div v-if="showMetricToggle" class="dist-links dist-metric" role="radiogroup">
         <button
           v-for="m in metricOptions"
           :key="m.value"
           type="button"
-          class="seg-btn"
-          :class="{ 'seg-btn-on': metric === m.value }"
+          role="radio"
+          class="dist-link"
+          :class="{ 'dist-link-on': metric === m.value }"
+          :aria-checked="metric === m.value"
           @click="emit('update:metric', m.value)"
         >
           {{ m.label }}
         </button>
       </div>
-
-      <div v-if="showSourceToggle && sourceOptions.length > 1" class="seg ml-auto">
+      <div v-if="showSourceToggle && sourceOptions.length > 1" class="dist-links dist-source" role="radiogroup">
         <button
           v-for="src in sourceOptions"
           :key="src.value"
           type="button"
-          class="seg-btn"
-          :class="{ 'seg-btn-on': currentSource === src.value }"
+          role="radio"
+          class="dist-link"
+          :class="{ 'dist-link-on': currentSource === src.value }"
+          :aria-checked="currentSource === src.value"
           @click="selectSource(src.value)"
         >
           {{ src.label }}
         </button>
       </div>
+      <span class="dist-count">{{ loading && currentItems.length === 0 ? t('common.loading') : t('usage.distribution.itemCount', { count: currentItems.length }) }}</span>
     </div>
 
     <!-- 横条列表：固定高度可滚 -->
     <div ref="scrollRef" class="dist-scroll">
-      <div v-if="loading" class="dist-empty">加载中…</div>
-      <div v-else-if="bars.length === 0" class="dist-empty">所选范围内暂无数据</div>
-      <template v-else>
+      <template v-if="bars.length > 0">
         <div
           v-for="(bar, i) in bars"
           :key="bar.key"
@@ -108,6 +101,8 @@
           </div>
         </div>
       </template>
+      <div v-else-if="loading" class="dist-empty">{{ t('common.loading') }}</div>
+      <div v-else class="dist-empty">{{ t('usage.distribution.emptyRange') }}</div>
     </div>
   </div>
 </template>
@@ -116,7 +111,7 @@
 import { computed, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ModelStat, GroupStat, EndpointStat, UserBreakdownItem } from '@/types'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
+import { formatCompactUSD as formatCompact } from '@/utils/format'
 import { formatCompactNumber } from '@/utils/format'
 import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
@@ -162,8 +157,6 @@ const props = withDefaults(
     startDate?: string
     endDate?: string
     filters?: UserBreakdownParams
-    /** 端点总量来自使用统计接口，另包含页面的模型与计费模式筛选。 */
-    endpointFilters?: UserBreakdownParams
     breakdownRefreshKey?: number
   }>(),
   {
@@ -185,7 +178,6 @@ const props = withDefaults(
     endpointSource: 'inbound',
     enableBreakdown: false,
     filters: () => ({}),
-    endpointFilters: () => ({}),
     breakdownRefreshKey: 0,
   },
 )
@@ -197,7 +189,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { formatCompact } = useBillingCurrency()
 
 const activeTab = ref<DistTab>(props.defaultTab)
 const scrollRef = ref<HTMLElement | null>(null)
@@ -234,7 +225,6 @@ async function loadBreakdown(item: DistItem) {
   breakdownItems.value = []
   const params: UserBreakdownParams = {
     ...props.filters,
-    ...(activeTab.value === 'endpoint' ? props.endpointFilters : {}),
     start_date: props.startDate,
     end_date: props.endDate,
     limit: breakdownLimit,
@@ -272,13 +262,16 @@ function toggleBreakdown(item: DistItem) {
 watch(
   () => JSON.stringify([
     activeTab.value, props.modelSource, props.endpointSource, props.metric,
-    props.startDate, props.endDate, props.filters, props.endpointFilters,
+    props.startDate, props.endDate, props.filters,
     props.breakdownRefreshKey, props.enableBreakdown,
   ]),
   resetBreakdown,
   { flush: 'sync' },
 )
 watch(() => props.loading, (loading) => { if (loading) resetBreakdown() }, { flush: 'sync' })
+watch(() => [activeTab.value, props.modelSource, props.endpointSource, props.metric], () => {
+  if (scrollRef.value) scrollRef.value.scrollTop = 0
+})
 onUnmounted(resetBreakdown)
 
 const tabs = computed(() => {
@@ -328,8 +321,6 @@ function selectSource(value: string) {
 
 function switchTab(key: DistTab) {
   activeTab.value = key
-  // 切 Tab 时回到顶部，避免沿用一个 Tab 的滚动位置
-  if (scrollRef.value) scrollRef.value.scrollTop = 0
 }
 
 /** 把三种不同的 stat 结构归一成 DistItem */

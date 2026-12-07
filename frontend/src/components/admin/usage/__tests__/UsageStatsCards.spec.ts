@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import UsageStatsCards from '../UsageStatsCards.vue'
-import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
 
 const messages: Record<string, string> = {
   'usage.totalRequests': 'Total Requests',
@@ -53,6 +52,7 @@ describe('UsageStatsCards', () => {
       global: {
         stubs: {
           Icon: true,
+          Teleport: true,
         },
       },
     })
@@ -66,29 +66,6 @@ describe('UsageStatsCards', () => {
     expect(text).toContain('22')
   })
 
-  it('renders usage totals in the configured CNY display currency', () => {
-    const previousConfig = window.__APP_CONFIG__
-    window.__APP_CONFIG__ = {
-      ...(previousConfig ?? {}),
-      billing_display_currency: 'CNY',
-      billing_usd_to_cny: 7.2,
-    } as any
-    setCurrentBillingCurrencySettings(window.__APP_CONFIG__)
-
-    try {
-      const wrapper = mount(UsageStatsCards, {
-        props: { stats },
-        global: { stubs: { Icon: true } },
-      })
-
-      expect(wrapper.text()).toContain('¥0.0072')
-      expect(wrapper.text()).not.toContain('$0.0010')
-    } finally {
-      window.__APP_CONFIG__ = previousConfig
-      setCurrentBillingCurrencySettings(previousConfig)
-    }
-  })
-
   it('keeps the cache tooltip out of the layout while it is hidden', () => {
     const wrapper = mount(UsageStatsCards, {
       props: {
@@ -97,17 +74,13 @@ describe('UsageStatsCards', () => {
       global: {
         stubs: {
           Icon: true,
+          Teleport: true,
         },
       },
     })
 
-    const tooltip = wrapper.findAll('span').find((el) => el.classes().includes('group-hover:block'))
-
-    expect(tooltip).toBeDefined()
-    // `opacity-0` hides the tooltip visually but keeps it in the layout, so its
-    // fixed width still widens the document and causes horizontal scrolling on
-    // narrow screens. `hidden` (display: none) takes it out of the flow.
-    expect(tooltip?.classes()).toContain('hidden')
-    expect(tooltip?.classes()).not.toContain('opacity-0')
+    // 浮层挂到 body 且默认 display: none，固定宽度不会撑宽窄屏页面
+    const tooltip = wrapper.get('[role="tooltip"]')
+    expect(tooltip.isVisible()).toBe(false)
   })
 })

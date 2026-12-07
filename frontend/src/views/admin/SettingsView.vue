@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <div class="mx-auto max-w-6xl space-y-6">
       <!-- Loading State -->
       <div v-if="loading" class="flex items-center justify-center py-12">
@@ -163,6 +163,20 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
+          <!-- 上游原始数据采集独立入口提示卡 -->
+          <div class="card flex flex-wrap items-center justify-between gap-4 px-6 py-4">
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.rawdata.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.rawdata.movedNotice") }}
+              </p>
+            </div>
+            <router-link to="/admin/rawdata" class="btn btn-primary btn-sm shrink-0">
+              {{ t("admin.settings.rawdata.goToRawdata") }}
+            </router-link>
+          </div>
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
             <div
@@ -6461,6 +6475,7 @@
                             ? 'border-primary-600 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
                             : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-dark-300'
                         "
+                        :aria-pressed="(form.recharge_link_mode || 'internal') === 'internal'"
                         @click="form.recharge_link_mode = 'internal'"
                       >
                         {{ t("admin.settings.site.rechargeLinkInternal") }}
@@ -6473,6 +6488,7 @@
                             ? 'border-primary-600 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
                             : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-800 dark:text-dark-300'
                         "
+                        :aria-pressed="form.recharge_link_mode === 'custom'"
                         @click="form.recharge_link_mode = 'custom'"
                       >
                         {{ t("admin.settings.site.rechargeLinkCustom") }}
@@ -6485,11 +6501,13 @@
 
                   <div v-if="form.recharge_link_mode === 'custom'">
                     <label
+                      for="recharge-custom-url"
                       class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                     >
                       {{ t("admin.settings.site.rechargeCustomUrl") }}
                     </label>
                     <input
+                      id="recharge-custom-url"
                       v-model="form.recharge_custom_url"
                       type="text"
                       class="input font-mono text-sm"
@@ -6499,20 +6517,13 @@
                       {{ t("admin.settings.site.rechargeCustomUrlHint") }}
                     </p>
                     <p
-                      v-if="form.recharge_custom_url && !/^(https?:\/\/|\/)/i.test(form.recharge_custom_url.trim())"
+                      v-if="form.recharge_custom_url && !parseRechargeTarget(form.recharge_custom_url)"
                       class="mt-1.5 text-xs text-amber-600 dark:text-amber-400"
                     >
                       {{ t("admin.settings.site.rechargeCustomUrlInvalid") }}
                     </p>
                   </div>
                 </div>
-              </div>
-
-              <!-- Workbench configuration has one editor to avoid stale full-site saves. -->
-              <div data-testid="image-studio-section" class="border-t border-gray-100 pt-4 dark:border-dark-700">
-                <h3 class="text-sm font-medium text-gray-900 dark:text-white">{{ t("admin.workbenchSettings.movedTitle") }}</h3>
-                <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t("admin.workbenchSettings.movedHint") }}</p>
-                <router-link to="/admin/workbench/settings" class="btn btn-secondary btn-sm mt-3">{{ t("admin.workbenchSettings.openSettings") }}</router-link>
               </div>
 
               <!-- Global Table Preferences -->
@@ -6997,6 +7008,138 @@
                   />
                 </svg>
                 {{ t("admin.settings.customMenu.add") }}
+              </button>
+            </div>
+          </div>
+
+          <div class="card" data-testid="media-bar-settings">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.mediaBar.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.mediaBar.description") }}
+              </p>
+            </div>
+            <div class="space-y-4 p-6">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <p class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ t("admin.settings.mediaBar.enabled") }}
+                  </p>
+                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.mediaBar.enabledHint") }}
+                  </p>
+                </div>
+                <Toggle v-model="form.media_bar_enabled" data-testid="media-bar-toggle" :aria-label="t('admin.settings.mediaBar.enabled')" />
+              </div>
+
+              <div
+                v-for="(item, index) in form.media_bar_items"
+                :key="item.id || index"
+                class="rounded-lg border border-gray-200 p-4 dark:border-dark-600"
+              >
+                <div class="mb-3 flex items-center justify-between">
+                  <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.mediaBar.itemLabel", { n: index + 1 }) }}
+                  </span>
+                  <div class="flex items-center gap-2">
+                    <button
+                      v-if="index > 0"
+                      type="button"
+                      class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700"
+                      :title="t('admin.settings.mediaBar.moveUp')"
+                      @click="moveMediaItem(index, -1)"
+                    >
+                      <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" />
+                      </svg>
+                    </button>
+                    <button
+                      v-if="index < form.media_bar_items.length - 1"
+                      type="button"
+                      class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-dark-700"
+                      :title="t('admin.settings.mediaBar.moveDown')"
+                      @click="moveMediaItem(index, 1)"
+                    >
+                      <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-red-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20"
+                      :title="t('admin.settings.mediaBar.remove')"
+                      @click="removeMediaItem(index)"
+                    >
+                      <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="sm:col-span-2">
+                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+                      {{ t("admin.settings.mediaBar.icon") }}
+                    </label>
+                    <div class="flex flex-wrap gap-2">
+                      <button
+                        v-for="icon in MEDIA_BAR_ICONS"
+                        :key="icon"
+                        type="button"
+                        class="flex h-9 w-9 items-center justify-center rounded-lg border text-gray-700 transition-colors dark:text-gray-200"
+                        :class="item.icon === icon
+                          ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-200'
+                          : 'border-gray-200 hover:border-gray-300 dark:border-dark-600'"
+                        :aria-pressed="item.icon === icon"
+                        :title="t(`common.mediaBarIcons.${icon}`)"
+                        @click="item.icon = icon"
+                      >
+                        <MediaIcon :name="icon" class="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label :for="`media-bar-label-${index}`" class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+                      {{ t("admin.settings.mediaBar.name") }}
+                    </label>
+                    <input
+                      :id="`media-bar-label-${index}`"
+                      v-model="item.label"
+                      type="text"
+                      class="input text-sm"
+                      :placeholder="t('admin.settings.mediaBar.namePlaceholder')"
+                    />
+                  </div>
+                  <div>
+                    <label :for="`media-bar-url-${index}`" class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">
+                      {{ t("admin.settings.mediaBar.url") }}
+                    </label>
+                    <input
+                      :id="`media-bar-url-${index}`"
+                      v-model="item.url"
+                      type="url"
+                      class="input font-mono text-sm"
+                      maxlength="2048"
+                      :placeholder="t('admin.settings.mediaBar.urlPlaceholder')"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <button
+                v-if="form.media_bar_items.length < 12"
+                type="button"
+                class="flex w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-gray-300 py-3 text-sm text-gray-500 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:text-gray-400 dark:hover:border-primary-500 dark:hover:text-primary-400"
+                data-testid="media-bar-add"
+                @click="addMediaItem"
+              >
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+                {{ t("admin.settings.mediaBar.add") }}
               </button>
             </div>
           </div>
@@ -7963,8 +8106,6 @@
         <!-- Tab: Email -->
         <!-- Tab: Payment -->
         <div v-show="activeTab === 'payment'" class="space-y-6">
-          <BillingCurrencySettingsCard ref="billingCurrencySettings" :disabled="saving" />
-
           <!-- Payment System Settings -->
           <div class="card">
             <div
@@ -8834,10 +8975,10 @@
                 <div class="relative">
                   <span
                     class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
-                    >{{ billingSymbol }}</span
+                    >$</span
                   >
                   <input
-                    v-model.number="balanceLowNotifyDisplayThreshold"
+                    v-model.number="form.balance_low_notify_threshold"
                     type="number"
                     min="0"
                     step="0.01"
@@ -8949,16 +9090,11 @@
           <BackupSettings />
         </div>
 
-        <!-- Agent 配置独立保存，不能由通用设置的全量提交覆盖。 -->
-        <div v-show="activeTab === 'agent'" role="tabpanel" aria-labelledby="settings-tab-agent">
-          <AgentSettings :active="activeTab === 'agent'" />
-        </div>
-
         <!-- Save dock — sticky so long tabs never require scrolling to the end -->
-        <div v-show="activeTab !== 'backup' && activeTab !== 'agent'" class="settings-save-dock">
+        <div v-show="activeTab !== 'backup'" class="settings-save-dock">
           <button
             type="submit"
-            :disabled="saving || loadFailed || (activeTab === 'payment' && billingCurrencySettings?.saving)"
+            :disabled="saving || loadFailed"
             class="btn btn-primary"
           >
             <svg
@@ -9024,12 +9160,11 @@
       <!-- 关闭 step-up 开关等敏感保存操作触发的 TOTP 二次验证 -->
       <TotpStepUpDialog :controller="settingsStepUp" />
     </div>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
@@ -9066,8 +9201,9 @@ import type {
   Proxy,
 } from "@/types";
 import type { ProviderInstance } from "@/types/payment";
-import AppLayout from "@/components/layout/AppLayout.vue";
 import Icon from "@/components/icons/Icon.vue";
+import MediaIcon from "@/components/layout/MediaIcon.vue";
+import { isMediaBarURL, MEDIA_BAR_ICONS } from "@/utils/mediaBar";
 import Select, { type SelectOption } from "@/components/common/Select.vue";
 import {
   SITE_BILLING_MODES,
@@ -9085,7 +9221,6 @@ import Toggle from "@/components/common/Toggle.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
-import BillingCurrencySettingsCard from "@/components/admin/settings/BillingCurrencySettingsCard.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {
@@ -9098,7 +9233,6 @@ import {
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
 import { useClipboard } from "@/composables/useClipboard";
-import { useBillingCurrency } from "@/composables/useBillingCurrency";
 import {
   useStepUp,
   isStepUpCancelled,
@@ -9106,11 +9240,11 @@ import {
   stepUpBlockReason,
 } from "@/composables/useStepUp";
 import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeysSettings.vue";
-import AgentSettings from "@/components/admin/settings/AgentSettings.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
+import { parseRechargeTarget } from "@/utils/rechargeTarget";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
@@ -9128,11 +9262,6 @@ import {
 } from "./codexFingerprintSignals";
 
 const { t, locale } = useI18n();
-const {
-  usdToDisplay,
-  displayToUSD,
-  symbol: billingSymbol,
-} = useBillingCurrency();
 const appStore = useAppStore();
 // 关闭 step-up 开关是敏感操作：后端返回 STEP_UP_REQUIRED 时弹 TOTP 码重试
 const settingsStepUp = useStepUp();
@@ -9162,7 +9291,6 @@ type SettingsTab =
   | "security"
   | "users"
   | "gateway"
-  | "agent"
   | "payment"
   | "email"
   | "backup";
@@ -9174,23 +9302,10 @@ const settingsTabs = [
   { key: "security" as SettingsTab, icon: "shield" as const },
   { key: "users" as SettingsTab, icon: "user" as const },
   { key: "gateway" as SettingsTab, icon: "server" as const },
-  { key: "agent" as SettingsTab, icon: "bolt" as const },
   { key: "payment" as SettingsTab, icon: "creditCard" as const },
   { key: "email" as SettingsTab, icon: "mail" as const },
   { key: "backup" as SettingsTab, icon: "database" as const },
 ];
-
-const settingsRoute = useRoute();
-const settingsRouter = useRouter();
-watch(
-  () => settingsRoute.hash,
-  (hash) => {
-    const tab = hash.slice(1);
-    if (!hash) activeTab.value = "general";
-    else if (settingsTabs.some((item) => item.key === tab)) activeTab.value = tab as SettingsTab;
-  },
-  { immediate: true },
-);
 
 const settingsTabKeyboardActions = {
   ArrowLeft: -1,
@@ -9203,7 +9318,6 @@ const settingsTabKeyboardActions = {
 
 function selectSettingsTab(tab: SettingsTab): void {
   activeTab.value = tab;
-  void settingsRouter.replace({ hash: `#${tab}` });
 }
 
 function focusSettingsTab(tab: SettingsTab): void {
@@ -9248,7 +9362,6 @@ const { copyToClipboard } = useClipboard();
 const loading = ref(true);
 const loadFailed = ref(false);
 const saving = ref(false);
-const billingCurrencySettings = ref<InstanceType<typeof BillingCurrencySettingsCard> | null>(null);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -9891,10 +10004,10 @@ const form = reactive<SettingsForm>({
   site_logo: "",
   site_subtitle: "Subscription to API Conversion Platform",
   api_base_url: "",
-  contact_info: "",
-  doc_url: "",
   recharge_link_mode: "internal",
   recharge_custom_url: "",
+  contact_info: "",
+  doc_url: "",
   home_content: "",
   compact_home_enabled: false,
   backend_mode_enabled: false,
@@ -9939,6 +10052,14 @@ const form = reactive<SettingsForm>({
     visibility: "user" | "admin";
     sort_order: number;
     hide_open_button?: boolean;
+  }>,
+  media_bar_enabled: false,
+  media_bar_items: [] as Array<{
+    id: string;
+    icon: string;
+    label: string;
+    url: string;
+    sort_order: number;
   }>,
   custom_endpoints: [] as Array<{
     name: string;
@@ -10152,13 +10273,6 @@ const form = reactive<SettingsForm>({
   affiliate_enabled: false,
   // Allow user view error requests
   allow_user_view_error_requests: false,
-});
-
-const balanceLowNotifyDisplayThreshold = computed({
-  get: () => Number(usdToDisplay(form.balance_low_notify_threshold).toPrecision(15)),
-  set: (amount: number) => {
-    form.balance_low_notify_threshold = Number(displayToUSD(Number(amount)).toPrecision(15));
-  },
 });
 
 // 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
@@ -10963,6 +11077,36 @@ function moveMenuItem(index: number, direction: -1 | 1) {
   });
 }
 
+function addMediaItem() {
+  if (form.media_bar_items.length >= 12) return;
+  form.media_bar_items.push({
+    id: "",
+    icon: "",
+    label: "",
+    url: "",
+    sort_order: form.media_bar_items.length,
+  });
+}
+
+function removeMediaItem(index: number) {
+  form.media_bar_items.splice(index, 1);
+  form.media_bar_items.forEach((item, i) => {
+    item.sort_order = i;
+  });
+}
+
+function moveMediaItem(index: number, direction: -1 | 1) {
+  const targetIndex = index + direction;
+  if (targetIndex < 0 || targetIndex >= form.media_bar_items.length) return;
+  const items = form.media_bar_items;
+  const temp = items[index];
+  items[index] = items[targetIndex];
+  items[targetIndex] = temp;
+  items.forEach((item, i) => {
+    item.sort_order = i;
+  });
+}
+
 // Custom endpoint management
 function addEndpoint() {
   form.custom_endpoints.push({ name: "", endpoint: "", description: "" });
@@ -11407,12 +11551,25 @@ const siteBillingModeHint = computed(() =>
 );
 
 async function saveSettings() {
-  // 原因：独立Agent区域位于现有外层form中，Enter不能误提交其他系统设置。
-  if (activeTab.value === "agent" || saving.value) return;
-  const billingCard = activeTab.value === "payment" ? billingCurrencySettings.value : null;
-  if (billingCard?.saving) return;
   saving.value = true;
   try {
+    const rechargeURL = form.recharge_custom_url?.trim() || "";
+    if ((form.recharge_link_mode === "custom" || rechargeURL) && !parseRechargeTarget(rechargeURL)) {
+      appStore.showError(t("admin.settings.site.rechargeCustomUrlInvalid"));
+      return;
+    }
+
+    const invalidMediaLabel = form.media_bar_items.findIndex((item) => Array.from(item.label.trim()).length > 40);
+    if (invalidMediaLabel >= 0) {
+      appStore.showError(t("admin.settings.mediaBar.nameTooLong", { n: invalidMediaLabel + 1 }));
+      return;
+    }
+    const invalidMediaURL = form.media_bar_items.findIndex((item) => item.url.trim() && !isMediaBarURL(item.url));
+    if (invalidMediaURL >= 0) {
+      appStore.showError(t("admin.settings.mediaBar.invalidUrl", { n: invalidMediaURL + 1 }));
+      return;
+    }
+
     const normalizedTableDefaultPageSize = Math.floor(
       Number(form.table_default_page_size),
     );
@@ -11611,10 +11768,10 @@ async function saveSettings() {
       site_logo: form.site_logo,
       site_subtitle: form.site_subtitle,
       api_base_url: form.api_base_url,
+      recharge_link_mode: form.recharge_link_mode === "custom" ? "custom" : "internal",
+      recharge_custom_url: rechargeURL,
       contact_info: form.contact_info,
       doc_url: form.doc_url,
-      recharge_link_mode: form.recharge_link_mode || 'internal',
-      recharge_custom_url: form.recharge_custom_url || '',
       home_content: form.home_content,
       compact_home_enabled: form.compact_home_enabled,
       backend_mode_enabled: form.backend_mode_enabled,
@@ -11622,6 +11779,14 @@ async function saveSettings() {
       table_default_page_size: form.table_default_page_size,
       table_page_size_options: form.table_page_size_options,
       custom_menu_items: form.custom_menu_items,
+      media_bar_enabled: form.media_bar_enabled,
+      media_bar_items: form.media_bar_items.map((item, index) => ({
+        id: item.id,
+        icon: item.icon.trim(),
+        label: item.label.trim(),
+        url: item.url.trim(),
+        sort_order: index,
+      })),
       custom_endpoints: form.custom_endpoints,
       frontend_url: form.frontend_url,
       smtp_host: form.smtp_host,
@@ -11868,7 +12033,8 @@ async function saveSettings() {
         form.openai_advanced_scheduler_weight_session_sticky.trim(),
       // 余额、订阅到期与账号限额通知
       balance_low_notify_enabled: form.balance_low_notify_enabled,
-      balance_low_notify_threshold: form.balance_low_notify_threshold,
+      balance_low_notify_threshold:
+        Number(form.balance_low_notify_threshold) || 0,
       balance_low_notify_recharge_url: (form.balance_low_notify_recharge_url =
         form.balance_low_notify_recharge_url || currentOrigin),
       subscription_expiry_notify_enabled:
@@ -12017,11 +12183,10 @@ async function saveSettings() {
     }
     // Save web search emulation config separately (errors handled internally)
     const wsOk = await saveWebSearchConfig();
-    const billingOk = billingCard ? await billingCard.saveChanges() : true;
     // Refresh cached settings so sidebar/header update immediately
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);
-    if (wsOk && billingOk) {
+    if (wsOk) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));
     }
   } catch (error: unknown) {
@@ -13484,7 +13649,7 @@ watch(
   height: 2px;
   border-radius: 9999px;
   content: "";
-  background: linear-gradient(90deg, #2563eb, #3b82f6);
+  background: linear-gradient(90deg, #14b8a6, #0ea5e9);
 }
 
 .settings-tab-icon {

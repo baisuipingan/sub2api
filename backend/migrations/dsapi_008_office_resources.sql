@@ -1,15 +1,12 @@
--- Private, immutable workbench files. Existing image objects are adopted by
--- metadata/pins only: no copy, rename, public ACL or second image quota.
+-- Private, immutable workbench files.
 CREATE TABLE office_resources (
  id UUID PRIMARY KEY,
  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- source VARCHAR(16) NOT NULL CHECK(source IN ('upload','generated','gallery')),
- gallery_image_id VARCHAR(128),
+ source VARCHAR(16) NOT NULL CHECK(source IN ('upload','generated')),
  latest_version_id UUID,
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  deleted_at TIMESTAMPTZ,
- UNIQUE(user_id,id),
- UNIQUE(user_id,gallery_image_id)
+ UNIQUE(user_id,id)
 );
 CREATE TABLE office_resource_versions (
  id UUID PRIMARY KEY,
@@ -51,14 +48,6 @@ CREATE TABLE office_resource_refs (
  PRIMARY KEY(user_id,version_id,conversation_id),
  FOREIGN KEY(user_id,version_id) REFERENCES office_resource_versions(user_id,id) ON DELETE RESTRICT,
  FOREIGN KEY(user_id,conversation_id) REFERENCES office_agent_conversations(user_id,id) ON DELETE CASCADE
-);
-CREATE TABLE office_gallery_pins (
- user_id BIGINT NOT NULL,
- image_id VARCHAR(128) NOT NULL,
- resource_id UUID NOT NULL,
- PRIMARY KEY(user_id,image_id),
- FOREIGN KEY(user_id,resource_id) REFERENCES office_resources(user_id,id) ON DELETE CASCADE,
- FOREIGN KEY(user_id,image_id) REFERENCES image_studio_gallery_assets(user_id,image_id) ON DELETE RESTRICT
 );
 CREATE TABLE office_workspace_snapshots (
  id UUID PRIMARY KEY,

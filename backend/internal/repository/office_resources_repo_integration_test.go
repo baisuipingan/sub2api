@@ -3,11 +3,14 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/png"
 	"strings"
 	"sync"
 	"testing"
@@ -19,13 +22,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type officeResourceSettings struct{}
+type officeResourceSettings struct{ raw string }
 
 func (officeResourceSettings) Get(context.Context, string) (*service.Setting, error) {
 	return nil, service.ErrSettingNotFound
 }
-func (officeResourceSettings) GetValue(context.Context, string) (string, error) {
-	return "", service.ErrSettingNotFound
+func (s officeResourceSettings) GetValue(context.Context, string) (string, error) {
+	return s.raw, nil
 }
 func (officeResourceSettings) Set(context.Context, string, string) error { return nil }
 func (officeResourceSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
@@ -36,9 +39,10 @@ func (officeResourceSettings) GetAll(context.Context) (map[string]string, error)
 func (officeResourceSettings) Delete(context.Context, string) error                 { return nil }
 
 type officeMemoryStore struct {
-	mu     sync.Mutex
-	values map[string][]byte
-	fail   bool
+	mu         sync.Mutex
+	values     map[string][]byte
+	fail       bool
+	failDelete bool
 }
 
 func (s *officeMemoryStore) Put(_ context.Context, key, _ string, data []byte) error {
@@ -65,6 +69,9 @@ func (s *officeMemoryStore) Get(_ context.Context, key string, max int64) ([]byt
 func (s *officeMemoryStore) Delete(_ context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failDelete {
+		return service.ErrOfficeStorageUnavailable
+	}
 	delete(s.values, key)
 	return nil
 }
@@ -77,17 +84,30 @@ func officeResourceFixture(t *testing.T) (service.OfficeAgentRepository, service
 	agent, in := officeTestAdmission(t)
 	t.Cleanup(func() {
 		ctx := context.Background()
-		for _, table := range []string{"office_resource_refs", "office_gallery_pins", "office_resource_versions", "office_resources", "office_workspace_snapshots"} {
+		for _, table := range []string{"office_resource_refs", "office_resource_versions", "office_resources", "office_workspace_snapshots"} {
 			_, err := integrationDB.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id=$1`, in.UserID)
 			require.NoError(t, err, "clean office fixture %s for user %d", table, in.UserID)
 		}
 	})
 	repo := NewOfficeResourcesRepository(integrationDB)
 	store := &officeMemoryStore{values: map[string][]byte{}}
-	settings := service.NewImageStorageSettingService(officeResourceSettings{}, nil, nil, nil, config.ImageStorageConfig{Endpoint: "https://private.example", Region: "auto", Bucket: "private-files", AccessKeyID: "test", SecretAccessKey: "test"})
-	svc := service.NewOfficeResourcesService(repo, settings, func(context.Context, *config.ImageStorageConfig) (service.GalleryObjectStore, error) {
+	cfg := &config.Config{}
+	cfg.Totp.EncryptionKey = strings.Repeat("0", 64)
+	encryptor, err := NewAESEncryptor(cfg)
+	require.NoError(t, err)
+	key, err := encryptor.Encrypt("test")
+	require.NoError(t, err)
+	raw, err := json.Marshal(service.OfficeStorageSettings{
+		Source: "custom", Endpoint: "https://private.example", Region: "auto",
+		Bucket: "private-files", AccessKeyID: "test", SecretAccessKey: key,
+	})
+	require.NoError(t, err)
+	factory := func(context.Context, *config.ImageStorageConfig) (service.PrivateObjectStore, error) {
 		return store, nil
-	}, nil)
+	}
+	lock := func(context.Context) (func(), error) { return func() {}, nil }
+	settings := service.NewPrivateFileStorageService(officeResourceSettings{raw: string(raw)}, encryptor, &service.BackupService{}, factory, lock)
+	svc := service.NewOfficeResourcesService(repo, settings, factory)
 	return agent, in, repo, svc, store
 }
 func officeWorkspaceFile(path string, data []byte) service.OfficeWorkspaceFile {
@@ -141,6 +161,35 @@ func TestOfficeResourcesOwnedImmutableAndDeletedReferences(t *testing.T) {
 	svc.Cleanup(ctx)
 	_, err = repo.GetResourceVersion(ctx, in.UserID, upload.VersionID, true)
 	require.ErrorIs(t, err, service.ErrOfficeNotFound)
+}
+
+func TestOfficeAdminResourceAccessSeparatesDerivativeAndOriginalGrants(t *testing.T) {
+	ctx := context.Background()
+	base, input, _, resources, _ := officeResourceFixture(t)
+	office := service.ProvideOfficeAgentService(base, nil, nil, nil, nil, nil, nil, nil, resources, nil, nil, nil)
+	var data bytes.Buffer
+	require.NoError(t, png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	upload, err := resources.Upload(ctx, input.UserID, "preview.png", data.Bytes(), "admin-image-grant")
+	require.NoError(t, err)
+	preview, err := office.AdminResourceAccess(ctx, upload.VersionID, "preview")
+	require.NoError(t, err)
+	require.Empty(t, preview.URL)
+	require.Contains(t, preview.PreviewURL, "/preview?temporary=1")
+	original, err := office.AdminResourceAccess(ctx, upload.VersionID, "original")
+	require.NoError(t, err)
+	require.NotEmpty(t, original.URL)
+	require.Empty(t, original.PreviewURL)
+	userAccess, err := resources.Access(ctx, input.UserID, upload.VersionID)
+	require.NoError(t, err)
+	require.Equal(t, original.URL, userAccess.URL)
+	require.Equal(t, preview.PreviewURL, userAccess.PreviewURL)
+
+	document, err := resources.Upload(ctx, input.UserID, "sample.txt", []byte("plain text"), "admin-text-grant")
+	require.NoError(t, err)
+	preview, err = office.AdminResourceAccess(ctx, document.VersionID, "preview")
+	require.NoError(t, err)
+	require.NotEmpty(t, preview.URL, "formats without a derivative still support preview")
+	require.Empty(t, preview.PreviewURL)
 }
 
 func TestOfficeResourcesWorkspaceCASRecoveryAndLatePublicationFence(t *testing.T) {
@@ -273,95 +322,6 @@ func TestOfficeResourcesPendingQuotaAndStorageFailureAreDurable(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrOfficeResourceQuota)
 }
 
-func TestOfficeResourcesAdoptGalleryPinsSurviveTaskDeletion(t *testing.T) {
-	ctx := context.Background()
-	agent, in, repo, svc, _ := officeResourceFixture(t)
-	gallery := NewImageStudioGalleryRepository(integrationDB)
-	imageID := "image-" + uuid.NewString()
-	asset := galleryTestAsset(in.UserID, imageID)
-	_, err := gallery.ReserveAsset(ctx, asset)
-	require.NoError(t, err)
-	require.NoError(t, gallery.MarkAssetReady(ctx, in.UserID, imageID))
-	taskID := "task-" + uuid.NewString()
-	task := json.RawMessage(`{"status":"done"}`)
-	_, err = gallery.SaveTask(ctx, in.UserID, taskID, strings.Repeat("b", 64), task, []service.GalleryTaskLink{{ImageID: imageID, Role: "output", Ordinal: 0}})
-	require.NoError(t, err)
-	items, _, err := svc.List(ctx, in.UserID, "", 20)
-	require.NoError(t, err)
-	require.Empty(t, items)
-	items, _, err = svc.ListGalleryImages(ctx, in.UserID, "", 20)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	require.Equal(t, "gallery", items[0].Source)
-	var pins int
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM office_gallery_pins WHERE user_id=$1`, in.UserID).Scan(&pins))
-	require.Zero(t, pins, "browsing the gallery is read-only")
-	_, err = svc.AttachGalleryImage(ctx, in.UserID+1_000_000, imageID)
-	require.ErrorIs(t, err, service.ErrOfficeNotFound)
-	attached, err := svc.AttachGalleryImage(ctx, in.UserID, imageID)
-	require.NoError(t, err)
-	require.Equal(t, items[0].VersionID, attached.VersionID)
-	require.Equal(t, asset.OriginalKey, attached.ObjectKey)
-	require.Equal(t, "image/png", attached.PreviewMIME)
-	// Restore the MIME value written by older releases for existing transparent
-	// thumbnails, then verify that reads and reattachment use the true format.
-	_, err = integrationDB.ExecContext(ctx, `UPDATE office_resource_versions SET preview_mime='image/jpeg' WHERE id=$1`, attached.VersionID)
-	require.NoError(t, err)
-	version, err := repo.GetResourceVersion(ctx, in.UserID, attached.VersionID, false)
-	require.NoError(t, err)
-	require.Equal(t, "image/png", version.PreviewMIME)
-	again, err := svc.AttachGalleryImage(ctx, in.UserID, imageID)
-	require.NoError(t, err)
-	require.Equal(t, attached.VersionID, again.VersionID)
-	makeStale := func() {
-		t.Helper()
-		_, err := integrationDB.ExecContext(ctx, `UPDATE office_resource_versions SET updated_at=NOW()-INTERVAL '2 days' WHERE id=$1`, attached.VersionID)
-		require.NoError(t, err)
-	}
-	makeStale()
-	svc.Cleanup(ctx)
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM office_gallery_pins WHERE user_id=$1`, in.UserID).Scan(&pins))
-	require.Zero(t, pins, "an old selection that was never sent stops pinning the image")
-	again, err = svc.AttachGalleryImage(ctx, in.UserID, imageID)
-	require.NoError(t, err)
-	require.Equal(t, attached.VersionID, again.VersionID)
-	in.InputResources = []service.OfficeResourceVersion{{ResourceID: attached.ID, VersionID: attached.VersionID}}
-	_, _, err = agent.AdmitRun(ctx, in)
-	require.NoError(t, err)
-	makeStale()
-	svc.Cleanup(ctx)
-	deleted, err := gallery.DeleteTask(ctx, in.UserID, taskID)
-	require.NoError(t, err)
-	require.Empty(t, deleted, "an image referenced by a conversation survives gallery task deletion")
-	cleanup, err := gallery.ListCleanupAssets(ctx, 100)
-	require.NoError(t, err)
-	for _, v := range cleanup {
-		require.NotEqual(t, imageID, v.ImageID)
-	}
-	require.NoError(t, svc.Delete(ctx, in.UserID, attached.ID))
-	retained, err := repo.GetResourceVersion(ctx, in.UserID, attached.VersionID, true)
-	require.NoError(t, err)
-	require.Equal(t, attached.VersionID, retained.VersionID)
-	require.NoError(t, officeChatRepo(t, agent).DeleteConversation(ctx, in.UserID, in.ConversationID))
-	svc.Cleanup(ctx)
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM office_gallery_pins WHERE user_id=$1`, in.UserID).Scan(&pins))
-	require.Zero(t, pins)
-	items, _, err = repo.ListGalleryImages(ctx, in.UserID, "", 20)
-	require.NoError(t, err)
-	require.Empty(t, items, "a deleted gallery adoption stays deleted rather than reappearing at next list")
-}
-
-func TestOfficeResourcesGalleryAdoptionsDoNotConsumeOfficeFileQuota(t *testing.T) {
-	ctx := context.Background()
-	_, in, _, svc, _ := officeResourceFixture(t)
-	// Gallery has its own admission/quota. Its zero-copy metadata and deletion
-	// tombstones must not exhaust office upload slots or require image copying.
-	_, err := integrationDB.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,gallery_image_id,deleted_at) SELECT md5($1::text||n::text)::uuid,$2,'gallery',$1::text||n::text,NOW() FROM generate_series(1,1001)n`, uuid.NewString(), in.UserID)
-	require.NoError(t, err)
-	_, err = svc.Upload(ctx, in.UserID, "available.txt", []byte("still available"), "gallery-no-double-quota")
-	require.NoError(t, err)
-}
-
 func TestOfficeResourcesCleanupProgressPastTombstonesAndRetainedResources(t *testing.T) {
 	ctx := context.Background()
 	agent, in, repo, svc, _ := officeResourceFixture(t)
@@ -379,7 +339,7 @@ func TestOfficeResourcesCleanupProgressPastTombstonesAndRetainedResources(t *tes
 	for _, item := range retained {
 		require.NoError(t, svc.Delete(ctx, in.UserID, item.ID))
 	}
-	_, err = integrationDB.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,gallery_image_id,created_at,deleted_at) SELECT md5($1::text||n::text)::uuid,$2,'gallery',$1::text||n::text,NOW()-INTERVAL '2 days',NOW() FROM generate_series(1,60)n`, uuid.NewString(), in.UserID)
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,created_at,deleted_at) SELECT md5($1::text||n::text)::uuid,$2,'upload',NOW()-INTERVAL '2 days',NOW() FROM generate_series(1,60)n`, uuid.NewString(), in.UserID)
 	require.NoError(t, err)
 	orphan := uuid.NewString()
 	_, err = integrationDB.ExecContext(ctx, `INSERT INTO office_resources(id,user_id,source,created_at,deleted_at) VALUES($1,$2,'upload',NOW()-INTERVAL '2 days',NOW())`, orphan, in.UserID)

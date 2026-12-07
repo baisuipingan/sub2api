@@ -28,7 +28,6 @@
       <div
         v-if="tooltipOpen"
         class="absolute right-0 z-50 mt-2 w-[340px] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl dark:border-dark-700 dark:bg-dark-800"
-        :class="{ 'subscription-menu-above': placement === 'top' }"
       >
         <div class="border-b border-gray-100 p-3 dark:border-dark-700">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
@@ -181,16 +180,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import Icon from '@/components/icons/Icon.vue'
 import { useSubscriptionStore } from '@/stores'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import type { UserSubscription } from '@/types'
 import { getExpirationDateRelation } from '@/utils/subscriptionQuota'
 
-withDefaults(defineProps<{ placement?: 'top' | 'bottom' }>(), { placement: 'bottom' })
 const { t } = useI18n()
-const { formatUSD } = useBillingCurrency()
 
 const subscriptionStore = useSubscriptionStore()
 
@@ -260,9 +256,9 @@ function getProgressWidth(used: number | undefined, limit: number | null | undef
 }
 
 function formatUsage(used: number | undefined, limit: number | null | undefined): string {
-  const usedValue = formatUSD(used || 0, 2)
-  const limitValue = limit == null ? '∞' : formatUSD(limit, 2)
-  return `${usedValue}/${limitValue}`
+  const usedValue = (used || 0).toFixed(2)
+  const limitValue = limit?.toFixed(2) || '∞'
+  return `$${usedValue}/$${limitValue}`
 }
 
 function formatDaysRemaining(expiresAt: string): string {
@@ -317,7 +313,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.subscription-menu-above { top:auto; bottom:calc(100% + 8px); left:0; right:auto; margin-top:0; max-width:calc(100vw - 24px); max-height:calc(100dvh - 120px); overflow-y:auto; }
 .dropdown-enter-active,
 .dropdown-leave-active {
   transition: all 0.2s ease;

@@ -1,3 +1,17 @@
+import { deletePrivateImageVariants } from './privateImageVariantCache'
+import type { TicketDetail } from '@/api/tickets'
+
+export function ticketAttachmentCacheId(ticketId: number, attachmentId: string): string {
+  return `ticket:${ticketId}:${attachmentId}`
+}
+
+export async function clearTicketAttachmentCache(viewerId: number, detail: TicketDetail): Promise<void> {
+  const imageIds = detail.messages.flatMap(message =>
+    message.attachments?.map(attachment => ticketAttachmentCacheId(detail.ticket.id, attachment.id)) ?? []
+  )
+  if (imageIds.length) await deletePrivateImageVariants(viewerId, detail.ticket.user_id, imageIds)
+}
+
 export const TICKET_MAX_FILES = 3
 export const TICKET_SOURCE_MAX_BYTES = 8 * 1024 * 1024
 export const TICKET_UPLOAD_MAX_BYTES = 2 * 1024 * 1024

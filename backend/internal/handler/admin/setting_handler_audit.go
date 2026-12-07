@@ -437,6 +437,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.PurchaseSubscriptionURL != after.PurchaseSubscriptionURL {
 		changed = append(changed, "purchase_subscription_url")
 	}
+	if before.RechargeLinkMode != after.RechargeLinkMode {
+		changed = append(changed, "recharge_link_mode")
+	}
+	if before.RechargeCustomURL != after.RechargeCustomURL {
+		changed = append(changed, "recharge_custom_url")
+	}
 	if before.TableDefaultPageSize != after.TableDefaultPageSize {
 		changed = append(changed, "table_default_page_size")
 	}
@@ -445,6 +451,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.CustomMenuItems != after.CustomMenuItems {
 		changed = append(changed, "custom_menu_items")
+	}
+	if before.MediaBarEnabled != after.MediaBarEnabled {
+		changed = append(changed, "media_bar_enabled")
+	}
+	if before.MediaBarItems != after.MediaBarItems {
+		changed = append(changed, "media_bar_items")
 	}
 	if before.CustomEndpoints != after.CustomEndpoints {
 		changed = append(changed, "custom_endpoints")

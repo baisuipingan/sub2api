@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <div class="space-y-6">
       <!-- Loading State -->
       <div v-if="loading" class="flex justify-center py-12">
@@ -107,7 +107,9 @@
                   {{ t('userSubscriptions.daily') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  {{ formatUSD(subscription.daily_usage_usd ?? 0) }} / {{ formatUSD(subscription.group.daily_limit_usd) }}
+                  ${{ (subscription.daily_usage_usd || 0).toFixed(2) }} / ${{
+                    subscription.group.daily_limit_usd.toFixed(2)
+                  }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -142,7 +144,9 @@
                   {{ t('userSubscriptions.weekly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  {{ formatUSD(subscription.weekly_usage_usd ?? 0) }} / {{ formatUSD(subscription.group.weekly_limit_usd) }}
+                  ${{ (subscription.weekly_usage_usd || 0).toFixed(2) }} / ${{
+                    subscription.group.weekly_limit_usd.toFixed(2)
+                  }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -181,7 +185,9 @@
                   {{ t('userSubscriptions.monthly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  {{ formatUSD(subscription.monthly_usage_usd ?? 0) }} / {{ formatUSD(subscription.group.monthly_limit_usd) }}
+                  ${{ (subscription.monthly_usage_usd || 0).toFixed(2) }} / ${{
+                    subscription.group.monthly_limit_usd.toFixed(2)
+                  }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -238,7 +244,7 @@
         </div>
       </div>
     </div>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -248,9 +254,7 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import subscriptionsAPI from '@/api/subscriptions'
 import type { UserSubscription } from '@/types'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { platformBorderClass, platformBadgeClass, platformButtonClass, platformLabel } from '@/utils/platformColors'
@@ -272,7 +276,6 @@ function platformAccentDotClass(p: string): string {
 }
 
 const { t } = useI18n()
-const { formatUSD } = useBillingCurrency()
 const router = useRouter()
 const appStore = useAppStore()
 

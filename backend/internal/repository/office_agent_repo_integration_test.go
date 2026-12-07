@@ -22,21 +22,8 @@ import (
 func TestOfficeAgentAdmissionRejectsStaleAgentCatalog(t *testing.T) {
 	ctx := context.Background()
 	repo, input := officeTestAdmission(t)
-	// Settings are global to the isolated integration database.
-	key := service.SettingKeyDesktopAgentConfig
-	var previous string
-	if err := integrationDB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&previous); err == nil {
-		t.Cleanup(func() {
-			_, err := integrationDB.ExecContext(context.Background(), `UPDATE settings SET value=$2 WHERE key=$1`, key, previous)
-			require.NoError(t, err)
-		})
-	} else {
-		require.ErrorIs(t, err, sql.ErrNoRows)
-		t.Cleanup(func() {
-			_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM settings WHERE key=$1`, key)
-			require.NoError(t, err)
-		})
-	}
+	preserveWorkbenchSetting(t)
+	key := service.SettingKeyWorkbenchConfig
 	save := func(model string) string {
 		t.Helper()
 		raw := fmt.Sprintf(`{"enabled":true,"group_id":%d,"models":[{"id":%q}]}`, input.GroupID, model)
@@ -69,13 +56,156 @@ func TestOfficeAgentAdmissionRejectsStaleAgentCatalog(t *testing.T) {
 	require.True(t, created)
 }
 
+func TestSavedWorkbenchConfigRebindsOnlyManagedKeys(t *testing.T) {
+	ctx := context.Background()
+	_, run := officeTestAdmission(t)
+	preserveWorkbenchSetting(t)
+	client := testEntClient(t)
+	ordinary := mustCreateApiKey(t, client, &service.APIKey{UserID: run.UserID, GroupID: &run.GroupID})
+	target := mustCreateGroup(t, client, &service.Group{Name: "workbench-target-" + uuid.NewString(), Platform: service.PlatformOpenAI})
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM api_keys WHERE user_id=$1`, run.UserID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, target.ID)
+		require.NoError(t, err)
+	})
+	settings := NewSettingRepository(client).(*settingRepository)
+	raw, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: target.ID})
+	require.NoError(t, err)
+	_, hashes, err := settings.SaveWorkbenchConfig(ctx, string(raw), target.ID, "")
+	require.NoError(t, err)
+	var groupID int64
+	var keyHash string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id,encode(sha256(convert_to(key,'UTF8')),'hex') FROM api_keys WHERE id=$1`, run.APIKeyID).Scan(&groupID, &keyHash))
+	require.Equal(t, target.ID, groupID)
+	require.Contains(t, hashes, keyHash)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT group_id FROM api_keys WHERE id=$1`, ordinary.ID).Scan(&groupID))
+	require.Equal(t, run.GroupID, groupID)
+	invalid, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, AgentGroupID: run.GroupID})
+	require.NoError(t, err)
+	_, _, err = settings.SaveWorkbenchConfig(ctx, string(invalid), run.GroupID, "")
+	require.ErrorIs(t, err, service.ErrWorkbenchInvalid)
+	saved, err := settings.GetValue(ctx, service.SettingKeyWorkbenchConfig)
+	require.NoError(t, err)
+	require.JSONEq(t, string(raw), saved)
+}
+
+func TestSavedWorkbenchConfigKeepsBudgetWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	preserveWorkbenchSetting(t)
+	preserveWorkbenchSettingKey(t, service.SettingKeyWorkbenchProfileCatalog)
+	repo := NewSettingRepository(testEntClient(t)).(*settingRepository)
+	require.NoError(t, repo.Delete(ctx, service.SettingKeyWorkbenchConfig))
+	require.NoError(t, repo.Delete(ctx, service.SettingKeyWorkbenchProfileCatalog))
+	explicit := `{"chat_enabled":false,"files_enabled":true,"max_output_tokens":16384}`
+	saved, _, err := repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, explicit, saved)
+
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, `{"chat_enabled":false,"files_enabled":false}`, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"chat_enabled":false,"files_enabled":false,"max_output_tokens":16384}`, saved)
+
+	const provider = `{"chat_enabled":false,"files_enabled":true,"output_limit_mode":"provider"}`
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, provider, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, provider, saved)
+
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, provider, saved)
+
+	const custom = `{"chat_enabled":false,"files_enabled":true,"output_limit_mode":"custom","max_output_tokens":8192}`
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, custom, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, custom, saved)
+
+	saved, _, err = repo.SaveWorkbenchConfig(ctx, explicit, 0, "")
+	require.NoError(t, err)
+	require.JSONEq(t, custom, saved)
+}
+
+func TestOfficeAgentAdmissionAllowsProviderOutputForBrowserRuns(t *testing.T) {
+	ctx := context.Background()
+	repo, request := officeTestAdmission(t)
+	request.Limits.MaxOutputTokens = 0
+	_, _, err := repo.AdmitRun(ctx, request)
+	require.ErrorIs(t, err, service.ErrOfficeInvalid)
+
+	request.BrowserDriven = true
+	request.Mode = "chat"
+	run, created, err := repo.AdmitRun(ctx, request)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Zero(t, run.Limits.MaxOutputTokens)
+}
+
+func TestWorkbenchProfilePublicationGuardsConfigEachWayAndAdmission(t *testing.T) {
+	ctx := context.Background()
+	preserveWorkbenchSetting(t)
+	preserveWorkbenchSettingKey(t, service.SettingKeyWorkbenchProfileCatalog)
+	settings := NewSettingRepository(testEntClient(t)).(*settingRepository)
+	repo, request := officeTestAdmission(t)
+	const original = `{"chat_enabled":true}`
+	const next = `{"chat_enabled":false}`
+	const catalog = `{"schema_version":1,"revision":"test"}`
+	digest := func(raw string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(raw))) }
+	require.NoError(t, settings.Delete(ctx, service.SettingKeyWorkbenchProfileCatalog))
+	_, _, err := settings.SaveWorkbenchConfig(ctx, original, 0, "")
+	require.NoError(t, err)
+	require.ErrorIs(t, settings.SaveWorkbenchProfileCatalog(ctx, "", catalog, digest(next)), service.ErrWorkbenchProfileCatalogChanged)
+	require.NoError(t, settings.SaveWorkbenchProfileCatalog(ctx, "", catalog, digest(original)))
+	_, _, err = settings.SaveWorkbenchConfig(ctx, next, 0, "")
+	require.ErrorIs(t, err, service.ErrWorkbenchProfileCatalogChanged)
+	request.Mode = "chat"
+	request.BrowserDriven = true
+	request.AgentConfigRevision = digest(original)
+	request.ProfileCatalogDigest = digest("")
+	_, _, err = repo.AdmitRun(ctx, request)
+	require.ErrorIs(t, err, service.ErrOfficeRouteChanged)
+	request.ProfileCatalogDigest = digest(catalog)
+	run, created, err := repo.AdmitRun(ctx, request)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NoError(t, settings.SaveWorkbenchProfileCatalog(ctx, catalog, "", digest(original)))
+	replay, created, err := repo.AdmitRun(ctx, request)
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, run.ID, replay.ID)
+}
+
+func preserveWorkbenchSetting(t *testing.T) {
+	t.Helper()
+	preserveWorkbenchSettingKey(t, service.SettingKeyWorkbenchConfig)
+}
+
+func preserveWorkbenchSettingKey(t *testing.T, key string) {
+	t.Helper()
+	ctx := context.Background()
+	// Settings are global to the isolated integration database.
+	var previous string
+	if err := integrationDB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&previous); err == nil {
+		t.Cleanup(func() {
+			_, err := integrationDB.ExecContext(context.Background(), `INSERT INTO settings(key,value) VALUES($1,$2)
+				ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, key, previous)
+			require.NoError(t, err)
+		})
+	} else {
+		require.ErrorIs(t, err, sql.ErrNoRows)
+		t.Cleanup(func() {
+			_, err := integrationDB.ExecContext(context.Background(), `DELETE FROM settings WHERE key=$1`, key)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func officeTestAdmission(t *testing.T) (service.OfficeAgentRepository, service.OfficeRunAdmission) {
 	t.Helper()
 	ctx := context.Background()
 	var userID, groupID, keyID int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'office-test') RETURNING id`, uuid.NewString()+"@office.test").Scan(&userID))
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name) VALUES($1) RETURNING id`, "office-"+uuid.NewString()).Scan(&groupID))
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO api_keys(user_id,group_id,key,name,key_type) VALUES($1,$2,$3,'office-test','system') RETURNING id`, userID, groupID, "sk-"+uuid.NewString()).Scan(&keyID))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO api_keys(user_id,group_id,key,name,purpose) VALUES($1,$2,$3,'office-test','workbench') RETURNING id`, userID, groupID, "sk-"+uuid.NewString()).Scan(&keyID))
 	t.Cleanup(func() {
 		// Summaries reference both users and messages without delete cascades.
 		// Delete this fixture's derived records before their parent records;
@@ -437,6 +567,31 @@ func TestOfficeAgentEventDedupSequenceAndReservedSystemIDs(t *testing.T) {
 	require.NoError(t, err)
 	_, err = repo.AppendEvent(ctx, *lease, "after-cancel", "message.delta", json.RawMessage(`{}`))
 	require.ErrorIs(t, err, service.ErrOfficeLeaseLost)
+}
+
+func TestOfficeEventSnapshotReadsRunAndEventsByOwner(t *testing.T) {
+	ctx := context.Background()
+	base, input := officeTestAdmission(t)
+	repo := base.(*officeAgentRepository)
+	_, _, err := repo.AdmitRun(ctx, input)
+	require.NoError(t, err)
+	_, _, err = repo.EventSnapshot(ctx, input.UserID+10_000_000, input.RunID, 0, 100)
+	require.ErrorIs(t, err, service.ErrOfficeNotFound)
+	status, queued, err := repo.EventSnapshot(ctx, input.UserID, input.RunID, 0, 1)
+	require.NoError(t, err)
+	require.Equal(t, service.OfficeRunQueued, status)
+	require.Len(t, queued, 1)
+	require.Equal(t, "system:queued", queued[0].ID)
+	require.Equal(t, "run.queued", queued[0].Type)
+	require.Equal(t, input.RunID, queued[0].RunID)
+
+	_, err = repo.CancelRun(ctx, input.UserID, input.RunID)
+	require.NoError(t, err)
+	status, events, err := repo.EventSnapshot(ctx, input.UserID, input.RunID, queued[0].Sequence, 100)
+	require.NoError(t, err)
+	require.Equal(t, service.OfficeRunCancelled, status)
+	require.NotEmpty(t, events)
+	require.Greater(t, events[0].Sequence, queued[0].Sequence)
 }
 
 func TestOfficeAgentConcurrentClaimAndEventBudgetKeepCancellationAvailable(t *testing.T) {

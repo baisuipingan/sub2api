@@ -19,7 +19,8 @@ export const useTicketStore = defineStore('tickets', () => {
   const userUnread = ref(0)
   const adminUnread = ref(0)
   let timer: ReturnType<typeof setInterval> | null = null
-  let started = false
+  let onVisibilityChange: (() => void) | null = null
+  let pollingSession = 0
 
   /** 侧栏用户红点数 */
   const userUnreadCount = computed(() => userUnread.value)
@@ -31,9 +32,10 @@ export const useTicketStore = defineStore('tickets', () => {
    * 失败静默：红点不该因为一次网络抖动就弹错误打扰用户。
    */
   async function refreshUserUnread(): Promise<void> {
+    const session = pollingSession
     try {
       const res = await getUnreadCount()
-      userUnread.value = Number(res?.count ?? 0)
+      if (session === pollingSession) userUnread.value = Number(res?.count ?? 0)
     } catch {
       // 忽略：保持上一次的值即可
     }
@@ -41,9 +43,10 @@ export const useTicketStore = defineStore('tickets', () => {
 
   /** 刷新管理端未读数 */
   async function refreshAdminUnread(): Promise<void> {
+    const session = pollingSession
     try {
       const res = await adminGetUnreadCount()
-      adminUnread.value = Number(res?.count ?? 0)
+      if (session === pollingSession) adminUnread.value = Number(res?.count ?? 0)
     } catch {
       // 忽略
     }
@@ -58,45 +61,36 @@ export const useTicketStore = defineStore('tickets', () => {
     adminUnread.value = 0
   }
 
-  /** 页面重新可见时立刻补一次，避免「切回来红点还是旧的」 */
-  function onVisibilityChange(): void {
-    if (typeof document === 'undefined') return
-    if (document.visibilityState !== 'visible' || !started) return
-    void refreshUserUnread()
-    void refreshAdminUnread()
-  }
-
   /**
    * 启动轮询。重复调用安全（幂等）。
    * @param isAdmin 管理员额外拉一次管理端未读
    */
   function startPolling(isAdmin: boolean): void {
-    if (started) return
-    started = true
-
-    void refreshUserUnread()
-    if (isAdmin) void refreshAdminUnread()
-
-    timer = setInterval(() => {
+    if (timer !== null) return
+    const refreshWhenVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       void refreshUserUnread()
       if (isAdmin) void refreshAdminUnread()
-    }, POLL_INTERVAL_MS)
+    }
 
+    refreshWhenVisible()
+    timer = setInterval(refreshWhenVisible, POLL_INTERVAL_MS)
     if (typeof document !== 'undefined') {
+      onVisibilityChange = refreshWhenVisible
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
   }
 
   /** 停止轮询。登出时调用，避免请求带着失效 token 继续打。 */
   function stopPolling(): void {
-    started = false
-    if (timer) {
+    pollingSession++
+    if (timer !== null) {
       clearInterval(timer)
       timer = null
     }
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && onVisibilityChange) {
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      onVisibilityChange = null
     }
     userUnread.value = 0
     adminUnread.value = 0

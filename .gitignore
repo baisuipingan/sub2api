@@ -86,7 +86,6 @@ temp/
 *.bak
 .cache/
 .dev/
-.wrangler/
 .serena/
 
 # ===================
@@ -122,14 +121,11 @@ tests
 !deploy/tests/**
 !services/workbench-office-tools/tests/
 !services/workbench-office-tools/tests/test_worker.py
-services/workbench-office-tools/**/__pycache__/
-deploy/workbench-office-test/**/__pycache__/
+__pycache__/
+*.pyc
 CLAUDE.md
 .claude
-scripts/*
-!scripts/fork-release.sh
-!scripts/tests/
-!scripts/tests/fork-release-test.sh
+scripts
 !backend/scripts/
 !backend/scripts/resolve-version.sh
 .code-review-state
@@ -141,16 +137,14 @@ deploy/docker-compose.override.yml
 .gocache/
 vite.config.js
 docs/*
-!docs/DESKTOP_AGENT.md
-!docs/DESKTOP_RELEASES.md
-!docs/WORKBENCH_OFFICE_AGENT_DESIGN.md
-!docs/WORKBENCH_OFFICE_AGENT_IMPLEMENTATION.md
-!docs/WORKBENCH_OFFICE_AGENT_PLAN.md
-!docs/WORKBENCH_BROWSER_AGENT.md
 !docs/agent-resource-safety.md
 !docs/moego-json-batching.md
 !docs/admin-api-keys.md
 !docs/mcp.md
+!docs/HAHACODE_SEARCH_API.md
+!docs/HAHACODE_BROWSER_AGENT_DESIGN.md
+!docs/HAHACODE_AGENT_CODEX_PLAN.md
+!docs/HAHACODE_AGENT_RUNTIME_REFACTOR.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
 !docs/ADMIN_PAYMENT_INTEGRATION_API.md
@@ -158,7 +152,6 @@ docs/*
 !docs/OPENAI_IMAGES_CODEX.md
 !docs/BATCH_IMAGE_MVP.md
 !docs/COMPOSITE_GROUPS.md
-!docs/IMAGE_SIZE_ROUTING.md
 !docs/PLUGIN_DEVELOPMENT.md
 !docs/channel-monitor-v2-safe-defaults.md
 !docs/codex-credits.md

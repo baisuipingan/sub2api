@@ -22,13 +22,7 @@ func (s *settingPublicRepoStub) Get(ctx context.Context, key string) (*Setting, 
 }
 
 func (s *settingPublicRepoStub) GetValue(ctx context.Context, key string) (string, error) {
-	if s.err != nil {
-		return "", s.err
-	}
-	if value, ok := s.values[key]; ok {
-		return value, nil
-	}
-	return "", ErrSettingNotFound
+	panic("unexpected GetValue call")
 }
 
 func (s *settingPublicRepoStub) Set(ctx context.Context, key, value string) error {
@@ -286,6 +280,25 @@ func TestSettingService_GetPublicSettingsForInjection_MirrorsSubscriptionEnabled
 		require.True(t, ok)
 		require.Equal(t, value == "true", payload.SubscriptionEnabled, "value=%q", value)
 	}
+}
+
+func TestSettingService_PublicSettingsExposeRechargeTarget(t *testing.T) {
+	repo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeyRechargeLinkMode:  "custom",
+		SettingKeyRechargeCustomURL: "  /redeem?from=balance  ",
+	}}
+	svc := NewSettingService(repo, &config.Config{})
+
+	settings, err := svc.GetPublicSettings(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "custom", settings.RechargeLinkMode)
+	require.Equal(t, "/redeem?from=balance", settings.RechargeCustomURL)
+	raw, err := svc.GetPublicSettingsForInjection(t.Context())
+	require.NoError(t, err)
+	require.IsType(t, &PublicSettingsInjectionPayload{}, raw)
+	payload := raw.(*PublicSettingsInjectionPayload)
+	require.Equal(t, settings.RechargeLinkMode, payload.RechargeLinkMode)
+	require.Equal(t, settings.RechargeCustomURL, payload.RechargeCustomURL)
 }
 
 // payment_balance_disabled is exposed publicly so the user shell can derive the site

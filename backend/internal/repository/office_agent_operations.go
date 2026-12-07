@@ -91,36 +91,6 @@ func (r *officeAgentRepository) PrepareOperation(ctx context.Context, lease serv
 		if run.ModelCalls >= run.Limits.MaxModelCalls {
 			return nil, false, service.ErrOfficeBudgetExceeded
 		}
-		if run.Limits.MaxChargeCredits > 0 {
-			// Legacy usage records carry the actual USD charge without an integer
-			// credit charge. Use the same fixed conversion for budget admission.
-			// Completed inbox results are returned before the budget check.
-			var spent int64
-			var pending, unsettled bool
-			err = tx.QueryRowContext(ctx, `SELECT
- COALESCE((SELECT SUM(COALESCE(NULLIF(u.charge_credits, 0), ROUND(u.actual_cost * $4::numeric))) FROM office_agent_operations op
- JOIN usage_logs u ON u.request_id='client:'||op.request_id AND u.user_id=op.user_id AND u.api_key_id=$3
- WHERE op.user_id=$1 AND op.run_id=$2 AND op.kind='model'),0),
- EXISTS(SELECT 1 FROM office_agent_operations WHERE user_id=$1 AND run_id=$2 AND kind='model' AND state IN ('prepared','dispatched','unknown')),
- EXISTS(SELECT 1 FROM office_agent_operations op WHERE op.user_id=$1 AND op.run_id=$2 AND op.kind='model' AND op.state='completed'
- AND (op.result_json->>'http_status')::integer BETWEEN 200 AND 399
- AND NOT EXISTS(SELECT 1 FROM usage_logs u WHERE u.user_id=op.user_id AND u.api_key_id=$3 AND u.request_id='client:'||op.request_id))`, run.UserID, run.ID, run.APIKeyID, service.CreditsPerUSD).Scan(&spent, &pending, &unsettled)
-			if err != nil {
-				return nil, false, err
-			}
-			if spent >= run.Limits.MaxChargeCredits {
-				return nil, false, service.ErrOfficeBudgetExceeded
-			}
-			if unsettled {
-				return nil, false, service.ErrOfficeSettlementPending
-			}
-			if pending {
-				// One paid request can exceed the remaining credit budget because
-				// the supplier settles afterwards; parallel calls may not multiply
-				// that overrun. Stable operation IDs remain recoverable above.
-				return nil, false, service.ErrOfficeCapacity
-			}
-		}
 		_, err = tx.ExecContext(ctx, `UPDATE office_agent_runs SET model_calls=model_calls+1,updated_at=NOW() WHERE id=$1`, run.ID)
 	} else {
 		if run.ToolCalls >= run.Limits.MaxToolCalls {
@@ -206,9 +176,13 @@ func dispatchOfficeOperation(ctx context.Context, tx *sql.Tx, runID, operationID
 
 func appendWorkbenchToolPhase(ctx context.Context, tx *sql.Tx, run service.OfficeRun, op service.OfficeOperation, phase, eventID string) error {
 	summary := service.WorkbenchToolOperationSummary(run, op)
-	payload, err := json.Marshal(map[string]string{
+	fields := map[string]string{
 		"operation_id": op.ID, "tool_name": summary.Name, "title": summary.Title, "status": summary.State,
-	})
+	}
+	if summary.Preview != "" {
+		fields["preview"] = summary.Preview
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
@@ -227,10 +201,6 @@ func (r *officeAgentRepository) GetOperation(ctx context.Context, userID int64, 
 }
 
 func (r *officeAgentRepository) RecordOperationResult(ctx context.Context, lease service.OfficeRunLease, id string, result service.OfficeOperationResult) (*service.OfficeOperation, error) {
-	return r.recordOfficeOperationResult(ctx, lease, id, result, nil)
-}
-
-func (r *officeAgentRepository) recordOfficeOperationResult(ctx context.Context, lease service.OfficeRunLease, id string, result service.OfficeOperationResult, searchBillable *bool) (*service.OfficeOperation, error) {
 	if !officeUUID(lease.Run.ID) || !officeUUID(lease.Token) || lease.Epoch <= 0 || !officeToken.MatchString(id) || len(result.ErrorCode) > 64 || len(result.ErrorMessage) > 4096 || !officeJSON(result.Output, service.OfficeMaxOperationResultBytes) {
 		return nil, service.ErrOfficeInvalid
 	}
@@ -243,11 +213,6 @@ func (r *officeAgentRepository) recordOfficeOperationResult(ctx context.Context,
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if searchBillable != nil {
-		if err := lockWorkbenchSearchWallet(ctx, tx, lease.Run.UserID); err != nil {
-			return nil, err
-		}
-	}
 	// This lock serializes all run/operation state transitions in one order.
 	// It intentionally does not require a live lease: an original dispatcher
 	// may deposit the paid response after cancellation or recovery fencing.
@@ -285,11 +250,6 @@ func (r *officeAgentRepository) recordOfficeOperationResult(ctx context.Context,
 	if op.State != service.OfficeOperationDispatched && op.State != service.OfficeOperationUnknown {
 		return nil, service.ErrOfficeConflict
 	}
-	if searchBillable != nil {
-		if err := settleWorkbenchSearch(ctx, tx, lease.Run.UserID, op, result, *searchBillable); err != nil {
-			return nil, err
-		}
-	}
 	previousProjection := op.ToolProjection
 	op.State, op.Result, op.ToolProjection = service.OfficeOperationCompleted, &result, nil
 	now := time.Now().UTC()
@@ -316,7 +276,8 @@ func (r *officeAgentRepository) recordOfficeOperationResult(ctx context.Context,
 	}
 	if publishEvent && op.Kind == service.OfficeOperationModel {
 		var gateway struct {
-			Native *struct {
+			Retryable bool `json:"retryable"`
+			Native    *struct {
 				Calls []json.RawMessage `json:"calls"`
 			} `json:"native_reply"`
 		}
@@ -324,8 +285,10 @@ func (r *officeAgentRepository) recordOfficeOperationResult(ctx context.Context,
 		if json.Unmarshal(result.Output, &gateway) == nil && gateway.Native != nil {
 			toolCount = len(gateway.Native.Calls)
 		}
-		if err := appendWorkbenchModelPhase(ctx, tx, lease.Run.UserID, lease.Run.ID, op.ID, "completed", toolCount); err != nil {
-			return nil, err
+		if !gateway.Retryable {
+			if err := appendWorkbenchModelPhase(ctx, tx, lease.Run.UserID, lease.Run.ID, op.ID, "completed", toolCount); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if publishEvent && op.Kind == service.OfficeOperationTool {
@@ -444,4 +407,28 @@ func (r *officeAgentRepository) ListEvents(ctx context.Context, userID int64, ru
 		events = append(events, *event)
 	}
 	return events, rows.Err()
+}
+
+func (r *officeAgentRepository) EventSnapshot(ctx context.Context, userID int64, runID string, after int64, limit int) (string, []service.OfficeRunEvent, error) {
+	if !officeUUID(runID) {
+		return "", nil, service.ErrOfficeNotFound
+	}
+	var status string
+	var payload []byte
+	err := r.db.QueryRowContext(ctx, `SELECT run.status, COALESCE((
+		SELECT json_agg(to_jsonb(events) ORDER BY events.sequence)
+		FROM (
+			SELECT event_id AS id, run_id, sequence, event_type AS type, payload, created_at
+			FROM office_agent_run_events
+			WHERE user_id=run.user_id AND run_id=run.id AND sequence>$3
+			ORDER BY sequence LIMIT $4
+		) events
+	), '[]'::json)
+	FROM office_agent_runs run WHERE run.user_id=$1 AND run.id=$2`, userID, runID, after, officeLimit(limit)).Scan(&status, &payload)
+	if err != nil {
+		return "", nil, officeDBError(err)
+	}
+	var events []service.OfficeRunEvent
+	err = json.Unmarshal(payload, &events)
+	return status, events, err
 }

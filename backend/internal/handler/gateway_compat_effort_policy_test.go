@@ -32,21 +32,7 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(`{"id":"resp_effort","model":"gpt-6.1-sol","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}`)),
 	})
-	account := service.Account{
-		ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
-		Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "test-key"},
-	}
-	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
-	cfg := &config.Config{RunMode: config.RunModeSimple}
-	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
-	t.Cleanup(billing.Stop)
-	gateway := service.NewOpenAIGatewayService(
-		&openAIWSUsageHandlerAccountRepoStub{account: account}, usageRepo, nil, nil, nil, nil, nil, cfg,
-		nil, nil, service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{},
-		nil, nil, nil, nil, nil, nil, nil,
-	)
-	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
-		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+	h, usageRepo := newEffortPolicyHTTPHandler(t, upstream, nil)
 	c, rec := newAstraProFailoverContext(t, body)
 	h.Responses(c)
 
@@ -59,6 +45,69 @@ func TestOpenAIResponsesUsageReportsConfigurationUpdateEffort(t *testing.T) {
 	log := dto.UsageLogFromService(<-usageRepo.created)
 	require.NotNil(t, log.ReasoningEffort)
 	require.Equal(t, "high", *log.ReasoningEffort)
+}
+
+func newEffortPolicyHTTPHandler(t *testing.T, upstream service.HTTPUpstream, extra map[string]any) (*OpenAIGatewayHandler, *openAIWSUsageHandlerUsageLogRepoStub) {
+	t.Helper()
+	account := service.Account{
+		ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "test-key"},
+		Extra: extra,
+	}
+	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	gateway := service.NewOpenAIGatewayService(
+		&openAIWSUsageHandlerAccountRepoStub{account: account}, usageRepo, nil, nil, nil, nil, nil, cfg,
+		nil, nil, service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{},
+		nil, nil, nil, nil, nil, nil, nil,
+	)
+	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+	return h, usageRepo
+}
+
+func TestOpenAIHandlersForwardAndRecordUnspecifiedEffort(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint string
+		body     string
+		wantPath string
+	}{
+		{"responses", `{"model":"gpt-6.1-sol","input":"hello"}`, "reasoning.effort"},
+		{"chat/completions", `{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}]}`, "reasoning_effort"},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			response := astra200()
+			rawChat := tc.endpoint == "chat/completions"
+			if rawChat {
+				response.Body = io.NopCloser(strings.NewReader(`{"id":"chat-test","model":"gpt-6.1-sol","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`))
+			}
+			upstream := newAstraProCapturedUpstream(response)
+			h, usageRepo := newEffortPolicyHTTPHandler(t, upstream, map[string]any{"openai_responses_supported": !rawChat})
+			c, rec := newAstraProFailoverContext(t, tc.body)
+			c.Request.URL.Path = "/v1/" + tc.endpoint
+			key, ok := middleware.GetAPIKeyFromContext(c)
+			require.True(t, ok)
+			key.Group.ReasoningEffortMappings = []service.ReasoningEffortMapping{{From: service.ReasoningEffortUnspecified, To: "high"}}
+			if rawChat {
+				h.ChatCompletions(c)
+			} else {
+				h.Responses(c)
+			}
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			_, _, bodies := upstream.snapshot()
+			require.Len(t, bodies, 1)
+			require.Equal(t, "high", gjson.GetBytes(bodies[0], tc.wantPath).String())
+			require.Len(t, usageRepo.created, 1)
+			usage := <-usageRepo.created
+			require.NotNil(t, usage.RequestedReasoningEffort)
+			require.NotNil(t, usage.ReasoningEffort)
+			require.Equal(t, service.ReasoningEffortUnspecified, *usage.RequestedReasoningEffort)
+			require.Equal(t, "high", *usage.ReasoningEffort)
+		})
+	}
 }
 
 type compatEffortPolicyUpstream struct {
@@ -104,6 +153,7 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 					{name: "within ceiling", effort: "low", ceiling: "medium", want: "low"},
 					{name: "no policy", effort: "high", want: "high"},
 					{name: "omitted", ceiling: "medium"},
+					{name: "OpenAI default leaves Anthropic unchanged", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortUnspecified, To: "high"}}},
 				} {
 					t.Run(fmt.Sprintf("%s/%s/stream=%t/%s", endpoint, platform, stream, tc.name), func(t *testing.T) {
 						cfg := &config.Config{}

@@ -3,12 +3,10 @@
 package admin
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/stretchr/testify/require"
@@ -21,12 +19,15 @@ import (
 // login page silently changed name.
 
 func TestUpdateSettingsPartialPayloadKeepsUnsentKeys(t *testing.T) {
+	mediaItems := `[{"id":"telegram","icon":"telegram","label":"TG","url":"https://t.me/haha","sort_order":0}]`
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
 		service.SettingKeySiteName:         "Example Gateway",
 		service.SettingKeySiteSubtitle:     "Example Gateway Platform",
 		service.SettingKeySMTPHost:         "smtp.example.com",
 		service.SettingKeySMTPFrom:         "noreply@example.com",
 		service.SettingKeyTurnstileEnabled: "true",
+		service.SettingKeyMediaBarEnabled:  "true",
+		service.SettingKeyMediaBarItems:    mediaItems,
 	})
 
 	rec := doUpdateSettings(t, h, map[string]any{"risk_control_enabled": true}, nil)
@@ -40,77 +41,25 @@ func TestUpdateSettingsPartialPayloadKeepsUnsentKeys(t *testing.T) {
 	require.Equal(t, "smtp.example.com", repo.values[service.SettingKeySMTPHost])
 	require.Equal(t, "noreply@example.com", repo.values[service.SettingKeySMTPFrom])
 	require.Equal(t, "true", repo.values[service.SettingKeyTurnstileEnabled])
+	require.Equal(t, "true", repo.values[service.SettingKeyMediaBarEnabled])
+	require.Equal(t, mediaItems, repo.values[service.SettingKeyMediaBarItems])
 }
 
-type workbenchInterleavedSettingsRepo struct {
-	*settingHandlerRepoStub
-	beforeWrite func()
-}
+func TestUpdateSettingsMediaBarAcceptsA40CharacterChineseLabel(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	label := strings.Repeat("群", 40)
+	item := map[string]any{"id": "telegram", "icon": "telegram", "label": label, "url": "https://web.telegram.org/a/#group"}
+	rec := doUpdateSettings(t, h, map[string]any{
+		"media_bar_enabled": true,
+		"media_bar_items":   []map[string]any{item},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, repo.values[service.SettingKeyMediaBarItems], label)
+	require.Contains(t, repo.values[service.SettingKeyMediaBarItems], "#group")
 
-func (r *workbenchInterleavedSettingsRepo) SetMultiple(ctx context.Context, updates map[string]string) error {
-	if callback := r.beforeWrite; callback != nil {
-		r.beforeWrite = nil
-		callback()
-	}
-	return r.settingHandlerRepoStub.SetMultiple(ctx, updates)
-}
-
-func TestUpdateSettingsOmittedWorkbenchFieldsDoNotOverwriteConcurrentFocusedSave(t *testing.T) {
-	repo := &workbenchInterleavedSettingsRepo{settingHandlerRepoStub: &settingHandlerRepoStub{values: map[string]string{
-		service.SettingKeySiteName:           "before",
-		service.SettingKeyImageStudioEnabled: "true",
-		service.SettingKeyImageStudioGroupID: "11",
-	}}}
-	svc := service.NewSettingService(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
-	h := NewSettingHandler(svc, nil, nil, nil, nil, nil, nil)
-	// Interleave the dedicated workbench write after the broad handler has
-	// read its old snapshot, but immediately before that handler persists it.
-	repo.beforeWrite = func() {
-		require.NoError(t, svc.UpdateWorkbenchConfig(context.Background(), service.WorkbenchConfig{
-			ImageStudioEnabled: false,
-			ImageStudioGroupID: 22,
-		}))
-	}
-	rec := doUpdateSettings(t, h, map[string]any{"site_name": "after"}, nil)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "after", repo.values[service.SettingKeySiteName])
-	require.Equal(t, "false", repo.values[service.SettingKeyImageStudioEnabled])
-	require.Equal(t, "22", repo.values[service.SettingKeyImageStudioGroupID])
-	require.NotContains(t, repo.lastUpdates, service.SettingKeyImageStudioEnabled)
-	require.NotContains(t, repo.lastUpdates, service.SettingKeyImageStudioGroupID)
-}
-
-func TestUpdateSettingsExplicitLegacyWorkbenchFieldsRemainWritable(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		body    map[string]any
-		enabled string
-		groupID string
-	}{
-		{"both", map[string]any{"image_studio_enabled": false, "image_studio_group_id": 0}, "false", "0"},
-		{"enabled only", map[string]any{"image_studio_enabled": false}, "false", "11"},
-		{"group only", map[string]any{"image_studio_group_id": 22}, "true", "22"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			h, repo := newStepUpSwitchTestHandler(t, map[string]string{
-				service.SettingKeyImageStudioEnabled: "true",
-				service.SettingKeyImageStudioGroupID: "11",
-			})
-			rec := doUpdateSettings(t, h, test.body, nil)
-			require.Equal(t, http.StatusOK, rec.Code)
-			require.Equal(t, test.enabled, repo.values[service.SettingKeyImageStudioEnabled])
-			require.Equal(t, test.groupID, repo.values[service.SettingKeyImageStudioGroupID])
-		})
-	}
-}
-
-func TestUpdateSettingsNullWorkbenchFieldsHaveOmittedPointerSemantics(t *testing.T) {
-	omitted := omittedSettingKeys(map[string]json.RawMessage{
-		"image_studio_enabled":  json.RawMessage("null"),
-		"image_studio_group_id": json.RawMessage(" null "),
-	})
-	require.Contains(t, omitted, service.SettingKeyImageStudioEnabled)
-	require.Contains(t, omitted, service.SettingKeyImageStudioGroupID)
+	item["label"] = label + "群"
+	rec = doUpdateSettings(t, h, map[string]any{"media_bar_items": []map[string]any{item}}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 // A full payload keeps whole-document semantics: fields explicitly set to their
@@ -276,4 +225,44 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
+}
+
+func TestUpdateSettingsRechargeTargetRoundTrip(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	update := func(values map[string]any) string {
+		rec := doUpdateSettings(t, h, values, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		return rec.Body.String()
+	}
+
+	saved := update(map[string]any{
+		"recharge_link_mode":  "custom",
+		"recharge_custom_url": "  /redeem?source=balance#codes  ",
+	})
+	require.Contains(t, saved, `"recharge_link_mode":"custom"`)
+	require.Contains(t, saved, `"recharge_custom_url":"/redeem?source=balance#codes"`)
+	require.Equal(t, "/redeem?source=balance#codes", repo.values[service.SettingKeyRechargeCustomURL])
+
+	update(map[string]any{"site_name": "Example Gateway"})
+	require.Equal(t, "custom", repo.values[service.SettingKeyRechargeLinkMode])
+	require.Equal(t, "/redeem?source=balance#codes", repo.values[service.SettingKeyRechargeCustomURL])
+
+	update(map[string]any{"recharge_custom_url": "https://shop.example.com/checkout#top-up"})
+	require.Equal(t, "https://shop.example.com/checkout#top-up", repo.values[service.SettingKeyRechargeCustomURL])
+	update(map[string]any{"recharge_link_mode": "internal", "recharge_custom_url": ""})
+	require.Equal(t, "internal", repo.values[service.SettingKeyRechargeLinkMode])
+	require.Empty(t, repo.values[service.SettingKeyRechargeCustomURL])
+}
+
+func TestUpdateSettingsRejectsInvalidRechargeTargets(t *testing.T) {
+	for _, target := range []string{"", "//shop.example.com", "javascript:", "https://", "https://user@shop.example.com", "/\\shop.example.com"} {
+		t.Run(target, func(t *testing.T) {
+			h, _ := newStepUpSwitchTestHandler(t, map[string]string{})
+			rec := doUpdateSettings(t, h, map[string]any{
+				"recharge_link_mode":  "custom",
+				"recharge_custom_url": target,
+			}, nil)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
 }

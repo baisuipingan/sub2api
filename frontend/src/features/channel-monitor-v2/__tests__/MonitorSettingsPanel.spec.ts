@@ -150,4 +150,31 @@ describe('MonitorSettingsPanel platform configuration', () => {
     expect(button(wrapper, 'addPlatform')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('supports reordering platforms and selected groups and preserves custom order on save', async () => {
+    mocks.groups.mockResolvedValue([
+      { id: 3, name: 'GPT-特惠', platform: 'openai' },
+      { id: 47, name: 'GPT-不降智', platform: 'openai' },
+    ])
+    const wrapper = await panel({
+      ...config(),
+      group_ids: [3, 47],
+    })
+
+    // 将第 2 个平台（custom-provider）上移到第 1 位
+    const movePlatUpBtns = wrapper.findAll('button[aria-label="上移平台顺序"]')
+    await movePlatUpBtns[1].trigger('click')
+
+    // 将第 2 个分组（47）上移到第 1 位
+    const moveGroupUpBtns = wrapper.findAll('button[aria-label="上移分组顺序"]')
+    await moveGroupUpBtns[1].trigger('click')
+
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+
+    const saved = mocks.updateConfig.mock.calls[0][0]
+    expect(saved.platforms.map((p: { platform: string }) => p.platform)).toEqual(['custom-provider', 'openai'])
+    expect(saved.group_ids).toEqual([47, 3])
+    wrapper.unmount()
+  })
 })

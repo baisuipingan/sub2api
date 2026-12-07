@@ -38,17 +38,21 @@ func officeResourceHTTPError(c *gin.Context, err error) bool {
 	}
 	status, code, message := 0, "", ""
 	switch {
+	case errors.Is(err, service.ErrOfficePrintPreviewDisabled):
+		status, code, message = http.StatusNotFound, "PRINT_PREVIEW_DISABLED", "打印版式预览已停用，可继续使用快速预览或下载原件"
 	case errors.Is(err, service.ErrOfficePrintPreview):
 		status, code, message = http.StatusUnprocessableEntity, "PRINT_PREVIEW_FAILED", "这份文档暂时无法生成打印版式，可以继续使用快速预览或下载原件"
 	case errors.Is(err, service.ErrOfficeResourceType):
-		status, code, message = http.StatusBadRequest, "FILE_TYPE_INVALID", "文件格式或内容不符合要求；支持 PDF、DOCX、XLSX、PPTX、PNG、JPEG、WebP 和 UTF-8 文本，不支持宏、加密文档或可执行文件"
+		status, code, message = http.StatusBadRequest, "FILE_TYPE_INVALID", "文件格式或内容不符合要求；支持 PDF、DOCX、XLSX、PPTX、PNG、JPEG、WebP、HTML 和 UTF-8 文本，不支持宏、加密文档或可执行文件"
 	case errors.Is(err, service.ErrOfficeResourceTooLarge):
 		status, code, message = http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "单个文件及任务文件总量不能超过 24 MiB，任务最多保留 64 个文件"
 	case errors.Is(err, service.ErrOfficeResourceQuota):
 		status, code, message = http.StatusTooManyRequests, "FILE_QUOTA_EXCEEDED", "文件存储空间已满；请删除不再需要的文件或会话后重试"
+	case errors.Is(err, service.ErrOfficeResourceRevoked):
+		status, code, message = http.StatusGone, "FILE_REVOKED", "此文件已永久删除"
 	case errors.Is(err, service.ErrOfficeStorageUnavailable):
 		status, code, message = http.StatusServiceUnavailable, "FILE_STORAGE_UNAVAILABLE", "文件存储暂不可用，请联系管理员检查私有对象存储配置"
-	case errors.Is(err, service.ErrGalleryBusy):
+	case errors.Is(err, service.ErrOfficeCapacity):
 		status, code, message = http.StatusServiceUnavailable, "FILE_PROCESSING_BUSY", "图片处理容量暂时已满，请稍后重试或使用较小图片"
 	default:
 		return officeHandlerError(c, err)
@@ -71,39 +75,52 @@ func (h *OfficeResourcesHandler) List(c *gin.Context) {
 		}
 		limit = value
 	}
-	list := h.resources.List
-	if c.Query("source") == "gallery" {
-		list = h.resources.ListGalleryImages
-	}
-	items, next, err := list(c.Request.Context(), user, c.Query("cursor"), limit)
+	page, err := h.resources.ListLibrary(c.Request.Context(), user, service.OfficeLibraryFilter{
+		Cursor: c.Query("cursor"), Limit: limit, Query: c.Query("q"),
+		Source: c.Query("source"), FileKind: c.Query("file_kind"),
+	})
 	if officeResourceHTTPError(c, err) {
 		return
 	}
-	response.Success(c, gin.H{"items": items, "next_cursor": next})
+	response.Success(c, page)
 }
 
-func (h *OfficeResourcesHandler) AttachGalleryImage(c *gin.Context) {
+func (h *OfficeResourcesHandler) SetLibraryMembership(c *gin.Context) {
 	user, ok := h.user(c)
 	if !ok {
 		return
 	}
-	if h.agent == nil {
-		officeResourceHTTPError(c, service.ErrOfficeDisabled)
+	var input struct {
+		InLibrary *bool `json:"in_library"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || input.InLibrary == nil || decoder.Decode(new(any)) != io.EOF {
+		officeResourceHTTPError(c, service.ErrOfficeInvalid)
 		return
 	}
-	status, err := h.agent.ChatStatus(c.Request.Context())
-	if officeResourceHTTPError(c, err) {
-		return
-	}
-	if !status.Enabled || !status.FilesEnabled {
-		officeResourceHTTPError(c, service.ErrOfficeDisabled)
-		return
-	}
-	file, err := h.resources.AttachGalleryImage(c.Request.Context(), user, c.Param("image_id"))
+	resource, err := h.resources.SetLibraryMembership(c.Request.Context(), user, c.Param("version_id"), *input.InLibrary)
 	if !officeResourceHTTPError(c, err) {
-		response.Success(c, file)
+		response.Success(c, resource)
 	}
 }
+
+func (h *OfficeResourcesHandler) ListVersions(c *gin.Context) {
+	user, ok := h.user(c)
+	if !ok {
+		return
+	}
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "30"))
+	if err != nil || limit < 1 || limit > 100 {
+		officeResourceHTTPError(c, service.ErrOfficeInvalid)
+		return
+	}
+	items, next, err := h.resources.ListFileVersions(c.Request.Context(), user, c.Param("version_id"), c.Query("cursor"), limit)
+	if !officeResourceHTTPError(c, err) {
+		response.Success(c, gin.H{"items": items, "next_cursor": next})
+	}
+}
+
 func (h *OfficeResourcesHandler) Upload(c *gin.Context) {
 	user, ok := h.user(c)
 	if !ok {
@@ -163,18 +180,16 @@ func (h *OfficeResourcesHandler) Upload(c *gin.Context) {
 		officeResourceHTTPError(c, service.ErrOfficeResourceTooLarge)
 		return
 	}
-	v, err := h.resources.Upload(c.Request.Context(), user, header.Filename, data, c.GetHeader("Idempotency-Key"))
-	if officeResourceHTTPError(c, err) {
-		return
+	var v *service.OfficeResource
+	if delivery := (service.NativeOfficeDelivery{
+		ConversationID: c.GetHeader("X-Workbench-Conversation-ID"),
+		TurnID:         c.GetHeader("X-Workbench-Turn-ID"),
+		LocalVersionID: c.GetHeader("X-Workbench-File-Version-ID"),
+	}); delivery != (service.NativeOfficeDelivery{}) {
+		v, err = h.resources.UploadNativeDelivery(c.Request.Context(), user, header.Filename, data, delivery)
+	} else {
+		v, err = h.resources.Upload(c.Request.Context(), user, header.Filename, data, c.GetHeader("Idempotency-Key"))
 	}
-	response.Success(c, v)
-}
-func (h *OfficeResourcesHandler) PrintPreview(c *gin.Context) {
-	user, ok := h.user(c)
-	if !ok {
-		return
-	}
-	v, err := h.agent.PreparePrintPreview(c.Request.Context(), user, c.Param("version_id"), c.Query("retry") == "1")
 	if officeResourceHTTPError(c, err) {
 		return
 	}
@@ -185,11 +200,10 @@ func (h *OfficeResourcesHandler) Access(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, err := h.resources.Access(c.Request.Context(), user, c.Param("version_id"))
+	v, err := h.resources.AccessWithoutPrintPreview(c.Request.Context(), user, c.Param("version_id"))
 	if officeResourceHTTPError(c, err) {
 		return
 	}
-	v.CanRenderPrintPreview = v.CanRenderPrintPreview && h.agent.HasPrintPreview(c.Request.Context())
 	response.Success(c, v)
 }
 func (h *OfficeResourcesHandler) Delete(c *gin.Context) {
@@ -197,7 +211,16 @@ func (h *OfficeResourcesHandler) Delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if officeResourceHTTPError(c, h.resources.Delete(c.Request.Context(), user, c.Param("resource_id"))) {
+	var err error
+	switch c.Query("force") {
+	case "", "false":
+		err = h.resources.Delete(c.Request.Context(), user, c.Param("resource_id"))
+	case "true":
+		err = h.resources.PermanentlyDelete(c.Request.Context(), user, c.Param("resource_id"), c.Query("expected_version_id"))
+	default:
+		err = service.ErrOfficeInvalid
+	}
+	if officeResourceHTTPError(c, err) {
 		return
 	}
 	response.Success(c, gin.H{"deleted": true})

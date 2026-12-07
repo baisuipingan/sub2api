@@ -147,7 +147,7 @@ export async function adminUpdateTicket(id: number, status: TicketStatus): Promi
   return data
 }
 
-/** Do not set a multipart boundary; the browser owns its encoding. */
+/** Let the browser encode the multipart boundary when screenshots are attached. */
 function ticketRequest(payload: Record<string, string | undefined>, options: TicketSubmissionOptions) {
   const key = options.idempotencyKey || crypto.randomUUID()
   if (!options.images?.length) return { body: payload, config: { headers: { 'Idempotency-Key': key } } }

@@ -5,6 +5,10 @@
     role="textbox"
     aria-label="消息"
     aria-multiline="true"
+    :aria-placeholder="placeholder"
+    :aria-autocomplete="trackSelection ? 'list' : undefined"
+    :aria-controls="commandMenuId"
+    :aria-activedescendant="commandOptionId"
     :aria-disabled="disabled || undefined"
     :contenteditable="!disabled"
     :data-placeholder="placeholder"
@@ -14,9 +18,10 @@
     @input="onInput"
     @beforeinput="beforeInput"
     @keydown="onKeyDown"
+    @focus="saveSelection"
     @keyup="saveSelection"
     @mouseup="saveSelection"
-    @blur="saveSelection"
+    @blur="blur"
     @compositionstart="composing = true"
     @compositionend="compositionEnd"
     @paste="paste"
@@ -32,19 +37,41 @@ const props = withDefaults(defineProps<{
   placeholder: string
   disabled?: boolean
   maxlength?: number
+  trackSelection?: boolean
+  commandMenuId?: string
+  commandOptionId?: string
 }>(), { maxlength: 32768 })
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   submit: []
   pasteFiles: [event: ClipboardEvent]
+  selection: [caret: number | null]
+  commandKeydown: [event: KeyboardEvent]
 }>()
 const root = ref<HTMLDivElement | null>(null), empty = ref(true), composing = ref(false)
 let bookmark: Range | null = null
 
 function saveSelection() {
   const selection = window.getSelection(), element = root.value
-  if (!element || !selection?.rangeCount || !element.contains(selection.anchorNode)) return
-  bookmark = selection.getRangeAt(0).cloneRange()
+  if (element && selection?.rangeCount && element.contains(selection.anchorNode)) {
+    bookmark = selection.getRangeAt(0).cloneRange()
+  }
+  if (!props.trackSelection || composing.value) return
+  if (!element || !bookmark || !selection?.isCollapsed || !element.contains(selection.anchorNode)) {
+    emit('selection', null)
+    return
+  }
+  const prefix = document.createRange()
+  prefix.setStart(element, 0)
+  prefix.setEnd(bookmark.startContainer, bookmark.startOffset)
+  const fragment = document.createElement('div')
+  fragment.append(prefix.cloneContents())
+  emit('selection', readComposerDocument(fragment).length)
+}
+
+function blur() {
+  saveSelection()
+  if (props.trackSelection) emit('selection', null)
 }
 
 function restoreSelection() {
@@ -59,6 +86,23 @@ function restoreSelection() {
   element.focus({ preventScroll: true })
   selection?.removeAllRanges()
   selection?.addRange(range)
+  saveSelection()
+}
+
+function focusAt(caret: number) {
+  const element = root.value
+  if (!element || props.disabled || composing.value) return
+  const textNode = element.firstChild
+  const range = document.createRange()
+  if (textNode instanceof Text) range.setStart(textNode, Math.min(caret, textNode.length))
+  else range.setStart(element, 0)
+  range.collapse(true)
+  bookmark = range
+  element.focus({ preventScroll: true })
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  saveSelection()
 }
 
 function publish() {
@@ -75,6 +119,7 @@ function reconcile() {
   if (readComposerDocument(element) !== props.modelValue) {
     element.textContent = props.modelValue
     bookmark = null
+    if (props.trackSelection) emit('selection', null)
   }
   empty.value = !props.modelValue
 }
@@ -96,9 +141,11 @@ function beforeInput(event: InputEvent) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !composing.value && event.keyCode !== 229) {
+  if (props.disabled || event.isComposing || composing.value || event.keyCode === 229) return
+  if (props.trackSelection) emit('commandKeydown', event)
+  if (event.key === 'Enter' && !event.shiftKey && !event.defaultPrevented) {
     event.preventDefault()
-    if (!props.disabled) emit('submit')
+    emit('submit')
   }
 }
 
@@ -130,5 +177,5 @@ function paste(event: ClipboardEvent) {
 
 watch(() => props.modelValue, reconcile, { flush: 'post' })
 onMounted(reconcile)
-defineExpose({ focus: restoreSelection })
+defineExpose({ focus: restoreSelection, focusAt })
 </script>

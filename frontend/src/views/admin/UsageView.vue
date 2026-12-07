@@ -1,44 +1,33 @@
 <template>
-  <AppLayout>
-    <div class="space-y-6">
+  
+    <div class="oxa-usage-page">
       <UsageStatsCards :stats="usageStats" />
-      <!-- Charts Section -->
-      <div class="space-y-4">
-        <div class="card p-4">
-          <div class="flex flex-wrap items-center gap-4">
-            <div class="flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
-              <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
-                @change="onDateRangeChange"
-              />
-            </div>
-            <div class="ml-auto flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-28">
-                <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+      <div class="oxa-usage-charts">
+          <section class="card oxa-panel">
+            <header class="oxa-panel-head">
+              <div>
+                <h3>{{ t('admin.dashboard.tokenUsageTrend') }}</h3>
+                <p>{{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}</p>
               </div>
-            </div>
-          </div>
-        </div>
-        <!-- C 方案布局：趋势占主位，三个分布合并为 Tab 横条 -->
-        <div class="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-[1.45fr_1fr]">
-          <div class="card flex flex-col overflow-hidden">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 px-4 py-2.5 dark:border-dark-700/60">
-              <h3 class="text-[13px] font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.dashboard.tokenUsageTrend') }}
-              </h3>
-              <span class="text-[10.5px] text-gray-400">
-                {{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}
-              </span>
-            </div>
-            <div class="flex-1 p-4">
-              <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
-            </div>
-          </div>
+              <div class="oxa-panel-tools">
+                <DateRangePicker
+                  quiet
+                  v-model:start-date="startDate"
+                  v-model:end-date="endDate"
+                  @change="onDateRangeChange"
+                />
+                <SegmentedControl
+                  :model-value="granularity"
+                  :options="granularityOptions"
+                  :aria-label="t('admin.dashboard.granularity')"
+                  @update:model-value="setGranularity"
+                />
+              </div>
+            </header>
+            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :error="chartsError" bare />
+          </section>
 
-          <div class="card overflow-hidden">
+          <section class="card oxa-panel oxa-usage-dist">
             <DistributionBars
               v-model:metric="distributionMetric"
               v-model:model-source="modelDistributionSource"
@@ -56,34 +45,22 @@
               :start-date="filters.start_date || startDate"
               :end-date="filters.end_date || endDate"
               :filters="breakdownFilters"
-              :endpoint-filters="endpointBreakdownFilters"
               :breakdown-refresh-key="breakdownRefreshKey"
               default-tab="model"
             />
-          </div>
-        </div>
+          </section>
       </div>
 
-      <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
-      <div class="card">
-        <div class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4">
-          <button
-            v-for="tab in detailTabs"
-            :key="tab.key"
-            type="button"
-            data-testid="usage-detail-tab"
-            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-sm font-medium transition-colors sm:px-4"
-            :class="activeTab === tab.key
-              ? 'border-primary-500 text-primary-600 dark:text-primary-400'
-              : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-dark-500 dark:hover:text-gray-200'"
-            @click="switchTab(tab.key)"
-          >
-            <Icon :name="tab.icon" size="sm" />
-            {{ tab.label }}
-          </button>
-        </div>
+      <div class="card oxa-panel">
+        <header class="oxa-panel-head">
+          <SegmentedControl
+            :model-value="activeTab"
+            :options="detailTabOptions"
+            @update:model-value="switchTab($event as DetailTab)"
+          />
+        </header>
 
-        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
+        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
               <button
@@ -99,21 +76,21 @@
               </button>
               <div
                 v-if="showColumnDropdown"
-                class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                class="absolute right-0 top-full z-50 mt-1.5 max-h-80 w-48 overflow-y-auto rounded-[12px] border border-[#f0f0f2] bg-white p-1 shadow-dropdown dark:border-[#2b2c36] dark:bg-[#12121c]"
               >
                 <button
                   v-for="col in currentToggleableColumns"
                   :key="col.key"
                   :data-testid="`usage-column-toggle-${col.key}`"
                   @click="toggleCurrentColumn(col.key)"
-                  class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
+                  class="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-[#121537] transition-colors hover:bg-[#f7f9fc] dark:text-[#d5dbe6] dark:hover:bg-[#1e1e2c]"
                 >
                   <span>{{ col.label }}</span>
                   <Icon
                     v-if="isCurrentColumnVisible(col.key)"
                     name="check"
                     size="sm"
-                    class="text-primary-500"
+                    class="text-[#1a34c2] dark:text-[#4b90f1]"
                     :stroke-width="2"
                   />
                 </button>
@@ -165,7 +142,7 @@
       </div>
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
     </div>
-  </AppLayout>
+  
   <UsageExportProgress :show="exportProgress.show" :progress="exportProgress.progress" :current="exportProgress.current" :total="exportProgress.total" :estimated-time="exportProgress.estimatedTime" @cancel="cancelExport" />
   <UsageCleanupDialog
     :show="cleanupDialogVisible"
@@ -190,10 +167,11 @@ import { saveAs } from 'file-saver'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import { formatReasoningEffort } from '@/utils/format'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
-import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
@@ -205,16 +183,18 @@ import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'; import DistributionBars from '@/components/charts/DistributionBars.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { usageModelLabel, usageSearchProvider } from '@/utils/usageSearch'
 import type { AdminUsageLog, TrendDataPoint, ModelStat, GroupStat, EndpointStat, AdminUser } from '@/types'; import type { AdminUsageStatsResponse, AdminUsageQueryParams } from '@/api/admin/usage'
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const { usdToDisplay, symbol: billingSymbol } = useBillingCurrency()
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 const route = useRoute()
 const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
 const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
+const chartsError = ref(false)
+let chartStartTimer: number | undefined
 const modelDistributionSource = ref<ModelDistributionSource>('requested')
 const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
   requested: false,
@@ -260,23 +240,20 @@ const breakdownFilters = computed(() => {
   if (filters.value.api_key_id) f.api_key_id = filters.value.api_key_id
   if (filters.value.account_id) f.account_id = filters.value.account_id
   if (filters.value.group_id) f.group_id = filters.value.group_id
+  if (filters.value.model) f.requested_model = filters.value.model
   if (filters.value.request_type != null) f.request_type = filters.value.request_type
   const stream = filters.value.request_type ? requestTypeToLegacyStream(filters.value.request_type) : filters.value.stream
   if (stream != null) f.stream = stream
   if (filters.value.native_compaction_v2 != null) f.native_compaction_v2 = filters.value.native_compaction_v2
   if (filters.value.billing_type != null) f.billing_type = filters.value.billing_type
+  if (filters.value.billing_mode) f.billing_mode = filters.value.billing_mode
   if (filters.value.upstream_model_mismatch != null) f.upstream_model_mismatch = filters.value.upstream_model_mismatch
   return f
 })
 
-// 端点来自 getStats，保留其模型和计费模式范围；模型/分组图沿用各自原有范围。
-const endpointBreakdownFilters = computed(() => ({
-  model: filters.value.model || undefined,
-  billing_mode: filters.value.billing_mode || undefined,
-}))
-
+const availableModelNames = ref<string[]>([])
 const modelNameOptions = computed(() =>
-  Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
+  Array.from(new Set([...availableModelNames.value, filters.value.model].filter((model): model is string => Boolean(model)))).sort()
 )
 
 const handleUserClick = async (userId: number) => {
@@ -299,6 +276,10 @@ const handleRankingSelectUser = (userId: number, email: string) => {
 }
 
 const granularityOptions = computed(() => [{ value: 'day', label: t('admin.dashboard.day') }, { value: 'hour', label: t('admin.dashboard.hour') }])
+function setGranularity(value: string) {
+  granularity.value = value === 'hour' ? 'hour' : 'day'
+  loadChartData()
+}
 // Use local timezone to avoid UTC timezone issues
 const formatLD = (d: Date) => {
   const year = d.getFullYear()
@@ -478,7 +459,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      billing_mode: filters.value.billing_mode || undefined,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
     }
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
@@ -488,6 +470,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     const models = response.models || []
     if (source === 'requested') {
       requestedModelStats.value = models
+      if (!baseParams.model) availableModelNames.value = models.map(model => model.model).filter(Boolean)
     } else if (source === 'upstream') {
       upstreamModelStats.value = models
     } else {
@@ -511,8 +494,10 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 }
 
 const loadChartData = async () => {
+  window.clearTimeout(chartStartTimer)
   const seq = ++chartReqSeq
   chartsLoading.value = true
+  chartsError.value = false
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
@@ -529,7 +514,8 @@ const loadChartData = async () => {
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      billing_mode: filters.value.billing_mode || undefined,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
       include_stats: false,
       include_trend: true,
       include_model_stats: false,
@@ -539,7 +525,15 @@ const loadChartData = async () => {
     if (seq !== chartReqSeq) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
-  } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
+  } catch (error) {
+    if (seq !== chartReqSeq) return
+    chartsError.value = true
+    trendData.value = []
+    groupStats.value = []
+    console.error('Failed to load chart data:', error)
+  } finally {
+    if (seq === chartReqSeq) chartsLoading.value = false
+  }
 }
 const applyFilters = () => {
   breakdownRefreshKey.value++
@@ -553,7 +547,10 @@ const applyFilters = () => {
   if (activeTab.value === 'errors') {
     loadAdminErrors()
   } else {
+    errReqSeq++
     errRows.value = []
+    errTotal.value = 0
+    errLoading.value = false
   }
 }
 const refreshData = () => {
@@ -605,15 +602,16 @@ const exportToExcel = async () => {
     let p = 1; let total = pagination.total; let exportedCount = 0
     const XLSX = await import('xlsx')
     const headers = [
-      t('usage.time'), t('admin.usage.user'), t('usage.apiKeyFilter'),
+      t('usage.time'), t('admin.usage.user'), t('admin.usage.username'), t('usage.apiKeyFilter'),
       t('admin.usage.account'), t('usage.requestedModel'), t('usage.sentUpstreamModel'), t('usage.upstreamResponseModel'), t('usage.upstreamModelMismatch'), t('usage.requestedReasoningEffort'), t('usage.reasoningEffort'), t('admin.usage.group'),
       t('usage.inboundEndpoint'), t('usage.upstreamEndpoint'),
       t('usage.type'),
       t('admin.usage.inputTokens'), t('admin.usage.outputTokens'),
       t('admin.usage.cacheReadTokens'), t('admin.usage.cacheCreationTokens'),
-      `${t('admin.usage.inputCost')} (${billingSymbol.value})`, `${t('admin.usage.outputCost')} (${billingSymbol.value})`,
-      `${t('admin.usage.cacheReadCost')} (${billingSymbol.value})`, `${t('admin.usage.cacheCreationCost')} (${billingSymbol.value})`,
-      t('usage.rate'), t('usage.accountMultiplier'), `${t('usage.original')} (${billingSymbol.value})`, `${t('usage.userBilled')} (${billingSymbol.value})`, `${t('usage.accountBilled')} (${billingSymbol.value})`,
+      `${t('admin.usage.inputCost')} ($)`, `${t('admin.usage.outputCost')} ($)`,
+      `${t('usage.imageInputCost')} ($)`, `${t('usage.imageOutputCost')} ($)`,
+      `${t('admin.usage.cacheReadCost')} ($)`, `${t('admin.usage.cacheCreationCost')} ($)`,
+      t('usage.rate'), t('usage.accountMultiplier'), `${t('usage.original')} ($)`, `${t('usage.userBilled')} ($)`, `${t('usage.accountBilled')} ($)`,
       t('usage.firstToken'), t('usage.duration'),
       t('admin.usage.requestId'), t('admin.usage.upstreamRequestId'), t('usage.userAgent'), t('admin.usage.ipAddress')
     ]
@@ -625,15 +623,17 @@ const exportToExcel = async () => {
       )
       if (c.signal.aborted) break; if (p === 1) { total = res.total; exportProgress.total = total }
       const rows = (res.items || []).map((log: AdminUsageLog) => [
-        log.created_at, log.user?.email || '', log.api_key?.name || '', log.account?.name || '', log.model,
+        log.created_at, log.user?.email || '', log.user?.username?.trim() || '', log.api_key?.name || '', log.account?.name || '',
+        log.search_provider ? `${usageModelLabel(log.model, t)} (${usageSearchProvider(log)})` : log.model,
         log.search_provider ? '' : log.upstream_model || log.model, log.upstream_response_model || '', log.upstream_model_mismatch == null ? '' : t(log.upstream_model_mismatch ? 'common.yes' : 'common.no'), formatReasoningEffort(log.reasoning_effort), formatReasoningEffort(log.upstream_reasoning_effort || log.reasoning_effort), log.group?.name || '',
         log.inbound_endpoint || '', log.upstream_endpoint || '', getRequestTypeLabel(log),
         log.input_tokens, log.output_tokens, log.cache_read_tokens, log.cache_creation_tokens,
-        usdToDisplay(log.input_cost ?? 0).toFixed(6), usdToDisplay(log.output_cost ?? 0).toFixed(6),
-        usdToDisplay(log.cache_read_cost ?? 0).toFixed(6), usdToDisplay(log.cache_creation_cost ?? 0).toFixed(6),
+        log.input_cost ?? 0, log.output_cost ?? 0,
+        log.image_input_cost ?? 0, log.image_output_cost ?? 0,
+        log.cache_read_cost ?? 0, log.cache_creation_cost ?? 0,
         log.rate_multiplier?.toPrecision(4) || '1.00', (log.account_rate_multiplier ?? 1).toPrecision(4),
-        usdToDisplay(log.total_cost ?? 0).toFixed(6), usdToDisplay(log.actual_cost ?? 0).toFixed(6),
-        log.search_provider ? '' : usdToDisplay((log.account_stats_cost ?? log.total_cost ?? 0) * (log.account_rate_multiplier ?? 1)).toFixed(6), log.first_token_ms ?? '', log.duration_ms,
+        (log.total_cost ?? 0).toFixed(log.search_provider ? 8 : 6), (log.actual_cost ?? 0).toFixed(log.search_provider ? 8 : 6),
+        log.search_provider ? '' : ((log.account_stats_cost ?? log.total_cost ?? 0) * (log.account_rate_multiplier ?? 1)).toFixed(6), log.first_token_ms ?? '', log.duration_ms,
         log.request_id || '', log.upstream_request_id || '', log.user_agent || '', log.ip_address || ''
       ])
       if (rows.length) {
@@ -665,6 +665,7 @@ const HIDDEN_COLUMNS_CURRENT_VERSION = 'upstream-request-id-hidden-by-default'
 
 const allColumns = computed(() => [
   { key: 'user', label: t('admin.usage.user'), sortable: false },
+  { key: 'username', label: t('admin.usage.username'), sortable: false },
   { key: 'api_key', label: t('usage.apiKeyFilter'), sortable: false },
   { key: 'account', label: t('admin.usage.account'), sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },
@@ -816,6 +817,7 @@ const detailTabs = computed(() => [
   { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
   { key: 'ranking' as const, label: t('usage.tabs.ranking'), icon: 'chart' as const },
 ])
+const detailTabOptions = computed(() => detailTabs.value.map((tab) => ({ value: tab.key, label: tab.label, testId: 'usage-detail-tab' })))
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 const rankingMounted = ref(false)
 const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
@@ -834,6 +836,7 @@ const errPageSize = ref(20)
 const errTotal = ref(0)
 const errSortBy = ref('created_at')
 const errSortOrder = ref<'asc' | 'desc'>('desc')
+let errReqSeq = 0
 const showErrorModal = ref(false)
 const selectedErrorId = ref<number | null>(null)
 
@@ -842,6 +845,7 @@ const toRFC3339 = (d: string | undefined, endOfDay = false): string | undefined 
   d ? new Date(d + (endOfDay ? 'T23:59:59.999' : 'T00:00:00')).toISOString() : undefined
 
 const loadAdminErrors = async () => {
+  const seq = ++errReqSeq
   errLoading.value = true
   try {
     const resp = await listErrorLogs({
@@ -861,13 +865,17 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
+    if (seq !== errReqSeq) return
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
+    if (seq !== errReqSeq) return
+    errRows.value = []
+    errTotal.value = 0
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (seq === errReqSeq) errLoading.value = false
   }
 }
 
@@ -890,20 +898,54 @@ const handleColumnClickOutside = (event: MouseEvent) => {
   }
 }
 
+watch(
+  [
+    () => getSingleQueryValue(route.query.start_date),
+    () => getSingleQueryValue(route.query.end_date),
+    () => getNumericQueryValue(route.query.user_id),
+  ],
+  ([queryStart, queryEnd, queryUserId], [previousStart, previousEnd, previousUserId]) => {
+    if (queryStart !== previousStart) startDate.value = queryStart ?? defaultRange.start
+    if (queryEnd !== previousEnd) endDate.value = queryEnd ?? defaultRange.end
+    if (queryStart !== previousStart || queryEnd !== previousEnd) {
+      granularity.value = getGranularityForRange(startDate.value, endDate.value)
+    }
+
+    const userChanged = queryUserId !== previousUserId
+    filters.value = {
+      ...filters.value,
+      user_id: userChanged ? queryUserId : filters.value.user_id,
+      start_date: startDate.value,
+      end_date: endDate.value
+    }
+    if (userChanged) {
+      usageFiltersRef.value?.setUserKeyword?.(queryUserId ? String(queryUserId) : '')
+      void loadRouteUserFilterLabel()
+    }
+    applyFilters()
+  },
+)
+
 onMounted(() => {
   applyRouteQueryFilters()
   void loadRouteUserFilterLabel()
   loadLogs()
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
-  window.setTimeout(() => {
+  chartStartTimer = window.setTimeout(() => {
     void loadChartData()
   }, 120)
   loadSavedColumns()
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => {
+  window.clearTimeout(chartStartTimer)
+  errReqSeq++
+  abortController?.abort()
+  exportAbortController?.abort()
+  document.removeEventListener('click', handleColumnClickOutside)
+})
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

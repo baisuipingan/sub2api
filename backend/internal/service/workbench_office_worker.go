@@ -57,7 +57,7 @@ var (
 func permanentOfficeDeliveryError(err error) bool {
 	return errors.Is(err, ErrOfficeResourceQuota) || errors.Is(err, ErrOfficeResourceType) ||
 		errors.Is(err, ErrOfficeResourceTooLarge) || errors.Is(err, ErrOfficeNotFound) ||
-		errors.Is(err, ErrGalleryGone) || errors.Is(err, ErrOfficeConflict) ||
+		errors.Is(err, ErrOfficeUnauthorized) || errors.Is(err, ErrOfficeConflict) ||
 		errors.Is(err, ErrOfficeInvalid) || errors.Is(err, errOfficeOutputExpired)
 }
 
@@ -415,6 +415,10 @@ func (s *OfficeAgentService) publishRemoteOfficeFile(ctx context.Context, lease 
 	if mime == "" {
 		return nil, ErrOfficeResourceType
 	}
+	// Bound this publication before reserving the object. The cleanup grace for
+	// a pending version also covers the worker's two-minute signed PUT URL.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	record := browserFileRecord(lease, operation, parent, meta.Name, mime, "unsupported", meta.SHA256, meta.Bytes)
 	reserved, err := s.resources.reserveVersion(ctx, record, &lease, false)
 	if err != nil || reserved.State == "ready" {
@@ -442,7 +446,7 @@ func validOfficeWorkerOutput(meta *officeWorkerOutput) bool {
 	return err == nil && len(checksum) == 16 && base64.StdEncoding.EncodeToString(checksum) == meta.ContentMD5
 }
 
-func (s *OfficeAgentService) uploadOfficeWorkerOutput(ctx context.Context, store GalleryObjectStore, endpoint, key, mime, versionID string, meta *officeWorkerOutput) error {
+func (s *OfficeAgentService) uploadOfficeWorkerOutput(ctx context.Context, store PrivateObjectStore, endpoint, key, mime, versionID string, meta *officeWorkerOutput) error {
 	target, _ := ctx.Value(officeDispatchContextKey{}).(*officeDispatchTarget)
 	if target.expired() {
 		if err := verifyOfficeStoredOutput(ctx, store, key, meta); err != nil {
@@ -494,14 +498,14 @@ func (s *OfficeAgentService) uploadOfficeWorkerOutput(ctx context.Context, store
 	return nil
 }
 
-func verifyOfficeStoredOutput(ctx context.Context, store GalleryObjectStore, key string, meta *officeWorkerOutput) error {
-	reader, ok := store.(GalleryObjectReader)
+func verifyOfficeStoredOutput(ctx context.Context, store PrivateObjectStore, key string, meta *officeWorkerOutput) error {
+	reader, ok := store.(PrivateObjectReader)
 	if !ok {
 		return ErrOfficeStorageUnavailable
 	}
 	data, err := reader.Get(ctx, key, meta.Bytes)
 	if err != nil {
-		if errors.Is(err, ErrGalleryInvalid) {
+		if errors.Is(err, ErrPrivateObjectInvalid) {
 			return errOfficeStoredOutputMismatch
 		}
 		return err
@@ -540,9 +544,18 @@ func (s *OfficeAgentService) publishBrowserFile(ctx context.Context, lease Offic
 }
 
 func (s *OfficeAgentService) completeBrowserToolError(ctx context.Context, lease OfficeRunLease, id, name string, cause error) error {
-	message := browserToolError(name, cause)
-	encoded, _ := json.Marshal(map[string]string{"error": "TOOL_FAILED", "message": message})
-	_, err := s.CompleteTool(ctx, lease, id, OfficeOperationResult{Output: encoded, ErrorCode: "TOOL_FAILED", ErrorMessage: message})
+	if name == "web_search" || name == "web_read" {
+		result, err := officeNetworkReceipt(name, nil, cause, ctx.Err())
+		if err != nil {
+			return err
+		}
+		_, err = s.CompleteTool(ctx, lease, id, result)
+		return err
+	}
+	result := OfficeOperationResult{ErrorCode: browserToolErrorCode(cause)}
+	result.ErrorMessage = workbenchToolErrorMessage(name, result, "failed")
+	result.Output, _ = json.Marshal(map[string]string{"error": result.ErrorCode, "message": result.ErrorMessage})
+	_, err := s.CompleteTool(ctx, lease, id, result)
 	return err
 }
 

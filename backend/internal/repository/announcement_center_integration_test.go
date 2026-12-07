@@ -15,7 +15,7 @@ import (
 
 func TestAnnouncementCenterMigrationPaginationAndSnapshotReadLifecycle(t *testing.T) {
 	ctx := context.Background()
-	userID := galleryTestUser(t)
+	userID := ticketTestUser(t)
 	repo := NewAnnouncementRepository(integrationEntClient)
 	reads := NewAnnouncementReadRepository(integrationEntClient)
 	svc := service.NewAnnouncementService(repo, reads, NewUserRepository(integrationEntClient, integrationDB), NewUserSubscriptionRepository(integrationEntClient))
@@ -88,7 +88,7 @@ func TestAnnouncementCenterMigrationPaginationAndSnapshotReadLifecycle(t *testin
 
 func TestAnnouncementBatchReadRechecksRevisionAndPreservesFirstReadInSQL(t *testing.T) {
 	ctx := context.Background()
-	userID := galleryTestUser(t)
+	userID := ticketTestUser(t)
 	repo := NewAnnouncementRepository(integrationEntClient)
 	reads := NewAnnouncementReadRepository(integrationEntClient)
 	ann := &service.Announcement{Title: "revision", Content: "body", Status: service.AnnouncementStatusActive, DisplayMode: service.AnnouncementDisplayTimeline}

@@ -1,33 +1,23 @@
 <template>
-  <AppLayout>
-    <div class="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-8">
+  
+    <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('tickets.adminTitle') }}</h1>
-          <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ t('tickets.adminHint') }}</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <Select
-            v-model="statusFilter"
-            :options="statusOptions"
-            class="w-40"
-            :aria-label="t('tickets.columnStatus')"
-            @change="reload"
-          />
+        <SegmentedControl :model-value="statusFilter" :options="statusOptions" @update:model-value="onStatus" />
+        <form class="flex w-full max-w-xs items-center gap-2 sm:w-auto" @submit.prevent="reload">
           <input
             v-model="search"
-            class="input !w-56 !py-1.5 text-sm"
+            class="input min-w-0 flex-1 !h-10 !py-0 text-sm sm:w-56"
+            :aria-label="t('tickets.searchPlaceholder')"
             :placeholder="t('tickets.searchPlaceholder')"
-            @keyup.enter="reload"
           />
-          <button class="btn btn-secondary !py-1.5" type="button" @click="reload">
+          <button class="btn btn-secondary shrink-0" type="submit">
             {{ t('tickets.search') }}
           </button>
-        </div>
+        </form>
       </div>
 
-      <div class="card overflow-hidden">
-        <table class="w-full text-sm">
+      <div class="card overflow-x-auto">
+        <table class="w-full min-w-[640px] text-sm">
           <thead class="bg-gray-50 text-xs text-gray-500 dark:bg-dark-800 dark:text-dark-400">
             <tr>
               <th class="w-16 px-4 py-2.5 text-left font-medium">#</th>
@@ -77,7 +67,7 @@
         </table>
       </div>
 
-      <div v-if="total > pageSize" class="flex items-center justify-between text-xs text-gray-500">
+      <div v-if="total > pageSize" class="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
         <span>{{ t('tickets.totalCount', { total }) }}</span>
         <div class="flex items-center gap-2">
           <button class="btn btn-secondary !px-2.5 !py-1.5" type="button" :disabled="page <= 1" @click="changePage(page - 1)">
@@ -122,7 +112,7 @@
         </div>
       </template>
     </BaseDialog>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -134,17 +124,17 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Textarea from '@/components/common/TextArea.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import TicketScreenshotPicker from '@/components/tickets/TicketScreenshotPicker.vue'
 import TicketMessageAttachments from '@/components/tickets/TicketMessageAttachments.vue'
-import { createTicketOperation } from '@/lib/ticketAttachments'
+import { clearTicketAttachmentCache, createTicketOperation } from '@/lib/ticketAttachments'
 import { ticketErrorKey } from '@/lib/ticketErrors'
-import Select from '@/components/common/Select.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import StatusBadge from '@/components/tickets/TicketStatusBadge.vue'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useTicketStore } from '@/stores/tickets'
 import {
   adminDeleteTicket,
@@ -160,6 +150,7 @@ import {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const ticketStore = useTicketStore()
 
 const tickets = ref<Ticket[]>([])
@@ -223,6 +214,11 @@ function reload() {
   void load()
 }
 
+function onStatus(value: string) {
+  statusFilter.value = value
+  reload()
+}
+
 function changePage(next: number) {
   page.value = next
   void load()
@@ -277,12 +273,15 @@ function closeDetail() {
 
 /** 删除工单（软删除）。管理端可删任意工单，用于清理垃圾/广告。 */
 async function removeTicket() {
-  const id = detail.value?.ticket.id
-  if (!id || deleting.value || replying.value || replyPreparing.value || updating.value) return
+  const currentDetail = detail.value
+  if (!currentDetail || deleting.value || replying.value || replyPreparing.value || updating.value) return
   if (typeof window !== 'undefined' && !window.confirm(t('tickets.deleteConfirm'))) return
+  const id = currentDetail.ticket.id
+  const viewerId = authStore.user?.id
   deleting.value = true
   try {
     await adminDeleteTicket(id)
+    if (viewerId) void clearTicketAttachmentCache(viewerId, currentDetail)
     replyDrafts.delete(id); activeTicketId = null; detailRequest++
     detailOpen.value = false; detail.value = null
     appStore.showSuccess(t('tickets.deleteSuccess'))

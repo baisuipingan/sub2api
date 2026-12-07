@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 import ModelDistributionChart from '../ModelDistributionChart.vue'
-import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
+
+const { getUserBreakdown } = vi.hoisted(() => ({ getUserBreakdown: vi.fn() }))
+vi.mock('@/api/admin/dashboard', () => ({ getUserBreakdown }))
 
 const messages: Record<string, string> = {
   'admin.dashboard.modelDistribution': 'Model Distribution',
@@ -133,36 +135,6 @@ describe('ModelDistributionChart', () => {
     expect(label).toBe('model-b: $1.40 (87.5%)')
   })
 
-  it('renders actual-cost rows and tooltip in CNY after USD conversion', () => {
-    const previousConfig = window.__APP_CONFIG__
-    window.__APP_CONFIG__ = {
-      ...(previousConfig ?? {}),
-      billing_display_currency: 'CNY',
-      billing_usd_to_cny: 7.2,
-    } as any
-    setCurrentBillingCurrencySettings(window.__APP_CONFIG__)
-
-    try {
-      const wrapper = mount(ModelDistributionChart, {
-        props: { modelStats, metric: 'actual_cost' },
-        global: { stubs: { LoadingSpinner: true } },
-      })
-
-      expect(wrapper.findAll('tbody tr')[0].text()).toContain('¥10.08')
-      expect(wrapper.text()).not.toContain('$1.40')
-      const options = (wrapper.vm as any).$?.setupState.doughnutOptions
-      const label = options.plugins.tooltip.callbacks.label({
-        label: 'model-b',
-        raw: 1.4,
-        dataset: { data: [1.4, 0.2] },
-      })
-      expect(label).toBe('model-b: ¥10.08 (87.5%)')
-    } finally {
-      window.__APP_CONFIG__ = previousConfig
-      setCurrentBillingCurrencySettings(previousConfig)
-    }
-  })
-
   it('can hide account cost for user usage stats without account_cost', () => {
     const wrapper = mount(ModelDistributionChart, {
       props: {
@@ -179,6 +151,36 @@ describe('ModelDistributionChart', () => {
     expect(wrapper.text()).not.toContain('Account Cost')
     expect(wrapper.findAll('thead th')).toHaveLength(5)
     expect(wrapper.findAll('tbody tr')[0].findAll('td')).toHaveLength(5)
+  })
+
+  it('cancels a superseded model breakdown and ignores its late result', async () => {
+    let resolveOld!: (value: { users: unknown[] }) => void
+    getUserBreakdown.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    getUserBreakdown.mockResolvedValueOnce({ users: [{ email: 'current@example.com' }] })
+    const wrapper = mount(ModelDistributionChart, {
+      props: { modelStats, startDate: '2026-12-03', endDate: '2026-12-04' },
+      global: { stubs: {
+        LoadingSpinner: true,
+        UserBreakdownSubTable: { props: ['items'], template: '<span>{{ items[0]?.email }}</span>' }
+      } }
+    })
+    const models = wrapper.findAll('button[aria-expanded]')
+    await models[0]!.trigger('click')
+    expect(models[0]!.attributes('aria-expanded')).toBe('true')
+    await models[1]!.trigger('click')
+    await flushPromises()
+    expect(getUserBreakdown.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    expect(wrapper.text()).toContain('current@example.com')
+
+    resolveOld({ users: [{ email: 'stale@example.com' }] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('current@example.com')
+    expect(wrapper.text()).not.toContain('stale@example.com')
+
+    await wrapper.setProps({ startDate: '2026-12-02' })
+    expect(wrapper.text()).not.toContain('current@example.com')
+    expect(models[1]!.attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
   })
 
   it('uses the dashboard user label policy and renders Others with a dedicated chart color', async () => {
@@ -214,7 +216,7 @@ describe('ModelDistributionChart', () => {
       'Others',
     ])
     expect(chartData.datasets[0].data).toEqual([12, 8, 0, 10])
-    expect(chartData.datasets[0].backgroundColor[0]).toBe('#3b82f6')
+    expect(chartData.datasets[0].backgroundColor[0]).toBe('#3478f6')
     expect(chartData.datasets[0].backgroundColor[3]).toBe('#94a3b8')
     expect(chartData.datasets[0].backgroundColor[3]).not.toBe(chartData.datasets[0].backgroundColor[0])
 

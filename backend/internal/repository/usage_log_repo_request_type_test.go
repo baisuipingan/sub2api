@@ -102,11 +102,6 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sqlmock.AnyArg(), // upstream_request_id
 			sqlmock.AnyArg(), // session_id
 			log.NativeCompactionV2,
-			sqlmock.AnyArg(), // charge_credits
-			sqlmock.AnyArg(), // billing_currency
-			sqlmock.AnyArg(), // credits_per_usd
-			sqlmock.AnyArg(), // usd_to_cny_rate
-			sqlmock.AnyArg(), // billing_version
 			log.CacheCreation30mTokens,
 			log.CacheCreation12hTokens,
 			createdAt,
@@ -204,11 +199,6 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sqlmock.AnyArg(), // upstream_request_id
 			sqlmock.AnyArg(), // session_id
 			log.NativeCompactionV2,
-			sqlmock.AnyArg(), // charge_credits
-			sqlmock.AnyArg(), // billing_currency
-			sqlmock.AnyArg(), // credits_per_usd
-			sqlmock.AnyArg(), // usd_to_cny_rate
-			sqlmock.AnyArg(), // billing_version
 			log.CacheCreation30mTokens,
 			log.CacheCreation12hTokens,
 			createdAt,
@@ -292,8 +282,8 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-9])
-	require.Equal(t, true, prepared.args[len(prepared.args)-9])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-4])
+	require.Equal(t, true, prepared.args[len(prepared.args)-4])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[30])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
@@ -927,7 +917,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			int64(4),
 			int64(13),
 			int64(23),
-			sql.NullInt64{Int64: 33, Valid: true},
+			sql.NullInt64{Valid: true, Int64: 33},
 			sql.NullString{Valid: true, String: "req-image-metadata"},
 			"gpt-image-2",
 			sql.NullString{Valid: true, String: "gpt-image-2"},
@@ -973,14 +963,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullFloat64{},
 			sql.NullString{}, // upstream_request_id
 			sql.NullString{},
-			false,    // native_compaction_v2
-			int64(0), // charge_credits
-			"USD",    // billing_currency
-			int64(0), // credits_per_usd
-			0.0,      // usd_to_cny_rate
-			int64(0), // billing_version
-			0,        // cache_creation_30m_tokens
-			0,        // cache_creation_12h_tokens
+			false, // native_compaction_v2
+			0,     // cache_creation_30m_tokens
+			0,     // cache_creation_12h_tokens
 			now,
 			sql.NullString{}, // search_provider
 		}})
@@ -1003,7 +988,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			int64(1),                              // id
 			int64(10),                             // user_id
 			int64(20),                             // api_key_id
-			sql.NullInt64{Int64: 30, Valid: true}, // account_id
+			sql.NullInt64{Valid: true, Int64: 30}, // account_id
 			sql.NullString{Valid: true, String: "req-1"},
 			"gpt-5", // model
 			sql.NullString{Valid: true, String: "gpt-5"}, // requested_model
@@ -1062,11 +1047,6 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // upstream_request_id
 			sql.NullString{},  // session_id
 			false,             // native_compaction_v2
-			int64(0),          // charge_credits
-			"USD",             // billing_currency
-			int64(0),          // credits_per_usd
-			0.0,               // usd_to_cny_rate
-			int64(0),          // billing_version
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
@@ -1086,7 +1066,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			int64(2),
 			int64(11),
 			int64(21),
-			sql.NullInt64{Int64: 31, Valid: true},
+			sql.NullInt64{Valid: true, Int64: 31},
 			sql.NullString{Valid: true, String: "req-2"},
 			"gpt-5",
 			sql.NullString{Valid: true, String: "gpt-5"},
@@ -1133,11 +1113,6 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // upstream_request_id
 			sql.NullString{},  // session_id
 			true,              // native_compaction_v2
-			int64(0),          // charge_credits
-			"USD",             // billing_currency
-			int64(0),          // credits_per_usd
-			0.0,               // usd_to_cny_rate
-			int64(0),          // billing_version
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,
@@ -1158,7 +1133,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			int64(3),
 			int64(12),
 			int64(22),
-			sql.NullInt64{Int64: 32, Valid: true},
+			sql.NullInt64{Valid: true, Int64: 32},
 			sql.NullString{Valid: true, String: "req-3"},
 			"gpt-5.4",
 			sql.NullString{Valid: true, String: "gpt-5.4"},
@@ -1205,11 +1180,6 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // upstream_request_id
 			sql.NullString{},  // session_id
 			false,             // native_compaction_v2
-			int64(0),          // charge_credits
-			"USD",             // billing_currency
-			int64(0),          // credits_per_usd
-			0.0,               // usd_to_cny_rate
-			int64(0),          // billing_version
 			0,                 // cache_creation_30m_tokens
 			0,                 // cache_creation_12h_tokens
 			now,

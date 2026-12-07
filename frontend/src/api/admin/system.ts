@@ -19,9 +19,7 @@ export interface VersionInfo {
   release_info?: ReleaseInfo
   cached: boolean
   warning?: string
-  build_type: string // "source", "release", or "fork"
-  update_mode?: 'self' | 'external' | 'manual'
-  can_self_update?: boolean
+  build_type: string // source, release or managed-image
 }
 
 /**

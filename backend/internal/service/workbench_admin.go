@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -10,205 +11,22 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-var ErrWorkbenchInvalid = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench query or configuration")
-
-type WorkbenchTaskCounts struct {
-	Total      int64 `json:"total"`
-	Queued     int64 `json:"queued"`
-	Generating int64 `json:"generating"`
-	Saving     int64 `json:"saving"`
-	Completed  int64 `json:"completed"`
-	Partial    int64 `json:"partial"`
-	Failed     int64 `json:"failed"`
-	Unknown    int64 `json:"unknown"`
-	Cancelled  int64 `json:"cancelled"`
-}
-
-type WorkbenchCallCounts struct {
-	// Total is planned child calls, including queued/unsent records. It is not
-	// the number of paid provider requests or settled billing events.
-	Total          int64 `json:"total"`
-	Completed      int64 `json:"completed"`
-	Failed         int64 `json:"failed"`
-	Unknown        int64 `json:"unknown"`
-	Cancelled      int64 `json:"cancelled"`
-	BillingPending int64 `json:"billing_pending"`
-	BillingUnknown int64 `json:"billing_unknown"`
-}
-
-type WorkbenchQueueCounts struct {
-	Queued     int64 `json:"queued"`
-	Generating int64 `json:"generating"`
-	Saving     int64 `json:"saving"`
-	Unknown    int64 `json:"unknown"`
-}
-
-type WorkbenchGalleryCounts struct {
-	Tasks        int64 `json:"tasks"`
-	OutputImages int64 `json:"output_images"`
-	Assets       int64 `json:"assets"`
-	UsedBytes    int64 `json:"used_bytes"`
-}
-
-type WorkbenchOverview struct {
-	// Reports visible jobs of active users. A task deletion/cancellation
-	// tombstone is excluded; Cancelled is not lifetime cancellation volume.
-	Scope        string                 `json:"scope"`
-	Days         int                    `json:"days"`
-	Since        time.Time              `json:"since"`
-	Until        time.Time              `json:"until"`
-	Tasks        WorkbenchTaskCounts    `json:"tasks"`
-	Calls        WorkbenchCallCounts    `json:"calls"`
-	OutputImages int64                  `json:"output_images"`
-	SuccessRate  *float64               `json:"success_rate"`
-	Queue        WorkbenchQueueCounts   `json:"queue"`
-	Gallery      WorkbenchGalleryCounts `json:"gallery"`
-}
-
-// WorkbenchTaskSummary deliberately excludes prompts, asset IDs, URLs,
-// storage targets, spool paths, raw upstream errors and API-key credentials.
-type WorkbenchTaskSummary struct {
-	TaskID         string                   `json:"task_id"`
-	UserID         int64                    `json:"user_id"`
-	UserEmail      string                   `json:"user_email"`
-	Model          string                   `json:"model"`
-	Protocol       string                   `json:"protocol"`
-	Status         string                   `json:"status"`
-	ImageCount     int                      `json:"image_count"`
-	OutputCount    int64                    `json:"output_count"`
-	CallCount      int64                    `json:"call_count"`
-	BillingPending int64                    `json:"billing_pending"`
-	BillingUnknown int64                    `json:"billing_unknown"`
-	CreatedAt      time.Time                `json:"created_at"`
-	UpdatedAt      time.Time                `json:"updated_at"`
-	FinishedAt     *time.Time               `json:"finished_at"`
-	ElapsedMS      *int64                   `json:"elapsed_ms"`
-	ErrorCode      string                   `json:"error_code"`
-	ErrorMessage   string                   `json:"error_message"`
-	RouteCalls     []WorkbenchTaskRouteCall `json:"route_calls"`
-}
-
-// WorkbenchTaskRouteCall contains administrator-only observed route metadata.
-// It never resolves today's account mappings to reconstruct a historical route.
-type WorkbenchTaskRouteCall struct {
-	Ordinal   int                     `json:"ordinal"`
-	State     string                  `json:"state"` // recorded | not_dispatched | pending | unknown
-	Upstreams []WorkbenchTaskUpstream `json:"upstreams"`
-}
-
-type WorkbenchTaskUpstream struct {
-	AccountID     int64     `json:"account_id"`
-	AccountName   string    `json:"account_name"`
-	UpstreamModel *string   `json:"upstream_model"`
-	Outcome       string    `json:"outcome"`
-	StatusCode    *int      `json:"status_code,omitempty"`
-	RecordedAt    time.Time `json:"recorded_at"`
-}
-
-// StudioJobCallRequestID is the existing deterministic internal gateway request
-// identifier. It is safe to use for exact admin log correlation, together with
-// user_id and api_key_id; it is not exposed by user-facing task APIs.
-func StudioJobCallRequestID(userID int64, taskID string, ordinal int) string {
-	return studioClientRequestID(StudioJobClaim{StudioJob: StudioJob{UserID: userID, TaskID: taskID}, Call: StudioJobCall{Ordinal: ordinal}})
-}
-
-type WorkbenchTaskFilter struct {
-	Page     int
-	PageSize int
-	Status   string
-	UserID   int64
-	Model    string
-	Days     int
-}
-
-type WorkbenchTaskPage struct {
-	Items    []WorkbenchTaskSummary `json:"items"`
-	Total    int64                  `json:"total"`
-	Page     int                    `json:"page"`
-	PageSize int                    `json:"page_size"`
-	Pages    int64                  `json:"pages"`
-}
-
-type WorkbenchConfig struct {
-	ChatEnabled          bool                                       `json:"chat_enabled"`
-	OfficeEnabled        bool                                       `json:"office_enabled"`
-	SearchEnabled        bool                                       `json:"search_enabled"`
-	SearchProviderStatus WorkbenchSearchProviderStatus              `json:"search_provider_status,omitempty"`
-	FilesEnabled         bool                                       `json:"files_enabled"`
-	ImageStudioEnabled   bool                                       `json:"image_studio_enabled"`
-	ImageStudioGroupID   int64                                      `json:"image_studio_group_id"`
-	AgentGroupID         int64                                      `json:"agent_group_id"`
-	ModelProfiles        map[string]DesktopAgentModelProfileBinding `json:"model_profiles"`
-	agentSelection       workbenchAgentConfig
-}
-
-type WorkbenchAdminRepository interface {
-	Overview(ctx context.Context, since, until time.Time) (*WorkbenchOverview, error)
-	ListTasks(ctx context.Context, filter WorkbenchTaskFilter) (*WorkbenchTaskPage, error)
-}
+var (
+	ErrWorkbenchInvalid               = infraerrors.BadRequest("WORKBENCH_INVALID", "invalid workbench configuration")
+	ErrWorkbenchBrowserNativeRequired = infraerrors.BadRequest("WORKBENCH_BROWSER_NATIVE_REQUIRED", "The chat assistant requires the browser-native workbench")
+	ErrWorkbenchModelUnavailable      = infraerrors.BadRequest("WORKBENCH_MODEL_UNAVAILABLE", "A configured workbench model or reasoning level is unavailable in this group")
+	ErrWorkbenchProfileInvalid        = infraerrors.BadRequest("WORKBENCH_PROFILE_INVALID", "A configured capability profile or restriction is invalid")
+	ErrWorkbenchOutputLimitInvalid    = infraerrors.BadRequest("WORKBENCH_OUTPUT_LIMIT_INVALID", "The workbench output limit is outside the supported range")
+)
 
 type WorkbenchAdminService struct {
-	repo     WorkbenchAdminRepository
 	settings *SettingService
-	groups   GroupRepository
-	gallery  *ImageStudioGalleryService
+	agent    *OfficeAgentService
+	keys     *APIKeyService
 }
 
-func NewWorkbenchAdminService(repo WorkbenchAdminRepository, settings *SettingService, groups GroupRepository) *WorkbenchAdminService {
-	return &WorkbenchAdminService{repo: repo, settings: settings, groups: groups}
-}
-
-func workbenchDaysValid(days int) bool { return days == 7 || days == 30 || days == 90 }
-
-func (s *WorkbenchAdminService) Overview(ctx context.Context, days int) (*WorkbenchOverview, error) {
-	if !workbenchDaysValid(days) {
-		return nil, ErrWorkbenchInvalid
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	until := time.Now().UTC()
-	since := until.AddDate(0, 0, -days)
-	result, err := s.repo.Overview(ctx, since, until)
-	if err != nil {
-		return nil, err
-	}
-	result.Scope, result.Days, result.Since, result.Until = "studio_cloud_jobs", days, since, until
-	denominator := result.Tasks.Completed + result.Tasks.Partial + result.Tasks.Failed
-	if denominator > 0 {
-		rate := float64(result.Tasks.Completed) / float64(denominator)
-		result.SuccessRate = &rate
-	}
-	return result, nil
-}
-
-func (s *WorkbenchAdminService) ListTasks(ctx context.Context, filter WorkbenchTaskFilter) (*WorkbenchTaskPage, error) {
-	if filter.Page < 1 || filter.Page > 10000 || filter.PageSize < 1 || filter.PageSize > 100 || filter.UserID < 0 || filter.Days != 0 && !workbenchDaysValid(filter.Days) {
-		return nil, ErrWorkbenchInvalid
-	}
-	switch filter.Status {
-	case "", StudioJobQueued, StudioJobGenerating, StudioJobSaving, StudioJobCompleted, StudioJobPartial, StudioJobFailed, StudioJobUnknown, StudioJobCancelled:
-	default:
-		return nil, ErrWorkbenchInvalid
-	}
-	filter.Model = strings.TrimSpace(filter.Model)
-	if len(filter.Model) > 128 || !utf8.ValidString(filter.Model) {
-		return nil, ErrWorkbenchInvalid
-	}
-	for _, ch := range filter.Model {
-		if unicode.IsControl(ch) {
-			return nil, ErrWorkbenchInvalid
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	page, err := s.repo.ListTasks(ctx, filter)
-	if err != nil || page == nil {
-		return page, err
-	}
-	for i := range page.Items {
-		page.Items[i].ErrorMessage = SanitizeStudioErrorMessage(page.Items[i].ErrorMessage)
-	}
-	return page, nil
+func NewWorkbenchAdminService(settings *SettingService, agent *OfficeAgentService, keys *APIKeyService) *WorkbenchAdminService {
+	return &WorkbenchAdminService{settings: settings, agent: agent, keys: keys}
 }
 
 func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig, error) {
@@ -216,38 +34,216 @@ func (s *WorkbenchAdminService) GetConfig(ctx context.Context) (*WorkbenchConfig
 	if err != nil {
 		return nil, err
 	}
-	cfg.SearchProviderStatus = s.settings.workbenchSearchProviderStatus(ctx)
+	cfg.applyBrowserOutputLimit(s.agent.cfg.MaxOutputTokens)
+	cfg.BrowserRunLimitMode = cfg.browserRunLimitMode()
+	cfg.BrowserMaxModelCalls, cfg.BrowserMaxToolCalls = cfg.browserRunLimits()
 	return cfg, nil
 }
 
 func (s *WorkbenchAdminService) UpdateConfig(ctx context.Context, cfg WorkbenchConfig) (*WorkbenchConfig, error) {
-	if cfg.ImageStudioGroupID < 0 || cfg.ImageStudioEnabled && cfg.ImageStudioGroupID == 0 || cfg.OfficeEnabled && (!cfg.ChatEnabled || !cfg.FilesEnabled) || cfg.SearchEnabled && !cfg.ChatEnabled {
+	switch cfg.BrowserRunLimitMode {
+	case "", workbenchRunLimitUnlimited, workbenchRunLimitCapped:
+		cfg.BrowserRunLimitMode = cfg.browserRunLimitMode()
+	default:
 		return nil, ErrWorkbenchInvalid
 	}
-	if cfg.ImageStudioEnabled {
-		group, err := s.groups.GetByID(ctx, cfg.ImageStudioGroupID)
-		if err != nil || group == nil || group.Status != StatusActive || !GroupAllowsImageGeneration(group) {
+	cfg.BrowserMaxModelCalls, cfg.BrowserMaxToolCalls = cfg.browserRunLimits()
+	if cfg.BrowserMaxModelCalls < 1 || cfg.BrowserMaxModelCalls > WorkbenchMaxBrowserModelCalls ||
+		cfg.BrowserMaxToolCalls < 1 || cfg.BrowserMaxToolCalls > WorkbenchMaxBrowserToolCalls {
+		return nil, ErrWorkbenchInvalid
+	}
+	switch cfg.OutputLimitMode {
+	case workbenchOutputProvider:
+		if cfg.MaxOutputTokens != nil && *cfg.MaxOutputTokens != 0 {
+			return nil, ErrWorkbenchOutputLimitInvalid
+		}
+		cfg.MaxOutputTokens = nil
+	case workbenchOutputCustom:
+		if cfg.MaxOutputTokens == nil || !validWorkbenchOutputLimit(*cfg.MaxOutputTokens) {
+			return nil, ErrWorkbenchOutputLimitInvalid
+		}
+	case "":
+		if cfg.MaxOutputTokens != nil && !validWorkbenchOutputLimit(*cfg.MaxOutputTokens) {
+			return nil, ErrWorkbenchOutputLimitInvalid
+		}
+	default:
+		return nil, ErrWorkbenchOutputLimitInvalid
+	}
+	if cfg.ChatEnabled && !cfg.BrowserNativeEnabled {
+		return nil, ErrWorkbenchBrowserNativeRequired
+	}
+	if cfg.AgentGroupID < 0 ||
+		(cfg.OfficeEnabled && (!cfg.ChatEnabled || (!cfg.BrowserNativeEnabled && !cfg.FilesEnabled))) ||
+		((cfg.SearchEnabled || cfg.ImageEnabled || cfg.BrowserNativeEnabled) && !cfg.ChatEnabled) ||
+		len(cfg.Models) > 128 || len(cfg.ImageModels) > 64 {
+		return nil, ErrWorkbenchInvalid
+	}
+	seen := make(map[string]bool, len(cfg.Models))
+	for _, model := range cfg.Models {
+		if !officeModelID(model.ID) || seen[model.ID] ||
+			(model.DisplayName != "" && !validWorkbenchLabel(model.DisplayName, 128)) ||
+			(model.DefaultReasoning != "" && !validWorkbenchLabel(model.DefaultReasoning, 32)) ||
+			model.DefaultMaxOutputTokens < 0 || model.DefaultMaxOutputTokens > workbenchModelTokenLimit {
 			return nil, ErrWorkbenchInvalid
 		}
+		seen[model.ID] = true
 	}
-	current, err := s.settings.GetWorkbenchConfig(ctx)
+	if cfg.DefaultModelID != "" && !seen[cfg.DefaultModelID] {
+		return nil, ErrWorkbenchInvalid
+	}
+	seenImages := make(map[string]bool, len(cfg.ImageModels))
+	for _, imgModel := range cfg.ImageModels {
+		if !officeModelID(imgModel.ID) || seenImages[imgModel.ID] ||
+			(imgModel.DisplayName != "" && !validWorkbenchLabel(imgModel.DisplayName, 128)) {
+			return nil, ErrWorkbenchInvalid
+		}
+		seenImages[imgModel.ID] = true
+	}
+	if cfg.DefaultImageModelID != "" && !seenImages[cfg.DefaultImageModelID] {
+		return nil, ErrWorkbenchInvalid
+	}
+	var routes map[string]workbenchModelRoute
+	var imageRoutes map[string]workbenchModelRoute
+	var agentGroup *Group
+	if cfg.ChatEnabled {
+		if cfg.AgentGroupID == 0 || len(cfg.Models) == 0 {
+			return nil, ErrWorkbenchInvalid
+		}
+		var err error
+		agentGroup, routes, err = s.agent.adminWorkbenchGroupAndRoutes(ctx, cfg.AgentGroupID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	imageProfiles := workbenchBuiltinImageProfiles()
+	if cfg.ImageEnabled {
+		if !cfg.BrowserNativeEnabled || len(cfg.ImageModels) == 0 {
+			return nil, ErrWorkbenchInvalid
+		}
+		if !GroupAllowsImageGeneration(agentGroup) {
+			return nil, ErrWorkbenchImageGroupNotAllowed
+		}
+		if cfg.DefaultImageModelID == "" {
+			cfg.DefaultImageModelID = cfg.ImageModels[0].ID
+		}
+		var err error
+		imageRoutes, err = s.agent.workbenchImageRoutes(ctx, agentGroup)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, imgModel := range cfg.ImageModels {
+		_, routable := imageRoutes[imgModel.ID]
+		if cfg.ImageEnabled && (!routable || !isWorkbenchImageModelID(imgModel.ID)) {
+			return nil, ErrWorkbenchImageModelUnavailable
+		}
+		if err := validateWorkbenchImageModelConfig(imgModel, imageProfiles); err != nil {
+			return nil, err
+		}
+	}
+	catalog, err := s.settings.workbenchProfileCatalog(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cfg.AgentGroupID = current.AgentGroupID
-	cfg.ModelProfiles = current.ModelProfiles
-	if cfg.ChatEnabled {
-		if cfg.AgentGroupID <= 0 {
-			return nil, ErrWorkbenchInvalid
+	profiles := catalog.profiles
+	outputLimit := cfg.browserOutputLimit(s.agent.cfg.MaxOutputTokens)
+	for _, model := range cfg.Models {
+		route, routable := routes[model.ID]
+		if cfg.ChatEnabled && (!routable || !isWorkbenchChatModelID(model.ID)) {
+			return nil, ErrWorkbenchModelUnavailable
 		}
-		group, err := s.groups.GetByID(ctx, cfg.AgentGroupID)
-		if err != nil || !managedAgentGroupEligible(group, cfg.AgentGroupID) {
-			return nil, ErrWorkbenchInvalid
+		if err := validateWorkbenchProfileConfig(model, route, routable, profiles, outputLimit); err != nil {
+			return nil, err
+		}
+		if cfg.ChatEnabled && model.DefaultReasoning != "" {
+			resolved, _ := workbenchChatModelInfo(model, route, profiles)
+			if !slices.Contains(resolved.ReasoningEfforts, model.DefaultReasoning) {
+				return nil, ErrWorkbenchModelUnavailable
+			}
 		}
 	}
-	if err := s.settings.UpdateWorkbenchConfig(ctx, cfg); err != nil {
+	if cfg.Models == nil {
+		cfg.Models = []WorkbenchAgentModel{}
+	}
+	saved, cacheKeys, err := s.settings.UpdateWorkbenchConfig(ctx, cfg, catalog.raw)
+	if err != nil {
 		return nil, err
 	}
-	cfg.SearchProviderStatus = s.settings.workbenchSearchProviderStatus(ctx)
-	return &cfg, nil
+	saved.BrowserRunLimitMode = saved.browserRunLimitMode()
+	saved.BrowserMaxModelCalls, saved.BrowserMaxToolCalls = saved.browserRunLimits()
+	if s.keys != nil && len(cacheKeys) > 0 {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for _, key := range cacheKeys {
+			s.keys.deleteAuthCache(ctx, key)
+		}
+	}
+	saved.applyBrowserOutputLimit(s.agent.cfg.MaxOutputTokens)
+	return saved, nil
+}
+
+func validateWorkbenchProfileConfig(model WorkbenchAgentModel, route workbenchModelRoute, routable bool, profiles []WorkbenchModelProfile, outputLimit int) error {
+	invalid := func(field string) error {
+		return ErrWorkbenchProfileInvalid.WithMetadata(map[string]string{"model_id": model.ID, "field": field})
+	}
+	profile, match := resolveWorkbenchModelProfile(model, route, profiles)
+	if model.ProfileID != "" && (profile == nil || profile.ID != model.ProfileID || match == "upstream") {
+		return invalid("profile_id")
+	}
+	restrictions := model.ProfileOverrides
+	if restrictions == nil {
+		return nil
+	}
+	if routable && profile == nil {
+		return invalid("profile_overrides")
+	}
+	var contextWindow, maxInput, maxOutput *int
+	if profile != nil {
+		contextWindow, maxInput, maxOutput = profile.OfficialContextWindow, profile.MaxInputTokens, profile.OfficialMaxOutputTokens
+	}
+	for _, limit := range []struct {
+		field    string
+		value    *int
+		official *int
+	}{
+		{"context_window", restrictions.ContextWindow, contextWindow},
+		{"max_input_tokens", restrictions.MaxInputTokens, maxInput},
+		{"max_output_tokens", restrictions.MaxOutputTokens, maxOutput},
+	} {
+		if limit.value != nil && (*limit.value < 1 || *limit.value > workbenchModelTokenLimit ||
+			limit.official != nil && *limit.value > *limit.official) {
+			return invalid("profile_overrides." + limit.field)
+		}
+	}
+	if restrictions.ContextWindow != nil {
+		resolved, _ := workbenchChatModelInfo(model, route, profiles)
+		if *restrictions.ContextWindow <= max(1, resolved.requestOutputLimit(outputLimit, model)) {
+			return invalid("profile_overrides.context_window")
+		}
+	}
+	if restrictions.SupportsTools != nil && *restrictions.SupportsTools {
+		return invalid("profile_overrides.supports_tools")
+	}
+	if restrictions.SupportsVision != nil && *restrictions.SupportsVision {
+		return invalid("profile_overrides.supports_vision")
+	}
+	if restrictions.ReasoningEfforts != nil {
+		seen := make(map[string]bool)
+		levels := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+		if profile != nil {
+			levels = workbenchReasoningEfforts(route.protocol, profile)
+		}
+		for _, effort := range *restrictions.ReasoningEfforts {
+			if seen[effort] || !slices.Contains(levels, effort) {
+				return invalid("profile_overrides.reasoning_efforts")
+			}
+			seen[effort] = true
+		}
+	}
+	return nil
+}
+
+func validWorkbenchLabel(value string, maxLen int) bool {
+	return len(value) <= maxLen && utf8.ValidString(value) &&
+		strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
 }

@@ -12,10 +12,10 @@ import (
 func TestWorkbenchMessagesPrefersNativeAnthropicRouteAndKeepsCompatibleEndpoint(t *testing.T) {
 	const model = "claude-sonnet-4-6"
 	group := &Group{ID: 12, Platform: PlatformComposite}
-	native := desktopModelAccount(PlatformAnthropic, map[string]any{model: model})
-	compatible := desktopModelAccount(PlatformOpenAI, map[string]any{"claude-compatible": model})
-	mixed := desktopModelAccount(PlatformAntigravity, map[string]any{"claude-mixed": model})
-	accounts := &desktopModelAccounts{accounts: []Account{native, compatible, mixed}}
+	native := workbenchFixtureModelAccount(PlatformAnthropic, map[string]any{model: model})
+	compatible := workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{"claude-compatible": model})
+	mixed := workbenchFixtureModelAccount(PlatformAntigravity, map[string]any{"claude-mixed": model})
+	accounts := &workbenchFixtureModelAccounts{accounts: []Account{native, compatible, mixed}}
 	routes := compositeRouteRepoStub{routes: []CompositeModelRoute{
 		{ID: 1, GroupID: group.ID, Enabled: true, MatchType: CompositeRouteMatchExact, PublicModel: model, Endpoint: CompositeRouteEndpointChatCompletions, TargetPlatform: PlatformOpenAI, UpstreamModel: "claude-compatible"},
 	}}
@@ -34,10 +34,10 @@ func TestWorkbenchMessagesPrefersNativeAnthropicRouteAndKeepsCompatibleEndpoint(
 
 func TestWorkbenchMessagesUsesResponsesCapabilityWithoutLosingBridgedAliases(t *testing.T) {
 	group := &Group{ID: 12, Platform: PlatformComposite}
-	native := desktopModelAccount(PlatformOpenAI, map[string]any{"gpt-6-sol": "gpt-6-sol"})
-	chat := desktopModelAccount(PlatformOpenAI, map[string]any{"chat-public": "gpt-5", "bridge-target": "gpt-5"})
+	native := workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{"gpt-6-sol": "gpt-6-sol"})
+	chat := workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{"chat-public": "gpt-5", "bridge-target": "gpt-5"})
 	chat.Extra = map[string]any{"openai_responses_supported": false}
-	accounts := &desktopModelAccounts{accounts: []Account{native, chat}}
+	accounts := &workbenchFixtureModelAccounts{accounts: []Account{native, chat}}
 	routes := compositeRouteRepoStub{routes: []CompositeModelRoute{
 		{ID: 1, GroupID: group.ID, Enabled: true, MatchType: CompositeRouteMatchExact, PublicModel: "bridge-public", Endpoint: CompositeRouteEndpointResponses, TargetPlatform: PlatformOpenAI, UpstreamModel: "bridge-target"},
 	}}
@@ -45,17 +45,17 @@ func TestWorkbenchMessagesUsesResponsesCapabilityWithoutLosingBridgedAliases(t *
 	require.True(t, ok)
 	choices, err := catalog.modelRoutes(context.Background(), group)
 	require.NoError(t, err)
-	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true}, choices["gpt-6-sol"])
-	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolChatCompletions}, choices["chat-public"])
-	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses}, choices["bridge-public"])
+	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true, upstreamModel: "gpt-6-sol"}, choices["gpt-6-sol"])
+	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolChatCompletions, upstreamModel: "gpt-5"}, choices["chat-public"])
+	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, upstreamModel: "gpt-5"}, choices["bridge-public"])
 }
 
 func TestWorkbenchMessagesSchedulerExcludesTranslatedAndOAuthAccounts(t *testing.T) {
 	const model = "claude-sonnet-4-6"
-	native := desktopModelAccount(PlatformAnthropic, map[string]any{model: model})
+	native := workbenchFixtureModelAccount(PlatformAnthropic, map[string]any{model: model})
 	oauth := native
 	oauth.Type = AccountTypeOAuth
-	compatible := desktopModelAccount(PlatformOpenAI, map[string]any{model: model})
+	compatible := workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{model: model})
 	ctx := context.WithValue(context.Background(), ctxkey.WorkbenchAnthropicMessages, true)
 	scheduler := &GatewayService{}
 	require.True(t, scheduler.isModelSupportedByAccountWithContext(ctx, &native, model))

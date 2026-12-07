@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -18,9 +19,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/setup"
 	"github.com/redis/go-redis/v9"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -53,11 +58,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	settingRepository := repository.NewSettingRepository(client)
 	groupRepository := repository.NewGroupRepository(client, db)
 	proxyRepository := repository.NewProxyRepository(client, db)
-	secretEncryptor, err := repository.NewAESEncryptor(configConfig)
-	if err != nil {
-		return nil, err
-	}
-	settingService := service.ProvideSettingService(scopedAdminKeyRepository, settingRepository, groupRepository, proxyRepository, configConfig, secretEncryptor)
+	settingService := service.ProvideSettingService(scopedAdminKeyRepository, settingRepository, groupRepository, proxyRepository, configConfig)
 	emailCache := repository.NewEmailCache(redisClient)
 	emailService := service.NewEmailService(settingRepository, emailCache)
 	turnstileVerifier := repository.NewTurnstileVerifier()
@@ -93,6 +94,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	userService := service.NewUserService(userRepository, settingRepository, apiKeyAuthCacheInvalidator, billingCache)
 	redeemCache := repository.NewRedeemCache(redisClient)
 	redeemService := service.NewRedeemService(redeemCodeRepository, userRepository, subscriptionService, redeemCache, billingCacheService, client, apiKeyAuthCacheInvalidator, affiliateService)
+	secretEncryptor, err := repository.NewAESEncryptor(configConfig)
+	if err != nil {
+		return nil, err
+	}
 	totpCache := repository.NewTotpCache(redisClient)
 	totpService := service.NewTotpService(userRepository, secretEncryptor, totpCache, settingService, emailService, emailQueueService)
 	userAttributeDefinitionRepository := repository.NewUserAttributeDefinitionRepository(client)
@@ -175,7 +180,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	authCacheInvalidationOutboxRepository := repository.NewAuthCacheInvalidationOutboxRepository(db)
 	authCacheInvalidationWorker := service.ProvideAuthCacheInvalidationWorker(authCacheInvalidationOutboxRepository, apiKeyCache, apiKeyService)
 	opsService := service.ProvideOpsService(opsRepository, settingRepository, configConfig, accountRepository, userRepository, concurrencyService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, opsSystemLogSink, settingService, authCacheInvalidationWorker, apiKeyService)
-	usageHandler := handler.NewUsageHandler(usageService, apiKeyService, opsService, settingService)
+	usageHandler := handler.NewUsageHandler(usageService, apiKeyService, opsService, settingService, channelService)
 	redeemHandler := handler.NewRedeemHandler(redeemService)
 	subscriptionHandler := handler.NewSubscriptionHandler(subscriptionService)
 	announcementRepository := repository.NewAnnouncementRepository(client)
@@ -184,17 +189,53 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	announcementHandler := handler.NewAnnouncementHandler(announcementService)
 	ticketRepository := repository.NewTicketRepository(db)
 	ticketAttachmentRepository := repository.NewTicketAttachmentRepository(db)
-	galleryRepository := repository.NewImageStudioGalleryRepository(db)
-	studioJobRepository := repository.NewStudioJobRepository(db)
 	backupObjectStoreFactory := repository.NewS3BackupStoreFactory()
 	dbDumper := repository.NewPgDumper(configConfig, db)
-	backupService := service.ProvideBackupService(settingRepository, galleryRepository, configConfig, secretEncryptor, backupObjectStoreFactory, dbDumper, leaderLockCache, db)
-	imageStorageFactory := repository.ProvideImageStorageFactory()
-	imageStorageSettingService := service.ProvideImageStorageSettingService(settingRepository, galleryRepository, studioJobRepository, secretEncryptor, backupService, imageStorageFactory, configConfig)
-	galleryObjectStoreFactory := repository.NewImageStudioGalleryObjectStoreFactory()
-	ticketAttachmentService := service.ProvideTicketAttachmentService(ticketAttachmentRepository, imageStorageSettingService, galleryObjectStoreFactory)
+	backupService := service.ProvideBackupService(settingRepository, configConfig, secretEncryptor, backupObjectStoreFactory, dbDumper, leaderLockCache, db)
+	privateObjectStoreFactory := repository.NewPrivateObjectStoreFactory()
+	privateStorageTargetLocker := repository.NewPrivateStorageTargetLocker(db)
+	privateFileStorageService := service.NewPrivateFileStorageService(settingRepository, secretEncryptor, backupService, privateObjectStoreFactory, privateStorageTargetLocker)
+	ticketAttachmentService := service.ProvideTicketAttachmentService(ticketAttachmentRepository, privateFileStorageService, privateObjectStoreFactory)
 	ticketService := service.ProvideTicketService(ticketRepository, ticketAttachmentService)
 	ticketHandler := handler.NewTicketHandler(ticketService, ticketAttachmentService)
+	haHaSearchRepository := repository.NewHaHaSearchRepository(db)
+	haHaSearchService := service.ProvideHaHaSearchService(haHaSearchRepository, settingRepository, secretEncryptor, billingCacheService, apiKeyService, configConfig)
+	contentModerationRepository := repository.NewContentModerationRepository(db)
+	contentModerationHashCache := repository.NewContentModerationHashCache(redisClient)
+	contentModerationService := service.NewContentModerationService(settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService)
+	legacyEngine := securityaudit.NewLegacyModerationAdapter(contentModerationService)
+	configManager := securityaudit.NewConfigManager(db, settingRepository, redisClient, secretEncryptor, configConfig)
+	postgreSQLRepository := securityaudit.NewPostgreSQLRepository(db)
+	redisPayloadStore := securityaudit.NewRedisPayloadStore(redisClient)
+	openAICompatibleScanner := securityaudit.NewOpenAICompatibleScanner()
+	atomicMetrics := securityaudit.NewAtomicMetrics()
+	promptService := securityaudit.NewPromptService(configManager, postgreSQLRepository, redisPayloadStore, openAICompatibleScanner, atomicMetrics)
+	coordinator := securityaudit.NewCoordinator(legacyEngine, promptService)
+	haHaSearchHandler := handler.NewHaHaSearchHandler(haHaSearchService, coordinator)
+	browserModelOperationRepository := repository.NewBrowserModelOperationRepository(db)
+	browserModelOperations := service.ProvideBrowserModelOperations(browserModelOperationRepository)
+	browserModelOperationHandler := handler.NewBrowserModelOperationHandler(browserModelOperations, apiKeyService, settingService, configConfig)
+	nativeConversationSyncRepository := repository.NewNativeConversationSyncRepository(db)
+	nativeConversationSyncService := service.NewNativeConversationSyncService(nativeConversationSyncRepository)
+	nativeConversationSyncHandler := handler.NewNativeConversationSyncHandler(nativeConversationSyncService)
+	nativeProjectsRepository := repository.NewNativeProjectsRepository(db)
+	nativeProjectsService := service.NewNativeProjectsService(nativeProjectsRepository)
+	nativeProjectsHandler := handler.NewNativeProjectsHandler(nativeProjectsService)
+	nativeProjectFilesRepository := repository.NewNativeProjectFilesRepository(db)
+	officeResourcesRepository := repository.NewOfficeResourcesRepository(db)
+	officeResourcesService := service.ProvideOfficeResourcesService(officeResourcesRepository, privateFileStorageService, privateObjectStoreFactory)
+	nativeProjectFilesService := service.NewNativeProjectFilesService(nativeProjectFilesRepository, privateFileStorageService, officeResourcesService, privateObjectStoreFactory)
+	nativeProjectFilesHandler := handler.NewNativeProjectFilesHandler(nativeProjectFilesService)
+	nativeWebReadRepository := repository.NewNativeWebReadRepository(db)
+	nativeWebReadService := service.ProvideNativeWebReadService(nativeWebReadRepository, settingService)
+	nativeWebReadHandler := handler.NewNativeWebReadHandler(nativeWebReadService)
+	nativeOperationPayloadService := service.NewNativeOperationPayloadService(haHaSearchService, nativeWebReadService)
+	nativeOperationPayloadHandler := handler.NewNativeOperationPayloadHandler(nativeOperationPayloadService)
+	officeAgentRepository := repository.NewOfficeAgentRepository(db)
+	groupService := service.NewGroupService(groupRepository, apiKeyAuthCacheInvalidator)
+	officeAgentService := service.ProvideOfficeAgentService(officeAgentRepository, configConfig, settingService, groupService, apiKeyService, accountRepository, compositeModelRouteRepository, channelService, officeResourcesService, haHaSearchService, secretEncryptor, timingWheelService)
+	officeAgentHandler := handler.NewOfficeAgentHandler(officeAgentService)
+	officeResourcesHandler := handler.NewOfficeResourcesHandler(officeResourcesService, officeAgentService)
 	channelMonitorRepository := repository.NewChannelMonitorRepository(client, db)
 	channelMonitorService := service.ProvideChannelMonitorService(channelMonitorRepository, secretEncryptor, settingService)
 	channelMonitorUserHandler := handler.NewChannelMonitorUserHandler(channelMonitorService, settingService)
@@ -206,11 +247,6 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	dashboardService := service.NewDashboardService(usageLogRepository, dashboardAggregationRepository, dashboardStatsCache, configConfig)
 	dashboardAggregationService := service.ProvideDashboardAggregationService(dashboardAggregationRepository, timingWheelService, leaderLockCache, db, configConfig, settingRepository)
 	dashboardHandler := admin.NewDashboardHandler(dashboardService, dashboardAggregationService)
-	workbenchAdminRepository := repository.NewWorkbenchAdminRepository(db)
-	imageStudioGalleryService := service.ProvideImageStudioGalleryService(galleryRepository, imageStorageSettingService, galleryObjectStoreFactory)
-	desktopAgentProfileCatalogService := service.ProvideDesktopAgentProfileCatalogService(configConfig, settingService)
-	workbenchAdminService := service.ProvideWorkbenchAdminService(workbenchAdminRepository, settingService, groupRepository, imageStudioGalleryService)
-	workbenchHandler := admin.NewWorkbenchHandler(workbenchAdminService)
 	adminGroupRepository := repository.NewAdminGroupRepository(client, db)
 	adminAccountRepository := repository.NewAdminAccountRepository(client, db, schedulerCache)
 	proxyExitInfoProber := repository.NewProxyExitInfoProber(configConfig)
@@ -226,7 +262,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	openAIReferralClient := repository.NewOpenAIReferralClient(privacyClientFactory)
 	openAIQuotaService := service.ProvideOpenAIQuotaService(accountRepository, proxyRepository, openAITokenProvider, privacyClientFactory, openAIReferralClient, openAIGatewayService)
 	usageCache := service.NewUsageCache()
-	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, geminiQuotaService, antigravityQuotaFetcher, grokQuotaFetcher, grokQuotaService, openAIQuotaService, usageCache, identityCache, tlsFingerprintProfileService, openAIGatewayService)
+	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, geminiQuotaService, antigravityQuotaFetcher, grokQuotaFetcher, grokQuotaService, openAIQuotaService, usageCache, identityCache, tlsFingerprintProfileService, openAIGatewayService, opsService)
 	pluginRepository := repository.NewPluginRepository(db)
 	pluginHostInfo := providePluginHostInfo(buildInfo)
 	pluginKVStore := repository.NewPluginKVStore(redisClient)
@@ -236,9 +272,15 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	accountHandler := admin.ProvideAccountHandler(configConfig, adminService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, rateLimitService, accountUsageService, accountTestService, concurrencyService, crsSyncService, sessionLimitCache, rpmCache, compositeTokenCacheInvalidator, grokQuotaService)
 	adminAnnouncementHandler := admin.NewAnnouncementHandler(announcementService)
 	adminTicketHandler := admin.NewTicketHandler(ticketService, ticketAttachmentService)
+	workbenchAdminService := service.NewWorkbenchAdminService(settingService, officeAgentService, apiKeyService)
+	workbenchHandler := admin.NewWorkbenchHandler(workbenchAdminService, privateFileStorageService)
 	dataManagementService := service.NewDataManagementService()
 	dataManagementHandler := admin.NewDataManagementHandler(dataManagementService)
+	imageStorageFactory := repository.ProvideImageStorageFactory()
+	imageStorageSettingService := service.ProvideImageStorageSettingService(settingRepository, secretEncryptor, backupService, imageStorageFactory, configConfig)
 	backupHandler := admin.NewBackupHandler(backupService, userService, imageStorageSettingService)
+	rawdataControl := provideRawdataControl(db, redisClient, secretEncryptor, configConfig)
+	rawdataHandler := admin.NewRawdataHandler(rawdataControl)
 	oAuthHandler := admin.NewOAuthHandler(oAuthService)
 	openAIOAuthHandler := admin.NewOpenAIOAuthHandler(openAIOAuthService, adminService, openAIQuotaService, rateLimitService)
 	geminiOAuthHandler := admin.NewGeminiOAuthHandler(geminiOAuthService)
@@ -289,16 +331,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorRequestTemplateRepository := repository.NewChannelMonitorRequestTemplateRepository(client, db)
 	channelMonitorRequestTemplateService := service.NewChannelMonitorRequestTemplateService(channelMonitorRequestTemplateRepository)
 	channelMonitorRequestTemplateHandler := admin.NewChannelMonitorRequestTemplateHandler(channelMonitorRequestTemplateService)
-	contentModerationRepository := repository.NewContentModerationRepository(db)
-	contentModerationHashCache := repository.NewContentModerationHashCache(redisClient)
-	contentModerationService := service.NewContentModerationService(settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService)
 	contentModerationHandler := admin.NewContentModerationHandler(contentModerationService)
-	configManager := securityaudit.NewConfigManager(db, settingRepository, redisClient, secretEncryptor, configConfig)
-	postgreSQLRepository := securityaudit.NewPostgreSQLRepository(db)
-	redisPayloadStore := securityaudit.NewRedisPayloadStore(redisClient)
-	openAICompatibleScanner := securityaudit.NewOpenAICompatibleScanner()
-	atomicMetrics := securityaudit.NewAtomicMetrics()
-	promptService := securityaudit.NewPromptService(configManager, postgreSQLRepository, redisPayloadStore, openAICompatibleScanner, atomicMetrics)
 	promptAdminHandler := securityaudit.NewPromptAdminHandler(promptService)
 	paymentHandler := admin.NewPaymentHandler(paymentService, paymentConfigService)
 	affiliateHandler := admin.NewAffiliateHandler(affiliateService, adminService)
@@ -310,12 +343,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	openCodeGoUsageService := service.ProvideOpenCodeGoUsageService(accountRepository, httpUpstream, settingService, leaderLockCache, db)
 	idempotencyCoordinator := service.ProvideIdempotencyCoordinator(idempotencyRepository, configConfig)
 	claudeResetCreditService := service.ProvideClaudeResetCreditService(accountRepository, claudeTokenProvider, proxyRepository, settingService, idempotencyCoordinator, leaderLockCache)
-	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, workbenchHandler, adminUserHandler, groupHandler, accountHandler, adminAnnouncementHandler, adminTicketHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, systemHandler, adminSubscriptionHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, pluginHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, channelMonitorHandler, channelMonitorRequestTemplateHandler, contentModerationHandler, promptAdminHandler, paymentHandler, affiliateHandler, complianceHandler, auditLogHandler, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, claudeResetCreditService)
+	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, adminAnnouncementHandler, adminTicketHandler, workbenchHandler, dataManagementHandler, backupHandler, rawdataHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, systemHandler, adminSubscriptionHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, pluginHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, channelMonitorHandler, channelMonitorRequestTemplateHandler, contentModerationHandler, promptAdminHandler, paymentHandler, affiliateHandler, complianceHandler, auditLogHandler, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, claudeResetCreditService)
 	usageRecordWorkerPool := service.NewUsageRecordWorkerPool(configConfig)
 	userMsgQueueCache := repository.NewUserMsgQueueCache(redisClient)
 	userMessageQueueService := service.ProvideUserMessageQueueService(userMsgQueueCache, rpmCache, configConfig)
-	legacyEngine := securityaudit.NewLegacyModerationAdapter(contentModerationService)
-	coordinator := securityaudit.NewCoordinator(legacyEngine, promptService)
 	geminiCachedContentRepository := repository.NewGeminiCachedContentRepository(db)
 	geminiCachedContentService := service.ProvideGeminiCachedContentService(geminiCachedContentRepository, geminiMessagesCompatService, configConfig)
 	gatewayHandler := handler.ProvideGatewayHandler(gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool, errorPassthroughService, contentModerationService, userMessageQueueService, configConfig, settingService, coordinator, geminiCachedContentService)
@@ -345,35 +376,16 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageDownloadService := service.NewBatchImageDownloadService(batchImageRepository, accountRepository, batchImageDownloadLimiter, configConfig)
 	batchImageCleanupService := service.ProvideBatchImageCleanupService(batchImageRepository, accountRepository, configConfig)
 	batchImageHandler := handler.ProvideBatchImageHandler(batchImagePublicService, batchImageDownloadService, batchImageCleanupService, openAIGatewayHandler)
-	groupService := service.NewGroupService(groupRepository, apiKeyAuthCacheInvalidator)
-	desktopAgentHandler := handler.ProvideDesktopAgentHandler(settingService, userService, groupService, apiKeyService, accountRepository, compositeModelRouteRepository, channelService, desktopAgentProfileCatalogService)
-	desktopReleaseObjectStoreFactory := repository.NewDesktopReleaseObjectStoreFactory()
-	desktopReleaseStorageService := service.NewDesktopReleaseStorageService(settingRepository, backupService, desktopReleaseObjectStoreFactory)
-	desktopReleaseStorageHandler := handler.NewDesktopReleaseStorageHandler(desktopReleaseStorageService)
-	desktopAuthCodeStore := repository.NewDesktopAuthCodeStore(redisClient)
-	desktopAuthService := service.NewDesktopAuthService(desktopAuthCodeStore, userRepository, authService, settingService)
-	desktopAuthHandler := handler.NewDesktopAuthHandler(desktopAuthService)
-	imageStudioPricingService := service.NewImageStudioPricingService(billingService, modelPricingResolver, userGroupRateRepository)
-	imageStudioHandler := handler.ProvideImageStudioHandler(apiKeyService, settingService, groupService, imageStudioPricingService, gatewayService)
-	studioJobService := service.NewStudioJobService(studioJobRepository, imageStudioGalleryService, imageStorageSettingService, apiKeyService, gatewayService)
-	imageStudioGalleryHandler := handler.ProvideImageStudioGalleryHandler(imageStudioGalleryService, studioJobService)
-	studioJobHandler := handler.NewStudioJobHandler(studioJobService, imageStudioHandler)
-	officeAgentRepository := repository.NewOfficeAgentRepository(db)
-	officeResourcesRepository := repository.NewOfficeResourcesRepository(db)
-	officeResourcesService := service.ProvideOfficeResourcesService(officeResourcesRepository, imageStorageSettingService, galleryObjectStoreFactory, imageStudioGalleryService)
-	officeAgentService := service.ProvideOfficeAgentService(officeAgentRepository, configConfig, settingService, groupService, apiKeyService, accountRepository, compositeModelRouteRepository, channelService, desktopAgentProfileCatalogService, officeResourcesService, billingCacheService, secretEncryptor, timingWheelService)
-	officeAgentHandler := handler.NewOfficeAgentHandler(officeAgentService)
-	officeResourcesHandler := handler.NewOfficeResourcesHandler(officeResourcesService, officeAgentService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
 	openAIQuotaAutoResetService := service.ProvideOpenAIQuotaAutoResetService(accountRepository, openAIQuotaService, rateLimitService, idempotencyCoordinator, auditLogService, settingService, leaderLockCache)
-	handlers := handler.ProvideHandlers(authHandler, userHandler, mcpoAuthHandler, apiKeyHandler, usageHandler, redeemHandler, subscriptionHandler, announcementHandler, ticketHandler, channelMonitorUserHandler, channelMonitorV2Handler, adminHandlers, gatewayHandler, openAIGatewayHandler, handlerSettingHandler, totpHandler, passkeyHandler, handlerPaymentHandler, paymentWebhookHandler, availableChannelHandler, modelPlazaHandler, asyncImageHandler, batchImageHandler, desktopAgentHandler, desktopReleaseStorageHandler, desktopAuthHandler, imageStudioHandler, imageStudioGalleryHandler, studioJobHandler, officeAgentHandler, officeResourcesHandler, idempotencyCoordinator, idempotencyCleanupService, openAIQuotaAutoResetService)
+	handlers := handler.ProvideHandlers(authHandler, userHandler, mcpoAuthHandler, apiKeyHandler, usageHandler, redeemHandler, subscriptionHandler, announcementHandler, ticketHandler, haHaSearchHandler, browserModelOperationHandler, nativeConversationSyncHandler, nativeProjectsHandler, nativeProjectFilesHandler, nativeWebReadHandler, nativeOperationPayloadHandler, officeAgentHandler, officeResourcesHandler, channelMonitorUserHandler, channelMonitorV2Handler, adminHandlers, gatewayHandler, openAIGatewayHandler, handlerSettingHandler, totpHandler, passkeyHandler, handlerPaymentHandler, paymentWebhookHandler, availableChannelHandler, modelPlazaHandler, asyncImageHandler, batchImageHandler, idempotencyCoordinator, idempotencyCleanupService, openAIQuotaAutoResetService)
 	jwtAuthMiddleware := middleware.NewJWTAuthMiddleware(authService, userService, settingService, auditLogService)
 	optionalJWTAuthMiddleware := middleware.NewOptionalJWTAuthMiddleware(authService, userService, settingService, auditLogService)
 	adminAuthMiddleware := middleware.NewAdminAuthMiddleware(authService, userService, settingService, auditLogService)
 	apiKeyAuthMiddleware := middleware.NewAPIKeyAuthMiddleware(apiKeyService, subscriptionService, configConfig)
 	auditLogMiddleware := middleware.NewAuditLogMiddleware(auditLogService)
 	stepUpAuthMiddleware := middleware.NewStepUpAuthMiddleware(totpService, userService, settingService)
-	engine := server.ProvideRouter(configConfig, handlers, jwtAuthMiddleware, optionalJWTAuthMiddleware, adminAuthMiddleware, apiKeyAuthMiddleware, auditLogMiddleware, stepUpAuthMiddleware, apiKeyService, subscriptionService, opsService, settingService, compositeRouteResolver, redisClient, studioJobService, officeAgentService)
+	engine := server.ProvideRouter(configConfig, handlers, jwtAuthMiddleware, optionalJWTAuthMiddleware, adminAuthMiddleware, apiKeyAuthMiddleware, auditLogMiddleware, stepUpAuthMiddleware, apiKeyService, subscriptionService, opsService, settingService, compositeRouteResolver, redisClient)
 	httpServer := server.ProvideHTTPServer(configConfig, engine)
 	opsMetricsCollector := service.ProvideOpsMetricsCollector(opsRepository, settingRepository, accountRepository, concurrencyService, db, redisClient, configConfig)
 	opsAggregationService := service.ProvideOpsAggregationService(opsRepository, settingRepository, db, redisClient, configConfig)
@@ -394,11 +406,12 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorRunner := service.ProvideChannelMonitorRunner(channelMonitorService, settingService, channelMonitorQuotaFetcher)
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService)
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, desktopAgentProfileCatalogService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, imageStudioGalleryService, officeResourcesService, studioJobService, ticketAttachmentService, paymentOrderExpiryService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, claudeCodeVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, geminiCachedContentService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, usageBillingLaneCombiner, balanceNotifyService, digestSessionStore, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, ticketAttachmentService, paymentOrderExpiryService, haHaSearchService, browserModelOperations, nativeWebReadService, officeResourcesService, channelMonitorRunner, channelMonitorV2Aggregator, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, ollamaCloudUsageService, openCodeGoUsageService, auditLogService, openAIQuotaAutoResetService, promptService, pluginManager)
 	application := &Application{
 		Server:        httpServer,
 		PromptAudit:   promptService,
 		PluginManager: pluginManager,
+		Rawdata:       rawdataControl,
 		Cleanup:       v,
 	}
 	return application, nil
@@ -410,6 +423,7 @@ type Application struct {
 	Server        *http.Server
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
+	Rawdata       *service.RawdataControl
 	Cleanup       func()
 }
 
@@ -430,6 +444,21 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 		Version:   buildInfo.Version,
 		BuildType: buildInfo.BuildType,
 	}
+}
+
+func provideRawdataControl(db *sql.DB, rdb *redis.Client, encryptor service.SecretEncryptor, cfg *config.Config) *service.RawdataControl {
+	resolveDir := func() string {
+		if dir := strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_SPOOL_DIR")); dir != "" {
+			return dir
+		}
+		return filepath.Join(setup.GetDataDir(), "gateway-rawdata")
+	}
+	node := strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_NODE"))
+	if node == "" {
+		node, _ = os.Hostname()
+	}
+	notifications := repository.NewRawdataConfigNotifications(rdb)
+	return service.NewRawdataControl(db, notifications, encryptor, cfg.Totp.EncryptionKeyConfigured, resolveDir, node, repository.NewRawdataS3Store)
 }
 
 func provideCleanup(
@@ -459,7 +488,6 @@ func provideCleanup(
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
 	pricing *service.PricingService,
-	desktopProfiles *service.DesktopAgentProfileCatalogService,
 	emailQueue *service.EmailQueueService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
@@ -475,11 +503,12 @@ func provideCleanup(
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
 	backupSvc *service.BackupService,
-	gallery *service.ImageStudioGalleryService,
-	officeResources *service.OfficeResourcesService,
-	studioJobs *service.StudioJobService,
 	ticketAttachments *service.TicketAttachmentService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
+	haHaSearch *service.HaHaSearchService,
+	browserModel *service.BrowserModelOperations,
+	nativeWebRead *service.NativeWebReadService,
+	officeResources *service.OfficeResourcesService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
@@ -494,6 +523,16 @@ func provideCleanup(
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if browserModel != nil {
+			if err := browserModel.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] BrowserModelOperations stopped with error: %v", err)
+			}
+		}
+		if nativeWebRead != nil {
+			if err := nativeWebRead.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] NativeWebRead stopped with error: %v", err)
+			}
+		}
 
 		type cleanupStep struct {
 			name string
@@ -505,12 +544,6 @@ func provideCleanup(
 				if ticketAttachments != nil {
 					ticketAttachments.Stop()
 				}
-				return nil
-			}},
-			{"StudioJobService", func() error { studioJobs.Stop(); return nil }},
-			{"OfficeResourcesService", func() error { officeResources.Stop(); return nil }},
-			{"ImageStudioGalleryService", func() error {
-				gallery.StopCleaner()
 				return nil
 			}},
 			{"DigestSessionStore", func() error {
@@ -681,12 +714,6 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"DesktopAgentProfileCatalogService", func() error {
-				if desktopProfiles != nil {
-					desktopProfiles.Stop()
-				}
-				return nil
-			}},
 			{"PricingService", func() error {
 				pricing.Stop()
 				return nil
@@ -752,6 +779,16 @@ func provideCleanup(
 			{"PaymentOrderExpiryService", func() error {
 				if paymentOrderExpiry != nil {
 					paymentOrderExpiry.Stop()
+				}
+				return nil
+			}},
+			{"OfficeResources", func() error {
+				officeResources.Stop()
+				return nil
+			}},
+			{"HaHaSearch", func() error {
+				if haHaSearch != nil {
+					haHaSearch.Stop()
 				}
 				return nil
 			}},

@@ -9,6 +9,7 @@ type APIKeyAuthSnapshot struct {
 	UserID      int64                    `json:"user_id"`
 	GroupID     *int64                   `json:"group_id,omitempty"`
 	Name        string                   `json:"name"`
+	Purpose     string                   `json:"purpose,omitempty"`
 	Status      string                   `json:"status"`
 	IPWhitelist []string                 `json:"ip_whitelist,omitempty"`
 	IPBlacklist []string                 `json:"ip_blacklist,omitempty"`
@@ -30,15 +31,12 @@ type APIKeyAuthSnapshot struct {
 
 // APIKeyAuthUserSnapshot 用户快照
 type APIKeyAuthUserSnapshot struct {
-	ID                   int64   `json:"id"`
-	Status               string  `json:"status"`
-	Role                 string  `json:"role"`
-	Balance              float64 `json:"balance"`
-	BalanceCredits       int64   `json:"balance_credits,omitempty"`
-	FrozenBalance        float64 `json:"frozen_balance,omitempty"`
-	FrozenBalanceCredits int64   `json:"frozen_balance_credits,omitempty"`
-	Concurrency          int     `json:"concurrency"`
-	AllowedGroups        []int64 `json:"allowed_groups,omitempty"`
+	ID            int64   `json:"id"`
+	Status        string  `json:"status"`
+	Role          string  `json:"role"`
+	Balance       float64 `json:"balance"`
+	Concurrency   int     `json:"concurrency"`
+	AllowedGroups []int64 `json:"allowed_groups,omitempty"`
 
 	// Balance notification fields (required for CheckBalanceAfterDeduction)
 	Email                      string             `json:"email"`

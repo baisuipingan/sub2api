@@ -152,7 +152,7 @@ func ticketAttachmentFixture(repo *ticketAttachmentRepoStub, store *ticketAttach
 				*store.targetReleased = true
 			}
 		}, nil
-	}, func(context.Context, *config.ImageStorageConfig) (GalleryObjectStore, error) { return store, nil })
+	}, func(context.Context, *config.ImageStorageConfig) (PrivateObjectStore, error) { return store, nil })
 }
 func TestTicketAttachmentPreflightAndLimitsBeforeS3(t *testing.T) {
 	repo := &ticketAttachmentRepoStub{preflightErr: ErrTicketOpenLimit}

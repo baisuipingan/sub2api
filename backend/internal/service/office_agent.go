@@ -20,14 +20,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
 )
 
 var (
-	ErrOfficeDisabled     = errors.New("office agent pilot is disabled")
-	ErrOfficeUnauthorized = errors.New("office agent credential is invalid or expired")
-	ErrOfficeRouteChanged = errors.New("workbench key, group or public model changed")
-	ErrOfficeCapacity     = errors.New("office agent model capacity is exhausted")
+	ErrOfficeDisabled         = errors.New("office agent pilot is disabled")
+	ErrOfficeUnauthorized     = errors.New("office agent credential is invalid or expired")
+	ErrOfficeRouteChanged     = errors.New("workbench key, group or public model changed")
+	ErrOfficeCapacity         = errors.New("office agent model capacity is exhausted")
+	ErrOfficeAgentKeyDisabled = infraerrors.Forbidden("API_KEY_DISABLED", "workbench API key is disabled")
 )
 
 const officeLeaseDuration = 90 * time.Second
@@ -39,10 +41,9 @@ type OfficeAgentService struct {
 	cfg                   config.OfficeAgentConfig
 	repo                  OfficeAgentRepository
 	settings              *SettingService
-	billingCache          *BillingCacheService
+	search                *HaHaSearchService
 	groups                *GroupService
-	catalog               DesktopAgentModelCatalog
-	profiles              *DesktopAgentProfileCatalogService
+	catalog               WorkbenchModelCatalog
 	resources             *OfficeResourcesService
 	pinInputs             func(context.Context, int64, string) error
 	mu                    sync.RWMutex
@@ -50,6 +51,7 @@ type OfficeAgentService struct {
 	modelRequestBodyLimit int64
 	modelSlots            chan struct{}
 	officeNodeEncryptor   SecretEncryptor
+	workbenchKey          func(context.Context, int64, *Group) (int64, error)
 	resolve               func(context.Context, int64, string) (int64, int64, error)
 	authorize             func(context.Context, OfficeRun) (string, error)
 }
@@ -86,26 +88,30 @@ func NewOfficeAgentService(repo OfficeAgentRepository, cfg *config.Config, setti
 		}
 		return group, nil
 	}
+	s.workbenchKey = func(ctx context.Context, userID int64, group *Group) (int64, error) {
+		if keys == nil {
+			return 0, ErrOfficeDisabled
+		}
+		key, err := keys.GetWorkbenchKey(ctx, userID, group.ID)
+		if err != nil {
+			return 0, err
+		}
+		key, err = keys.GetByID(ctx, key.ID)
+		if err != nil {
+			return 0, err
+		}
+		if err := checkOfficeAgentKey(key, userID, group); err != nil {
+			return 0, err
+		}
+		return key.ID, nil
+	}
 	s.resolve = func(ctx context.Context, userID int64, model string) (int64, int64, error) {
 		group, err := currentGroup(ctx, model)
 		if err != nil {
 			return 0, 0, err
 		}
-		key, _, err := keys.GetDesktopAgentCredential(ctx, userID, group.ID)
-		if errors.Is(err, ErrDesktopAgentPolicyChanged) {
-			return 0, 0, ErrOfficeRouteChanged
-		}
-		if err != nil {
-			return 0, 0, err
-		}
-		key, err = keys.GetByID(ctx, key.ID)
-		if err != nil {
-			return 0, 0, err
-		}
-		if !officeKeyMatches(key, userID, group) {
-			return 0, 0, ErrOfficeRouteChanged
-		}
-		return key.ID, group.ID, nil
+		keyID, err := s.workbenchKey(ctx, userID, group)
+		return keyID, group.ID, err
 	}
 	s.authorize = func(ctx context.Context, run OfficeRun) (string, error) {
 		var group *Group
@@ -119,7 +125,13 @@ func NewOfficeAgentService(repo OfficeAgentRepository, cfg *config.Config, setti
 			return "", ErrOfficeRouteChanged
 		}
 		key, err := keys.GetByID(ctx, run.APIKeyID)
-		if err != nil || !officeKeyMatches(key, run.UserID, group) {
+		if err != nil {
+			return "", ErrOfficeRouteChanged
+		}
+		if err := checkOfficeAgentKey(key, run.UserID, group); err != nil {
+			if run.BrowserDriven {
+				return "", err
+			}
 			return "", ErrOfficeRouteChanged
 		}
 		if group.IsExclusive || key.User.RestrictPublicGroups {
@@ -134,10 +146,23 @@ func NewOfficeAgentService(repo OfficeAgentRepository, cfg *config.Config, setti
 	return s
 }
 
-func officeKeyMatches(key *APIKey, userID int64, group *Group) bool {
-	return key != nil && key.UserID == userID && key.KeyType == APIKeyTypeSystem && key.Purpose == APIKeyPurposeDesktopAgent &&
-		key.Key != "" && key.IsActive() && !key.IsExpired() && !key.IsQuotaExhausted() && key.GroupID != nil && *key.GroupID == group.ID &&
-		key.User != nil && key.User.IsActive()
+func checkOfficeAgentKey(key *APIKey, userID int64, group *Group) error {
+	if key == nil || key.UserID != userID || key.Purpose != APIKeyPurposeWorkbench ||
+		key.Key == "" || key.GroupID == nil || *key.GroupID != group.ID || key.User == nil {
+		return ErrOfficeRouteChanged
+	}
+	switch {
+	case !key.User.IsActive():
+		return ErrUserNotActive
+	case key.Status == StatusAPIKeyExpired || key.IsExpired():
+		return ErrAPIKeyExpired
+	case key.Status == StatusAPIKeyQuotaExhausted || key.IsQuotaExhausted():
+		return ErrAPIKeyQuotaExhausted
+	case !key.IsActive():
+		return ErrOfficeAgentKeyDisabled
+	default:
+		return nil
+	}
 }
 
 func (s *OfficeAgentService) BindGatewayRouter(router http.Handler) {
@@ -148,6 +173,18 @@ func (s *OfficeAgentService) BindGatewayRouter(router http.Handler) {
 
 // ModelRequestBodyLimit is the effective ingress limit of /v1/chat/completions.
 func (s *OfficeAgentService) ModelRequestBodyLimit() int64 { return s.modelRequestBodyLimit }
+
+func (s *OfficeAgentService) currentWorkbenchOutputLimit(ctx context.Context) (int, error) {
+	var cfg *WorkbenchConfig
+	if s.settings != nil {
+		var err error
+		cfg, err = s.settings.GetWorkbenchConfig(ctx)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return cfg.workerOutputLimit(s.cfg.MaxOutputTokens), nil
+}
 
 func (s *OfficeAgentService) Enabled() bool {
 	if s == nil || !s.cfg.Enabled || s.cfg.Validate() != nil || s.repo == nil {
@@ -180,6 +217,14 @@ func (s *OfficeAgentService) SubmitPilot(ctx context.Context, userID int64, in O
 	}
 	keyID, groupID, err := s.resolve(ctx, userID, in.Model)
 	if err != nil {
+		if errors.Is(err, ErrAPIKeyExpired) || errors.Is(err, ErrAPIKeyQuotaExhausted) ||
+			errors.Is(err, ErrOfficeAgentKeyDisabled) || errors.Is(err, ErrUserNotActive) {
+			return nil, ErrOfficeRouteChanged
+		}
+		return nil, err
+	}
+	maxOutput, err := s.currentWorkbenchOutputLimit(ctx)
+	if err != nil {
 		return nil, err
 	}
 	_, err = s.repo.GetConversation(ctx, userID, in.ConversationID)
@@ -202,8 +247,7 @@ func (s *OfficeAgentService) SubmitPilot(ctx context.Context, userID int64, in O
 		UserID: userID, ConversationID: in.ConversationID, RunID: in.RunID,
 		IdempotencyKey: in.RunID, RequestHash: officeDigest(encoded), APIKeyID: keyID,
 		GroupID: groupID, Model: in.Model, UserContent: content,
-		Limits: OfficeRunLimits{MaxModelCalls: s.cfg.MaxModelCalls, MaxToolCalls: s.cfg.MaxToolCalls,
-			MaxOutputTokens: s.cfg.MaxOutputTokens, MaxRunSeconds: s.cfg.MaxRunSeconds},
+		Limits: s.workbenchTurnLimits(maxOutput),
 	})
 	return run, err
 }
@@ -464,7 +508,6 @@ func (s *OfficeAgentService) ClaimPreset(ctx context.Context, owner, preset stri
 // body. It fences future work while keeping original paid inbox deposits valid.
 func (s *OfficeAgentService) Suspend(ctx context.Context, lease OfficeRunLease, code string) (*OfficeRun, error) {
 	messages := map[string]string{
-		"BILLING_PENDING":              "上一轮模型已完成，计费记录仍在入账；本步骤尚未调用，任务已暂停",
 		"RUN_TIMEOUT":                  "任务达到时间上限，已停止后续操作；已发出的调用不会自动重发",
 		"MODEL_STREAM_INCOMPLETE":      "模型响应中断，结果尚未确认；已停止后续操作，不会自动重发",
 		"ARTIFACT_PUBLICATION_UNKNOWN": "成果归档结果尚未确认；已停止后续操作，请检查文件记录",

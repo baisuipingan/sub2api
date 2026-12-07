@@ -18,9 +18,14 @@ describe('TablePageLayout responsive table scrolling', () => {
     const baseBlock = tableWrapperBlocks.find(([selector]) => !selector.includes('.mobile-mode'))
     const mobileBlocks = tableWrapperBlocks.filter(([selector]) => selector.includes('.mobile-mode'))
 
-    expect(baseBlock?.[2]).toContain('overflow-x-auto')
+    expect(baseBlock?.[2]).toMatch(/overflow-x:\s*auto/)
     expect(mobileBlocks.every(([, , declarations]) => !declarations.includes('overflow-visible'))).toBe(
       true
     )
+  })
+
+  it('does not use :global(.dark), which the scoped compiler drops', () => {
+    expect(componentSource).not.toContain(':global(.dark)')
+    expect(componentSource).toContain('.dark .table-scroll-container')
   })
 })

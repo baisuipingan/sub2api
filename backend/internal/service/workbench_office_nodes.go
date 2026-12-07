@@ -285,7 +285,7 @@ func recordOfficeNodeProbe(node OfficeNode, status *OfficeNodeStatus, at time.Ti
 }
 
 func (s *OfficeAgentService) probeOfficeNodes() {
-	if !s.Enabled() {
+	if !s.LegacyExecutionEnabled(context.Background()) {
 		return
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)

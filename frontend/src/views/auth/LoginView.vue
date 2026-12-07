@@ -3,13 +3,17 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
+        <h1 class="text-[28px] font-semibold tracking-tight text-[#121537] dark:text-white">
           {{ t('auth.welcomeBack') }}
-        </h2>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        </h1>
+        <p class="mt-2 text-sm text-[#5F6276] dark:text-dark-400">
           {{ t('auth.signInToAccount') }}
         </p>
       </div>
+      <nav v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" class="auth-switch">
+        <router-link to="/login" class="auth-switch-item is-active">{{ t('auth.signIn') }}</router-link>
+        <router-link to="/register" class="auth-switch-item">{{ t('auth.signUp') }}</router-link>
+      </nav>
       <!-- Login Form -->
       <form @submit.prevent="handleLogin" class="space-y-5">
         <!-- Email Input -->
@@ -196,18 +200,6 @@
       </form>
     </div>
 
-    <!-- Footer -->
-    <template v-if="!backendModeEnabled && publicSettingsLoaded && registrationEnabled" #footer>
-      <p class="text-gray-500 dark:text-dark-400">
-        {{ t('auth.dontHaveAccount') }}
-        <router-link
-          to="/register"
-          class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
-        >
-          {{ t('auth.signUp') }}
-        </router-link>
-      </p>
-    </template>
   </AuthLayout>
 
   <!-- 2FA Modal -->

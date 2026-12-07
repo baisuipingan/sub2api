@@ -1,25 +1,43 @@
 <template>
   <aside
+    :id="appSidebarId"
+    ref="sidebarRef"
     class="sidebar"
+    :inert="!desktopViewport && !mobileOpen"
+    :role="!desktopViewport && mobileOpen ? 'dialog' : undefined"
+    :aria-modal="!desktopViewport && mobileOpen ? true : undefined"
+    :aria-label="t('common.toggleMenu')"
     :class="[
-      sidebarCollapsed ? 'w-[58px]' : 'w-[220px]',
+      sidebarCollapsed ? 'w-[106px] lg:w-[106px]' : 'w-[280px]',
       { '-translate-x-full lg:translate-x-0': !mobileOpen }
     ]"
+    @wheel="handleSidebarWheel"
   >
+    <button
+      type="button"
+      class="sidebar-edge-toggle"
+      :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+      :aria-label="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
+      :aria-expanded="!sidebarCollapsed"
+      @click="toggleSidebar"
+    >
+      <Icon :name="sidebarCollapsed ? 'chevronRight' : 'chevronLeft'" size="sm" />
+    </button>
+
     <!-- Logo/Brand -->
     <div class="sidebar-header" :class="{ 'sidebar-header-collapsed': sidebarCollapsed }">
       <!-- Custom Logo or Default Logo -->
       <router-link
         :to="homePath"
-        class="sidebar-logo flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl shadow-glow transition-opacity hover:opacity-80"
+        class="sidebar-logo flex h-[39px] w-[39px] items-center justify-center overflow-hidden bg-transparent"
         @click="handleMenuItemClick(homePath)"
       >
         <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
       </router-link>
-      <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
+      <div class="sidebar-brand" :class="{ 'sidebar-brand-collapsed': sidebarCollapsed }" :inert="sidebarCollapsed">
         <router-link
           :to="homePath"
-          class="sidebar-brand-title text-lg font-bold text-gray-900 transition-colors hover:text-primary-600 dark:text-white dark:hover:text-primary-400"
+          class="sidebar-brand-title text-[0.94rem] font-medium text-[#121537] dark:text-white"
           @click="handleMenuItemClick(homePath)"
         >
           {{ siteName }}
@@ -27,45 +45,101 @@
         <!-- Version Badge -->
         <VersionBadge :version="siteVersion" />
       </div>
+      <button ref="mobileCloseRef" type="button" class="btn-ghost btn-icon ml-auto lg:hidden" :aria-label="t('common.close')" @click="closeMobile()">
+        <Icon name="x" size="sm" />
+      </button>
     </div>
 
     <UserAreaSwitcher
-      v-if="isAdmin || !appStore.backendModeEnabled"
+      v-if="showWorkspaceSwitcher"
       :area="workspace.area"
       :collapsed="sidebarCollapsed"
-      :console-to="areaDestination('console')"
-      :workbench-to="areaDestination('workbench')"
+      :console-to="consoleDestination"
+      :workbench-to="workbenchDestination"
       @navigate="handleMenuItemClick"
     />
+    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :class="{ 'sidebar-nav-workbench': workspace.area === 'workbench' }">
+      <!-- Workbench Area: 融合后的单层 AI 工作台侧栏 -->
+      <template v-if="workspace.area === 'workbench'">
+        <!-- 管理员：收拢在顶部的默认折叠「工作台管理」分组 -->
+        <div v-if="isAdmin && adminNavItems.length" class="sidebar-section wb-admin-section">
+          <template v-for="item in adminNavItems" :key="item.path">
+            <template v-if="item.children?.length">
+              <button
+                type="button"
+                class="sidebar-link mb-1"
+                :class="{
+                  'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
+                  'sidebar-link-collapsed': sidebarCollapsed
+                }"
+                :aria-label="sidebarCollapsed ? item.label : undefined"
+                :title="sidebarCollapsed ? item.label : undefined"
+                :aria-expanded="sidebarCollapsed ? undefined : isGroupExpanded(item)"
+                @click="handleGroupClick(item)"
+              >
+                <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                <span v-if="!sidebarCollapsed" class="sidebar-label sidebar-label-flex">
+                  <span class="min-w-0 truncate">{{ item.label }}</span>
+                  <ChevronDownIcon
+                    class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
+                    :class="isGroupExpanded(item) ? 'rotate-180' : ''"
+                  />
+                </span>
+              </button>
+              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-2 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600">
+                <router-link
+                  v-for="child in item.children"
+                  :key="child.path"
+                  :to="child.path"
+                  class="sidebar-link mb-0.5 py-1.5 text-sm"
+                  :class="{ 'sidebar-link-active': isActive(child.path) }"
+                  @click="handleMenuItemClick(child.path)"
+                >
+                  <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
+                  <span>{{ child.label }}</span>
+                </router-link>
+              </div>
+            </template>
+          </template>
+        </div>
 
-    <!-- Navigation -->
-    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
-      <!-- Admin View: Admin menu first, then personal menu -->
-      <template v-if="isAdmin">
+        <!-- 个人创作区：新建对话 / 我的文件 / 扩展 / 项目与对话记录 -->
+        <WorkbenchSidebarSection
+          v-if="canUsePersonalWorkbench"
+          :collapsed="sidebarCollapsed"
+          :chat-enabled="Boolean(canOpenWorkbenchChat)"
+          :files-enabled="Boolean(workbenchStatus?.files_enabled)"
+          @navigate="handleMenuItemClick($event || '')"
+          @expand-sidebar="toggleSidebar"
+        />
+      </template>
+
+      <!-- Console Area · Admin View: Admin menu first, then personal menu -->
+      <template v-else-if="isAdmin">
         <!-- Admin Section -->
         <div class="sidebar-section">
-          <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
-            <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">{{ t(workspace.area === 'workbench' ? 'nav.workbenchManagement' : 'nav.platformManagement') }}</span>
+          <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed">
+            <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
+              {{ t('nav.platformManagement') }}
+            </span>
           </div>
           <template v-for="item in adminNavItems" :key="item.path">
             <!-- Collapsible group (has children) -->
             <template v-if="item.children?.length">
               <button
                 type="button"
-                class="sidebar-link mb-1 w-full"
+                class="sidebar-link mb-1"
                 :class="{
                   'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
                   'sidebar-link-collapsed': sidebarCollapsed
                 }"
+                :aria-label="sidebarCollapsed ? item.label : undefined"
                 :title="sidebarCollapsed ? item.label : undefined"
+                :aria-expanded="sidebarCollapsed ? undefined : isGroupExpanded(item)"
                 @click="handleGroupClick(item)"
               >
                 <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
-                <span
-                  class="sidebar-label sidebar-label-flex"
-                  :class="{ 'sidebar-label-collapsed': sidebarCollapsed }"
-                  :aria-hidden="sidebarCollapsed ? 'true' : 'false'"
-                >
+                <span v-if="!sidebarCollapsed" class="sidebar-label sidebar-label-flex">
                   <span class="min-w-0 truncate">{{ item.label }}</span>
                   <ChevronDownIcon
                     class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
@@ -94,6 +168,7 @@
               :to="item.path"
               class="sidebar-link mb-1"
               :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+              :aria-label="sidebarCollapsed ? item.label : undefined"
               :title="sidebarCollapsed ? item.label : undefined"
               :id="
                 item.path === '/admin/accounts'
@@ -109,15 +184,16 @@
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
+              <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
             </router-link>
           </template>
         </div>
 
-        <!-- Personal Section for Admin (hidden in simple mode) -->
-        <div v-if="!authStore.isSimpleMode && personalNavItems.length" class="sidebar-section">
+        <!-- Personal links for the console workspace -->
+        <div v-if="personalNavItems.length && !authStore.isSimpleMode" class="sidebar-section">
           <div class="sidebar-section-title" :class="{ 'sidebar-section-title-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">
             <span class="sidebar-section-title-text" :class="{ 'sidebar-section-title-text-collapsed': sidebarCollapsed }">
-              {{ t(workspace.area === 'workbench' ? 'nav.myCreations' : 'nav.myAccount') }}
+              {{ t('nav.myAccount') }}
             </span>
           </div>
 
@@ -127,6 +203,7 @@
             :to="item.path"
             class="sidebar-link mb-1"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
@@ -134,13 +211,7 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-            <!-- 未读红点：展开态贴右，收起态浮在图标右上角 -->
-            <span
-              v-if="resolveBadge(item) > 0"
-              class="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white"
-              :class="sidebarCollapsed ? 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0' : ''"
-              :aria-label="t('tickets.unreadCount', { count: resolveBadge(item) })"
-            >{{ resolveBadge(item) > 99 ? '99+' : resolveBadge(item) }}</span>
+            <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
           </router-link>
         </div>
       </template>
@@ -154,6 +225,7 @@
             :to="item.path"
             class="sidebar-link mb-1"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
             @click="handleMenuItemClick(item.path)"
@@ -161,53 +233,40 @@
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-            <!-- 未读红点：展开态贴右，收起态浮在图标右上角 -->
-            <span
-              v-if="resolveBadge(item) > 0"
-              class="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white"
-              :class="sidebarCollapsed ? 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0' : ''"
-              :aria-label="t('tickets.unreadCount', { count: resolveBadge(item) })"
-            >{{ resolveBadge(item) > 99 ? '99+' : resolveBadge(item) }}</span>
+            <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
           </router-link>
         </div>
       </template>
-    <ConversationList v-if="workspace.area === 'workbench' && workspace.context === 'personal' && route.path.startsWith('/workbench/chat') && !sidebarCollapsed" />
     </nav>
 
-    <!-- Bottom Section -->
-    <div class="mt-auto border-t border-gray-100 p-2.5 dark:border-dark-800">
-      <!-- Theme Toggle -->
-      <button
-        @click="toggleTheme"
-        class="sidebar-link mb-1.5 w-full"
-        :class="{ 'sidebar-link-collapsed': sidebarCollapsed }"
-        :title="sidebarCollapsed ? (isDark ? t('nav.lightMode') : t('nav.darkMode')) : undefined"
-      >
-        <SunIcon v-if="isDark" class="h-5 w-5 flex-shrink-0 text-amber-500" />
-        <MoonIcon v-else class="h-5 w-5 flex-shrink-0" />
-        <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{
-          isDark ? t('nav.lightMode') : t('nav.darkMode')
-        }}</span>
-      </button>
-
-      <!-- Collapse Button：点击收起/展开侧栏，状态会持久化 -->
-      <button
-        @click="toggleSidebar"
-        class="sidebar-collapse-btn w-full"
-        :class="{ 'sidebar-collapse-btn-collapsed': sidebarCollapsed }"
-        :title="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
-        :aria-label="sidebarCollapsed ? t('nav.expand') : t('nav.collapse')"
-        :aria-expanded="!sidebarCollapsed"
-      >
-        <ChevronDoubleLeftIcon v-if="!sidebarCollapsed" class="h-[18px] w-[18px] flex-shrink-0" />
-        <ChevronDoubleRightIcon v-else class="h-[18px] w-[18px] flex-shrink-0" />
-        <span
-          class="sidebar-label"
-          :class="{ 'sidebar-label-collapsed': sidebarCollapsed }"
-          :aria-hidden="sidebarCollapsed ? 'true' : 'false'"
-          >{{ sidebarCollapsed ? t('nav.expand') : t('nav.collapse') }}</span
-        >
-      </button>
+    <div class="sidebar-foot">
+      <div v-if="authStore.user && !sidebarCollapsed" class="sidebar-balance">
+        <small>{{ t('common.balance') }}</small>
+        <div class="sidebar-balance-row">
+          <span>{{ formatSidebarMoney(Number(authStore.user.balance || 0)) }}</span>
+          <button v-if="rechargeTarget" type="button" class="sidebar-recharge" @click="goToPurchase">{{ t('nav.recharge') }}</button>
+        </div>
+        <small v-if="Number(authStore.user.frozen_balance || 0) > 0">{{ t('common.frozenBalance') }} {{ formatSidebarMoney(Number(authStore.user.frozen_balance || 0)) }}</small>
+      </div>
+      <AccountMenu placement="sidebar" :collapsed="sidebarCollapsed" :workbench-context="workspace.area === 'workbench'" :unread-tickets="workspace.area === 'workbench' ? ticketStore.userUnreadCount : 0">
+        <template #links="{ close }">
+          <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer" class="dropdown-item" :class="{ 'md:hidden': workspace.area !== 'workbench' }" @click="close">
+            <Icon name="book" size="sm" />{{ t('nav.docs') }}
+          </a>
+          <template v-if="workspace.area === 'workbench'">
+            <RouterLink v-if="flagModelPlaza()" :to="{ path: '/model-plaza', query: { embedded: '1' } }" class="dropdown-item" @click="close">
+              <Icon name="grid" size="sm" />{{ t('nav.modelPlaza') }}
+            </RouterLink>
+            <RouterLink v-if="flagSubscription() && !authStore.isSimpleMode" to="/subscriptions" class="dropdown-item" @click="close">
+              <Icon name="creditCard" size="sm" />{{ t('nav.mySubscriptions') }}
+            </RouterLink>
+            <RouterLink to="/tickets" class="dropdown-item" @click="close">
+              <Icon name="chatBubble" size="sm" />{{ t('nav.tickets') }}
+              <span v-if="ticketStore.userUnreadCount > 0" :class="badgeClass[0]" :aria-label="t('tickets.unreadCount', { count: ticketStore.userUnreadCount })">{{ formatBadge(ticketStore.userUnreadCount) }}</span>
+            </RouterLink>
+          </template>
+        </template>
+      </AccountMenu>
     </div>
   </aside>
 
@@ -215,8 +274,9 @@
   <transition name="fade">
     <div
       v-if="mobileOpen"
-      class="fixed inset-0 z-30 bg-black/50 lg:hidden"
-      @click="closeMobile"
+      class="fixed inset-0 z-[39] bg-black/50 lg:hidden"
+      aria-hidden="true"
+      @click="closeMobile()"
     ></div>
   </transition>
 </template>
@@ -226,31 +286,29 @@ import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useTicketStore } from '@/stores'
-import VersionBadge from '@/components/common/VersionBadge.vue'
+import { useWorkbenchStore } from '@/stores/workbench'
+import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
+import { workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea } from '@/router/workspace'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
+import AccountMenu from './AccountMenu.vue'
+import WorkbenchSidebarSection from './WorkbenchSidebarSection.vue'
+import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { formatUSD } from '@/utils/format'
+import { resolveRechargeTarget } from '@/utils/rechargeTarget'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
-import ConversationList from '@/components/workbench/chat/ConversationList.vue'
-import { workbenchChatApi } from '@/api/workbenchChat'
-import type { ChatStatus } from '@/types/workbenchChat'
-import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
-import { workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea } from '@/router/workspace'
-import { desktopDownloadPath } from '@/router/desktopDownloadRoutes'
+import { appSidebarId } from './shell'
 
 interface NavItem {
   path: string
   label: string
   icon: unknown
-  /**
-   * 未读等提示数。>0 时在菜单右侧（收起态在图标右上角）渲染红点。
-   * 用 getter 传，保证 computed 能追踪到 store 变化。
-   */
-  badge?: () => number
   iconSvg?: string
+  badge?: () => number
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -283,63 +341,142 @@ function applyFeatureFlags(items: NavItem[]): NavItem[] {
 }
 
 const { t } = useI18n()
+const emit = defineEmits<{ personalWorkbenchAccess: [available: boolean] }>()
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
-const ticketStore = useTicketStore()
 const authStore = useAuthStore()
+const ticketStore = useTicketStore()
+const workspaceNavigation = useWorkspaceNavigationStore()
 const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
-const workspaceNavigation = useWorkspaceNavigationStore()
-const chatFlags = ref<ChatStatus | null>(null)
-watch(() => authStore.user?.id, async id => {
- chatFlags.value = null
- if (!id) return
- try { const flags = await workbenchChatApi.status(); if (authStore.user?.id === id) chatFlags.value = flags } catch { /* feature is not exposed if unavailable */ }
-}, { immediate: true })
+const workbenchStore = useWorkbenchStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 
-// Mobile drawers always show labels. Resizing an open drawer back to desktop
-// must still honor AppLayout's 58px collapsed-rail offset.
 const desktopQuery = window.matchMedia('(min-width: 1024px)')
 const desktopViewport = ref(desktopQuery.matches)
-const sidebarCollapsed = computed(() => appStore.sidebarCollapsed && (desktopViewport.value || !appStore.mobileOpen))
+const sidebarCollapsed = computed(() => desktopViewport.value && appStore.sidebarCollapsed)
 const mobileOpen = computed(() => appStore.mobileOpen)
 const isAdmin = computed(() => authStore.isAdmin)
+const sidebarRef = ref<HTMLElement | null>(null)
+const mobileCloseRef = ref<HTMLButtonElement | null>(null)
 const sidebarNavRef = ref<HTMLElement | null>(null)
-const isDark = ref(document.documentElement.classList.contains('dark'))
+const workbenchStatus = computed(() => workbenchStore.status)
+const badgeClass = computed(() => [
+  'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
+  sidebarCollapsed.value && 'sidebar-badge-collapsed absolute right-1.5 top-1.5 ml-0',
+])
 
-const adminCustomIds = computed(() => isAdmin.value ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => item.id) : [])
-const workspace = computed(() => workspaceLocation(route, adminCustomIds.value))
-const homePath = computed(() => workspaceDefault(workspace.value.area, workspace.value.context, isAdmin.value))
-const currentScrollKey = computed(() => workspaceKey(workspace.value.area, workspace.value.context))
-let scrollOwner = { userId: authStore.user?.id ?? null, key: currentScrollKey.value }
-let restoringScroll = false
-
-function saveSidebarScroll() {
-  if (!sidebarNavRef.value || restoringScroll || scrollOwner.userId !== (authStore.user?.id ?? null)) return
-  appStore.sidebarScrollTop = sidebarNavRef.value.scrollTop
-  workspaceNavigation.saveScroll(scrollOwner.key, sidebarNavRef.value.scrollTop)
+function formatBadge(count: number): string {
+  return count > 99 ? '99+' : String(count)
 }
 
-// CustomPageView can reuse the same AppLayout while switching from an admin
-// custom menu to a personal one; move scroll ownership without a remount.
-watch(() => [authStore.user?.id ?? null, currentScrollKey.value] as const, async ([userId, key], _previous, onCleanup) => {
-  saveSidebarScroll()
-  scrollOwner = { userId, key }
-  restoringScroll = true
-  let cancelled = false
-  onCleanup(() => { cancelled = true })
+import {
+  BatchImageIcon,
+  BellIcon,
+  ChannelIcon,
+  ChartIcon,
+  CogIcon,
+  CreditCardIcon,
+  DashboardIcon,
+  FolderIcon,
+  GiftIcon,
+  GlobeIcon,
+  KeyIcon,
+  OrderIcon,
+  OrderListIcon,
+  PluginIcon,
+  PriceTagIcon,
+  RechargeSubscriptionIcon,
+  ServerIcon,
+  ShieldIcon,
+  SignalIcon,
+  TicketIcon,
+  TicketSupportIcon,
+  UserIcon,
+  UsersIcon,
+} from '@/components/icons/OxaDuotoneIcons'
+
+const adminCustomIds = computed(() => isAdmin.value
+  ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => String(item.id))
+  : [])
+const workspace = computed(() => workspaceLocation(route, adminCustomIds.value))
+// 管理员在同一区域（控制台或工作台）内上下共用同一个侧栏滚动容器，
+// 按「角色 + 区域」记录滚动位置，避免点击底部个人菜单时把最底端 scrollTop 误存进 admin:console，导致切回仪表盘时自动滚到底部
+const scrollKey = computed(() => workspaceKey(workspace.value.area, isAdmin.value ? 'admin' : 'personal'))
+let sidebarOwner = { userId: authStore.user?.id ?? null, key: scrollKey.value }
+let restoringSidebar = false
+
+function saveSidebarScroll() {
+  if (!sidebarNavRef.value || restoringSidebar || sidebarOwner.userId !== (authStore.user?.id ?? null)) return
+  workspaceNavigation.saveScroll(sidebarOwner.key, sidebarNavRef.value.scrollTop)
+}
+
+async function restoreSidebarScroll(key: string) {
+  restoringSidebar = true
   await nextTick()
-  if (cancelled) return
-  if (sidebarNavRef.value) sidebarNavRef.value.scrollTop = workspaceNavigation.scrollPositions[key] ?? 0
-  restoringScroll = false
+  if (sidebarOwner.key === key && sidebarNavRef.value) {
+    sidebarNavRef.value.scrollTop = workspaceNavigation.scrollPositions[key] ?? 0
+  }
+  restoringSidebar = false
+}
+
+// 隔离侧栏滚轮事件：当侧栏内无可纵向滚动区域或已滚到边界时阻止滚动穿透到右侧主页面
+function handleSidebarWheel(event: WheelEvent) {
+  if (event.ctrlKey || event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+  const root = sidebarRef.value
+  if (!root) return
+
+  let el = event.target instanceof HTMLElement ? event.target : null
+  while (el && el !== root) {
+    const style = window.getComputedStyle(el)
+    const scrollableY = (style.overflowY === 'auto' || style.overflowY === 'scroll')
+      && el.scrollHeight > el.clientHeight + 1
+    if (scrollableY) {
+      const atTop = el.scrollTop <= 0
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+      if ((event.deltaY < 0 && !atTop) || (event.deltaY > 0 && !atBottom)) {
+        return
+      }
+      event.preventDefault()
+      return
+    }
+    el = el.parentElement
+  }
+
+  // 侧栏当前区域无任何可滚动空间（例如工作台顶部菜单或历史记录未溢出），直接阻断穿透
+  event.preventDefault()
+}
+const canManageWorkbench = computed(() => isAdmin.value && router.hasRoute('AdminWorkbench'))
+const canOpenWorkbenchChat = computed(() => workbenchStatus.value?.browser_native_enabled)
+const canUsePersonalWorkbench = computed(() =>
+  (isAdmin.value || !appStore.backendModeEnabled) && Boolean(canOpenWorkbenchChat.value || workbenchStatus.value?.files_enabled)
+)
+watch(canUsePersonalWorkbench, available => emit('personalWorkbenchAccess', available), { immediate: true })
+const showWorkspaceSwitcher = computed(() => {
+  return canManageWorkbench.value || canUsePersonalWorkbench.value
 })
+const workbenchDestination = computed(() => areaDestination('workbench'))
+const consoleDestination = computed(() => areaDestination('console'))
 
 watch(() => authStore.user?.id ?? null, userId => workspaceNavigation.syncUser(userId), { immediate: true, flush: 'sync' })
-watch(() => [route.fullPath, adminCustomIds.value.join(',')] as const,
-  () => workspaceNavigation.remember(route, adminCustomIds.value), { immediate: true })
+watch(() => [route.fullPath, adminCustomIds.value.join(',')], () => {
+  workspaceNavigation.remember(route, adminCustomIds.value)
+}, { immediate: true })
+
+watch(() => [authStore.user?.id ?? null, scrollKey.value] as const, ([userId, key]) => {
+  saveSidebarScroll()
+  sidebarOwner = { userId, key }
+  void restoreSidebarScroll(key)
+})
+
+watch(() => authStore.user?.id, (userId) => {
+  if (!userId || !router.hasRoute('NativeWorkbenchChat')) return
+  void workbenchStore.refreshStatus()
+}, { immediate: true })
+
+const homePath = computed(() => workspaceDefault(workspace.value.area, workspace.value.context, isAdmin.value))
 
 // Per-group expand/collapse overrides. A group with no entry follows the
 // automatic behavior (expanded while the active route is one of its children);
@@ -350,448 +487,12 @@ const groupExpandOverrides = ref<Map<string, boolean>>(new Map())
 // Site settings from appStore (cached, no flicker)
 const siteName = computed(() => appStore.siteName)
 const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const docUrl = computed(() => sanitizeUrl(appStore.docUrl || ''))
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
 
-// SVG Icon Components
-const DashboardIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z'
-        })
-      ]
-    )
-}
-
-const KeyIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z'
-        })
-      ]
-    )
-}
-
-/** 工单：气泡 + 对勾，表示「对话待处理」 */
-const TicketSupportIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M8.625 12a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375M21 12c0 4.556-4.03 8.25-9 8.25a9.764 9.764 0 01-2.555-.337A5.972 5.972 0 015.41 20.97a5.969 5.969 0 01-.474-.065 4.48 4.48 0 00.978-2.025c.09-.457-.133-.901-.467-1.226C3.93 16.178 3 14.189 3 12c0-4.556 4.03-8.25 9-8.25s9 3.694 9 8.25z'
-        })
-      ]
-    )
-}
-
-/** 生图工作台：调色盘 + 画笔，区别于「批量生图」的相机图标 */
-const ImageStudioIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.53 16.122a3 3 0 00-5.78 1.128 2.25 2.25 0 01-2.4 2.245 4.5 4.5 0 008.4-2.245c0-.399-.078-.78-.22-1.128zm0 0a15.998 15.998 0 003.388-1.62m-5.043-.025a15.994 15.994 0 011.622-3.395m3.42 3.42a15.995 15.995 0 004.764-4.648l3.876-5.814a1.151 1.151 0 00-1.597-1.597L14.146 6.32a15.996 15.996 0 00-4.649 4.763m3.42 3.42a6.776 6.776 0 00-3.42-3.42'
-        }),
-      ]
-    ),
-}
-
-const BatchImageIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.25 2.25 0 00-1.906-1.059H9.554a2.25 2.25 0 00-1.906 1.059l-.821 1.316z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z'
-        })
-      ]
-    )
-}
-
-const ChartIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z'
-        })
-      ]
-    )
-}
-
-const GiftIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M21 11.25v8.25a1.5 1.5 0 01-1.5 1.5H5.25a1.5 1.5 0 01-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 109.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1114.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z'
-        })
-      ]
-    )
-}
-
-const UserIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z'
-        })
-      ]
-    )
-}
-
-const UsersIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z'
-        })
-      ]
-    )
-}
-
-const FolderIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z'
-        })
-      ]
-    )
-}
-
-const ChannelIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M6.429 9.75L2.25 12l4.179 2.25m0-4.5l5.571 3 5.571-3m-11.142 0L2.25 7.5 12 2.25l9.75 5.25-4.179 2.25m0 0l4.179 2.25L12 17.25 2.25 12m15.321-2.25l4.179 2.25L12 17.25l-9.75-5.25'
-        })
-      ]
-    )
-}
-
-const CreditCardIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z'
-        })
-      ]
-    )
-}
-
-const RechargeSubscriptionIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'currentColor', viewBox: '0 0 1024 1024' },
-      [
-        h('path', {
-          d: 'M512 992C247.3 992 32 776.7 32 512S247.3 32 512 32s480 215.3 480 480c0 84.4-22.2 167.4-64.2 240-8.9 15.3-28.4 20.6-43.7 11.7-15.3-8.8-20.5-28.4-11.7-43.7 36.4-62.9 55.6-134.8 55.6-208 0-229.4-186.6-416-416-416S96 282.6 96 512s186.6 416 416 416c17.7 0 32 14.3 32 32s-14.3 32-32 32z'
-        }),
-        h('path', {
-          d: 'M640 512H384c-17.7 0-32-14.3-32-32s14.3-32 32-32h256c17.7 0 32 14.3 32 32s-14.3 32-32 32zM640 640H384c-17.7 0-32-14.3-32-32s14.3-32 32-32h256c17.7 0 32 14.3 32 32s-14.3 32-32 32z'
-        }),
-        h('path', {
-          d: 'M512 480c-8.2 0-16.4-3.1-22.6-9.4l-128-128c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l128 128c12.5 12.5 12.5 32.8 0 45.3-6.3 6.3-14.5 9.4-22.7 9.4z'
-        }),
-        h('path', {
-          d: 'M512 480c-8.2 0-16.4-3.1-22.6-9.4-12.5-12.5-12.5-32.8 0-45.3l128-128c12.5-12.5 32.8-12.5 45.3 0s12.5 32.8 0 45.3l-128 128c-6.3 6.3-14.5 9.4-22.7 9.4z'
-        }),
-        h('path', {
-          d: 'M512 736c-17.7 0-32-14.3-32-32V448c0-17.7 14.3-32 32-32s32 14.3 32 32v256c0 17.7-14.3 32-32 32zM896 992H512c-17.7 0-32-14.3-32-32s14.3-32 32-32h306.8l-73.4-73.4c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l128 128c9.2 9.2 11.9 22.9 6.9 34.9S908.9 992 896 992z'
-        })
-      ]
-    )
-}
-
-const GlobeIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418'
-        })
-      ]
-    )
-}
-
-const ServerIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7m0 0a3 3 0 01-3 3m0 3h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008zm-3 6h.008v.008h-.008v-.008zm0-6h.008v.008h-.008v-.008z'
-        })
-      ]
-    )
-}
-
-const PluginIcon = {
-  render: () => h(Icon, { name: 'cube' })
-}
-
 const MCPIcon = {
   render: () => h(Icon, { name: 'mcp' })
-}
-
-const BellIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75V9a6 6 0 10-12 0v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0'
-        })
-      ]
-    )
-}
-
-const TicketIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M16.5 6v.75m0 3v.75m0 3v.75m0 3V18m-9-5.25h5.25M7.5 15h3M3.375 5.25c-.621 0-1.125.504-1.125 1.125v3.026a2.999 2.999 0 010 5.198v3.026c0 .621.504 1.125 1.125 1.125h17.25c.621 0 1.125-.504 1.125-1.125v-3.026a2.999 2.999 0 010-5.198V6.375c0-.621-.504-1.125-1.125-1.125H3.375z'
-        })
-      ]
-    )
-}
-
-const CogIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M15 12a3 3 0 11-6 0 3 3 0 016 0z'
-        })
-      ]
-    )
-}
-
-const SunIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M12 3v2.25m6.364.386l-1.591 1.591M21 12h-2.25m-.386 6.364l-1.591-1.591M12 18.75V21m-4.773-4.227l-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z'
-        })
-      ]
-    )
-}
-
-const MoonIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M21.752 15.002A9.718 9.718 0 0118 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 003 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 009.002-5.998z'
-        })
-      ]
-    )
-}
-
-const ChevronDoubleLeftIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'm18.75 4.5-7.5 7.5 7.5 7.5m-6-15L5.25 12l7.5 7.5'
-        })
-      ]
-    )
-}
-
-const OrderIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15a2.25 2.25 0 012.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z'
-        })
-      ]
-    )
-}
-
-const OrderListIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z'
-        })
-      ]
-    )
-}
-
-const ChevronDoubleRightIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'm5.25 4.5 7.5 7.5-7.5 7.5m6-15 7.5 7.5-7.5 7.5'
-        })
-      ]
-    )
-}
-
-const SignalIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.348 14.651a3.75 3.75 0 010-5.303m5.304 0a3.75 3.75 0 010 5.303m-7.425 2.122a6.75 6.75 0 010-9.546m9.546 0a6.75 6.75 0 010 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.807 3.808 9.98 0 13.788M12 12h.008v.008H12V12zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z'
-        })
-      ]
-    )
-}
-
-const ShieldIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z'
-        })
-      ]
-    )
-}
-
-const PriceTagIcon = {
-  render: () =>
-    h(
-      'svg',
-      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
-      [
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z'
-        }),
-        h('path', {
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-          d: 'M6 6h.008v.008H6V6z'
-        })
-      ]
-    )
 }
 
 const ChevronDownIcon = {
@@ -814,6 +515,8 @@ const ChevronDownIcon = {
 // yet. Admin-only flags (not in public settings) stay inline below.
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
+const flagModelPlaza = makeSidebarFlag(FeatureFlags.modelPlaza)
+const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPublicSettings))
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)
 
@@ -841,23 +544,14 @@ const flagBatchImageAccess = () => canUseBatchImage.value
 //
 // 条目顺序：密钥 → 用量 → 可用渠道 → 渠道状态 → 订阅/支付 → 兑换/资料。
 // 可用渠道紧挨渠道状态之上，让用户"先看自己能用什么、再看对应状态"。
-/** 读取菜单项的提示数；getter 抛错时按 0 处理，避免侧栏整体崩掉 */
-function resolveBadge(item: NavItem): number {
-  if (!item.badge) return 0
-  try {
-    const value = item.badge()
-    return Number.isFinite(value) && value > 0 ? value : 0
-  } catch {
-    return 0
+function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem[] {
+  if (area === 'workbench') {
+    return [
+      ...(canOpenWorkbenchChat.value ? [{ path: '/workbench/native', label: t('nav.workbenchChat'), icon: TicketSupportIcon }] : []),
+      ...(workbenchStatus.value?.files_enabled ? [{ path: '/workbench/files', label: t('nav.workbenchFiles'), icon: FolderIcon }] : []),
+      ...(canOpenWorkbenchChat.value ? [{ path: '/workbench/extensions', label: t('nav.workbenchExtensions'), icon: PluginIcon }] : []),
+    ]
   }
-}
-
-function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea = workspace.value.area): NavItem[] {
-  if (area === 'workbench') return [
- ...(chatFlags.value?.enabled ? [{ path: '/workbench/chat', label: '对话助手', icon: TicketSupportIcon }] : []),
- { path: '/workbench/image', label: t('nav.imageStudio'), icon: ImageStudioIcon, featureFlag: makeSidebarFlag(FeatureFlags.imageStudio) },
- ...(chatFlags.value?.files_enabled ? [{ path: '/workbench/files', label: '我的文件', icon: FolderIcon }] : []),
- ]
   const items: NavItem[] = []
   if (withDashboard) {
     items.push({ path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon })
@@ -893,12 +587,12 @@ function finalizeNav(items: NavItem[]): NavItem[] {
 }
 
 // User navigation items (for regular users)
-const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true)))
+const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(true, workspace.value.area)))
 
 // Personal navigation items (for admin's "My Account" section, without Dashboard).
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
-const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false)))
+const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false, workspace.value.area)))
 
 // Custom menu items filtered by visibility
 const customMenuItemsForUser = computed(() => {
@@ -915,18 +609,25 @@ const customMenuItemsForAdmin = computed(() => {
 })
 
 // Admin navigation items
-const adminNavItems = computed((): NavItem[] => buildAdminNavItems(workspace.value.area))
+const adminNavItems = computed(() => buildAdminNavItems(workspace.value.area))
 
 function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
-  if (area === 'workbench') return [
-    { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
-    { path: '/admin/workbench/chat', label: '对话记录', icon: TicketSupportIcon },
-    { path: '/admin/workbench/tasks', label: t('nav.workbenchTasks'), icon: OrderListIcon },
-    { path: '/admin/workbench/gallery', label: t('nav.workbenchGallery'), icon: BatchImageIcon },
-    { path: '/admin/workbench/files', label: '用户文件', icon: FolderIcon },
-    { path: '/admin/workbench/office-nodes', label: t('nav.workbenchOfficeNodes'), icon: ServerIcon },
-    { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
-  ]
+  if (area === 'workbench') {
+    return [
+      {
+        path: '/admin/workbench-management',
+        label: t('nav.workbenchManagement'),
+        icon: CogIcon,
+        expandOnly: true,
+        children: [
+          { path: '/admin/workbench', label: t('nav.workbenchOverview'), icon: ChartIcon },
+          { path: '/admin/workbench/chat', label: t('nav.workbenchAdminConversations'), icon: TicketSupportIcon },
+          { path: '/admin/workbench/files', label: t('nav.workbenchAdminFiles'), icon: FolderIcon },
+          { path: '/admin/workbench/settings', label: t('nav.workbenchSettings'), icon: CogIcon },
+        ],
+      },
+    ]
+  }
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
@@ -989,6 +690,7 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
+    { path: '/admin/rawdata', label: t('nav.rawdata'), icon: FolderIcon },
     { path: '/admin/tickets', label: t('nav.ticketManagement'), icon: TicketSupportIcon, badge: () => ticketStore.adminUnreadCount },
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
   ]
@@ -1015,19 +717,17 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
 }
 
 function areaDestination(area: WorkspaceArea) {
-  const flatten = (items: NavItem[]): string[] => items.flatMap(item => [item.path, ...flatten(item.children ?? [])])
-  const context = isAdmin.value ? workspace.value.context : 'personal'
-  const visiblePaths = context === 'admin'
-    ? flatten(buildAdminNavItems(area))
-    : flatten(finalizeNav(buildSelfNavItems(!isAdmin.value, area)))
-  // The download page is reached from the header and remains a valid return
-  // destination even though it is no longer a sidebar item.
-  visiblePaths.push(desktopDownloadPath(area, context))
+  const adminContext = workspace.value.context === 'admin'
+    || (area === 'workbench' && canManageWorkbench.value && !canUsePersonalWorkbench.value)
+  const context = isAdmin.value && adminContext ? 'admin' : 'personal'
+  const items = context === 'admin'
+    ? buildAdminNavItems(area)
+    : finalizeNav(buildSelfNavItems(!isAdmin.value, area))
   return workspaceNavigation.destination(router, area, context, {
     isAdmin: isAdmin.value,
     backendModeEnabled: appStore.backendModeEnabled,
     isSimpleMode: authStore.isSimpleMode,
-    visiblePaths,
+    visiblePaths: items.flatMap(item => [item.path, ...(item.children?.map(child => child.path) ?? [])]),
     adminCustomIds: adminCustomIds.value,
   })
 }
@@ -1036,22 +736,70 @@ function toggleSidebar() {
   appStore.toggleSidebar()
 }
 
-function toggleTheme() {
-  isDark.value = !isDark.value
-  document.documentElement.classList.toggle('dark', isDark.value)
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
+function formatSidebarMoney(value: number) {
+  return formatUSD(Number.isFinite(value) ? value : 0, 2)
 }
 
-function closeMobile() {
+function goToPurchase() {
+  const target = rechargeTarget.value
+  if (!target) return
+  if ('url' in target) {
+    window.open(target.url, '_blank', 'noopener,noreferrer')
+    closeMobile()
+  } else {
+    void router.push(target.path)
+    closeMobile(false)
+  }
+}
+
+let previousFocus: HTMLElement | null = null
+let previousOverflow: string | undefined
+
+function closeMobile(restoreFocus = true) {
+  if (!mobileOpen.value) return
   appStore.setMobileOpen(false)
+  const focus = previousFocus
+  previousFocus = null
+  if (restoreFocus) void nextTick(() => focus?.focus())
+}
+
+watch(mobileOpen, async (open) => {
+  if (!open) {
+    if (previousOverflow !== undefined) document.body.style.overflow = previousOverflow
+    previousOverflow = undefined
+    return
+  }
+  if (desktopViewport.value) { closeMobile(false); return }
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  previousOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  if (mobileOpen.value) mobileCloseRef.value?.focus()
+}, { flush: 'sync' })
+
+watch(() => [route.fullPath, authStore.user?.id], () => closeMobile(false))
+
+function handleMobileKey(event: KeyboardEvent) {
+  if (!mobileOpen.value || desktopViewport.value || event.defaultPrevented) return
+  const sidebar = sidebarRef.value
+  if (!sidebar) return
+  const active = document.activeElement
+  if (active?.closest('[role="dialog"], .select-dropdown-portal') && !sidebar.contains(active)) return
+  if (event.key === 'Escape') { event.preventDefault(); closeMobile(); return }
+  if (event.key !== 'Tab') return
+  const items = [...sidebar.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), summary, [tabindex="0"]')].filter(element => {
+    const closed = element.closest('details:not([open])')
+    return element.tabIndex >= 0 && !element.closest('[inert]') && (!closed || closed.querySelector('summary') === element) &&
+      getComputedStyle(element).display !== 'none' && getComputedStyle(element).visibility !== 'hidden'
+  })
+  const first = items[0]
+  const last = items.at(-1)
+  if (event.shiftKey && (active === first || !sidebar.contains(active))) { event.preventDefault(); last?.focus() }
+  else if (!event.shiftKey && (active === last || !sidebar.contains(active))) { event.preventDefault(); first?.focus() }
 }
 
 function handleMenuItemClick(itemPath: string) {
-  if (mobileOpen.value) {
-    setTimeout(() => {
-      appStore.setMobileOpen(false)
-    }, 150)
-  }
+  closeMobile(false)
 
   // Map paths to tour selectors
   const pathToSelector: Record<string, string> = {
@@ -1073,7 +821,7 @@ function isActive(path: string): boolean {
 
 function isGroupActive(item: NavItem): boolean {
   if (!item.children) return false
-  return item.children.some(child => route.path === child.path)
+  return item.children.some(child => isActive(child.path))
 }
 
 function isGroupExpanded(item: NavItem): boolean {
@@ -1094,7 +842,13 @@ function toggleGroup(item: NavItem) {
  *   (router-link semantics) and ensure the group is expanded.
  */
 function handleGroupClick(item: NavItem) {
-  if (sidebarCollapsed.value) return
+  if (sidebarCollapsed.value) {
+    if (item.expandOnly) {
+      appStore.toggleSidebar()
+      groupExpandOverrides.value.set(item.path, true)
+    }
+    return
+  }
   if (item.expandOnly) {
     toggleGroup(item)
     return
@@ -1104,16 +858,6 @@ function handleGroupClick(item: NavItem) {
     router.push(item.path)
   }
   groupExpandOverrides.value.set(item.path, true)
-}
-
-// Initialize theme
-const savedTheme = localStorage.getItem('theme')
-if (
-  savedTheme === 'dark' ||
-  (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
-) {
-  isDark.value = true
-  document.documentElement.classList.add('dark')
 }
 
 // Fetch admin settings (for feature-gated nav items like Ops).
@@ -1129,28 +873,24 @@ watch(
 
 onMounted(() => {
   desktopQuery.addEventListener('change', onDesktopViewportChange)
+  document.addEventListener('keydown', handleMobileKey)
   void refreshBatchImageAccess()
   if (isAdmin.value) {
     adminSettingsStore.fetch()
   }
-  // Restore sidebar scroll position after route change re-mounts the component
-  const savedScroll = workspaceNavigation.scrollPositions[currentScrollKey.value] ?? 0
-  if (savedScroll > 0 && sidebarNavRef.value) {
-    void nextTick(() => {
-      if (sidebarNavRef.value) {
-        sidebarNavRef.value.scrollTop = savedScroll
-      }
-    })
-  }
+  void restoreSidebarScroll(scrollKey.value)
 })
 
 onBeforeUnmount(() => {
   desktopQuery.removeEventListener('change', onDesktopViewportChange)
+  document.removeEventListener('keydown', handleMobileKey)
+  closeMobile(false)
   saveSidebarScroll()
 })
 
 function onDesktopViewportChange(event: MediaQueryListEvent) {
   desktopViewport.value = event.matches
+  if (event.matches) closeMobile(false)
 }
 </script>
 
@@ -1161,9 +901,9 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 }
 
 .sidebar-header-collapsed {
+  justify-content: center;
   gap: 0;
-  padding-left: 1.125rem;
-  padding-right: 1.125rem;
+  padding-inline: 0;
 }
 
 .sidebar-brand {
@@ -1193,9 +933,13 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 }
 
 .sidebar-link-collapsed {
+  align-self: center;
+  width: auto;
+  justify-content: center;
   gap: 0;
-  padding-left: 0.875rem;
-  padding-right: 0.875rem;
+  margin-right: 0;
+  margin-left: 0;
+  padding-inline: 0;
 }
 
 .sidebar-section-title {
@@ -1239,7 +983,14 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
   transform: translateX(-4px);
 }
 
+.sidebar-section-title-collapsed {
+  min-height: 1px;
+  max-height: 1px;
+  padding-inline: 0;
+}
+
 .sidebar-section-title-collapsed::after {
+  inset-inline: 0;
   opacity: 1;
   transition-delay: 0.08s;
 }
@@ -1259,12 +1010,14 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 
 .sidebar-label-flex {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
 }
 
 .sidebar-label-collapsed {
+  display: none;
   max-width: 0;
   opacity: 0;
   transform: translateX(-4px);
@@ -1280,5 +1033,38 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
   display: block;
   width: 1.25rem;
   height: 1.25rem;
+}
+
+.sidebar-nav-workbench {
+  display: flex;
+  flex-direction: column;
+  margin-top: 14px;
+  margin-bottom: 12px;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.wb-admin-section {
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.wb-admin-section .sidebar-link:not(.sidebar-link-collapsed) {
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 10px;
+  border-radius: 10px;
+  gap: 11px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.wb-admin-section .sidebar-link:not(.sidebar-link-collapsed):hover {
+  background: #f4f6fa;
+}
+
+.dark .wb-admin-section .sidebar-link:not(.sidebar-link-collapsed):hover {
+  background: #262633;
 }
 </style>

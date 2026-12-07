@@ -31,14 +31,25 @@ describe('AppSidebar scroll position persistence', () => {
 
   it('saves scroll position on beforeUnmount', () => {
     expect(componentSource).toContain('onBeforeUnmount')
-    expect(componentSource).toContain('appStore.sidebarScrollTop')
+    expect(componentSource).toContain('workspaceNavigation.saveScroll')
     expect(componentSource).toContain('sidebarNavRef.value.scrollTop')
   })
 
   it('restores scroll position on mount', () => {
     expect(componentSource).toContain('onMounted')
-    expect(componentSource).toContain('appStore.sidebarScrollTop')
+    expect(componentSource).toContain('workspaceNavigation.scrollPositions')
     expect(componentSource).toContain('nextTick')
+  })
+
+  it('keys sidebar scroll by area and role rather than route context so admin console scrolling stays stable', () => {
+    expect(componentSource).toContain("workspaceKey(workspace.value.area, isAdmin.value ? 'admin' : 'personal')")
+    expect(componentSource).not.toContain('workspaceKey(workspace.value.area, workspace.value.context)')
+  })
+
+  it('prevents sidebar wheel events from scroll-chaining into the main page when no inner scroll space remains', () => {
+    expect(componentSource).toContain('@wheel="handleSidebarWheel"')
+    expect(componentSource).toContain('event.preventDefault()')
+    expect(styleSource).toContain('overscroll-behavior: contain;')
   })
 })
 

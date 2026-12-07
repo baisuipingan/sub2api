@@ -4,7 +4,6 @@
  */
 
 import { i18n, getLocale } from '@/i18n'
-import { formatCurrentBillingAmount } from '@/utils/billingCurrency'
 
 /**
  * 格式化相对时间
@@ -56,25 +55,23 @@ export function formatNumber(num: number | null | undefined): string {
 /**
  * 格式化货币金额
  * @param amount 金额
- * @param currency 可选货币代码；省略时使用站点展示币种
- * @returns 格式化后的字符串，如 "$1.25" 或 "¥9.00"
+ * @param currency 货币代码，默认 USD
+ * @returns 格式化后的字符串，如 "$1.25"
  */
-export function formatCurrency(amount: number | null | undefined, currency?: string): string {
-  const value = amount ?? 0
+export function formatCurrency(amount: number | null | undefined, currency: string = 'USD'): string {
+  if (amount === null || amount === undefined) return '$0.00'
 
-  if (currency) {
-    const locale = getLocale()
-    const fractionDigits = value > 0 && value < 0.01 ? 6 : 2
-    return new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: fractionDigits,
-      maximumFractionDigits: fractionDigits
-    }).format(value)
-  }
+  const locale = getLocale()
 
-  const fractionDigits = value > 0 && value < 0.01 ? 6 : 2
-  return formatCurrentBillingAmount(value, fractionDigits)
+  // For very small amounts, show more decimals
+  const fractionDigits = amount > 0 && amount < 0.01 ? 6 : 2
+
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: currency,
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits
+  }).format(amount)
 }
 
 /**
@@ -278,6 +275,8 @@ export function formatReasoningEffort(effort: string | null | undefined): string
 
   const normalized = normalizeReasoningEffortKey(raw)
   switch (normalized) {
+    case 'unspecified':
+      return i18n.global.t('usage.reasoningEffortUnspecified')
     case 'low':
       return 'Low'
     case 'medium':
@@ -290,8 +289,9 @@ export function formatReasoningEffort(effort: string | null | undefined): string
     case 'max':
       return 'Max'
     case 'none':
+      return 'None'
     case 'minimal':
-      return '-'
+      return 'Minimal'
     default:
       // best-effort: Title-case first letter
       return raw.length > 1 ? raw[0].toUpperCase() + raw.slice(1) : raw.toUpperCase()
@@ -354,6 +354,23 @@ export function formatNumberLocaleString(num: number): string {
  */
 export function formatCostFixed(amount: number, fractionDigits: number = 4): string {
   return amount.toFixed(fractionDigits)
+}
+
+export function formatUSD(amount: number, fractionDigits = 2): string {
+  return new Intl.NumberFormat(getLocale(), {
+    style: 'currency',
+    currency: 'USD',
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  }).format(amount)
+}
+
+export function formatCompactUSD(amount: number): string {
+  const absolute = Math.abs(amount)
+  if (absolute >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}M`
+  if (absolute >= 1_000) return `$${(amount / 1_000).toFixed(2)}K`
+  return formatUSD(amount, absolute >= 1 ? 2 : absolute >= 0.01 ? 3 : 4)
 }
 
 /**

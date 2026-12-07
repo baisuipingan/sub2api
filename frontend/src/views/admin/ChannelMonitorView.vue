@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <div class="w-full min-w-0 space-y-6 pb-8">
       <header
         class="page-header mb-0 rounded-3xl bg-white p-5 shadow-sm ring-1 ring-gray-900/5 dark:bg-dark-800 dark:ring-dark-700 sm:p-6"
@@ -37,6 +37,16 @@
               type="button"
               role="tab"
               class="tab flex-1 sm:flex-none"
+              :class="adminMonitorTab === 'diagnostics' ? 'tab-active' : ''"
+              :aria-selected="adminMonitorTab === 'diagnostics'"
+              @click="adminMonitorTab = 'diagnostics'"
+            >
+              {{ t('channelMonitorV2.admin.tabDiagnostics') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="tab flex-1 sm:flex-none"
               :class="adminMonitorTab === 'legacy' ? 'tab-active' : ''"
               :aria-selected="adminMonitorTab === 'legacy'"
               @click="adminMonitorTab = 'legacy'"
@@ -48,6 +58,7 @@
       </header>
 
       <MonitorSettingsPanel v-if="adminMonitorTab === 'v2'" />
+      <MonitorDiagnosticsView v-else-if="adminMonitorTab === 'diagnostics'" />
 
       <TablePageLayout v-else>
       <template #filters>
@@ -165,7 +176,7 @@
       @confirm="confirmDelete"
       @cancel="showDeleteDialog = false"
     />
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -181,7 +192,6 @@ import type {
   Provider,
 } from '@/api/admin/channelMonitor'
 import type { Column } from '@/components/common/types'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -199,12 +209,13 @@ import MonitorActionsCell from '@/components/admin/monitor/MonitorActionsCell.vu
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import MonitorSettingsPanel from '@/features/channel-monitor-v2/MonitorSettingsPanel.vue'
+import MonitorDiagnosticsView from '@/features/channel-monitor-v2/MonitorDiagnosticsView.vue'
 import { isChannelMonitorV1Mode } from '@/utils/featureFlags'
 
 const { t } = useI18n()
 const appStore = useAppStore()
 const isV1Mode = computed(() => isChannelMonitorV1Mode())
-const adminMonitorTab = ref<'v2' | 'legacy'>(isChannelMonitorV1Mode() ? 'legacy' : 'v2')
+const adminMonitorTab = ref<'v2' | 'diagnostics' | 'legacy'>(isChannelMonitorV1Mode() ? 'legacy' : 'v2')
 const {
   providerLabel,
   providerBadgeClass,

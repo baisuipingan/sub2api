@@ -44,64 +44,130 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* 桌面端：Flexbox 布局 */
 .table-page-layout {
-  @apply flex flex-col gap-6;
-  height: calc(100vh - 64px - 4rem); /* 减去 header + lg:p-8 的上下padding */
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: calc(100dvh - 112px);
 }
 
 .layout-section-fixed {
-  @apply flex-shrink-0;
+  flex-shrink: 0;
+}
+
+.layout-section-fixed :deep(form.card) {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 16px 20px;
 }
 
 .layout-section-scrollable {
-  @apply flex-1 min-h-0 flex flex-col;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
 }
 
-/* 表格滚动容器 - 增强版表体滚动方案 */
 .table-scroll-container {
-  @apply flex flex-col overflow-hidden h-full bg-white dark:bg-dark-800 rounded-2xl border border-gray-200 dark:border-dark-700 shadow-sm;
+  display: flex;
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: none;
+}
+
+/* 深色选择器必须写成 .dark .table-scroll-container。
+   写成 global(.dark) 时，scoped 编译会丢掉后面的卡片选择器。 */
+.dark .table-scroll-container {
+  background: #151520;
 }
 
 .table-scroll-container :deep(.table-wrapper) {
-  @apply flex-1 overflow-x-auto overflow-y-auto;
-  /* 确保横向滚动条显示在最底部 */
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: auto;
   scrollbar-gutter: stable;
 }
 
 .table-scroll-container :deep(table) {
-  @apply w-full;
-  min-width: max-content; /* 关键：确保表格宽度根据内容撑开，从而触发横向滚动 */
-  display: table; /* 使用标准 table 布局以支持 sticky 列 */
-}
-
-.table-scroll-container :deep(thead) {
-  @apply bg-gray-50/80 dark:bg-dark-800/80 backdrop-blur-sm;
-}
-
-.table-scroll-container :deep(tbody) {
-  /* 保持默认 table-row-group 显示，不使用 block */
+  width: 100%;
+  min-width: max-content;
+  display: table;
 }
 
 .table-scroll-container :deep(th) {
-  @apply px-5 py-4 text-left text-sm font-medium text-gray-600 dark:text-dark-300 border-b border-gray-200 dark:border-dark-700;
+  padding: 18px 12px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #656b82;
+  border-bottom: 1px solid #eef1f6;
 }
 
 .table-scroll-container :deep(td) {
-  @apply px-5 py-4 text-sm text-gray-700 dark:text-gray-300 border-b border-gray-100 dark:border-dark-800;
+  padding: 14px 12px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  color: #121537;
+  border-bottom: 1px solid #eef1f6;
 }
 
-/* 移动端：恢复正常滚动 */
+.table-scroll-container :deep(th:first-child),
+.table-scroll-container :deep(td:first-child) {
+  padding-left: 32px;
+}
+
+.table-scroll-container :deep(th:last-child),
+.table-scroll-container :deep(td:last-child) {
+  padding-right: 32px;
+}
+
+.dark .table-scroll-container :deep(th) {
+  color: #a2a5b5;
+  border-bottom-color: #2c3140;
+}
+
+.dark .table-scroll-container :deep(td) {
+  color: #d5dbe6;
+  border-bottom-color: #2c3140;
+}
+
+.dark .table-scroll-container :deep(tbody tr:hover) {
+  background: #1e1e2c;
+}
+
 .table-page-layout.mobile-mode .table-scroll-container {
-  @apply h-auto overflow-visible border-none shadow-none bg-transparent;
+  height: auto;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+
+.table-page-layout.mobile-mode {
+  height: auto;
 }
 
 .table-page-layout.mobile-mode .layout-section-scrollable {
-  @apply flex-none min-h-fit;
+  flex: none;
+  min-height: fit-content;
 }
 
 .table-page-layout.mobile-mode .table-scroll-container :deep(table) {
-  @apply flex-none;
+  flex: none;
   display: table;
   min-width: 100%;
 }

@@ -386,6 +386,24 @@ func TestAPIKeyAuthSetsGroupContext(t *testing.T) {
 			c.JSON(http.StatusInternalServerError, gin.H{"ok": false})
 			return
 		}
+		// 请求头覆写变量的身份来源：认证后的 context 能解析出 user/key/group
+		account := &service.Account{
+			ID:       1,
+			Platform: service.PlatformAnthropic,
+			Type:     service.AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"header_override_enabled": true,
+				"header_overrides": map[string]any{
+					"x-identity": "{{user_id}}/{{api_key_id}}/{{group_id}}",
+				},
+			},
+		}
+		upstreamHeaders := http.Header{}
+		account.ApplyHeaderOverrides(c.Request.Context(), upstreamHeaders)
+		if got := upstreamHeaders["x-identity"]; len(got) != 1 || got[0] != "7/100/101" {
+			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "identity": got})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
@@ -394,32 +412,7 @@ func TestAPIKeyAuthSetsGroupContext(t *testing.T) {
 	req.Header.Set("x-api-key", apiKey.Key)
 	router.ServeHTTP(w, req)
 
-	require.Equal(t, http.StatusOK, w.Code)
-}
-
-func TestAPIKeyAuthRejectsWorkbenchGroupMismatchBeforeForwarding(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	group := &service.Group{ID: 8, Platform: service.PlatformComposite, Status: service.StatusActive, Hydrated: true}
-	user := &service.User{ID: 7, Status: service.StatusActive}
-	repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
-		return &service.APIKey{ID: 1, UserID: user.ID, Status: service.StatusActive, User: user, GroupID: &group.ID, Group: group}, nil
-	}}
-	cfg := &config.Config{RunMode: config.RunModeSimple}
-	keys := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
-	router := newAuthTestRouter(keys, nil, cfg)
-	for _, gid := range []int64{group.ID, 9} {
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/t", nil)
-		req.Header.Set("x-api-key", "managed-test-key")
-		req = req.WithContext(context.WithValue(req.Context(), ctxkey.WorkbenchGroupID, gid))
-		router.ServeHTTP(w, req)
-		if gid != group.ID {
-			require.Equal(t, http.StatusConflict, w.Code)
-			require.Contains(t, w.Body.String(), "MODEL_ROUTE_CHANGED")
-		} else {
-			require.Equal(t, http.StatusOK, w.Code)
-		}
-	}
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
 func TestAPIKeyAuthRejectsExclusiveGroupWhenUserNoLongerAllowed(t *testing.T) {
@@ -1618,26 +1611,6 @@ type stubApiKeyRepo struct {
 
 func (r *stubApiKeyRepo) Create(ctx context.Context, key *service.APIKey) error {
 	return errors.New("not implemented")
-}
-
-func (r *stubApiKeyRepo) GetSystemKey(context.Context, int64, string) (*service.APIKey, error) {
-	return nil, errors.New("GetSystemKey not implemented")
-}
-
-func (r *stubApiKeyRepo) ListSystemKeyIDs(context.Context, int64) (map[int64]struct{}, error) {
-	return nil, errors.New("ListSystemKeyIDs not implemented")
-}
-
-func (r *stubApiKeyRepo) CreateSystemKey(context.Context, *service.APIKey) error {
-	return errors.New("CreateSystemKey not implemented")
-}
-
-func (r *stubApiKeyRepo) UpdateSystemKeyGroup(context.Context, int64, *int64) error {
-	return errors.New("UpdateSystemKeyGroup not implemented")
-}
-
-func (r *stubApiKeyRepo) IsSystemKey(context.Context, int64) (bool, error) {
-	return false, errors.New("IsSystemKey not implemented")
 }
 
 func (r *stubApiKeyRepo) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {

@@ -5,6 +5,7 @@ from hashlib import md5, sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
+from html import unescape
 import os
 import random
 import shutil
@@ -146,6 +147,68 @@ class ToolTest(unittest.TestCase):
         args["ranges"][0]["values"] = [[1, 2], [3]]
         with self.assertRaisesRegex(OfficeError, "行列数"):
             self.operation("edit_xlsx", args, source)
+
+    def test_xlsx_creates_and_preserves_native_chart_relationships(self):
+        chart = {"type": "bar", "title": "月度收入", "data_range": "B1:B3", "categories_range": "A2:A3", "anchor": "D2"}
+        _, summary, _ = self.operation("create_xlsx", {"sheets": [{"name": "收入", "rows": [["月份", "金额"], ["一月", 14], ["二月", 21]],
+                                                               "charts": [chart]}]})
+        self.assertEqual(1, summary["charts_added"])
+        source = self.root / "月报模板.xlsx"
+        self.output.replace(source)
+        second = {**chart, "sheet": "收入", "type": "line", "title": "收入趋势", "anchor": "D20"}
+        _, edited, _ = self.operation("edit_xlsx", {"cells": [{"sheet": "收入", "cell": "B3", "value": 26}], "charts": [second]}, source)
+        self.assertEqual((1, 1), (edited["cells_changed"], edited["charts_added"]))
+        with self.output.open("rb") as handle:
+            workbook = load_workbook(handle)
+            self.assertEqual(26, workbook["收入"]["B3"].value)
+            self.assertEqual(2, len(workbook["收入"]._charts))
+            workbook.close()
+        with zipfile.ZipFile(self.output) as archive:
+            workbook_xml = archive.read("xl/worksheets/sheet1.xml").decode()
+            self.assertRegex(workbook_xml, r'<drawing\b[^>]*\br:id="rId1"')
+            for index, tag, title in [(1, "barChart", "月度收入"), (2, "lineChart", "收入趋势")]:
+                chart_xml = unescape(archive.read(f"xl/charts/chart{index}.xml").decode())
+                self.assertIn(tag, chart_xml)
+                self.assertIn(title, chart_xml)
+                self.assertIn("'收入'!$A$2:$A$3", chart_xml)
+                self.assertIn("'收入'!$B$2:$B$3", chart_xml)
+        with self.assertRaisesRegex(OfficeError, "分类"):
+            self.operation("edit_xlsx", {"charts": [{**second, "categories_range": "A1:A3"}]}, source)
+
+    def test_xlsx_rejects_oversized_source_cells_and_merged_regions(self):
+        spreadsheet_namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        relationship_namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        content_types = """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+          <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+          <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+        </Types>"""
+        workbook = f"""<workbook xmlns="{spreadsheet_namespace}" xmlns:r="{relationship_namespace}">
+          <sheets><sheet name="Sheet" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>"""
+        rows = "".join(f'<row r="{row}"><c r="A{row}"/></row>' for row in range(1, 100_002))
+        oversized_cells = f'<worksheet xmlns="{spreadsheet_namespace}"><sheetData>{rows}</sheetData></worksheet>'
+        oversized_merge = f"""<worksheet xmlns="{spreadsheet_namespace}">
+          <sheetData/><mergeCells count="1"><mergeCell ref="A1:J10001"/></mergeCells>
+        </worksheet>"""
+        excessive_strings = "<sst>" + "<si><t>x</t></si>" * 100_001 + "</sst>"
+        excessive_styles = "<styleSheet><cellXfs>" + "<xf/>" * 10_001 + "</cellXfs></styleSheet>"
+
+        samples = (
+            ("many-cells.xlsx", oversized_cells, None),
+            ("large-merge.xlsx", oversized_merge, None),
+            ("many-strings.xlsx", f'<worksheet xmlns="{spreadsheet_namespace}"><sheetData/></worksheet>', ("xl/sharedStrings.xml", excessive_strings)),
+            ("many-styles.xlsx", f'<worksheet xmlns="{spreadsheet_namespace}"><sheetData/></worksheet>', ("xl/styles.xml", excessive_styles)),
+        )
+        for filename, worksheet, extra_part in samples:
+            source = self.root / filename
+            with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("[Content_Types].xml", content_types)
+                archive.writestr("xl/workbook.xml", workbook)
+                archive.writestr("xl/worksheets/sheet1.xml", worksheet)
+                if extra_part:
+                    archive.writestr(*extra_part)
+            with self.subTest(filename=filename), self.assertRaisesRegex(OfficeError, "浏览器处理上限"):
+                self.operation("edit_xlsx", {"cells": [{"sheet": "Sheet", "cell": "A1", "value": "受限"}]}, source)
 
     @unittest.skipUnless(shutil.which("soffice") or Path("/Applications/LibreOffice.app/Contents/MacOS/soffice").exists(), "Calc is optional")
     def test_xlsx_calculates_real_values_in_original_file_structure(self):

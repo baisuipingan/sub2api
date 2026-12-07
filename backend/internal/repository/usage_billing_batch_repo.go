@@ -33,9 +33,8 @@ type usageBillingRequestKey struct {
 // 每条命令的去重认领、各项累加与返回结果都与按 cmds 顺序逐条调用 Apply 一致：
 //   - 认领用一条多行 INSERT，未认领的命令按已有指纹判定为重复（Applied=false）或指纹冲突；
 //     认领后在归档表命中的命令同样判定，并删除本事务插入的认领行。
-//   - 同一行的多次累加合并为一条语句；USD 与积分命令统一按精确积分聚合，
-//     同时更新兼容 USD 列，钱包版本保留逐笔递增语义，每请求账本用一条批量 INSERT 写入。
-//     同一事务内 NOW() 不变，窗口重置类表达式的合并结果与逐条执行相同。
+//   - 同一行的多次累加合并为一条语句，累加值取各命令金额之和。同一事务内 NOW() 不变，
+//     窗口重置类表达式的合并结果与逐条执行相同。
 //   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
 //     由合并语句返回的累加后值按命令顺序推算。
 //
@@ -90,9 +89,6 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	if err := applyUsageBillingBatchAccountQuotas(ctx, tx, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
-	if err := insertUsageBillingBatchCreditLedger(ctx, tx, cmds, applied, outcomes); err != nil {
-		return nil, err
-	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -110,9 +106,6 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 			return 0, errUsageBillingBatchNilCommand
 		}
 		cmd.Normalize()
-		if cmd.BalanceCredits < 0 {
-			return 0, errors.New("usage billing credits must be nonnegative")
-		}
 		if cmd.RequestID == "" {
 			return 0, service.ErrUsageBillingRequestIDRequired
 		}
@@ -329,6 +322,107 @@ func groupUsageBillingAmounts(cmds []*service.UsageBillingCommand, applied []boo
 	}
 	sort.Slice(ids, func(a, b int) bool { return ids[a] < ids[b] })
 	return groups, ids
+}
+
+func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool) error {
+	groups, ids := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
+		if cmd.SubscriptionID == nil {
+			return 0, 0, false
+		}
+		return *cmd.SubscriptionID, cmd.SubscriptionCost, true
+	})
+	for _, id := range ids {
+		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
+	groups, _ := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
+		return userID, cmd.BalanceCost, true
+	})
+	group := groups[userID]
+	if group == nil {
+		return nil
+	}
+
+	var newBalance decimal.Decimal
+	err := tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET balance = balance - $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL
+		RETURNING balance
+	`, group.sum, userID).Scan(&newBalance)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	running := newBalance.Add(group.sum)
+	for _, i := range group.indexes {
+		cost := usageBillingAmount(cmds[i].BalanceCost)
+		sufficient := running.GreaterThanOrEqual(cost)
+		running = running.Sub(cost)
+		balance := running.InexactFloat64()
+		outcomes[i].Result.NewBalance = &balance
+		outcomes[i].Result.BalanceOverdrafted = !sufficient
+	}
+	return nil
+}
+
+func applyUsageBillingBatchAPIKeys(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
+	quotaGroups, quotaIDs := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
+		return cmd.APIKeyID, cmd.APIKeyQuotaCost, true
+	})
+	rateGroups, rateIDs := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
+		return cmd.APIKeyID, cmd.APIKeyRateLimitCost, true
+	})
+
+	ids := mergeSortedIDs(quotaIDs, rateIDs)
+	for _, id := range ids {
+		if group := quotaGroups[id]; group != nil {
+			if err := applyUsageBillingBatchAPIKeyQuota(ctx, tx, id, group, cmds, outcomes); err != nil {
+				return err
+			}
+		}
+		if group := rateGroups[id]; group != nil {
+			err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, id, group.sum.InexactFloat64())
+			if err != nil && !errors.Is(err, service.ErrAPIKeyNotFound) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func applyUsageBillingBatchAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, group *usageBillingAmountGroup, cmds []*service.UsageBillingCommand, outcomes []service.UsageBillingBatchOutcome) error {
+	var quota, used decimal.Decimal
+	err := tx.QueryRowContext(ctx, usageBillingAPIKeyQuotaUpdate+`
+		RETURNING quota, quota_used
+	`, group.sum, apiKeyID, service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted).Scan(&quota, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !quota.IsPositive() {
+		return nil
+	}
+	running := used.Sub(group.sum)
+	for _, i := range group.indexes {
+		before := running
+		running = running.Add(usageBillingAmount(cmds[i].APIKeyQuotaCost))
+		if running.GreaterThanOrEqual(quota) && before.LessThan(quota) {
+			outcomes[i].Result.APIKeyQuotaExhausted = true
+		}
+	}
+	return nil
 }
 
 func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {

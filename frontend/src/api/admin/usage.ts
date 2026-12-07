@@ -29,7 +29,6 @@ export interface AdminUsageStatsResponse {
 export interface SimpleUser {
   id: number
   email: string
-  username?: string
   deleted: boolean
 }
 
@@ -140,8 +139,8 @@ export async function getStats(params: {
 }
 
 /**
- * Search users with the existing administrator identity search (admin only).
- * @param keyword - User name, email or other supported search keyword
+ * Search users by email keyword (admin only)
+ * @param keyword - Email keyword to search
  * @returns List of matching users (max 30)
  */
 export async function searchUsers(keyword: string): Promise<SimpleUser[]> {

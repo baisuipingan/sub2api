@@ -16,6 +16,7 @@ import { useAuthStore } from '@/stores/auth'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { getTicketAttachmentURL } from '@/api/tickets'
 import { loadPrivateImageVariant } from '@/lib/privateImageVariantCache'
+import { ticketAttachmentCacheId } from '@/lib/ticketAttachments'
 
 const props = withDefaults(defineProps<{ ticketId: number; ownerId: number; attachmentId: string; variant: 'thumbnail' | 'preview'; alt: string; admin?: boolean }>(), { admin: false })
 const { t } = useI18n()
@@ -37,7 +38,7 @@ async function load() {
   if (!viewerId) { failed.value = true; return }
   try {
     const asset = await loadPrivateImageVariant({
-      viewerId, ownerId: props.ownerId, imageId: `ticket:${props.ticketId}:${props.attachmentId}`, variant: props.variant,
+      viewerId, ownerId: props.ownerId, imageId: ticketAttachmentCacheId(props.ticketId, props.attachmentId), variant: props.variant,
       authorize: () => getTicketAttachmentURL(props.ticketId, props.attachmentId, props.variant, props.admin),
       isCurrent: () => version === revision && auth.user?.id === viewerId,
       signal: controller.signal,

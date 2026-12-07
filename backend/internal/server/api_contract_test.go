@@ -54,9 +54,7 @@ func TestAPIContracts(t *testing.T) {
 					"username": "alice",
 						"role": "user",
 						"balance": 12.5,
-						"balance_credits": 0,
 						"frozen_balance": 0,
-						"frozen_balance_credits": 0,
 						"concurrency": 5,
 					"rpm_limit": 0,
 					"status": "active",
@@ -231,7 +229,6 @@ func TestAPIContracts(t *testing.T) {
 					"user_id": 1,
 					"key": "sk_custom_1234567890",
 					"name": "Key One",
-					"is_system": false,
 					"group_id": null,
 					"status": "active",
 					"ip_whitelist": null,
@@ -283,7 +280,6 @@ func TestAPIContracts(t *testing.T) {
 							"user_id": 1,
 							"key": "sk_custom_1234567890",
 							"name": "Key One",
-							"is_system": false,
 							"group_id": null,
 							"status": "active",
 							"ip_whitelist": null,
@@ -614,9 +610,6 @@ func TestAPIContracts(t *testing.T) {
 							"cache_read_cost": 0,
 						"total_cost": 0.5,
 						"actual_cost": 0.5,
-						"charge_credits": 0,
-						"charge_credits_string": "0",
-						"credits_per_usd_string": "0",
 						"rate_multiplier": 1,
 						"long_context_billing_applied": false,
 						"billing_type": 0,
@@ -903,10 +896,8 @@ func TestAPIContracts(t *testing.T) {
 					"grok_cross_client_model_map_enabled": true,
 					"purchase_subscription_enabled": false,
 					"purchase_subscription_url": "",
-					"recharge_link_mode": "",
+					"recharge_link_mode": "internal",
 					"recharge_custom_url": "",
-					"image_studio_enabled": true,
-					"image_studio_group_id": 0,
 					"table_default_page_size": 20,
 						"table_page_size_options": [10, 20, 50, 100],
 					"min_claude_code_version": "",
@@ -974,6 +965,8 @@ func TestAPIContracts(t *testing.T) {
 						"rules": []
 					},
 					"custom_menu_items": [],
+					"media_bar_enabled": false,
+					"media_bar_items": [],
 					"custom_endpoints": [],
 					"payment_enabled": false,
 					"payment_min_amount": 0,
@@ -1201,10 +1194,8 @@ func TestAPIContracts(t *testing.T) {
 					"grok_cross_client_model_map_enabled": true,
 					"purchase_subscription_enabled": false,
 					"purchase_subscription_url": "",
-					"recharge_link_mode": "",
+					"recharge_link_mode": "internal",
 					"recharge_custom_url": "",
-					"image_studio_enabled": true,
-					"image_studio_group_id": 0,
 					"table_default_page_size": 20,
 					"table_page_size_options": [10, 20, 50],
 					"default_platform_quotas": {"anthropic":{"daily":null,"weekly":null,"monthly":null},"antigravity":{"daily":null,"weekly":null,"monthly":null},"cline":{"daily":null,"weekly":null,"monthly":null},"command_code":{"daily":null,"weekly":null,"monthly":null},"deepseek":{"daily":null,"weekly":null,"monthly":null},"gemini":{"daily":null,"weekly":null,"monthly":null},"grok":{"daily":null,"weekly":null,"monthly":null},"kimi":{"daily":null,"weekly":null,"monthly":null},"minimax":{"daily":null,"weekly":null,"monthly":null},"openai":{"daily":null,"weekly":null,"monthly":null},"opencode_go":{"daily":null,"weekly":null,"monthly":null},"typesafe":{"daily":null,"weekly":null,"monthly":null},"zhipu":{"daily":null,"weekly":null,"monthly":null}},
@@ -1216,6 +1207,8 @@ func TestAPIContracts(t *testing.T) {
 					"auth_source_default_wechat_platform_quotas": null,
 					"auth_source_default_dingtalk_platform_quotas": null,
 					"custom_menu_items": [],
+					"media_bar_enabled": false,
+					"media_bar_items": [],
 					"custom_endpoints": [],
 					"default_concurrency": 0,
 					"default_balance": 0,
@@ -1515,7 +1508,7 @@ func newContractDeps(t *testing.T) *contractDeps {
 	adminService := service.NewAdminService(nil, userRepo, groupRepo, &accountRepo, proxyRepo, apiKeyRepo, redeemRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	authHandler := handler.NewAuthHandler(cfg, nil, userService, settingService, nil, redeemService, nil, nil)
 	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
-	usageHandler := handler.NewUsageHandler(usageService, apiKeyService, nil, nil)
+	usageHandler := handler.NewUsageHandler(usageService, apiKeyService, nil, nil, nil)
 	adminSettingHandler := adminhandler.NewSettingHandler(settingService, nil, nil, nil, nil, nil, nil)
 	adminAccountHandler := adminhandler.NewAccountHandler(adminService, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
@@ -1923,9 +1916,7 @@ func (s *stubAccountRepo) Update(ctx context.Context, account *service.Account) 
 func (s *stubAccountRepo) UpdateWithAccountBillingSettings(
 	ctx context.Context,
 	account *service.Account,
-	probeEnabled *bool,
-	rateSyncEnabled *bool,
-	rateMultiplier *float64,
+	settings service.AccountBillingSettingsUpdate,
 ) error {
 	return errors.New("not implemented")
 }
@@ -2384,36 +2375,6 @@ func (r *stubApiKeyRepo) Create(ctx context.Context, key *service.APIKey) error 
 	r.byID[clone.ID] = &clone
 	r.byKey[clone.Key] = &clone
 	return nil
-}
-
-func (r *stubApiKeyRepo) GetSystemKey(context.Context, int64, string) (*service.APIKey, error) {
-	return nil, errors.New("GetSystemKey not implemented")
-}
-
-func (r *stubApiKeyRepo) ListSystemKeyIDs(_ context.Context, userID int64) (map[int64]struct{}, error) {
-	ids := make(map[int64]struct{})
-	for id, key := range r.byID {
-		if key.UserID == userID && key.KeyType == service.APIKeyTypeSystem {
-			ids[id] = struct{}{}
-		}
-	}
-	return ids, nil
-}
-
-func (r *stubApiKeyRepo) CreateSystemKey(context.Context, *service.APIKey) error {
-	return errors.New("CreateSystemKey not implemented")
-}
-
-func (r *stubApiKeyRepo) UpdateSystemKeyGroup(context.Context, int64, *int64) error {
-	return errors.New("UpdateSystemKeyGroup not implemented")
-}
-
-func (r *stubApiKeyRepo) IsSystemKey(_ context.Context, id int64) (bool, error) {
-	key, ok := r.byID[id]
-	if !ok {
-		return false, service.ErrAPIKeyNotFound
-	}
-	return key.KeyType == service.APIKeyTypeSystem, nil
 }
 
 func (r *stubApiKeyRepo) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {

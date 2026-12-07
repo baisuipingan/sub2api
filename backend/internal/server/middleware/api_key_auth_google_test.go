@@ -48,6 +48,65 @@ func TestGoogleAPIKeyAuthRejectsOversizedCredentialsBeforeLookup(t *testing.T) {
 	require.Equal(t, IngressRejectInvalidAPIKey, reason)
 }
 
+func TestManagedWorkbenchKeyRequiresInternalGatewayContext(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	user := &service.User{ID: 7, Status: service.StatusActive, Balance: 10}
+	group := &service.Group{ID: 5, Status: service.StatusActive, Platform: service.PlatformOpenAI}
+	managed := &service.APIKey{ID: 12, UserID: user.ID, Key: "managed-key", Status: service.StatusActive,
+		Purpose: service.APIKeyPurposeWorkbench, User: user, Group: group, GroupID: &group.ID}
+	regular := *managed
+	regular.ID, regular.Key, regular.Purpose = 13, "regular-key", ""
+	repo := fakeAPIKeyRepo{getByKey: func(_ context.Context, key string) (*service.APIKey, error) {
+		switch key {
+		case managed.Key:
+			copy := *managed
+			return &copy, nil
+		case regular.Key:
+			copy := regular
+			return &copy, nil
+		default:
+			return nil, service.ErrAPIKeyNotFound
+		}
+	}}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+	for _, route := range []struct {
+		path string
+		auth gin.HandlerFunc
+	}{
+		{"/v1/responses", gin.HandlerFunc(NewAPIKeyAuthMiddleware(svc, nil, cfg))},
+		{"/v1beta/models", APIKeyAuthGoogle(svc, cfg)},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			router := gin.New()
+			router.POST(route.path, route.auth, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			for _, tc := range []struct {
+				name       string
+				credential string
+				groupID    int64
+				want       int
+			}{
+				{"public managed", managed.Key, 0, http.StatusUnauthorized},
+				{"internal managed", managed.Key, group.ID, http.StatusNoContent},
+				{"changed group", managed.Key, group.ID + 1, http.StatusConflict},
+				{"public regular", regular.Key, 0, http.StatusNoContent},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodPost, route.path, nil)
+					req.Header.Set("Authorization", "Bearer "+tc.credential)
+					req.Header.Set("X-Workbench-Group-ID", "5")
+					if tc.groupID > 0 {
+						req = req.WithContext(context.WithValue(req.Context(), ctxkey.WorkbenchGroupID, tc.groupID))
+					}
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+					require.Equal(t, tc.want, rec.Code, rec.Body.String())
+				})
+			}
+		})
+	}
+}
+
 func TestGoogleAPIKeyAuthMarksLookupBulkheadRejection(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := fakeAPIKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
@@ -90,21 +149,6 @@ type fakeGoogleSubscriptionRepo struct {
 
 func (f fakeAPIKeyRepo) Create(ctx context.Context, key *service.APIKey) error {
 	return errors.New("not implemented")
-}
-func (f fakeAPIKeyRepo) GetSystemKey(context.Context, int64, string) (*service.APIKey, error) {
-	return nil, errors.New("GetSystemKey not implemented")
-}
-func (f fakeAPIKeyRepo) ListSystemKeyIDs(context.Context, int64) (map[int64]struct{}, error) {
-	return nil, errors.New("ListSystemKeyIDs not implemented")
-}
-func (f fakeAPIKeyRepo) CreateSystemKey(context.Context, *service.APIKey) error {
-	return errors.New("CreateSystemKey not implemented")
-}
-func (f fakeAPIKeyRepo) UpdateSystemKeyGroup(context.Context, int64, *int64) error {
-	return errors.New("UpdateSystemKeyGroup not implemented")
-}
-func (f fakeAPIKeyRepo) IsSystemKey(context.Context, int64) (bool, error) {
-	return false, errors.New("IsSystemKey not implemented")
 }
 func (f fakeAPIKeyRepo) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
 	return nil, errors.New("not implemented")
@@ -411,6 +455,18 @@ func TestApiKeyAuthWithSubscriptionGoogleSetsGroupContext(t *testing.T) {
 	r.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
+
+	req = httptest.NewRequest(http.MethodGet, "/v1beta/test", nil)
+	req.Header.Set("x-api-key", apiKey.Key)
+	req = req.WithContext(context.WithValue(req.Context(), ctxkey.WorkbenchGroupID, group.ID+1))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	var resp googleErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, http.StatusConflict, resp.Error.Code)
+	require.Equal(t, "Workbench group changed", resp.Error.Message)
 }
 
 func TestApiKeyAuthWithSubscriptionGoogle_QueryKeyAllowedOnV1Beta(t *testing.T) {

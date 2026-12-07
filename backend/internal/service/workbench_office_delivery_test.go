@@ -87,7 +87,7 @@ func (r *officeDeliveryResourcesTestRepo) StorePrintPreview(_ context.Context, _
 }
 
 type officeDeliveryTestStore struct {
-	GalleryObjectStore
+	PrivateObjectStore
 	data []byte
 }
 
@@ -115,7 +115,7 @@ func officeDeliveryFixture(t *testing.T) (*OfficeAgentService, *officeDeliveryTe
 	svc.repo = repo
 	fallback := config.ImageStorageConfig{Endpoint: "https://store.test", Region: "auto", Bucket: "office",
 		AccessKeyID: "test", SecretAccessKey: "test-secret"}
-	settings, _, _ := newImageStorageFixture(t, fallback)
+	settings := workbenchPrivateStorageFixture(OfficeStorageSettings{Source: privateStorageCustom, Endpoint: fallback.Endpoint, Region: fallback.Region, Bucket: fallback.Bucket, AccessKeyID: fallback.AccessKeyID, SecretAccessKey: fallback.SecretAccessKey})
 	resources := &officeDeliveryResourcesTestRepo{reserved: OfficeResource{Endpoint: fallback.Endpoint, Region: fallback.Region,
 		Bucket: fallback.Bucket, Name: "result.docx", VersionID: uuid.NewString(), State: "pending"}}
 	svc.resources = &OfficeResourcesService{repo: resources, settings: settings}
@@ -148,7 +148,7 @@ func TestWorkbenchOfficeDeliveryReceiptBoundedByStepDeadline(t *testing.T) {
 			op.DispatchedAt = &started
 			resources.reserveErr = test.reserveErr
 			if test.enableStorage {
-				svc.resources.factory = func(context.Context, *config.ImageStorageConfig) (GalleryObjectStore, error) {
+				svc.resources.factory = func(context.Context, *config.ImageStorageConfig) (PrivateObjectStore, error) {
 					return officeDeliveryTestStore{data: output}, nil
 				}
 			}
@@ -188,7 +188,7 @@ func TestWorkbenchOfficePrintPreviewTerminalDeliveryReleasesAssignment(t *testin
 			var err error
 			repo.job.Receipt, err = json.Marshal(receipt)
 			require.NoError(t, err)
-			svc.resources.factory = func(context.Context, *config.ImageStorageConfig) (GalleryObjectStore, error) {
+			svc.resources.factory = func(context.Context, *config.ImageStorageConfig) (PrivateObjectStore, error) {
 				return officeDeliveryTestStore{data: output}, nil
 			}
 			_, err = svc.renderPrintPreview(context.Background(), &source, "print.pdf", false)

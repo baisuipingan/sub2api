@@ -31,11 +31,10 @@ var embeddedVersion string
 
 // Build-time variables (can be set by ldflags)
 var (
-	Version         = ""
-	UpstreamVersion = ""
-	Commit          = "unknown"
-	Date            = "unknown"
-	BuildType       = "source" // "source" for manual builds, "release" for CI builds, "fork" for fork images
+	Version   = ""
+	Commit    = "unknown"
+	Date      = "unknown"
+	BuildType = "source" // source, release or managed-image (set by ldflags)
 )
 
 func init() {
@@ -63,7 +62,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		log.Printf("Sub2API %s (upstream: %s, build_type: %s, commit: %s, built: %s)\n", Version, UpstreamVersion, BuildType, Commit, Date)
+		log.Printf("Sub2API %s (commit: %s, built: %s)\n", Version, Commit, Date)
 		return
 	}
 
@@ -146,7 +145,7 @@ func runMainServer() {
 
 	buildInfo := handler.BuildInfo{
 		Version:         Version,
-		UpstreamVersion: UpstreamVersion,
+		UpstreamVersion: strings.TrimSpace(embeddedVersion),
 		BuildType:       BuildType,
 	}
 
@@ -168,6 +167,10 @@ func runMainServer() {
 			// usable and administrators can still disable the feature (#4560).
 			log.Printf("Prompt Audit started in degraded state: %v", err)
 		}
+	}
+	if app.Rawdata != nil {
+		app.Rawdata.Start(context.Background())
+		defer app.Rawdata.Close()
 	}
 
 	// 启动服务器

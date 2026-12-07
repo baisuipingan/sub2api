@@ -60,6 +60,9 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"http_status": {}, "latency_ms": {}, "token_applied": {}, "retryable": {},
 	"event_id": {}, "requested_count": {}, "deleted_events": {}, "deleted_jobs": {},
 	"matched_count": {}, "snapshot_max_id": {}, "filter_hash": {}, "confirm": {},
+	"variant":  {},
+	"batch_id": {}, "storage_mode": {}, "user_scope": {}, "user_count": {},
+	"model_count": {}, "pause_upload": {}, "secret_cleared": {},
 }
 
 // SetAuditExtra adds allowlisted, scalar details to the current audit entry.
@@ -111,18 +114,22 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
-	"GET /api/v1/admin/workbench/chat/runs/:id/messages":                               "admin.workbench.chat.messages.read",
-	"GET /api/v1/admin/workbench/gallery":                                              "admin.workbench.gallery.list",
-	"GET /api/v1/admin/workbench/gallery/:user_id/tasks/:task_id/images/:image_id/url": "admin.workbench.gallery.image.read",
-	"GET /api/v1/admin/accounts/data":                                                  "admin.accounts.export",
-	"GET /api/v1/admin/proxies/data":                                                   "admin.proxies.export",
-	"GET /api/v1/admin/redeem-codes/export":                                            "admin.redeem_codes.export",
-	"GET /api/v1/admin/backups/:id/download-url":                                       "admin.backups.download",
-	"GET /api/v1/admin/settings/admin-api-key":                                         "admin.admin_api_key.read",
-	"GET /api/v1/admin/users/:id/api-keys":                                             "admin.users.api_keys.read",
-	"GET /api/v1/admin/groups/:id/api-keys":                                            "admin.groups.api_keys.read",
-	"GET /api/v1/admin/backups/s3-config":                                              "admin.backups.s3_config.read",
-	"GET /api/v1/admin/data-management/s3/config":                                      "admin.data_management.s3_config.read",
+	"GET /api/v1/admin/workbench/chat/conversations/:id":         "admin.workbench.chat.messages.read",
+	"GET /api/v1/admin/workbench/chat/conversations":             "admin.workbench.chat.list.read",
+	"GET /api/v1/admin/workbench/chat/runs/:id/messages":         "admin.workbench.chat.messages.read",
+	"GET /api/v1/admin/workbench/chat/runs/:id/tools/:operation": "admin.workbench.chat.tool.read",
+	"GET /api/v1/admin/tickets/:id":                              "admin.tickets.detail.read",
+	"GET /api/v1/admin/accounts/data":                            "admin.accounts.export",
+	"GET /api/v1/admin/proxies/data":                             "admin.proxies.export",
+	"GET /api/v1/admin/redeem-codes/export":                      "admin.redeem_codes.export",
+	"GET /api/v1/admin/backups/:id/download-url":                 "admin.backups.download",
+	"GET /api/v1/admin/settings/rawdata/config":                  "admin.rawdata.config.read",
+	"GET /api/v1/admin/settings/rawdata/batches/:id/download":    "admin.rawdata.batch.download",
+	"GET /api/v1/admin/settings/admin-api-key":                   "admin.admin_api_key.read",
+	"GET /api/v1/admin/users/:id/api-keys":                       "admin.users.api_keys.read",
+	"GET /api/v1/admin/groups/:id/api-keys":                      "admin.groups.api_keys.read",
+	"GET /api/v1/admin/backups/s3-config":                        "admin.backups.s3_config.read",
+	"GET /api/v1/admin/data-management/s3/config":                "admin.data_management.s3_config.read",
 }
 
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
@@ -139,6 +146,9 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/backups/:id/restore":                  "admin.backups.restore",
 	"DELETE /api/v1/admin/backups/:id":                        "admin.backups.delete",
 	"PUT /api/v1/admin/backups/s3-config":                     "admin.backups.s3_config.update",
+	"PUT /api/v1/admin/settings/rawdata/config":               "admin.rawdata.config.update",
+	"POST /api/v1/admin/settings/rawdata/storage/test":        "admin.rawdata.storage.test",
+	"DELETE /api/v1/admin/settings/rawdata/batches/:id":       "admin.rawdata.batch.delete",
 	"POST /api/v1/admin/settings/admin-api-key/regenerate":    "admin.admin_api_key.regenerate",
 	"DELETE /api/v1/admin/settings/admin-api-key":             "admin.admin_api_key.delete",
 	"PUT /api/v1/admin/prompt-audit/config":                   "admin.prompt_audit.config.update",
@@ -152,24 +162,36 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
-	"POST /api/v1/desktop/auth/authorize":                       {},
-	"POST /api/v1/desktop/auth/token":                           {},
-	"POST /api/v1/announcements/read-all":                       {},
-	"POST /api/v1/tickets":                                      {},
-	"POST /api/v1/tickets/:id/messages":                         {},
-	"POST /api/v1/admin/tickets/:id/messages":                   {},
 	"POST /api/v1/auth/passkey/login/finish":                    {},
 	"POST /api/v1/user/passkeys/register/finish":                {},
 	"POST /api/v1/admin/accounts/import/codex-session":          {},
 	"PUT /api/v1/admin/accounts/:id/ollama-cloud-usage/session": {},
-	"POST /api/v1/admin/workbench/office-nodes":                 {},
-	"PUT /api/v1/admin/workbench/office-nodes/:id":              {},
 	"PUT /api/v1/admin/prompt-audit/config":                     {},
+	"PUT /api/v1/admin/settings/rawdata/config":                 {},
+	"POST /api/v1/admin/settings/rawdata/storage/test":          {},
 	"POST /api/v1/admin/prompt-audit/endpoints/probe":           {},
 	"DELETE /api/v1/admin/prompt-audit/events/:id":              {},
 	"POST /api/v1/admin/prompt-audit/events/batch-delete":       {},
 	"POST /api/v1/admin/prompt-audit/events/delete-preview":     {},
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter":   {},
+}
+
+// These routes accept private user content or file data. Record the action
+// without reading the body, so uploads reach their own limits and deadlines.
+var auditPrivateBodyRoutes = map[string]struct{}{
+	"POST /api/v1/workbench/native-conversations/:id/turns": {},
+	"PATCH /api/v1/workbench/native-conversations/:id":      {},
+	"POST /api/v1/workbench/native-conversations/:id/files": {},
+	"POST /api/v1/announcements/read-all":                   {},
+	"POST /api/v1/tickets":                                  {},
+	"POST /api/v1/tickets/:id/messages":                     {},
+	"POST /api/v1/admin/tickets/:id/messages":               {},
+	"POST /api/v1/workbench/model-operations/:operation_id": {},
+	"PUT /api/v1/workbench/native-conversations/:id":        {},
+	"POST /api/v1/workbench/search":                         {},
+	"POST /api/v1/workbench/read":                           {},
+	"POST /api/v1/workbench/chat/resources":                 {},
+	"POST /api/v1/admin/hahacode/search/test":               {},
 }
 
 // NewAuditLogMiddleware 创建审计中间件。
@@ -209,6 +231,8 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 		var bodyRedacted string
 		if _, omit := auditBodyOmittedRoutes[routeKey]; omit {
 			bodyRedacted = "<credential-bearing body omitted>"
+		} else if _, omit := auditPrivateBodyRoutes[routeKey]; omit {
+			bodyRedacted = "<private request body omitted>"
 		} else if c.Request.Body != nil && c.Request.Method != "GET" {
 			orig := c.Request.Body
 			raw, err := io.ReadAll(io.LimitReader(orig, service.AuditRequestBodyCaptureLimit+1))

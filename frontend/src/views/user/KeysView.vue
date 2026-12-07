@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-col gap-3">
@@ -116,15 +116,12 @@
           </template>
 
           <template #cell-key="{ value, row }">
-            <div class="flex items-center gap-2">
-              <code
-                class="code text-xs"
-                :title="!value && isSystemManaged(row) ? t('keys.systemKeyManaged') : undefined"
-              >
-                {{ value ? maskApiKey(value) : '—' }}
+            <span v-if="row.managed" class="text-xs text-gray-500">—</span>
+            <div v-else class="flex items-center gap-2">
+              <code class="code text-xs">
+                {{ maskApiKey(value) }}
               </code>
               <button
-                v-if="value"
                 @click="copyToClipboard(value, row.id)"
                 class="rounded-lg p-1 transition-colors hover:bg-gray-100 dark:hover:bg-dark-700"
                 :class="
@@ -163,18 +160,9 @@
               <button
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
-                :disabled="isSystemManaged(row)"
-                :class="[
-                  '-mx-2 -my-1 flex items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200',
-                  isSystemManaged(row)
-                    ? 'cursor-not-allowed opacity-60'
-                    : 'cursor-pointer hover:bg-gray-100 dark:hover:bg-dark-700',
-                ]"
-                :title="
-                  isSystemManaged(row)
-                    ? t('keys.systemKeyManaged')
-                    : t('keys.clickToChangeGroup')
-                "
+                :disabled="row.managed"
+                class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 dark:hover:bg-dark-700"
+                :title="t('keys.clickToChangeGroup')"
               >
                 <GroupBadge
                   v-if="row.group"
@@ -227,23 +215,25 @@
               <div class="flex items-center gap-1.5">
                 <span class="text-gray-500 dark:text-gray-400">{{ t('keys.today') }}:</span>
                 <span
-                  v-if="usageLoading && !usageStats[row.id]"
+                  v-if="usageLoading"
                   data-test="usage-pending"
                   class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600"
                 />
-                <span v-else class="font-medium text-gray-900 dark:text-white">
-                  {{ formatUSD(usageStats[row.id]?.today_actual_cost ?? 0, 4) }}
+                <span v-else-if="usageStats[row.id]" class="font-medium text-gray-900 dark:text-white">
+                  ${{ usageStats[row.id].today_actual_cost.toFixed(4) }}
                 </span>
+                <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
               <div class="mt-0.5 flex items-center gap-1.5">
                 <span class="text-gray-500 dark:text-gray-400">{{ t('keys.total') }}:</span>
                 <span
-                  v-if="usageLoading && !usageStats[row.id]"
+                  v-if="usageLoading"
                   class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600"
                 />
-                <span v-else class="font-medium text-gray-900 dark:text-white">
-                  {{ formatUSD(usageStats[row.id]?.total_actual_cost ?? 0, 4) }}
+                <span v-else-if="usageStats[row.id]" class="font-medium text-gray-900 dark:text-white">
+                  ${{ usageStats[row.id].total_actual_cost.toFixed(4) }}
                 </span>
+                <span v-else :title="t('usage.statsUnavailable')">—</span>
               </div>
               <!-- Quota progress (if quota is set) -->
               <div v-if="row.quota > 0" class="mt-1.5">
@@ -255,7 +245,7 @@
                     row.quota_used >= row.quota * 0.8 ? 'text-yellow-500' :
                     'text-gray-900 dark:text-white'
                   ]">
-                    {{ formatUSD(row.quota_used || 0, 2) }} / {{ formatUSD(row.quota || 0, 2) }}
+                    ${{ row.quota_used?.toFixed(2) || '0.00' }} / ${{ row.quota?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -285,7 +275,7 @@
                     row.usage_5h >= row.rate_limit_5h * 0.8 ? 'text-yellow-500' :
                     'text-gray-700 dark:text-gray-300'
                   ]">
-                    {{ formatUSD(row.usage_5h || 0, 2) }}/{{ formatUSD(row.rate_limit_5h || 0, 2) }}
+                    ${{ row.usage_5h?.toFixed(2) || '0.00' }}/${{ row.rate_limit_5h?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -313,7 +303,7 @@
                     row.usage_1d >= row.rate_limit_1d * 0.8 ? 'text-yellow-500' :
                     'text-gray-700 dark:text-gray-300'
                   ]">
-                    {{ formatUSD(row.usage_1d || 0, 2) }}/{{ formatUSD(row.rate_limit_1d || 0, 2) }}
+                    ${{ row.usage_1d?.toFixed(2) || '0.00' }}/${{ row.rate_limit_1d?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -341,7 +331,7 @@
                     row.usage_7d >= row.rate_limit_7d * 0.8 ? 'text-yellow-500' :
                     'text-gray-700 dark:text-gray-300'
                   ]">
-                    {{ formatUSD(row.usage_7d || 0, 2) }}/{{ formatUSD(row.rate_limit_7d || 0, 2) }}
+                    ${{ row.usage_7d?.toFixed(2) || '0.00' }}/${{ row.rate_limit_7d?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="h-1 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
@@ -391,7 +381,7 @@
               value === 'expired' ? 'badge-danger' :
               'badge-gray'
             ]">
-              {{ value === 'disabled' ? t('desktop.revokedState') : t('keys.status.' + value) }}
+              {{ t('keys.status.' + value) }}
             </span>
           </template>
 
@@ -414,7 +404,8 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <span v-if="row.managed" class="text-xs text-gray-500">—</span>
+            <div v-else class="flex items-center gap-1">
               <!-- Use Key Button -->
               <button
                 @click="openUseKeyModal(row)"
@@ -432,28 +423,14 @@
                 <Icon name="upload" size="sm" />
                 <span class="text-xs">{{ t('keys.importToCcSwitch') }}</span>
               </button>
-              <template v-if="isDesktopAgentKey(row) && row.status === 'active'">
-                <button type="button" data-test="desktop-key-revoke" :disabled="row.status !== 'active' || credentialSubmitting" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-amber-700 transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-amber-400 dark:hover:bg-amber-900/20" @click="openDesktopCredentialAction(row, 'revoke')">
-                  <Icon name="ban" size="sm" /><span class="text-xs">{{ t('desktop.revoke') }}</span>
-                </button>
-                <button type="button" data-test="desktop-key-reset" :disabled="credentialSubmitting" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-dark-700" @click="openDesktopCredentialAction(row, 'reset')">
-                  <Icon name="refresh" size="sm" /><span class="text-xs">{{ t('desktop.reset') }}</span>
-                </button>
-              </template>
-              <span v-if="isDesktopAgentKey(row) && row.status === 'disabled'" data-test="desktop-key-revoked-hint" class="max-w-36 text-xs text-amber-700 dark:text-amber-400">{{ t('desktop.revokedNeedsAdmin') }}</span>
               <!-- Toggle Status Button -->
               <button
-                v-if="!isDesktopAgentKey(row)"
                 @click="toggleKeyStatus(row)"
-                :disabled="isSystemManaged(row)"
-                :title="isSystemManaged(row) ? t('keys.systemKeyManaged') : undefined"
                 :class="[
                   'flex flex-col items-center gap-0.5 rounded-lg p-1.5 transition-colors',
-                  isSystemManaged(row)
-                    ? 'cursor-not-allowed text-gray-300 dark:text-dark-600'
-                    : row.status === 'active'
-                      ? 'text-gray-500 hover:bg-yellow-50 hover:text-yellow-600 dark:hover:bg-yellow-900/20 dark:hover:text-yellow-400'
-                      : 'text-gray-500 hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400',
+                  row.status === 'active'
+                    ? 'text-gray-500 hover:bg-yellow-50 hover:text-yellow-600 dark:hover:bg-yellow-900/20 dark:hover:text-yellow-400'
+                    : 'text-gray-500 hover:bg-green-50 hover:text-green-600 dark:hover:bg-green-900/20 dark:hover:text-green-400'
                 ]"
               >
                 <Icon v-if="row.status === 'active'" name="ban" size="sm" />
@@ -462,32 +439,16 @@
               </button>
               <!-- Edit Button -->
               <button
-                v-if="!isDesktopAgentKey(row)"
                 @click="editKey(row)"
-                :disabled="isSystemManaged(row)"
-                :title="isSystemManaged(row) ? t('keys.systemKeyManaged') : undefined"
-                :class="[
-                  'flex flex-col items-center gap-0.5 rounded-lg p-1.5 transition-colors',
-                  isSystemManaged(row)
-                    ? 'cursor-not-allowed text-gray-300 dark:text-dark-600'
-                    : 'text-gray-500 hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400',
-                ]"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
               >
                 <Icon name="edit" size="sm" />
                 <span class="text-xs">{{ t('common.edit') }}</span>
               </button>
               <!-- Delete Button -->
               <button
-                v-if="!isDesktopAgentKey(row)"
                 @click="confirmDelete(row)"
-                :disabled="isSystemManaged(row)"
-                :title="isSystemManaged(row) ? t('keys.systemKeyManaged') : undefined"
-                :class="[
-                  'flex flex-col items-center gap-0.5 rounded-lg p-1.5 transition-colors',
-                  isSystemManaged(row)
-                    ? 'cursor-not-allowed text-gray-300 dark:text-dark-600'
-                    : 'text-gray-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400',
-                ]"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400"
               >
                 <Icon name="trash" size="sm" />
                 <span class="text-xs">{{ t('common.delete') }}</span>
@@ -748,14 +709,14 @@
           <div class="space-y-4">
             <div>
               <div class="relative">
-                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ billingSymbol }}</span>
+                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
                   v-model.number="formData.quota"
                   type="number"
                   step="0.01"
                   min="0"
                   class="input pl-7"
-                  :placeholder="t('keys.quotaAmountPlaceholder', { currency: billingSymbol })"
+                  :placeholder="t('keys.quotaAmountPlaceholder')"
                 />
               </div>
               <p class="input-hint">{{ t('keys.quotaAmountHint') }}</p>
@@ -767,11 +728,11 @@
               <div class="flex items-center gap-2">
                 <div class="flex-1 rounded-lg bg-gray-100 px-3 py-2 dark:bg-dark-700">
                   <span class="font-medium text-gray-900 dark:text-white">
-                    {{ formatUSD(selectedKey.quota_used || 0, 4) }}
+                    ${{ selectedKey.quota_used?.toFixed(4) || '0.0000' }}
                   </span>
                   <span class="mx-2 text-gray-400">/</span>
                   <span class="text-gray-500 dark:text-gray-400">
-                    {{ formatUSD(selectedKey.quota || 0, 2) }}
+                    ${{ selectedKey.quota?.toFixed(2) || '0.00' }}
                   </span>
                 </div>
                 <button
@@ -812,9 +773,9 @@
             <p class="input-hint -mt-2">{{ t('keys.rateLimitHint') }}</p>
             <!-- 5-Hour Limit -->
             <div>
-              <label class="input-label">{{ t('keys.rateLimit5h', { currency: billingSymbol }) }}</label>
+              <label class="input-label">{{ t('keys.rateLimit5h') }}</label>
               <div class="relative">
-                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ billingSymbol }}</span>
+                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
                   v-model.number="formData.rate_limit_5h"
                   type="number"
@@ -834,11 +795,11 @@
                       selectedKey.usage_5h >= selectedKey.rate_limit_5h * 0.8 ? 'text-yellow-500' :
                       'text-gray-900 dark:text-white'
                     ]">
-                      {{ formatUSD(selectedKey.usage_5h || 0, 4) }}
+                      ${{ selectedKey.usage_5h?.toFixed(4) || '0.0000' }}
                     </span>
                     <span class="mx-2 text-gray-400">/</span>
                     <span class="text-gray-500 dark:text-gray-400">
-                      {{ formatUSD(selectedKey.rate_limit_5h || 0, 2) }}
+                      ${{ selectedKey.rate_limit_5h?.toFixed(2) || '0.00' }}
                     </span>
                   </div>
                 </div>
@@ -858,9 +819,9 @@
 
             <!-- Daily Limit -->
             <div>
-              <label class="input-label">{{ t('keys.rateLimit1d', { currency: billingSymbol }) }}</label>
+              <label class="input-label">{{ t('keys.rateLimit1d') }}</label>
               <div class="relative">
-                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ billingSymbol }}</span>
+                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
                   v-model.number="formData.rate_limit_1d"
                   type="number"
@@ -880,11 +841,11 @@
                       selectedKey.usage_1d >= selectedKey.rate_limit_1d * 0.8 ? 'text-yellow-500' :
                       'text-gray-900 dark:text-white'
                     ]">
-                      {{ formatUSD(selectedKey.usage_1d || 0, 4) }}
+                      ${{ selectedKey.usage_1d?.toFixed(4) || '0.0000' }}
                     </span>
                     <span class="mx-2 text-gray-400">/</span>
                     <span class="text-gray-500 dark:text-gray-400">
-                      {{ formatUSD(selectedKey.rate_limit_1d || 0, 2) }}
+                      ${{ selectedKey.rate_limit_1d?.toFixed(2) || '0.00' }}
                     </span>
                   </div>
                 </div>
@@ -904,9 +865,9 @@
 
             <!-- 7-Day Limit -->
             <div>
-              <label class="input-label">{{ t('keys.rateLimit7d', { currency: billingSymbol }) }}</label>
+              <label class="input-label">{{ t('keys.rateLimit7d') }}</label>
               <div class="relative">
-                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{{ billingSymbol }}</span>
+                <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">$</span>
                 <input
                   v-model.number="formData.rate_limit_7d"
                   type="number"
@@ -926,11 +887,11 @@
                       selectedKey.usage_7d >= selectedKey.rate_limit_7d * 0.8 ? 'text-yellow-500' :
                       'text-gray-900 dark:text-white'
                     ]">
-                      {{ formatUSD(selectedKey.usage_7d || 0, 4) }}
+                      ${{ selectedKey.usage_7d?.toFixed(4) || '0.0000' }}
                     </span>
                     <span class="mx-2 text-gray-400">/</span>
                     <span class="text-gray-500 dark:text-gray-400">
-                      {{ formatUSD(selectedKey.rate_limit_7d || 0, 2) }}
+                      ${{ selectedKey.rate_limit_7d?.toFixed(2) || '0.00' }}
                     </span>
                   </div>
                 </div>
@@ -1086,16 +1047,6 @@
       @updated="handleBulkUpdated"
     />
 
-    <ConfirmDialog
-      :show="desktopCredentialAction !== null"
-      :title="t(desktopCredentialAction === 'revoke' ? 'desktop.revoke' : 'desktop.reset')"
-      :message="t(desktopCredentialAction === 'revoke' ? 'desktop.revokeConfirm' : 'desktop.resetConfirm')"
-      :danger="desktopCredentialAction === 'revoke'"
-      :loading="credentialSubmitting"
-      @confirm="confirmDesktopCredentialAction"
-      @cancel="cancelDesktopCredentialAction"
-    />
-
     <!-- Delete Confirmation Dialog -->
     <ConfirmDialog
       :show="showDeleteDialog"
@@ -1112,7 +1063,7 @@
     <ConfirmDialog
       :show="showResetQuotaDialog"
       :title="t('keys.resetQuotaTitle')"
-      :message="t('keys.resetQuotaConfirmMessage', { name: selectedKey?.name, used: formatUSD(selectedKey?.quota_used ?? 0, 4) })"
+      :message="t('keys.resetQuotaConfirmMessage', { name: selectedKey?.name, used: selectedKey?.quota_used?.toFixed(4) })"
       :confirm-text="t('keys.reset')"
       :cancel-text="t('common.cancel')"
       :danger="true"
@@ -1258,7 +1209,7 @@
         </div>
       </div>
     </Teleport>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -1267,13 +1218,10 @@
 	import { useAppStore } from '@/stores/app'
 	import { useOnboardingStore } from '@/stores/onboarding'
 	import { useClipboard } from '@/composables/useClipboard'
-import { extractApiErrorCode } from '@/utils/apiError'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
 const { t } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
-import { manageDesktopCredential } from '@/api/desktop'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import DataTable from '@/components/common/DataTable.vue'
@@ -1292,7 +1240,6 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import { maskApiKey } from '@/utils/maskApiKey'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { platformBadgeLightClass } from '@/utils/platformColors'
@@ -1325,7 +1272,6 @@ interface GroupOption {
 }
 
 const appStore = useAppStore()
-const { formatUSD, symbol: billingSymbol, usdToDisplay, displayToUSD } = useBillingCurrency()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
 
@@ -1429,7 +1375,7 @@ const showBulkEditModal = ref(false)
 const selectedApiKeys = computed(() => apiKeys.value.filter((key) => selectedIds.value.includes(key.id)))
 
 const handleSelectionChange = (ids: Array<string | number>) => {
-  const visibleIds = new Set(apiKeys.value.map((key) => key.id))
+  const visibleIds = new Set(apiKeys.value.filter((key) => !key.managed).map((key) => key.id))
   selectedIds.value = [...new Set(ids.map(Number))].filter((id) => visibleIds.has(id))
 }
 
@@ -1466,9 +1412,6 @@ const filterGroupId = ref<string | number>('')
 
 const showCreateModal = ref(false)
 const showEditModal = ref(false)
-const desktopCredentialAction = ref<'revoke' | 'reset' | null>(null)
-const desktopCredentialKeyId = ref<number | null>(null)
-const credentialSubmitting = ref(false)
 const showDeleteDialog = ref(false)
 const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
@@ -1561,7 +1504,6 @@ const statusFilterOptions = computed(() => [
   { value: '', label: t('keys.allStatus') },
   { value: 'active', label: t('keys.status.active') },
   { value: 'inactive', label: t('keys.status.inactive') },
-  { value: 'disabled', label: t('desktop.revokedState') },
   { value: 'quota_exhausted', label: t('keys.status.quota_exhausted') },
   { value: 'expired', label: t('keys.status.expired') }
 ])
@@ -1661,6 +1603,7 @@ const loadApiKeys = async () => {
   abortController = controller
   const { signal } = controller
   loading.value = true
+  usageStats.value = {}
   usageLoading.value = false
   try {
     // Build filters
@@ -1774,86 +1717,25 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
   loadApiKeys()
 }
 
-/** 普通用户仅能撤销或轮换使用中的 Agent Key；恢复权限由管理员掌握。 */
-const isDesktopAgentKey = (key: ApiKey | null | undefined) => key?.is_system === true && key.purpose === 'desktop_agent'
-function openDesktopCredentialAction(key: ApiKey, action: 'revoke' | 'reset') {
-  if (!isDesktopAgentKey(key) || key.status !== 'active' || credentialSubmitting.value) return
-  desktopCredentialKeyId.value = key.id
-  desktopCredentialAction.value = action
-}
-function cancelDesktopCredentialAction() {
-  if (credentialSubmitting.value) return
-  desktopCredentialAction.value = null
-  desktopCredentialKeyId.value = null
-}
-async function confirmDesktopCredentialAction() {
-  const action = desktopCredentialAction.value
-  const keyId = desktopCredentialKeyId.value
-  if (!action || keyId === null || credentialSubmitting.value) return
-  const key = apiKeys.value.find(item => item.id === keyId)
-  if (!isDesktopAgentKey(key) || key?.status !== 'active') {
-    cancelDesktopCredentialAction()
-    appStore.showWarning(t('desktop.activeKeyRequired'))
-    return
-  }
-  credentialSubmitting.value = true
-  try {
-    await manageDesktopCredential(action, keyId)
-    desktopCredentialAction.value = null
-    desktopCredentialKeyId.value = null
-    appStore.showSuccess(t(action === 'revoke' ? 'desktop.revoked' : 'desktop.resetDone'))
-    // 原因：操作完成后以服务器事实重读，不把旧Key或猜测状态回填到列表。
-    await loadApiKeys()
-  } catch (error) {
-    if (extractApiErrorCode(error) === 'DESKTOP_CREDENTIAL_RESTORE_ADMIN_REQUIRED') {
-      desktopCredentialAction.value = null
-      desktopCredentialKeyId.value = null
-      appStore.showWarning(t('desktop.revokedNeedsAdmin'))
-      await loadApiKeys()
-    } else {
-      appStore.showError(t('desktop.credentialFailed'))
-    }
-  } finally {
-    credentialSubmitting.value = false
-  }
-}
-
-const isSystemManaged = (key: ApiKey | null | undefined) => key?.is_system === true
-
-/** 后端对系统密钥的拒绝信息是英文原文，这里统一翻成面向用户的一句话 */
-const isSystemKeyError = (error: unknown) => {
-  const text = [
-    (error as { message?: string })?.message,
-    (error as { response?: { data?: { message?: string } } })?.response?.data?.message,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  return text.includes('managed by the system')
-}
-
 const editKey = (key: ApiKey) => {
-  if (isSystemManaged(key)) {
-    appStore.showWarning(t('keys.systemKeyManaged'))
-    return
-  }
   selectedKey.value = key
   const hasIPRestriction = (key.ip_whitelist?.length > 0) || (key.ip_blacklist?.length > 0)
   const hasExpiration = !!key.expires_at
   formData.value = {
     name: key.name,
     group_id: key.group_id,
-    status: key.status === 'active' ? 'active' : 'inactive',
+    status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
     use_custom_key: false,
     custom_key: '',
     enable_ip_restriction: hasIPRestriction,
     ip_whitelist: (key.ip_whitelist || []).join('\n'),
     ip_blacklist: (key.ip_blacklist || []).join('\n'),
     enable_quota: key.quota > 0,
-    quota: key.quota > 0 ? usdToDisplay(key.quota) : null,
+    quota: key.quota > 0 ? key.quota : null,
     enable_rate_limit: (key.rate_limit_5h > 0) || (key.rate_limit_1d > 0) || (key.rate_limit_7d > 0),
-    rate_limit_5h: key.rate_limit_5h > 0 ? usdToDisplay(key.rate_limit_5h) : null,
-    rate_limit_1d: key.rate_limit_1d > 0 ? usdToDisplay(key.rate_limit_1d) : null,
-    rate_limit_7d: key.rate_limit_7d > 0 ? usdToDisplay(key.rate_limit_7d) : null,
+    rate_limit_5h: key.rate_limit_5h || null,
+    rate_limit_1d: key.rate_limit_1d || null,
+    rate_limit_7d: key.rate_limit_7d || null,
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
@@ -1862,10 +1744,6 @@ const editKey = (key: ApiKey) => {
 }
 
 const toggleKeyStatus = async (key: ApiKey) => {
-  if (isSystemManaged(key)) {
-    appStore.showWarning(t('keys.systemKeyManaged'))
-    return
-  }
   const newStatus = key.status === 'active' ? 'inactive' : 'active'
   try {
     await keysAPI.toggleStatus(key.id, newStatus)
@@ -1879,10 +1757,6 @@ const toggleKeyStatus = async (key: ApiKey) => {
 }
 
 const openGroupSelector = (key: ApiKey) => {
-  if (isSystemManaged(key)) {
-    appStore.showWarning(t('keys.systemKeyManaged'))
-    return
-  }
   if (groupSelectorKeyId.value === key.id) {
     groupSelectorKeyId.value = null
     dropdownPosition.value = null
@@ -1926,10 +1800,6 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
     appStore.showSuccess(t('keys.groupChangedSuccess'))
     loadApiKeys()
   } catch (error) {
-    if (isSystemKeyError(error)) {
-      appStore.showError(t('keys.systemKeyManaged'))
-      return
-    }
     appStore.showError(t('keys.failedToChangeGroup'))
   }
 }
@@ -1947,10 +1817,6 @@ const closeGroupSelector = (event: MouseEvent) => {
 }
 
 const confirmDelete = (key: ApiKey) => {
-  if (isSystemManaged(key)) {
-    appStore.showWarning(t('keys.systemKeyManaged'))
-    return
-  }
   selectedKey.value = key
   showDeleteDialog.value = true
 }
@@ -1981,7 +1847,7 @@ const handleSubmit = async () => {
   const ipBlacklist = formData.value.enable_ip_restriction ? parseIPList(formData.value.ip_blacklist) : []
 
   // Calculate quota value (null/empty/0 = unlimited, stored as 0)
-  const quota = formData.value.quota && formData.value.quota > 0 ? displayToUSD(formData.value.quota) : 0
+  const quota = formData.value.quota && formData.value.quota > 0 ? formData.value.quota : 0
 
   // Calculate expiration
   let expiresInDays: number | undefined
@@ -2004,9 +1870,9 @@ const handleSubmit = async () => {
 
   // Calculate rate limit values (send 0 when toggle is off)
   const rateLimitData = formData.value.enable_rate_limit ? {
-    rate_limit_5h: formData.value.rate_limit_5h && formData.value.rate_limit_5h > 0 ? displayToUSD(formData.value.rate_limit_5h) : 0,
-    rate_limit_1d: formData.value.rate_limit_1d && formData.value.rate_limit_1d > 0 ? displayToUSD(formData.value.rate_limit_1d) : 0,
-    rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? displayToUSD(formData.value.rate_limit_7d) : 0,
+    rate_limit_5h: formData.value.rate_limit_5h && formData.value.rate_limit_5h > 0 ? formData.value.rate_limit_5h : 0,
+    rate_limit_1d: formData.value.rate_limit_1d && formData.value.rate_limit_1d > 0 ? formData.value.rate_limit_1d : 0,
+    rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
   submitting.value = true
@@ -2049,10 +1915,6 @@ const handleSubmit = async () => {
     closeModals()
     loadApiKeys()
   } catch (error: any) {
-    if (isSystemKeyError(error)) {
-      appStore.showError(t('keys.systemKeyManaged'))
-      return
-    }
     const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
@@ -2076,10 +1938,6 @@ const handleDelete = async () => {
     loadApiKeys()
   } catch (error: any) {
     // 优先使用后端返回的错误消息，提供更具体的错误信息给用户
-    if (isSystemKeyError(error)) {
-      appStore.showError(t('keys.systemKeyManaged'))
-      return
-    }
     const errorMsg = error?.message || t('keys.failedToDelete')
     appStore.showError(errorMsg)
   }

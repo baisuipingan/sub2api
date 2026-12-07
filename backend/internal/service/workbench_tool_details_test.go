@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +35,46 @@ func TestWorkbenchToolDetailsDistinguishEmptySearchFromStoredFailures(t *testing
 	require.Equal(t, "failed", detail.State)
 	require.Nil(t, detail.ResultCount)
 	require.NotContains(t, detail.ErrorMessage, "private")
+}
+
+func TestWorkbenchToolSummaryShowsBoundedNetworkPreview(t *testing.T) {
+	run := OfficeRun{Status: OfficeRunRunning}
+	op := OfficeOperation{
+		ID: "browser:tool:0:0", Kind: OfficeOperationTool, State: OfficeOperationDispatched,
+		Input: json.RawMessage(`{"tool":"web_search","arguments":{"query":"  上海\n天气 "},"query":"legacy fallback"}`),
+	}
+	summary := WorkbenchToolOperationSummary(run, op)
+	require.Equal(t, "running", summary.State)
+	require.Equal(t, "上海 天气", summary.Preview)
+
+	longQuery := strings.Repeat("查", 150)
+	op.Input, _ = json.Marshal(map[string]string{"tool": "web_search", "query": longQuery})
+	require.Equal(t, strings.Repeat("查", 120)+"…", WorkbenchToolOperationSummary(run, op).Preview)
+	require.Equal(t, longQuery, workbenchToolDetail(run, op).Query)
+
+	op.Input = json.RawMessage(`{"tool":"web_read","url":"https://example.com/private?token=secret"}`)
+	require.Equal(t, "example.com", WorkbenchToolOperationSummary(run, op).Preview)
+	op.State = OfficeOperationCompleted
+	op.Result = &OfficeOperationResult{Output: json.RawMessage(`{
+		"url":"https://redirect.example.com:443/private?session=hidden","title":"private title","text":"private content"
+	}`)}
+	summary = WorkbenchToolOperationSummary(run, op)
+	require.Equal(t, "redirect.example.com", summary.Preview)
+	encoded, err := json.Marshal(summary)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"id":"browser:tool:0:0","name":"web_read","title":"读取网页","state":"completed","preview":"redirect.example.com"}`, string(encoded))
+
+	op.Result.Output = json.RawMessage(`{"url":"https://creds:secret@redirect.example.com/page"}`)
+	require.Equal(t, "example.com", WorkbenchToolOperationSummary(run, op).Preview)
+
+	// Retained snapshots from earlier releases already contain the display fields.
+	op.Input, op.Result = nil, nil
+	op.ToolProjection = &WorkbenchToolProjection{Detail: WorkbenchToolDetail{
+		WorkbenchToolSummary: WorkbenchToolSummary{Name: "web_read", State: "completed"}, Source: "retained.example.com",
+	}}
+	require.Equal(t, "retained.example.com", WorkbenchToolOperationSummary(run, op).Preview)
+	op.ToolProjection.Detail.Name = "edit_docx"
+	require.Empty(t, WorkbenchToolOperationSummary(run, op).Preview)
 }
 
 func TestWorkbenchToolDetailsAllowlistAndBatchOutcome(t *testing.T) {
@@ -144,7 +186,7 @@ func TestWorkbenchNetworkFailureDepositsReplayableToolResult(t *testing.T) {
 	svc.repo = &workbenchToolTestRepo{repo}
 	result, err := svc.officeNetworkTool(ctx, repo.lease, "failed-search", "web_search",
 		json.RawMessage(`{"tool":"web_search","query":"上海天气"}`), func(context.Context) (any, error) {
-			return &WorkbenchSearchResult{Provider: "brave"}, ErrWorkbenchSearchUpstream.WithCause(context.DeadlineExceeded)
+			return &HaHaSearchOperation{Provider: "brave"}, ErrHaHaSearchUpstream.WithCause(context.DeadlineExceeded)
 		})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"error":"SEARCH_TIMEOUT","message":"搜索供应商响应超时","provider":"brave"}`, string(result))
@@ -158,6 +200,96 @@ func TestWorkbenchNetworkFailureDepositsReplayableToolResult(t *testing.T) {
 		})
 	require.NoError(t, err)
 	require.Equal(t, result, replayed)
+}
+
+func TestWorkbenchOfficeToolPreservesKnownFailureReasons(t *testing.T) {
+	cases := []struct {
+		cause error
+		code  string
+		hint  string
+	}{
+		{ErrOfficeResourceQuota, "FILE_QUOTA_EXCEEDED", "文件存储空间已满"},
+		{ErrOfficeStorageUnavailable, "FILE_STORAGE_UNAVAILABLE", "文件存储暂时不可用"},
+		{ErrOfficeResourceTooLarge, "FILE_TOO_LARGE", "超过服务可处理的大小"},
+		{ErrOfficeResourceType, "FILE_TYPE_INVALID", "文件格式不符合"},
+		{ErrOfficeConflict, "OFFICE_VERSION_CONFLICT", "请选用最新版本"},
+		{ErrOfficeCapacity, "OFFICE_WORKER_BUSY", "办公服务繁忙"},
+		{ErrOfficeNotFound, "OFFICE_FILE_UNAVAILABLE", "文件无法读取"},
+		{errOfficeOutputExpired, "OFFICE_OUTPUT_EXPIRED", "成品已过期"},
+		{context.DeadlineExceeded, "TOOL_TIMEOUT", "工具执行超时"},
+		{errors.New("private diagnostic"), "TOOL_FAILED", "文件处理失败"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			svc, repo := officeBridgeFixture(nil)
+			svc.repo = &workbenchToolTestRepo{repo}
+			ctx := context.Background()
+			const id = "tool"
+			_, _, err := svc.PrepareTool(ctx, repo.lease, id, json.RawMessage(`{"tool":"edit_docx"}`))
+			require.NoError(t, err)
+			require.NoError(t, svc.completeBrowserToolError(ctx, repo.lease, id, "edit_docx", fmt.Errorf("private diagnostic: %w", tc.cause)))
+			op := repo.ops[id]
+			require.Equal(t, tc.code, op.Result.ErrorCode)
+			require.Contains(t, op.Result.ErrorMessage, tc.hint)
+			require.NotContains(t, string(op.Result.Output), "private diagnostic")
+			op.ToolProjection = BuildWorkbenchToolProjection(op)
+			op.Input, op.Result = nil, nil
+			detail := workbenchToolDetail(repo.lease.Run, op)
+			require.Equal(t, "failed", detail.State)
+			require.Contains(t, detail.ErrorMessage, tc.hint)
+		})
+	}
+}
+
+func TestWorkbenchInvalidNetworkToolArgumentsHaveReplayableErrors(t *testing.T) {
+	cases := []struct {
+		name, args, code string
+		searchEnabled    bool
+	}{
+		{"web_search", `{"query":"  "}`, "SEARCH_QUERY_INVALID", true},
+		{"web_search", `{"query":12}`, "SEARCH_QUERY_INVALID", true},
+		{"web_read", `{"url":"missing-scheme.example"}`, "WEB_READ_URL_INVALID", true},
+		{"web_read", `{"url":"https://example.test"}`, "WEB_READ_UNAVAILABLE", false},
+		{"web_search", `{"query":"weather"}`, "SEARCH_UNAVAILABLE", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			svc, repo := officeBridgeFixture(nil)
+			svc.repo = &workbenchToolTestRepo{repo}
+			repo.lease.Run.SearchEnabled = tc.searchEnabled
+			call := workbenchNativeCall{Name: tc.name, Arguments: json.RawMessage(tc.args)}
+			ctx := context.Background()
+			const id = "tool"
+			require.NoError(t, svc.runBrowserTool(ctx, nil, repo.lease, workbenchBrowserParameters{}, id, call))
+			first := repo.ops[id]
+			require.Equal(t, tc.code, first.Result.ErrorCode)
+			require.Equal(t, "failed", first.Result.ToolStatus)
+			require.NotEmpty(t, workbenchToolDetail(repo.lease.Run, first).ErrorMessage)
+			require.NoError(t, svc.runBrowserTool(ctx, nil, repo.lease, workbenchBrowserParameters{}, id, call))
+			require.Equal(t, first, repo.ops[id])
+		})
+	}
+}
+
+func TestWorkbenchWebReadFailureCodesExcludeUpstreamDiagnostics(t *testing.T) {
+	cases := []struct {
+		cause error
+		code  string
+	}{
+		{workbenchWebPageStatus(http.StatusUnauthorized), "WEB_READ_ACCESS_DENIED"},
+		{workbenchWebPageStatus(http.StatusGone), "WEB_READ_NOT_FOUND"},
+		{workbenchWebPageStatus(http.StatusTooManyRequests), "WEB_READ_RATE_LIMITED"},
+		{workbenchWebPageStatus(http.StatusInternalServerError), "WEB_READ_FAILED"},
+		{errWorkbenchWebReadContentType, "WEB_READ_UNSUPPORTED_CONTENT"},
+		{errWorkbenchWebReadTooLarge, "WEB_READ_TOO_LARGE"},
+		{context.DeadlineExceeded, "WEB_READ_TIMEOUT"},
+	}
+	for _, tc := range cases {
+		result, err := officeNetworkReceipt("web_read", nil, fmt.Errorf("private diagnostic: %w", tc.cause), nil)
+		require.NoError(t, err)
+		require.Equal(t, tc.code, result.ErrorCode)
+		require.NotContains(t, string(result.Output), "private diagnostic")
+	}
 }
 
 type workbenchToolTestRepo struct{ *officeBridgeTestRepo }

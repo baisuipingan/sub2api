@@ -85,10 +85,8 @@ export interface User {
   oidc_bound?: boolean
   wechat_bound?: boolean
   role: 'admin' | 'user' // User role for authorization
-  balance: number // USD-equivalent compatibility balance for API usage
-  balance_credits?: number // Authoritative integer credit balance
-  frozen_balance?: number // USD-equivalent balance held by async batch jobs
-  frozen_balance_credits?: number // Integer balance held by async batch jobs
+  balance: number // User balance for API usage
+  frozen_balance?: number // Balance currently held by async batch jobs
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
   status: 'active' | 'disabled' // Account status
@@ -187,6 +185,14 @@ export interface SendVerifyCodeResponse {
   countdown: number
 }
 
+export interface MediaBarItem {
+  id: string
+  icon: string
+  label: string
+  url: string
+  sort_order: number
+}
+
 export interface CustomMenuItem {
   id: string
   label: string
@@ -238,9 +244,7 @@ export interface PublicSettings {
   site_logo: string
   site_subtitle: string
   api_base_url: string
-  /** 充值按钮跳转模式：internal=站内 /purchase，custom=自定义链接 */
   recharge_link_mode?: 'internal' | 'custom'
-  /** 自定义充值链接（卡网等） */
   recharge_custom_url?: string
   contact_info: string
   doc_url: string
@@ -248,11 +252,12 @@ export interface PublicSettings {
   compact_home_enabled: boolean
   hide_ccs_import_button: boolean
   payment_enabled: boolean
-  image_studio_enabled?: boolean
   risk_control_enabled: boolean
   table_default_page_size: number
   table_page_size_options: number[]
   custom_menu_items: CustomMenuItem[]
+  media_bar_enabled?: boolean
+  media_bar_items?: MediaBarItem[]
   custom_endpoints: CustomEndpoint[]
   linuxdo_oauth_enabled: boolean
   dingtalk_oauth_enabled?: boolean
@@ -288,12 +293,6 @@ export interface PublicSettings {
   subscription_enabled: boolean
   /** Mirrors payment config BALANCE_PAYMENT_DISABLED; true = balance top-up closed (subscription-only site). */
   payment_balance_disabled: boolean
-  billing_currency_enabled?: boolean
-  billing_engine?: 'legacy' | 'shadow' | 'credits'
-  billing_display_currency?: 'USD' | 'CNY'
-  billing_usd_to_cny?: number
-  billing_credits_per_usd?: number
-  billing_settings_version?: number
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
   plugin_management_enabled: boolean
@@ -706,6 +705,8 @@ export interface CodexModelsManifestConfig {
   enabled: boolean
   account_ids: number[]
   fallback_to_scheduler: boolean
+  // Keep upstream-hidden Codex automatic modes (codex-auto-*) in the manifest.
+  keep_hidden_auto_modes?: boolean
 }
 
 export type CompositeRouteMatchType = 'exact' | 'prefix'
@@ -766,16 +767,13 @@ export interface CompositeRouteDecision {
 }
 
 export interface ApiKey {
+  managed?: boolean
   id: number
   user_id: number
   key: string
   name: string
   group_id: number | null
-  /** 系统托管密钥（如生图工作台专用）：不能编辑/删除/换分组 */
-  is_system?: boolean
-  /** 托管用途，仅用于显示专用管理操作，不是网关权限。 */
-  purpose?: string
-  status: 'active' | 'inactive' | 'disabled' | 'quota_exhausted' | 'expired'
+  status: 'active' | 'inactive' | 'quota_exhausted' | 'expired'
   ip_whitelist: string[]
   ip_blacklist: string[]
   last_used_at: string | null
@@ -1009,6 +1007,7 @@ export interface Proxy {
   quality_grade?: string
   quality_summary?: string
   quality_checked?: number
+  latency_checked_at?: string
   expires_at: string | null
   fallback_mode: 'none' | 'proxy' | 'direct'
   backup_proxy_id?: number | null
@@ -1042,6 +1041,8 @@ export interface ProxyQualityCheckResult {
   exit_ip?: string
   country?: string
   country_code?: string
+  region?: string
+  city?: string
   base_latency_ms?: number
   passed_count: number
   warn_count: number
@@ -1307,6 +1308,7 @@ export interface Account {
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
     antigravity_credits_overages?: Record<string, { activated_at: string; active_until: string }>
     upstream_billing_probe_enabled?: boolean
+    upstream_billing_group_sync_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     codex_reset_credit_snapshot?: {
@@ -1456,6 +1458,7 @@ export interface WindowStats {
   cost: number // Account cost (account multiplier)
   standard_cost?: number
   user_cost?: number
+  upstream_errors?: number | null // Today stats only; absent when ops monitoring is disabled
 }
 
 export interface UsageProgress {
@@ -1643,6 +1646,7 @@ export interface CreateAccountRequest {
   expires_at?: number | null
   auto_pause_on_expired?: boolean
   upstream_billing_probe_enabled?: boolean
+  upstream_billing_group_sync_enabled?: boolean
   confirm_mixed_channel_risk?: boolean
 }
 
@@ -1663,6 +1667,7 @@ export interface UpdateAccountRequest {
   expires_at?: number | null
   auto_pause_on_expired?: boolean
   upstream_billing_probe_enabled?: boolean
+  upstream_billing_group_sync_enabled?: boolean
   upstream_billing_rate_sync_enabled?: boolean
   confirm_mixed_channel_risk?: boolean
 }
@@ -1852,6 +1857,9 @@ export interface UsageLog {
   account_id: number | null
   request_id: string
   model: string
+  search_provider?: string | null
+  /** Final response model; only present for user rows when the channel enables expose_response_model. */
+  response_model?: string | null
   service_tier?: string | null
   reasoning_effort?: string | null
   inbound_endpoint?: string | null
@@ -1875,11 +1883,6 @@ export interface UsageLog {
   cache_read_cost: number
   total_cost: number
   actual_cost: number
-  charge_credits?: number
-  billing_currency?: 'USD' | 'CNY' | string
-  credits_per_usd?: number
-  usd_to_cny_rate?: number
-  billing_version?: number
   rate_multiplier: number
   long_context_billing_applied: boolean
   billing_type: number
@@ -1912,7 +1915,6 @@ export interface UsageLog {
 
   // 计费模式
   billing_mode?: string | null
-  search_provider?: string | null
 
   created_at: string
 
@@ -2343,6 +2345,7 @@ export interface AccountUsageHistory {
   cost: number
   actual_cost: number // Account cost (account multiplier)
   user_cost: number // User/API key billed cost (group multiplier)
+  upstream_errors?: number | null // Absent when ops monitoring is disabled
 }
 
 export interface AccountUsageSummary {
@@ -2358,6 +2361,8 @@ export interface AccountUsageSummary {
   avg_daily_requests: number
   avg_daily_tokens: number
   avg_duration_ms: number
+  total_upstream_errors?: number | null // Absent when ops monitoring is disabled
+  today_upstream_errors?: number | null
   today: {
     date: string
     cost: number

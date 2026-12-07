@@ -112,6 +112,22 @@ func TestNormalizeMaxReasoningEffort(t *testing.T) {
 }
 
 func TestNormalizeReasoningEffortMappings(t *testing.T) {
+	t.Run("unspecified is an OpenAI mapping source only", func(t *testing.T) {
+		for _, platform := range []string{PlatformOpenAI, PlatformComposite} {
+			rules, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: " UNSPECIFIED ", To: "high"}, {From: "none", To: "low"}})
+			require.NoError(t, err)
+			require.Equal(t, ReasoningEffortUnspecified, rules[0].From)
+			_, err = NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: "low", To: "unspecified"}})
+			require.Error(t, err)
+			_, err = normalizeMaxReasoningEffortForPlatform(platform, "unspecified")
+			require.Error(t, err)
+		}
+		for _, platform := range []string{PlatformAnthropic, PlatformGemini} {
+			_, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: "unspecified", To: "high"}})
+			require.Error(t, err)
+		}
+		require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"reasoning_effort":"unspecified"}`)))
+	})
 	t.Run("canonicalizes fixed OpenAI values", func(t *testing.T) {
 		for _, platform := range []string{PlatformOpenAI, PlatformComposite} {
 			got, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{
@@ -251,6 +267,68 @@ func TestNormalizeReasoningEffortMappings(t *testing.T) {
 		_, err = NormalizeReasoningEffortMappings(PlatformAnthropic, []ReasoningEffortMapping{{From: "minimal", To: "low"}})
 		require.ErrorContains(t, err, "not supported for platform \"anthropic\"")
 	})
+}
+
+func TestUnspecifiedOpenAIReasoningEffort(t *testing.T) {
+	t.Parallel()
+	rules := []ReasoningEffortMapping{
+		{From: ReasoningEffortUnspecified, To: "high", Model: "gpt", MatchType: "prefix"},
+		{From: ReasoningEffortUnspecified, To: "low", Model: "gpt-mini", MatchType: "exact"},
+		{From: "none", To: "minimal"},
+		{From: "high", To: "medium"},
+	}
+	for _, tt := range []struct {
+		name, path, body, writtenPath, want string
+		defaulted                           bool
+	}{
+		{"responses missing", OpenAIResponsesEffortPath, `{"model":"gpt-5"}`, OpenAIResponsesEffortPath, "high", true},
+		{"responses null parent", OpenAIResponsesEffortPath, `{"model":"gpt-5","reasoning":null}`, OpenAIResponsesEffortPath, "high", true},
+		{"responses null effort", OpenAIResponsesEffortPath, `{"model":"gpt-5","reasoning":{"effort":null,"summary":"auto"}}`, OpenAIResponsesEffortPath, "high", true},
+		{"chat blank", OpenAIChatEffortPath, `{"model":"gpt-5","reasoning_effort":"  "}`, OpenAIChatEffortPath, "high", true},
+		{"chat responses-shaped", OpenAIChatEffortPath, `{"model":"gpt-5","input":"hi"}`, OpenAIResponsesEffortPath, "high", true},
+		{"exact scope wins", OpenAIChatEffortPath, `{"model":"gpt-mini","messages":[]}`, OpenAIChatEffortPath, "low", true},
+		{"explicit none follows own rule", OpenAIChatEffortPath, `{"model":"gpt-5","reasoning_effort":"none"}`, OpenAIChatEffortPath, "minimal", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result, changed, defaulted, err := ApplyOpenAIReasoningEffortPolicyForFormat([]byte(tt.body), "", rules, "", tt.path)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Equal(t, tt.defaulted, defaulted)
+			require.Equal(t, tt.want, gjson.GetBytes(result, tt.writtenPath).String())
+			for _, path := range []string{"reasoning.summary", "model", "input", "messages"} {
+				require.Equal(t, gjson.Get(tt.body, path).Raw, gjson.GetBytes(result, path).Raw)
+			}
+		})
+	}
+	for _, body := range []string{
+		`{"model":"other"}`,
+		`{"model":"gpt-5-low"}`,
+		`{"model":"gpt-5","reasoning":{"effort":"low"}}`,
+		`{"model":"gpt-5","reasoning":{"effort":false}}`,
+		`{"model":"gpt-5","reasoning":"invalid"}`,
+		`{"model":"gpt-5","reasoning":{"mode":"pro"}}`,
+		`{"model":"gpt-5","reasoning":{"effort":"unspecified"}}`,
+		`{"model":"gpt-5","input":[{"type":"configuration_update","reasoning":{"effort":"none"}}]}`,
+	} {
+		result, changed, defaulted, err := ApplyOpenAIReasoningEffortPolicyForFormat([]byte(body), "", rules, "", OpenAIResponsesEffortPath)
+		require.NoError(t, err, body)
+		require.False(t, changed, body)
+		require.False(t, defaulted, body)
+		require.Equal(t, body, string(result))
+	}
+	body := []byte(`{"model":"gpt-5"}`)
+	untouched, changed, err := ApplyReasoningEffortPolicy(body, "low", rules, "")
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, untouched)
+	result, _, defaulted, err := ApplyOpenAIReasoningEffortPolicyForFormat(body, "low", rules, "", OpenAIResponsesEffortPath)
+	require.NoError(t, err)
+	require.True(t, defaulted)
+	require.Equal(t, "low", gjson.GetBytes(result, OpenAIResponsesEffortPath).String())
+	_, _, _, err = ApplyOpenAIReasoningEffortPolicyForFormat(body, "low", rules, "deny", OpenAIResponsesEffortPath)
+	require.ErrorAs(t, err, new(*ReasoningEffortOverLimitError))
+	_, _, _, err = ApplyOpenAIReasoningEffortPolicyForFormat(body, "", []ReasoningEffortMapping{{From: ReasoningEffortUnspecified, To: "deny"}}, "", OpenAIChatEffortPath)
+	require.ErrorAs(t, err, new(*ReasoningEffortMappingDeniedError))
 }
 
 func TestNormalizeMaxReasoningEffortForPlatform(t *testing.T) {

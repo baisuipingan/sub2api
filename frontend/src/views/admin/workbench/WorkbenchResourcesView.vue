@@ -1,41 +1,128 @@
 <template>
-  <AppLayout>
-    <TablePageLayout>
-      <template #filters><div class="card p-4 sm:p-6"><header class="mb-4 flex flex-wrap items-start justify-between gap-3"><div><h2 class="text-lg font-semibold">用户文件</h2><p class="mt-1 text-xs text-gray-500 dark:text-dark-400">查看用户上传的资料和对话助手生成的文件。点击文件后加载内容。</p></div><button type="button" class="btn btn-secondary" :disabled="loading" @click="load"><Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />刷新</button></header><form class="flex flex-wrap items-end gap-3" @submit.prevent="search"><div class="w-full sm:w-80"><UserSearchSelect ref="userPicker" id="office-files-user" v-model="userId" label="用户" placeholder="搜索名称、昵称或邮箱" :error="filterError" @change="onUserChange" /></div><button type="submit" class="btn btn-primary" :disabled="loading">搜索</button><button type="button" class="btn btn-secondary" @click="reset">重置</button></form><p v-if="error" role="alert" class="mt-3 text-sm text-red-600">{{ error }}</p></div></template>
-      <template #table><DataTable class="workbench-resources-table" :data="items" :columns="columns" :loading="loading" row-key="version_id">
+  <TablePageLayout>
+    <template #filters>
+      <div class="card p-4 sm:p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <p class="text-sm text-gray-500 dark:text-dark-400">
+            {{ t('admin.workbench.resources.subtitle') }}
+          </p>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="load">
+            <Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />
+            <span>{{ t('common.refresh') }}</span>
+          </button>
+        </div>
+        <form class="flex flex-wrap items-end gap-3" @submit.prevent="search">
+          <div class="w-full sm:w-80">
+            <UserSearchSelect
+              id="office-files-user"
+              ref="userPicker"
+              v-model="userId"
+              :label="t('admin.workbench.filters.user')"
+              :placeholder="t('admin.workbench.filters.userPlaceholder')"
+              :error="filterError"
+              @change="onUserChange"
+            />
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" :disabled="loading">{{ t('common.search') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="reset">{{ t('common.reset') }}</button>
+        </form>
+        <p v-if="error" role="alert" class="mt-3 text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+      </div>
+    </template>
+
+    <template #table>
+      <DataTable class="workbench-resources-table" :data="items" :columns="columns" :loading="loading" row-key="version_id">
         <template #cell-name="{ row }">
-          <div class="min-w-0 md:w-[clamp(11rem,22vw,22rem)]">
-            <button type="button" class="flex w-full min-w-0 items-center justify-end gap-2 text-primary-600 hover:underline dark:text-primary-400 md:justify-start" :title="row.name" @click="openPreview(row)">
-              <Icon name="document" size="sm" class="shrink-0" />
+          <div class="min-w-0 md:w-[clamp(12rem,24vw,24rem)]">
+            <button
+              type="button"
+              class="flex w-full min-w-0 items-center justify-end gap-2 font-medium text-[#121537] transition-colors hover:text-[#3478f6] dark:text-white dark:hover:text-blue-400 md:justify-start"
+              :title="row.name"
+              @click="openPreview(row)"
+            >
+              <Icon name="document" size="sm" class="shrink-0 text-[#3478f6] dark:text-blue-400" />
               <span class="min-w-0 truncate">{{ row.name }}</span>
             </button>
-            <p class="mt-1 truncate font-mono text-[11px] text-gray-400" :title="row.id">{{ row.id }}</p>
+            <p class="mt-0.5 truncate font-mono text-[11px] text-gray-400" :title="row.id">{{ row.id }}</p>
           </div>
         </template>
+
         <template #cell-user="{ row }">
-          <div class="min-w-0 md:w-[clamp(8rem,14vw,14rem)]">
-            <p class="truncate text-sm" :title="row.user_name || row.user_email">{{ row.user_name || row.user_email || `#${row.user_id}` }}</p>
-            <p v-if="row.user_name && row.user_email" class="mt-1 truncate text-xs text-gray-500" :title="row.user_email">{{ row.user_email }}</p>
-            <p class="text-xs text-gray-400">#{{ row.user_id }}</p>
+          <div class="min-w-0 md:w-[clamp(8rem,15vw,15rem)]">
+            <p class="truncate text-sm font-medium text-gray-900 dark:text-white" :title="row.user_name || row.user_email">
+              {{ row.user_name || row.user_email || `#${row.user_id}` }}
+            </p>
+            <p v-if="row.user_name && row.user_email" class="mt-0.5 truncate text-xs text-gray-500 dark:text-dark-400" :title="row.user_email">
+              {{ row.user_email }}
+            </p>
+            <p class="text-[11px] tabular-nums text-gray-400">#{{ row.user_id }}</p>
           </div>
         </template>
-        <template #cell-source="{ row }"><p class="text-sm">{{ sourceLabel(row.source) }}</p><p v-if="row.parent_version_id" class="mt-1 text-xs text-gray-500">文件修改版本</p></template>
-        <template #cell-bytes="{ row }">
-          <p class="whitespace-nowrap text-sm">{{ formatBytes(row.bytes) }}</p>
-          <p class="mt-1 text-xs text-gray-500" :title="row.mime">{{ resourceFormat(row) }}</p>
+
+        <template #cell-source="{ row }">
+          <div class="flex flex-col items-start gap-1">
+            <span
+              class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11.5px] font-medium"
+              :class="row.source === 'generated'
+                ? 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300'
+                : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-300'"
+            >
+              {{ sourceLabel(row.source) }}
+            </span>
+            <span v-if="row.parent_version_id" class="text-[11px] text-gray-500 dark:text-dark-400">
+              {{ t('admin.workbench.resources.revisionTag') }}
+            </span>
+          </div>
         </template>
-        <template #cell-created_at="{ row }"><p class="whitespace-nowrap text-xs">{{ officeTime(row.created_at) }}</p></template>
-        <template #cell-actions="{ row }"><button class="btn btn-secondary whitespace-nowrap text-xs" type="button" @click="openPreview(row)">查看文件</button></template>
-        <template #empty><EmptyState title="没有匹配的文件" description="用户上传资料或通过对话助手生成文件后，将在这里显示。" /></template>
-      </DataTable></template>
-      <template #pagination><Pagination v-if="total" :total="total" :page="page" :page-size="pageSize" @update:page="setPage" @update:page-size="setPageSize" /></template>
-    </TablePageLayout>
-    <BaseDialog :show="!!selected" title="查看用户文件" width="extra-wide" @close="selected = null"><p class="mb-3 text-xs text-gray-500">{{ selected?.user_name || selected?.user_email }} · #{{ selected?.user_id }}</p><div v-if="selected" class="bs-chat h-[70dvh] overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600"><ResourcePreview :key="selected.version_id" :file="selected" :files="[selected]" :load-access="loadAccess" read-only hide-fullscreen @close="selected = null" @preview="value => { if (!value) selected = null }" /></div></BaseDialog>
-  </AppLayout>
+
+        <template #cell-bytes="{ row }">
+          <p class="whitespace-nowrap text-sm tabular-nums text-gray-900 dark:text-white">{{ formatBytes(row.bytes) }}</p>
+          <span
+            class="mt-1 inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold"
+            :class="formatBadgeClass(resourceFormat(row))"
+            :title="row.mime"
+          >
+            {{ resourceFormat(row) }}
+          </span>
+        </template>
+
+        <template #cell-created_at="{ row }">
+          <p class="whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-dark-400">{{ formatDateTime(row.created_at) }}</p>
+        </template>
+
+        <template #cell-actions="{ row }">
+          <button class="btn btn-secondary btn-sm whitespace-nowrap" type="button" @click="openPreview(row)">
+            {{ t('admin.workbench.resources.viewFile') }}
+          </button>
+        </template>
+
+        <template #empty>
+          <EmptyState
+            :title="t('admin.workbench.resources.emptyTitle')"
+            :description="t('admin.workbench.resources.emptyDesc')"
+          />
+        </template>
+      </DataTable>
+    </template>
+
+    <template #pagination>
+      <Pagination v-if="total" :total="total" :page="page" :page-size="pageSize" @update:page="setPage" @update:page-size="setPageSize" />
+    </template>
+  </TablePageLayout>
+
+  <BaseDialog :show="!!selected" :title="t('admin.workbench.resources.previewTitle')" width="extra-wide" @close="selected = null">
+    <p class="mb-3 text-xs text-gray-500 dark:text-dark-400">
+      {{ selected?.user_name || selected?.user_email }} · #{{ selected?.user_id }}
+    </p>
+    <div v-if="selected" class="bs-chat h-[70dvh] overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600">
+      <WorkbenchAdminResourcePreview :key="selected.version_id" :file="selected" @close="selected = null" />
+    </div>
+  </BaseDialog>
 </template>
+
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import AppLayout from '@/components/layout/AppLayout.vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -43,23 +130,37 @@ import UserSearchSelect from '@/components/admin/UserSearchSelect.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
-import ResourcePreview from '@/components/workbench/chat/ResourcePreview.vue'
-import { getWorkbenchChatResourceAccess, listWorkbenchChatResources, type WorkbenchAdminResource } from '@/api/admin/workbench'
-import { formatBytes } from '@/utils/format'
-import { officeTime } from './workbenchChatDisplay'
-import { chatError } from '@/stores/workbenchChat'
+import WorkbenchAdminResourcePreview from '@/components/admin/workbench/WorkbenchAdminResourcePreview.vue'
+import { listWorkbenchChatResources, type WorkbenchAdminResource } from '@/api/admin/workbench'
+import { formatBytes, formatDateTime } from '@/utils/format'
+import { chatError } from '@/utils/workbenchChatError'
 import '@/components/workbench/chat/chat.css'
-const items = ref<WorkbenchAdminResource[]>([]), loading = ref(false), total = ref(0), page = ref(1), pageSize = ref(20), error = ref(''), filterError = ref('')
-const userId = ref<number>(), appliedUser = ref<number>(), userPicker = ref<InstanceType<typeof UserSearchSelect> | null>(null), selected = ref<WorkbenchAdminResource | null>(null)
-let sequence = 0, controller: AbortController | undefined, resetting = false
-const columns = [
-  { key: 'name', label: '文件' },
-  { key: 'user', label: '用户' },
-  { key: 'source', label: '来源', class: 'w-28' },
-  { key: 'bytes', label: '大小 / 类型', class: 'w-28' },
-  { key: 'created_at', label: '创建时间', class: 'w-40' },
-  { key: 'actions', label: '内容', class: 'w-28' },
-]
+
+const { t } = useI18n()
+const items = ref<WorkbenchAdminResource[]>([])
+const loading = ref(false)
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(20)
+const error = ref('')
+const filterError = ref('')
+const userId = ref<number>()
+const appliedUser = ref<number>()
+const userPicker = ref<InstanceType<typeof UserSearchSelect> | null>(null)
+const selected = ref<WorkbenchAdminResource | null>(null)
+let sequence = 0
+let controller: AbortController | undefined
+let resetting = false
+
+const columns = computed(() => [
+  { key: 'name', label: t('admin.workbench.resources.colFile') },
+  { key: 'user', label: t('admin.workbench.resources.colUser') },
+  { key: 'source', label: t('admin.workbench.resources.colSource'), class: 'w-28' },
+  { key: 'bytes', label: t('admin.workbench.resources.colSizeType'), class: 'w-28' },
+  { key: 'created_at', label: t('admin.workbench.resources.colCreatedAt'), class: 'w-44' },
+  { key: 'actions', label: t('admin.workbench.resources.colActions'), class: 'w-28' },
+])
+
 const resourceFormats: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'XLSX',
@@ -76,23 +177,75 @@ const resourceFormats: Record<string, string> = {
   'text/csv': 'CSV',
   'text/x-python': 'PY',
 }
+
 function resourceFormat(file: WorkbenchAdminResource) {
   const mime = file.mime.split(';', 1)[0].trim().toLowerCase()
   const extension = file.name.match(/\.([a-z0-9]{1,10})$/i)?.[1]
   return resourceFormats[mime] || extension?.toUpperCase() || '—'
 }
-async function load() { controller?.abort(); controller = new AbortController(); const own = ++sequence; loading.value = true; error.value = ''; try { const value = await listWorkbenchChatResources({ page: page.value, page_size: pageSize.value, ...(appliedUser.value ? { user_id: appliedUser.value } : {}) }, controller.signal); if (own !== sequence) return; items.value = value.items; total.value = value.total; if (value.pages > 0 && page.value > value.pages) { page.value = value.pages; void load() } } catch (e) { if (own === sequence) { error.value = chatError(e); items.value = []; total.value = 0 } } finally { if (own === sequence) loading.value = false } }
-function search() { filterError.value = ''; if (userPicker.value?.hasUnselectedQuery()) { filterError.value = '请从搜索结果中选择用户'; return } appliedUser.value = userId.value; page.value = 1; selected.value = null; void load() }
+
+function formatBadgeClass(fmt: string) {
+  if (fmt === 'DOCX') return 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300'
+  if (fmt === 'XLSX' || fmt === 'CSV') return 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300'
+  if (fmt === 'PPTX') return 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300'
+  if (fmt === 'PDF') return 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300'
+  if (fmt === 'PNG' || fmt === 'JPEG' || fmt === 'WebP') return 'bg-violet-50 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300'
+  return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-300'
+}
+
+async function load() {
+  controller?.abort()
+  controller = new AbortController()
+  const own = ++sequence
+  loading.value = true
+  error.value = ''
+  try {
+    const value = await listWorkbenchChatResources(
+      { page: page.value, page_size: pageSize.value, ...(appliedUser.value ? { user_id: appliedUser.value } : {}) },
+      controller.signal,
+    )
+    if (own !== sequence) return
+    items.value = value.items
+    total.value = value.total
+    if (value.pages > 0 && page.value > value.pages) {
+      page.value = value.pages
+      void load()
+    }
+  } catch (e) {
+    if (own === sequence) {
+      error.value = chatError(e)
+      items.value = []
+      total.value = 0
+    }
+  } finally {
+    if (own === sequence) loading.value = false
+  }
+}
+
+function search() {
+  filterError.value = ''
+  if (userPicker.value?.hasUnselectedQuery()) {
+    filterError.value = t('admin.workbench.filters.chooseUser')
+    return
+  }
+  appliedUser.value = userId.value
+  page.value = 1
+  selected.value = null
+  void load()
+}
+
 function onUserChange() { if (!resetting) search() }
 function reset() { resetting = true; userId.value = undefined; userPicker.value?.clear(); resetting = false; search() }
 function setPage(value: number) { page.value = value; void load() }
 function setPageSize(value: number) { pageSize.value = value; page.value = 1; void load() }
-const resourceSources = { upload: '用户上传', generated: '助手生成' }
+
 function sourceLabel(value: WorkbenchAdminResource['source']) {
-  return resourceSources[value] ?? '—'
+  if (value === 'upload') return t('admin.workbench.resources.sourceUpload')
+  if (value === 'generated') return t('admin.workbench.resources.sourceGenerated')
+  return '—'
 }
+
 function openPreview(file: WorkbenchAdminResource) { selected.value = file }
-const loadAccess = (version: string) => getWorkbenchChatResourceAccess(version)
 onMounted(() => { void load() })
 onBeforeUnmount(() => { ++sequence; controller?.abort() })
 </script>

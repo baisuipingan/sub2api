@@ -85,11 +85,6 @@ var usageLogInsertArgTypes = [...]string{
 	"text",        // upstream_request_id
 	"text",        // session_id
 	"boolean",     // native_compaction_v2
-	"bigint",      // charge_credits
-	"text",        // billing_currency
-	"bigint",      // credits_per_usd
-	"numeric",     // usd_to_cny_rate
-	"bigint",      // billing_version
 	"integer",     // cache_creation_30m_tokens
 	"integer",     // cache_creation_12h_tokens
 	"timestamptz", // created_at
@@ -293,11 +288,6 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			upstream_request_id,
 			session_id,
 			native_compaction_v2,
-			charge_credits,
-			billing_currency,
-			credits_per_usd,
-			usd_to_cny_rate,
-			billing_version,
 			cache_creation_30m_tokens,
 			cache_creation_12h_tokens,
 			created_at
@@ -307,7 +297,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25,
-			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 		RETURNING id, created_at
@@ -760,11 +750,6 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 			upstream_request_id,
 			session_id,
 			native_compaction_v2,
-			charge_credits,
-			billing_currency,
-			credits_per_usd,
-			usd_to_cny_rate,
-			billing_version,
 			cache_creation_30m_tokens,
 			cache_creation_12h_tokens,
 			created_at
@@ -772,7 +757,7 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 
 	// Each batch row prepends the synthetic input_index before the 60
 	// usage-log column values.
-	args := make([]any, 0, len(keys)*66)
+	args := make([]any, 0, len(keys)*61)
 	argPos := 1
 	for idx, key := range keys {
 		if idx > 0 {
@@ -862,11 +847,6 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				upstream_request_id,
 				session_id,
 				native_compaction_v2,
-				charge_credits,
-				billing_currency,
-				credits_per_usd,
-				usd_to_cny_rate,
-				billing_version,
 				cache_creation_30m_tokens,
 				cache_creation_12h_tokens,
 				created_at
@@ -933,11 +913,6 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				upstream_request_id,
 				session_id,
 				native_compaction_v2,
-				charge_credits,
-				billing_currency,
-				credits_per_usd,
-				usd_to_cny_rate,
-				billing_version,
 				cache_creation_30m_tokens,
 				cache_creation_12h_tokens,
 				created_at
@@ -1044,17 +1019,12 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			upstream_request_id,
 			session_id,
 			native_compaction_v2,
-			charge_credits,
-			billing_currency,
-			credits_per_usd,
-			usd_to_cny_rate,
-			billing_version,
 			cache_creation_30m_tokens,
 			cache_creation_12h_tokens,
 			created_at
 		) AS (VALUES `)
 
-	args := make([]any, 0, len(preparedList)*65)
+	args := make([]any, 0, len(preparedList)*60)
 	argPos := 1
 	for idx, prepared := range preparedList {
 		if idx > 0 {
@@ -1141,11 +1111,6 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			upstream_request_id,
 			session_id,
 			native_compaction_v2,
-			charge_credits,
-			billing_currency,
-			credits_per_usd,
-			usd_to_cny_rate,
-			billing_version,
 			cache_creation_30m_tokens,
 			cache_creation_12h_tokens,
 			created_at
@@ -1212,11 +1177,6 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			upstream_request_id,
 			session_id,
 			native_compaction_v2,
-			charge_credits,
-			billing_currency,
-			credits_per_usd,
-			usd_to_cny_rate,
-			billing_version,
 			cache_creation_30m_tokens,
 			cache_creation_12h_tokens,
 			created_at
@@ -1291,11 +1251,6 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			upstream_request_id,
 			session_id,
 			native_compaction_v2,
-			charge_credits,
-			billing_currency,
-			credits_per_usd,
-			usd_to_cny_rate,
-			billing_version,
 			cache_creation_30m_tokens,
 			cache_creation_12h_tokens,
 			created_at
@@ -1305,20 +1260,11 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25,
-			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 	`, prepared.args...)
 	return err
-}
-
-func normalizedUsageLogBillingCurrency(currency string) string {
-	switch strings.ToUpper(strings.TrimSpace(currency)) {
-	case "CNY", "RMB":
-		return "CNY"
-	default:
-		return "USD"
-	}
 }
 
 func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
@@ -1438,11 +1384,6 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 			upstreamRequestID,    // upstream_request_id
 			sessionID,            // session_id
 			log.NativeCompactionV2,
-			log.ChargeCredits,
-			normalizedUsageLogBillingCurrency(log.BillingCurrency),
-			log.CreditsPerUSD,
-			log.USDToCNYRate,
-			log.BillingVersion,
 			log.CacheCreation30mTokens,
 			log.CacheCreation12hTokens,
 			createdAt,

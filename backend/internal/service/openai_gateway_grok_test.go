@@ -1148,7 +1148,7 @@ func TestPrepareGrokImageEditNormalizesOfficialImageObjects(t *testing.T) {
 		"mask":{"image_url":"https://example.com/mask.png"}
 	}`)
 
-	out, contentType, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, "application/json", "grok-imagine-image-quality")
+	out, contentType, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, "application/json", contentType)
 	for _, path := range []string{"image", "images.0", "mask"} {
@@ -1161,7 +1161,7 @@ func TestPrepareGrokImageEditNormalizesOfficialImageObjects(t *testing.T) {
 func TestPrepareGrokImageEditRejectsMoreThanFiveSources(t *testing.T) {
 	body := []byte(`{"images":["https://example.com/1.png","https://example.com/2.png","https://example.com/3.png","https://example.com/4.png","https://example.com/5.png","https://example.com/6.png"]}`)
 
-	out, _, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, "application/json", "grok-imagine-image-2.0")
+	out, _, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, "application/json")
 	require.Error(t, err)
 	require.Nil(t, out)
 	var validationErr *GrokMediaInputValidationError
@@ -3606,6 +3606,7 @@ func TestOpenAIWSHTTPBridgeGrok429PersistsRateLimit(t *testing.T) {
 		context.Background(), nil, account, "token",
 		[]byte(`{"type":"response.create","model":"grok-4.3","input":"hi"}`),
 		64, "grok-4.3", "", "", "", "cache-id", 1,
+		nil,
 		func([]byte) error { return nil },
 	)
 
@@ -3649,6 +3650,7 @@ func TestOpenAIWSHTTPBridgeSSEErrorSideEffectsRunOncePerPlatform(t *testing.T) {
 			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(
 				context.Background(), c, account, "sk-test", payload, len(payload),
 				"gpt-5", "", "", "", "", 1,
+				nil,
 				func([]byte) error {
 					writes++
 					return nil
@@ -3680,6 +3682,7 @@ func TestOpenAIWSHTTPBridgeGrokExhaustedSuccessPersistsRateLimit(t *testing.T) {
 		context.Background(), nil, account, "token",
 		[]byte(`{"type":"response.create","model":"grok-4.3","input":"hi"}`),
 		64, "grok-4.3", "", "", "", "cache-id", 1,
+		nil,
 		func([]byte) error { return nil },
 	)
 

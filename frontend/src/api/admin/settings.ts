@@ -9,6 +9,7 @@ import type {
   AccountPlatform,
   CustomEndpoint,
   CustomMenuItem,
+  MediaBarItem,
   LoginAgreementDocument,
   NotifyEmailEntry,
 } from "@/types";
@@ -402,9 +403,6 @@ export function deriveWeChatConnectStoredMode(
 /**
  * System settings interface
  */
-/** 充值按钮跳转模式 */
-export type RechargeLinkMode = 'internal' | 'custom';
-
 export interface SystemSettings {
   // Registration settings
   registration_enabled: boolean;
@@ -488,19 +486,10 @@ export interface SystemSettings {
   site_logo: string;
   site_subtitle: string;
   api_base_url: string;
+  recharge_link_mode?: 'internal' | 'custom';
+  recharge_custom_url?: string;
   contact_info: string;
   doc_url: string;
-  /** 充值/订阅外部链接（如卡网），留空则走站内 /purchase */
-  purchase_subscription_url?: string;
-  purchase_subscription_enabled?: boolean;
-  /** 仪表盘「充值」按钮的跳转目标：internal=站内 /purchase，custom=自定义链接 */
-  recharge_link_mode?: RechargeLinkMode;
-  /** recharge_link_mode=custom 时使用的链接，支持站外 URL 或站内路径 */
-  recharge_custom_url?: string;
-  /** 是否启用生图工作台 */
-  image_studio_enabled?: boolean;
-  /** 生图工作台使用的分组 ID（0 表示未配置） */
-  image_studio_group_id?: number;
   home_content: string;
   compact_home_enabled: boolean;
   hide_ccs_import_button: boolean;
@@ -508,6 +497,8 @@ export interface SystemSettings {
   table_page_size_options: number[];
   backend_mode_enabled: boolean;
   custom_menu_items: CustomMenuItem[];
+  media_bar_enabled: boolean;
+  media_bar_items: MediaBarItem[];
   custom_endpoints: CustomEndpoint[];
   // SMTP settings
   smtp_host: string;
@@ -851,16 +842,10 @@ export interface UpdateSettingsRequest {
   site_logo?: string;
   site_subtitle?: string;
   api_base_url?: string;
+  recharge_link_mode?: 'internal' | 'custom';
+  recharge_custom_url?: string;
   contact_info?: string;
   doc_url?: string;
-  /** 充值按钮跳转模式：internal / custom */
-  recharge_link_mode?: 'internal' | 'custom';
-  /** 自定义充值链接（卡网等） */
-  recharge_custom_url?: string;
-  /** 是否启用生图工作台 */
-  image_studio_enabled?: boolean;
-  /** 生图工作台使用的分组 ID（0 表示未配置） */
-  image_studio_group_id?: number;
   home_content?: string;
   compact_home_enabled?: boolean;
   hide_ccs_import_button?: boolean;
@@ -868,6 +853,8 @@ export interface UpdateSettingsRequest {
   table_page_size_options?: number[];
   backend_mode_enabled?: boolean;
   custom_menu_items?: CustomMenuItem[];
+  media_bar_enabled?: boolean;
+  media_bar_items?: MediaBarItem[];
   custom_endpoints?: CustomEndpoint[];
   smtp_host?: string;
   smtp_port?: number;
@@ -1092,35 +1079,6 @@ export interface UpdateSettingsRequest {
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
   allow_user_view_error_requests?: boolean;
-}
-
-export type BillingEngine = 'legacy' | 'shadow' | 'credits'
-export type BillingDisplayCurrency = 'USD' | 'CNY'
-
-export interface BillingCurrencyConfig {
-  enabled: boolean
-  engine: BillingEngine
-  credits_per_usd: number
-  display_currency: BillingDisplayCurrency
-  usd_to_cny: number
-  recharge_rates: Record<string, number>
-  updated_at?: string
-  version: number
-}
-
-export async function getBillingCurrencyConfig(): Promise<BillingCurrencyConfig> {
-  const { data } = await apiClient.get<BillingCurrencyConfig>('/admin/settings/billing-currency')
-  return data
-}
-
-export async function updateBillingCurrencyConfig(
-  config: BillingCurrencyConfig,
-): Promise<BillingCurrencyConfig> {
-  const { data } = await apiClient.put<BillingCurrencyConfig>(
-    '/admin/settings/billing-currency',
-    config,
-  )
-  return data
 }
 
 /**
@@ -1669,8 +1627,6 @@ export async function resetWebSearchUsage(payload: {
 export const settingsAPI = {
   getSettings,
   updateSettings,
-  getBillingCurrencyConfig,
-  updateBillingCurrencyConfig,
   testSmtpConnection,
   sendTestEmail,
   getEmailTemplates,

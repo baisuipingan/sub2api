@@ -17,6 +17,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGatewayRoutesWorkbenchRejectNativeProtocolRouteChange(t *testing.T) {
+	for _, test := range []struct {
+		path, platform, model string
+		contextKey            ctxkey.Key
+	}{
+		{"/v1/messages", service.PlatformOpenAI, "gpt-5", ctxkey.WorkbenchAnthropicMessages},
+		{"/v1/responses", service.PlatformAnthropic, "claude-sonnet-4-6", ctxkey.WorkbenchNativeResponses},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			router := newGatewayRoutesTestRouter(test.platform)
+			for _, workbench := range []bool{false, true} {
+				req := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(`{"model":"`+test.model+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("session_id", "48c99aee-75b7-40d7-aa8b-ecc84a4fe6e7")
+				if workbench {
+					req = req.WithContext(context.WithValue(req.Context(), test.contextKey, true))
+				}
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				if workbench {
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+					require.Contains(t, rec.Body.String(), `"code":"MODEL_ROUTE_CHANGED"`)
+				} else {
+					require.NotContains(t, rec.Body.String(), "MODEL_ROUTE_CHANGED")
+				}
+			}
+		})
+	}
+}
+
+func TestGatewayRoutesWorkbenchAllowCompositeDeepSeekResponses(t *testing.T) {
+	router := newGatewayRoutesTestRouter(service.PlatformComposite)
+	for _, platform := range []string{"", service.PlatformDeepseek, service.PlatformOpenAI} {
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"deepseek-v4.1-flash","input":"hi","stream":true,"store":false}`))
+		request.Header.Set("Content-Type", "application/json")
+		ctx := context.WithValue(request.Context(), ctxkey.WorkbenchNativeResponses, true)
+		ctx = context.WithValue(ctx, ctxkey.WorkbenchLegacyResponsesProvider, platform)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request.WithContext(ctx))
+		if platform == "" || platform == service.PlatformDeepseek {
+			require.NotContains(t, recorder.Body.String(), "MODEL_ROUTE_CHANGED")
+		} else {
+			require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+			require.Contains(t, recorder.Body.String(), "MODEL_ROUTE_CHANGED")
+		}
+	}
+}
+
+func TestBindWorkbenchResponsesRouteUsesResolvedCompositeAlias(t *testing.T) {
+	for _, tt := range []struct {
+		name, resolved, legacyHint string
+		rejected                   bool
+	}{
+		{name: "no supplier hint", resolved: service.PlatformDeepseek},
+		{name: "legacy hint matches", resolved: service.PlatformDeepseek, legacyHint: service.PlatformDeepseek},
+		{name: "legacy hint cannot select supplier", resolved: service.PlatformOpenAI, legacyHint: service.PlatformDeepseek, rejected: true},
+		{name: "unsupported route", resolved: service.PlatformAnthropic, rejected: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			// Public aliases can map to a provider whose name is absent from
+			// the incoming JSON. Only the trusted route establishes it.
+			ctx := service.WithCompositeRouteDecision(request.Context(), service.CompositeRouteDecision{
+				Matched: true, PublicModel: "workbench-flash", TargetPlatform: tt.resolved,
+			})
+			ctx = context.WithValue(ctx, ctxkey.WorkbenchNativeResponses, true)
+			ctx = context.WithValue(ctx, ctxkey.WorkbenchLegacyResponsesProvider, tt.legacyHint)
+			c.Request = request.WithContext(ctx)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+				Group: &service.Group{Platform: service.PlatformComposite},
+			})
+
+			require.Equal(t, !tt.rejected, bindWorkbenchResponsesRoute(c))
+			if tt.rejected {
+				require.Nil(t, c.Request.Context().Value(ctxkey.WorkbenchResponsesProvider))
+			} else {
+				require.Equal(t, tt.resolved, c.Request.Context().Value(ctxkey.WorkbenchResponsesProvider))
+			}
+		})
+	}
+}
+
 func newGatewayRoutesTestRouter(platform ...string) *gin.Engine {
 	return newGatewayRoutesTestRouterWithConfig(&config.Config{
 		Gateway: config.GatewayConfig{
@@ -285,27 +368,6 @@ func TestGatewayRoutesCompositeMessagesWithGrokModelUsesOpenAIGateway(t *testing
 	require.NotContains(t, w.Body.String(), "not supported")
 	require.NotContains(t, w.Body.String(), "OpenAI-compatible endpoint")
 	require.NotContains(t, w.Body.String(), "composite groups")
-}
-
-func TestGatewayRoutesRejectWorkbenchProtocolTranslation(t *testing.T) {
-	for _, tc := range []struct {
-		path, platform string
-		key            ctxkey.Key
-	}{
-		{path: "/v1/messages", platform: service.PlatformOpenAI, key: ctxkey.WorkbenchAnthropicMessages},
-		{path: "/v1/responses", platform: service.PlatformAnthropic, key: ctxkey.WorkbenchNativeResponses},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			router := newGatewayRoutesTestRouter(tc.platform)
-			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"model":"Claude-or-GPT"}`))
-			req.Header.Set("Content-Type", "application/json")
-			req = req.WithContext(context.WithValue(req.Context(), tc.key, true))
-			w := httptest.NewRecorder()
-			router.ServeHTTP(w, req)
-			require.Equal(t, http.StatusServiceUnavailable, w.Code)
-			require.Contains(t, w.Body.String(), `"code":"MODEL_ROUTE_CHANGED"`)
-		})
-	}
 }
 
 func TestGatewayRoutesCompositeChatCompletionsWithGrokModelUsesOpenAIGateway(t *testing.T) {

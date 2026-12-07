@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -309,8 +311,29 @@ func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return wsjson.Write(ctx, c.conn, value)
+	attempt := rawdata.SocketAttempt(ctx)
+	if attempt == nil {
+		return wsjson.Write(ctx, c.conn, value)
+	}
+	// Use the same Encoder and single frame as wsjson.Write so the submitted
+	// bytes (including its terminating newline) are the captured bytes.
+	err := json.NewEncoder(openAIWSJSONWriter(func(p []byte) (int, error) {
+		attempt.Request(p)
+		attempt.RequestEnd()
+		if err := c.conn.Write(ctx, coderws.MessageText, p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	})).Encode(value)
+	if err != nil {
+		return fmt.Errorf("failed to write JSON message: failed to marshal JSON: %w", err)
+	}
+	return nil
 }
+
+type openAIWSJSONWriter func([]byte) (int, error)
+
+func (w openAIWSJSONWriter) Write(data []byte) (int, error) { return w(data) }
 
 func (c *coderOpenAIWSClientConn) ReadMessage(ctx context.Context) ([]byte, error) {
 	if c == nil || c.conn == nil {

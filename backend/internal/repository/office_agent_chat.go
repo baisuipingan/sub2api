@@ -6,11 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/lib/pq"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 func (r *officeAgentRepository) ListConversationPage(ctx context.Context, user int64, cursor string, limit int) ([]service.OfficeConversation, string, error) {
@@ -63,42 +63,6 @@ func (r *officeAgentRepository) RenameConversation(ctx context.Context, user int
 	c := &service.OfficeConversation{}
 	e := r.db.QueryRowContext(ctx, `UPDATE office_agent_conversations SET title=$3,updated_at=NOW() WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL RETURNING id::text,user_id,title,created_at,updated_at`, user, id, strings.TrimSpace(title)).Scan(&c.ID, &c.UserID, &c.Title, &c.CreatedAt, &c.UpdatedAt)
 	return c, officeDBError(e)
-}
-func (r *officeAgentRepository) DeleteConversation(ctx context.Context, user int64, id string) error {
-	if !officeUUID(id) {
-		return service.ErrOfficeNotFound
-	}
-	tx, e := r.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Admission locks the user before creating a run. Hold that same lock so
-	// no new run can appear between fencing the existing runs and deleting the
-	// conversation. FinishRun locks run -> conversation; follow that order here
-	// to avoid deletion racing a paid result into a PostgreSQL deadlock.
-	var owner int64
-	if e = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, user).Scan(&owner); e != nil {
-		return officeDBError(e)
-	}
-	var locked int
-	if e = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT id FROM office_agent_runs WHERE user_id=$1 AND conversation_id=$2 AND status IN ('queued','running','waiting_user','recovering','needs_confirmation') ORDER BY id FOR UPDATE) locked`, user, id).Scan(&locked); e != nil {
-		return e
-	}
-	var found string
-	if e = tx.QueryRowContext(ctx, `UPDATE office_agent_conversations SET deleted_at=NOW() WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL RETURNING id::text`, user, id).Scan(&found); e != nil {
-		return officeDBError(e)
-	}
-	_, e = tx.ExecContext(ctx, `UPDATE office_agent_runs SET status='cancelled',lease_epoch=lease_epoch+1,lease_token=NULL,lease_until=NULL,lease_owner=NULL,finished_at=NOW(),updated_at=NOW() WHERE user_id=$1 AND conversation_id=$2 AND status IN ('queued','running','waiting_user','recovering','needs_confirmation')`, user, id)
-	if e != nil {
-		return e
-	}
-	_, e = tx.ExecContext(ctx, `UPDATE office_agent_replay_checkpoints SET published=FALSE
-		WHERE user_id=$1 AND conversation_id=$2 AND published`, user, id)
-	if e != nil {
-		return e
-	}
-	return tx.Commit()
 }
 func (r *officeAgentRepository) ContextMessages(ctx context.Context, run service.OfficeRun) ([]service.OfficeMessage, error) {
 	// A replacement answer occupies the original turn's position. A stopped

@@ -106,13 +106,16 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 		}
 
 		// Try local override first
-		if s.tryServeOverride(c, cleanPath) {
+		if !isBundledRuntimeAsset(cleanPath) && s.tryServeOverride(c, cleanPath) {
 			return
 		}
 
 		// Serve static files normally (hashed assets get long-lived cache headers)
 		applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-		s.fileServer.ServeHTTP(c.Writer, c.Request)
+		applyRuntimeWorkerHeaders(c.Writer.Header(), cleanPath)
+		if !serveCompressedOfficeAsset(c.Writer, c.Request, s.distFS, cleanPath) {
+			s.fileServer.ServeHTTP(c.Writer, c.Request)
+		}
 		c.Abort()
 	}
 }
@@ -331,11 +334,14 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 		if file, err := distFS.Open(cleanPath); err == nil {
 			_ = file.Close()
 			// Try local override first
-			if tryServeOverrideFile(c, overrideDir, cleanPath) {
+			if !isBundledRuntimeAsset(cleanPath) && tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
 			}
 			applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
-			fileServer.ServeHTTP(c.Writer, c.Request)
+			applyRuntimeWorkerHeaders(c.Writer.Header(), cleanPath)
+			if !serveCompressedOfficeAsset(c.Writer, c.Request, distFS, cleanPath) {
+				fileServer.ServeHTTP(c.Writer, c.Request)
+			}
 			c.Abort()
 			return
 		}
@@ -362,8 +368,8 @@ func tryServeOverrideFile(c *gin.Context, overrideDir, cleanPath string) bool {
 func shouldBypassEmbeddedFrontend(path string) bool {
 	trimmed := strings.TrimSpace(path)
 	return strings.HasPrefix(trimmed, "/api/") ||
-		trimmed == "/internal/office-agent/v1" ||
-		strings.HasPrefix(trimmed, "/internal/office-agent/v1/") ||
+		trimmed == "/internal/office-agent" ||
+		strings.HasPrefix(trimmed, "/internal/office-agent/") ||
 		trimmed == "/.well-known/oauth-protected-resource" ||
 		trimmed == "/.well-known/oauth-protected-resource/api/v1/mcp" ||
 		trimmed == "/.well-known/oauth-authorization-server" ||

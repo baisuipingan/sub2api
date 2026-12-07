@@ -4,7 +4,6 @@
  */
 
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { nextTick } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -14,15 +13,15 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
-import { withWorkspaceMeta } from './workspace'
 import { workbenchRoutes } from './workbenchRoutes'
-import { desktopDownloadRoutes } from './desktopDownloadRoutes'
+import { withAppShell } from './appShell'
+import { pageStateKey } from './pageStateKey'
 
 /**
  * Route definitions with lazy loading
  */
 const routes: RouteRecordRaw[] = [
-  ...desktopDownloadRoutes,
+  ...workbenchRoutes,
   // ==================== Setup Routes ====================
   {
     path: '/setup',
@@ -205,7 +204,8 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: false,
       title: 'Dashboard',
       titleKey: 'dashboard.title',
-      descriptionKey: 'dashboard.welcomeMessage'
+      descriptionKey: 'dashboard.welcomeMessage',
+      embeddedTitle: true
     }
   },
   {
@@ -306,17 +306,6 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
-    path: '/desktop/authorize',
-    name: 'DesktopAuthorize',
-    component: () => import('@/views/auth/DesktopAuthorizeView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: false,
-      title: 'Connect MiloCode',
-      titleKey: 'desktop.authorizeTitle'
-    }
-  },
-  {
     path: '/oauth/mcp/authorize',
     name: 'MCPOAuthAuthorize',
     component: () => import('@/views/auth/MCPOAuthAuthorizeView.vue'),
@@ -361,8 +350,7 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: false,
       title: 'Purchase Subscription',
       titleKey: 'nav.buySubscription',
-      descriptionKey: 'purchase.description',
-      requiresPayment: true
+      descriptionKey: 'purchase.description'
     }
   },
   {
@@ -436,7 +424,6 @@ const routes: RouteRecordRaw[] = [
       requiresPayment: false
     }
   },
-  ...workbenchRoutes,
   {
     path: '/custom/:id',
     name: 'CustomPage',
@@ -700,6 +687,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/rawdata',
+    name: 'AdminRawdata',
+    component: () => import('@/views/admin/RawdataView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Rawdata Capture',
+      titleKey: 'admin.settings.rawdata.title',
+      descriptionKey: 'admin.settings.rawdata.description'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
   },
@@ -795,17 +794,14 @@ const routes: RouteRecordRaw[] = [
  */
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  routes: withWorkspaceMeta(routes),
-  async scrollBehavior(to, _from, savedPosition) {
-    // Scroll to saved position when using browser back/forward
+  routes: withAppShell(routes),
+  scrollBehavior(to, from, savedPosition) {
     if (savedPosition) {
       return savedPosition
     }
-    if (to.hash && to.path === '/admin/workbench/settings') {
-      await nextTick()
-      return { el: to.hash, top: 96 }
+    if (from.matched.length > 0 && pageStateKey(to) === pageStateKey(from)) {
+      return false
     }
-    // Scroll to top for new routes
     return { top: 0 }
   }
 })

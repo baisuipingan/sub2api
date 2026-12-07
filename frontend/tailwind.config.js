@@ -5,59 +5,55 @@ export default {
   theme: {
     extend: {
       colors: {
-        // 主色调 - 电光蓝（A+ 方案）
-        // 用途：当前选中态、唯一主操作。全屏面积控制在 10% 以内。
+        // 主品牌色 - OxaPay 皇家蓝/交互蓝阶梯（取代旧 sub2api 青绿）
         primary: {
-          50: '#eff6ff',
-          100: '#dbeafe',
-          200: '#bfdbfe',
-          300: '#93c5fd',
-          400: '#60a5fa',
-          500: '#3b82f6',
-          600: '#2563eb',
-          700: '#1d4ed8',
-          800: '#1e40af',
-          900: '#1e3a8a',
-          950: '#172554'
+          50: '#eef4ff',
+          100: '#dde8ff',
+          200: '#c2d5ff',
+          300: '#98b9ff',
+          400: '#4b90f1',
+          500: '#3478f6',
+          600: '#1a34c2',
+          700: '#162ca3',
+          800: '#152582',
+          900: '#121e63',
+          950: '#0b123d'
         },
-        // 中性色 - 带极轻冷调（chroma 0.006/250），避免纯灰的死板
+        // 辅助中性色 - 对齐 OxaPay 中性冷灰/紫黑阶梯
         accent: {
-          50: '#f8f9fb',
-          100: '#f1f3f6',
-          200: '#e5e8ed',
-          300: '#d0d4dc',
-          400: '#9ba1ad',
-          500: '#6d747f',
-          600: '#515762',
-          700: '#3b404a',
-          800: '#272b33',
-          900: '#181b21',
-          950: '#0d0f13'
+          50: '#f7f9fc',
+          100: '#ebedf1',
+          200: '#d5dbe6',
+          300: '#a2a5b5',
+          400: '#7f8297',
+          500: '#565772',
+          600: '#323347',
+          700: '#1e1e2c',
+          800: '#151520',
+          900: '#12121c',
+          950: '#000000'
         },
-        // 深色模式背景
+        // 深色模式中性紫黑阶梯（与 OxaPay #000 / #12121c / #151520 / #1e1e2c 完全对齐）
         dark: {
-          50: '#f8f9fb',
-          100: '#f1f3f6',
-          200: '#e5e8ed',
-          300: '#d0d4dc',
-          400: '#9ba1ad',
-          500: '#6d747f',
-          600: '#515762',
-          700: '#3b404a',
-          800: '#272b33',
-          900: '#181b21',
-          950: '#0d0f13'
+          50: '#f7f9fc',
+          100: '#ebedf1',
+          200: '#d5dbe6',
+          300: '#a2a5b5',
+          400: '#7f8297',
+          500: '#565772',
+          600: '#323347',
+          700: '#1e1e2c',
+          800: '#151520',
+          900: '#12121c',
+          950: '#000000'
         }
       },
       fontFamily: {
         sans: [
-          'system-ui',
-          '-apple-system',
-          'BlinkMacSystemFont',
-          'Segoe UI',
-          'Roboto',
-          'Helvetica Neue',
-          'Arial',
+          'SF Pro Display',
+          'SF Pro Text',
+          'Inter',
+          'Helvetica',
           'PingFang SC',
           'Hiragino Sans GB',
           'Microsoft YaHei',
@@ -66,23 +62,23 @@ export default {
         mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
       },
       boxShadow: {
-        glass: '0 8px 32px rgba(0, 0, 0, 0.06)',
-        'glass-sm': '0 4px 16px rgba(0, 0, 0, 0.04)',
-        // 极轻的边框替身，A+ 方案基本不用阴影
-        glow: '0 0 0 3px rgba(37, 99, 235, 0.14)',
-        'glow-lg': '0 0 0 4px rgba(37, 99, 235, 0.18)',
-        card: '0 1px 2px rgba(16, 24, 40, 0.04)',
-        'card-hover': '0 2px 8px rgba(16, 24, 40, 0.07)',
-        'inner-glow': 'inset 0 1px 0 rgba(255, 255, 255, 0.1)'
+        glass: '0 8px 32px rgba(0, 0, 0, 0.08)',
+        'glass-sm': '0 4px 16px rgba(0, 0, 0, 0.06)',
+        dropdown: '0 10px 24px rgba(0, 0, 0, 0.09)',
+        glow: '0 0 20px rgba(52, 120, 246, 0.22)',
+        'glow-lg': '0 0 36px rgba(26, 52, 194, 0.28)',
+        card: '0 1px 3px rgba(18, 21, 55, 0.04)',
+        'card-hover': '0 10px 28px rgba(18, 21, 55, 0.08)',
+        'inner-glow': 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
       },
       backgroundImage: {
         'gradient-radial': 'radial-gradient(var(--tw-gradient-stops))',
-        'gradient-primary': 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-        'gradient-dark': 'linear-gradient(135deg, #272b33 0%, #181b21 100%)',
+        'gradient-primary': 'linear-gradient(135deg, #3478f6 0%, #1a34c2 100%)',
+        'gradient-dark': 'linear-gradient(135deg, #1e1e2c 0%, #151520 100%)',
         'gradient-glass':
           'linear-gradient(135deg, rgba(255,255,255,0.1) 0%, rgba(255,255,255,0.05) 100%)',
         'mesh-gradient':
-          'radial-gradient(at 40% 20%, rgba(37, 99, 235, 0.10) 0px, transparent 50%), radial-gradient(at 80% 0%, rgba(59, 130, 246, 0.07) 0px, transparent 50%), radial-gradient(at 0% 50%, rgba(37, 99, 235, 0.06) 0px, transparent 50%)'
+          'radial-gradient(at 40% 20%, rgba(52, 120, 246, 0.10) 0px, transparent 50%), radial-gradient(at 80% 0%, rgba(26, 52, 194, 0.08) 0px, transparent 50%), radial-gradient(at 0% 50%, rgba(75, 144, 241, 0.07) 0px, transparent 50%)'
       },
       animation: {
         'fade-in': 'fadeIn 0.3s ease-out',
@@ -120,8 +116,8 @@ export default {
           '100%': { backgroundPosition: '200% 0' }
         },
         glow: {
-          '0%': { boxShadow: '0 0 0 3px rgba(37, 99, 235, 0.12)' },
-          '100%': { boxShadow: '0 0 0 4px rgba(37, 99, 235, 0.20)' }
+          '0%': { boxShadow: '0 0 20px rgba(20, 184, 166, 0.25)' },
+          '100%': { boxShadow: '0 0 30px rgba(20, 184, 166, 0.4)' }
         }
       },
       backdropBlur: {

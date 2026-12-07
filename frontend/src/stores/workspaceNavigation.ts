@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import type { Router } from 'vue-router'
 import { isWorkspaceDestination, workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea, type WorkspaceContext, type WorkspaceDestinationAccess, type WorkspaceRoute } from '@/router/workspace'
 
-const STORAGE_KEY = 'milorouter_workspace_navigation_v1'
+const STORAGE_KEY = 'hahacode_workspace_navigation_v1'
 const MEMORY_KEYS = ['admin:console', 'admin:workbench', 'personal:console', 'personal:workbench']
 
 export const useWorkspaceNavigationStore = defineStore('workspaceNavigation', () => {
@@ -51,7 +51,7 @@ export const useWorkspaceNavigationStore = defineStore('workspaceNavigation', ()
       } catch { /* invalid tab storage must not break the sidebar */ }
     }
     if (area === 'workbench' && context === 'personal') {
-      const entry = ['/workbench/chat', '/workbench/image', '/workbench/files']
+      const entry = ['/workbench/native', '/workbench/files']
         .find(path => access.visiblePaths.includes(path))
       if (entry) return entry
     }

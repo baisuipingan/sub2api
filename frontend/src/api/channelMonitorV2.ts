@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 
-export type MonitorRange = '90m' | '24h' | '7d' | '30d'
+export type MonitorRange = '90m' | '24h' | '7d' | '30d' | '1d' | '3d' | '1w'
 export type HealthState = 'unknown' | 'healthy' | 'warning' | 'critical'
 /** Fine-grained score band for multi-stop green→yellow→red gradients (score0..score10). */
 export type HealthScoreBand =
@@ -40,6 +40,7 @@ export interface MonitorMetric {
   token_count: number
   rpm: number
   tpm: number
+  output_tps?: number | null
   error_rate: number
   cache_rate: number
   cache_rate_numerator: number

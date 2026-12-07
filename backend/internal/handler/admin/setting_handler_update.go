@@ -6,9 +6,12 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -19,6 +22,22 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 )
+
+func validRechargeTarget(raw string) bool {
+	if strings.ContainsFunc(raw, func(r rune) bool {
+		return r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return false
+	}
+	target, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if strings.HasPrefix(raw, "/") {
+		return !strings.HasPrefix(raw, "//") && target.Host == "" && target.Scheme == ""
+	}
+	return (target.Scheme == "http" || target.Scheme == "https") && target.Hostname() != "" && target.User == nil
+}
 
 // UpdateSettingsRequest 更新设置请求
 type UpdateSettingsRequest struct {
@@ -166,11 +185,11 @@ type UpdateSettingsRequest struct {
 	PurchaseSubscriptionURL     *string               `json:"purchase_subscription_url"`
 	RechargeLinkMode            *string               `json:"recharge_link_mode"`
 	RechargeCustomURL           *string               `json:"recharge_custom_url"`
-	ImageStudioEnabled          *bool                 `json:"image_studio_enabled"`
-	ImageStudioGroupID          *int64                `json:"image_studio_group_id"`
 	TableDefaultPageSize        int                   `json:"table_default_page_size"`
 	TablePageSizeOptions        []int                 `json:"table_page_size_options"`
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
+	MediaBarEnabled             bool                  `json:"media_bar_enabled"`
+	MediaBarItems               *[]dto.MediaBarItem   `json:"media_bar_items"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 
 	// 默认配置
@@ -445,7 +464,7 @@ var settingKeyJSONAliases = map[string]string{
 // UpdateSettingsRequest to the setting key each one writes. Resolved once from
 // the struct tags so new fields are covered without touching this file.
 //
-// Pointer-typed fields are generally excluded: they already carry their own
+// Pointer-typed fields are deliberately excluded: they already carry their own
 // "omitted = keep the stored value" merge in UpdateSettings, and some of them
 // rely on being rewritten on every save to re-normalize fail-closed security
 // state (see TestUpdateSettingsMalformedForwardedClientIPHeadersRemainFailClosedWhenOmitted).
@@ -480,18 +499,6 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	omitted := make(service.OmittedSettingKeys, len(settingKeyByJSONName))
 	for jsonName, settingKey := range settingKeyByJSONName {
 		if _, sent := sentFields[jsonName]; !sent {
-			omitted[settingKey] = struct{}{}
-		}
-	}
-	// Workbench access has its own focused editor. Unlike security switches
-	// that must be re-normalized on every save, omitted workbench fields must
-	// not be rewritten from the earlier settings snapshot: another request may
-	// have changed the group or disabled access while this save was validating.
-	for jsonName, settingKey := range map[string]string{
-		"image_studio_enabled":  service.SettingKeyImageStudioEnabled,
-		"image_studio_group_id": service.SettingKeyImageStudioGroupID,
-	} {
-		if value, sent := sentFields[jsonName]; !sent || strings.TrimSpace(string(value)) == "null" {
 			omitted[settingKey] = struct{}{}
 		}
 	}
@@ -1254,27 +1261,27 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		purchaseURL = strings.TrimSpace(*req.PurchaseSubscriptionURL)
 	}
 
-	// 充值按钮跳转：internal 走站内 /purchase，custom 走自定义链接
 	rechargeMode := previousSettings.RechargeLinkMode
+	rechargeURL := previousSettings.RechargeCustomURL
 	if req.RechargeLinkMode != nil {
 		rechargeMode = strings.TrimSpace(*req.RechargeLinkMode)
+		if rechargeMode != "internal" && rechargeMode != "custom" {
+			response.BadRequest(c, "Recharge link mode must be internal or custom")
+			return
+		}
 	}
-	if rechargeMode != "custom" {
-		rechargeMode = "internal"
-	}
-	rechargeCustomURL := previousSettings.RechargeCustomURL
 	if req.RechargeCustomURL != nil {
-		rechargeCustomURL = strings.TrimSpace(*req.RechargeCustomURL)
+		rechargeURL = strings.TrimSpace(*req.RechargeCustomURL)
 	}
-
-	// 生图工作台：启用开关 + 使用分组
-	imageStudioEnabled := previousSettings.ImageStudioEnabled
-	if req.ImageStudioEnabled != nil {
-		imageStudioEnabled = *req.ImageStudioEnabled
-	}
-	imageStudioGroupID := previousSettings.ImageStudioGroupID
-	if req.ImageStudioGroupID != nil {
-		imageStudioGroupID = *req.ImageStudioGroupID
+	if req.RechargeLinkMode != nil || req.RechargeCustomURL != nil {
+		if rechargeMode == "custom" && rechargeURL == "" {
+			response.BadRequest(c, "Custom recharge URL is required")
+			return
+		}
+		if rechargeURL != "" && !validRechargeTarget(rechargeURL) {
+			response.BadRequest(c, "Recharge URL must be a site path or an absolute http(s) URL without credentials")
+			return
+		}
 	}
 
 	// - 启用时要求 URL 合法且非空
@@ -1390,6 +1397,75 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 		customMenuJSON = string(menuBytes)
+	}
+
+	const (
+		maxMediaBarItems    = 12
+		maxMediaBarLabelLen = 40
+		maxMediaBarURLLen   = 2048
+		maxMediaBarIDLen    = 32
+	)
+	mediaBarJSON := previousSettings.MediaBarItems
+	if strings.TrimSpace(mediaBarJSON) == "" {
+		mediaBarJSON = "[]"
+	}
+	if req.MediaBarItems != nil {
+		items := *req.MediaBarItems
+		if len(items) > maxMediaBarItems {
+			response.BadRequest(c, "Too many media bar items (max 12)")
+			return
+		}
+		for i, item := range items {
+			items[i].Icon = strings.TrimSpace(item.Icon)
+			items[i].Label = strings.TrimSpace(item.Label)
+			items[i].URL = strings.TrimSpace(item.URL)
+			if items[i].Icon != "" && !service.MediaBarIconAllowed(items[i].Icon) {
+				response.BadRequest(c, "Media bar icon is not supported")
+				return
+			}
+			if utf8.RuneCountInString(items[i].Label) > maxMediaBarLabelLen {
+				response.BadRequest(c, "Media bar label is too long (max 40 characters)")
+				return
+			}
+			if items[i].URL != "" {
+				if len(items[i].URL) > maxMediaBarURLLen {
+					response.BadRequest(c, "Media bar URL is too long (max 2048 characters)")
+					return
+				}
+				if !service.MediaBarURLAllowed(items[i].URL) {
+					response.BadRequest(c, "Media bar URL must be an absolute http(s) URL")
+					return
+				}
+			}
+			if strings.TrimSpace(item.ID) == "" {
+				id, err := generateMenuItemID()
+				if err != nil {
+					response.Error(c, http.StatusInternalServerError, "Failed to generate media bar item ID")
+					return
+				}
+				items[i].ID = id
+			} else if len(item.ID) > maxMediaBarIDLen {
+				response.BadRequest(c, "Media bar item ID is too long (max 32 characters)")
+				return
+			} else if !menuItemIDPattern.MatchString(item.ID) {
+				response.BadRequest(c, "Media bar item ID contains invalid characters")
+				return
+			}
+		}
+		seenMedia := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			if _, exists := seenMedia[item.ID]; exists {
+				response.BadRequest(c, "Duplicate media bar item ID: "+item.ID)
+				return
+			}
+			seenMedia[item.ID] = struct{}{}
+		}
+		mediaBytes, err := json.Marshal(items)
+		if err != nil {
+			response.BadRequest(c, "Failed to serialize media bar items")
+			return
+		}
+		mediaBarJSON = string(mediaBytes)
 	}
 
 	// 自定义端点验证
@@ -1691,12 +1767,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PurchaseSubscriptionEnabled:            purchaseEnabled,
 		PurchaseSubscriptionURL:                purchaseURL,
 		RechargeLinkMode:                       rechargeMode,
-		RechargeCustomURL:                      rechargeCustomURL,
-		ImageStudioEnabled:                     imageStudioEnabled,
-		ImageStudioGroupID:                     imageStudioGroupID,
+		RechargeCustomURL:                      rechargeURL,
 		TableDefaultPageSize:                   req.TableDefaultPageSize,
 		TablePageSizeOptions:                   req.TablePageSizeOptions,
 		CustomMenuItems:                        customMenuJSON,
+		MediaBarEnabled:                        req.MediaBarEnabled,
+		MediaBarItems:                          mediaBarJSON,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
 		DefaultBalance:                         req.DefaultBalance,
@@ -2358,9 +2434,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
 		PurchaseSubscriptionEnabled:                            updatedSettings.PurchaseSubscriptionEnabled,
 		PurchaseSubscriptionURL:                                updatedSettings.PurchaseSubscriptionURL,
+		RechargeLinkMode:                                       updatedSettings.RechargeLinkMode,
+		RechargeCustomURL:                                      updatedSettings.RechargeCustomURL,
 		TableDefaultPageSize:                                   updatedSettings.TableDefaultPageSize,
 		TablePageSizeOptions:                                   updatedSettings.TablePageSizeOptions,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
+		MediaBarEnabled:                                        updatedSettings.MediaBarEnabled,
+		MediaBarItems:                                          dto.ParseMediaBarItems(updatedSettings.MediaBarItems),
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,
@@ -2493,21 +2573,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
 
 		AffiliateEnabled: updatedSettings.AffiliateEnabled,
-
-		// TTFT 模式：上方已按「请求值 → 旧值」算出，但原先没回给前端，
-		// 保存后下拉框会跳回默认。
-		OpenAITTFTMode: updatedSettings.OpenAITTFTMode,
-
-		// 生图工作台：与本文件顶部的赋值保持一致，否则保存后响应缺字段，
-		// 前端会把表单回写成零值（关闭 + 分组归零）。
-		ImageStudioEnabled: updatedSettings.ImageStudioEnabled,
-		ImageStudioGroupID: updatedSettings.ImageStudioGroupID,
-
-		// 充值跳转：保存后要把真实值回给前端。
-		// 漏了这两行时，响应里是空串，而前端会把响应整体回写进表单，
-		// 于是刚保存完就显示回「站内订阅页」，刷新（重新 GET）才恢复正常。
-		RechargeLinkMode:  updatedSettings.RechargeLinkMode,
-		RechargeCustomURL: updatedSettings.RechargeCustomURL,
 
 		RiskControlEnabled:          updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:    updatedSettings.CyberSessionBlockEnabled,

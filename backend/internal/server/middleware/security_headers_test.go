@@ -317,14 +317,12 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Contains(t, enhanced, CloudflareInsightsDomain)
 	})
 
-	t.Run("allows_same_origin_and_local_blob_previews_without_arbitrary_https_frames", func(t *testing.T) {
+	t.Run("allows_only_same_origin_plugin_frames", func(t *testing.T) {
 		policy := "default-src 'self'; frame-src https://checkout.example.com"
 		enhanced := enhanceCSPPolicy(policy)
 
 		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", "'self'"))
 		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", "https://checkout.example.com"))
-		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", "blob:"))
-		assert.Equal(t, 0, countDirectiveValue(enhanced, "frame-src", "https:"))
 		assert.NotContains(t, enhanced, "frame-src *")
 	})
 
@@ -419,6 +417,15 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Contains(t, enhanced, AirwallexDemoCheckoutDomain)
 		assert.Contains(t, enhanced, "style-src 'self'")
 		assert.Contains(t, enhanced, "frame-src 'self'")
+	})
+
+	t.Run("allows_workbench_pdf_blobs_with_preserved_embedding_policy", func(t *testing.T) {
+		policy := "default-src 'self'; frame-src 'self'; frame-ancestors https://embed.example.test"
+		enhanced := enhanceCSPPolicy(policy)
+		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", "blob:"))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "script-src", "blob:"))
+		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-ancestors", "https://embed.example.test"))
+		assert.Equal(t, 1, countDirectiveValue(enhanceCSPPolicy(enhanced), "frame-src", "blob:"))
 	})
 
 	t.Run("does_not_duplicate_airwallex_domains", func(t *testing.T) {

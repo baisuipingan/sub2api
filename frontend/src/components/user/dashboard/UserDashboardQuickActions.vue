@@ -1,17 +1,13 @@
 <template>
-  <div class="card">
-    <div class="flex items-center justify-between border-b border-gray-200/70 px-4 py-3 dark:border-dark-700/60">
-      <h2 class="text-[13px] font-semibold text-gray-900 dark:text-white">
-        {{ t('dashboard.quickActions') }}
-      </h2>
-    </div>
+  <div class="oxa-assets">
+    <h3 class="oxa-assets-title">{{ t('dashboard.quickActions') }}</h3>
 
-    <div class="grid grid-cols-1 gap-2 p-3 sm:grid-cols-2">
+    <div class="oxa-list">
       <button
         v-for="action in actions"
         :key="action.path"
         type="button"
-        class="qa-tile"
+        class="oxa-list-row"
         @click="router.push(action.path)"
       >
         <span class="qa-tile-icon">
@@ -31,7 +27,7 @@
 import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import Icon, { type IconName } from '@/components/icons/Icon.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 
 const router = useRouter()
@@ -40,7 +36,7 @@ const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 
 interface QuickAction {
   path: string
-  icon: IconName
+  icon: InstanceType<typeof Icon>['$props']['name']
   title: string
   desc: string
 }

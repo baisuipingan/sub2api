@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -33,6 +34,116 @@ type OfficeGatewayReply struct {
 	Native           *workbenchNativeReply `json:"native_reply,omitempty"`
 	IncompleteReason string                `json:"incomplete_reason,omitempty"`
 	ErrorCode        string                `json:"error_code,omitempty"`
+	Retryable        bool                  `json:"retryable,omitempty"`
+	RetryAfterMillis int64                 `json:"retry_after_ms,omitempty"`
+}
+
+type workbenchGatewayOutcome struct {
+	status                int
+	code                  string
+	hasUsage              bool
+	cacheReadTokens       int
+	browserModel          bool
+	privateModelReasoning bool
+	upstreamAttempted     bool
+	upstreamStarted       time.Time
+	upstreamUncertain     bool
+	settlementFailed      bool
+}
+
+func IsBrowserModelGatewayRequest(ctx context.Context) bool {
+	outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	return outcome != nil && outcome.browserModel
+}
+
+// MarkBrowserModelPrivateReasoning applies the replay privacy of the trusted
+// upstream route to its browser operation. Live event delivery is unaffected.
+func MarkBrowserModelPrivateReasoning(ctx context.Context) {
+	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		outcome.privateModelReasoning = true
+	}
+}
+
+func MarkBrowserModelUpstreamAttempt(ctx context.Context) {
+	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		if !outcome.upstreamAttempted {
+			outcome.upstreamStarted = time.Now()
+		}
+		outcome.upstreamAttempted = true
+	}
+}
+
+// BrowserModelMayFailover preserves normal rejection-based account routing.
+// Transport and inference failures may have reached the upstream model, so
+// neither the gateway nor its browser caller should repeat them automatically.
+func BrowserModelMayFailover(ctx context.Context, failure *UpstreamFailoverError) bool {
+	outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	if outcome == nil || !outcome.browserModel || failure.IsCredentialFailure() ||
+		(failure.StatusCode == http.StatusTooManyRequests && failure.StreamFailedFrame == nil) {
+		return true
+	}
+	outcome.upstreamUncertain = failure.StatusCode < 400 || failure.StatusCode >= 500 ||
+		failure.StatusCode == http.StatusRequestTimeout || failure.StreamFailedFrame != nil
+	return false
+}
+
+func MarkBrowserModelSettlementFailed(ctx context.Context) {
+	if outcome, _ := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); outcome != nil && outcome.browserModel {
+		outcome.settlementFailed = true
+	}
+}
+
+// IsWorkbenchGatewayRequest recognizes requests created by the internal bridge.
+func IsWorkbenchGatewayRequest(ctx context.Context) bool {
+	groupID, _ := ctx.Value(ctxkey.WorkbenchGroupID).(int64)
+	return groupID > 0
+}
+
+// MarkWorkbenchGatewayFailure records a local gateway decision for the browser
+// workbench without changing the public response format for any protocol.
+func MarkWorkbenchGatewayFailure(ctx context.Context, status int, code string) {
+	if outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome); ok && outcome.code == "" && status >= 400 && code != "" {
+		outcome.status, outcome.code = status, strings.ToUpper(code)
+	}
+}
+
+// MarkWorkbenchGatewayUpstreamFailure classifies terminal upstream errors using
+// only trusted status and credential metadata.
+func MarkWorkbenchGatewayUpstreamFailure(ctx context.Context, status int, credentialError bool) {
+	switch {
+	case credentialError || status == http.StatusUnauthorized || status == http.StatusForbidden:
+		MarkWorkbenchGatewayFailure(ctx, http.StatusBadGateway, "MODEL_UPSTREAM_ACCESS_DENIED")
+	case status == http.StatusTooManyRequests:
+		MarkWorkbenchGatewayFailure(ctx, status, "MODEL_UPSTREAM_RATE_LIMITED")
+	case status >= http.StatusInternalServerError && status <= 599:
+		MarkWorkbenchGatewayFailure(ctx, http.StatusServiceUnavailable, "MODEL_UPSTREAM_UNAVAILABLE")
+	}
+}
+
+// MarkWorkbenchGatewayUsage makes upstream usage available to the retry
+// policy even when a protocol adapter did not send a usage frame.
+func MarkWorkbenchGatewayUsage(ctx context.Context, result *OpenAIForwardResult) {
+	outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	if !ok || result == nil {
+		return
+	}
+	tokens := result.Usage.billingUsageTokens()
+	outcome.cacheReadTokens = max(outcome.cacheReadTokens, tokens.CacheReadTokens)
+	outcome.hasUsage = outcome.hasUsage || tokens != (UsageTokens{}) ||
+		result.ImageCount > 0 || result.VideoCount > 0 || result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil
+}
+
+// MarkWorkbenchGatewayNativeUsage applies the same retry guard to native
+// Claude/Gemini responses and protocol adapters using ForwardResult.
+func MarkWorkbenchGatewayNativeUsage(ctx context.Context, result *ForwardResult) {
+	outcome, ok := ctx.Value(ctxkey.WorkbenchGatewayOutcome).(*workbenchGatewayOutcome)
+	if !ok || result == nil {
+		return
+	}
+	tokens := result.Usage.billingUsageTokens()
+	outcome.cacheReadTokens = max(outcome.cacheReadTokens, tokens.CacheReadTokens)
+	outcome.hasUsage = outcome.hasUsage || tokens != (UsageTokens{}) ||
+		result.ImageCount > 0 || result.SearchCount > 0 || result.AudioUsage != nil || result.CacheStorageTokenHours > 0
 }
 
 // InvokeModel uses the ordinary gateway router and persists bounded results
@@ -84,16 +195,9 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	_, _ = digest.Write(normalized)
 	// Replay fences on the exact request digest. The next step reconstructs
 	// the request from the conversation and recorded tool exchanges.
-	op, err := s.prepareOfficeModelOperation(ctx, lease, OfficeOperationPrepare{ID: operationID, Kind: OfficeOperationModel,
-		InputHash: hex.EncodeToString(digest.Sum(nil)), RequestID: requestID}, 5*time.Second)
+	op, _, err := s.repo.PrepareOperation(ctx, lease, OfficeOperationPrepare{ID: operationID, Kind: OfficeOperationModel,
+		InputHash: hex.EncodeToString(digest.Sum(nil)), RequestID: requestID})
 	if err != nil {
-		if errors.Is(err, ErrOfficeSettlementPending) {
-			pauseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, pauseErr := s.Suspend(pauseCtx, lease, "BILLING_PENDING"); pauseErr != nil {
-				return nil, pauseErr
-			}
-		}
 		return nil, err
 	}
 	if op.State == OfficeOperationCompleted && op.Result != nil {
@@ -105,6 +209,15 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	}
 	if op.State != OfficeOperationPrepared {
 		return nil, ErrOfficeResultUnknown
+	}
+	captureResponses := lease.Run.BrowserDriven && protocol == workbenchProtocolResponses
+	if captureResponses {
+		select {
+		case officeResponsesCaptureSlots <- struct{}{}:
+			defer func() { <-officeResponsesCaptureSlots }()
+		default:
+			return nil, ErrOfficeStepBusy
+		}
 	}
 	if !lease.Run.BrowserDriven {
 		select {
@@ -130,6 +243,10 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	callCtx, cancel := context.WithDeadline(baseCtx, deadline)
 	defer cancel()
 	callCtx = context.WithValue(callCtx, ctxkey.ClientRequestID, requestID)
+	var outcome workbenchGatewayOutcome
+	if lease.Run.BrowserDriven {
+		callCtx = context.WithValue(callCtx, ctxkey.WorkbenchGatewayOutcome, &outcome)
+	}
 	if lease.Run.GroupID > 0 {
 		callCtx = context.WithValue(callCtx, ctxkey.WorkbenchGroupID, lease.Run.GroupID)
 	}
@@ -145,7 +262,7 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", "sub2api-office-agent-pilot")
 	if lease.Run.BrowserDriven {
-		request.Header.Set("User-Agent", "MiloRouter-Workbench/1.0")
+		request.Header.Set("User-Agent", "HaHaCode-Workbench/1.0")
 		request.Header.Set("session_id", lease.Run.ConversationID)
 	}
 	if protocol == workbenchProtocolAnthropic {
@@ -163,6 +280,14 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	var live *officeLiveStream
 	if (requested.Stream || protocol != "") && purpose != "context_compaction" {
 		live = &officeLiveStream{ctx: callCtx, service: s, lease: lease, operation: operationID}
+	}
+	preserveResponsesPartial := captureResponses && workbenchRunUsesGPTLoop(lease.Run)
+	if captureResponses {
+		writer.responses = &officeResponsesCapture{
+			stream: workbenchNativeStream{protocol: protocol, preserveResponsesPartial: preserveResponsesPartial},
+			live:   live,
+		}
+	} else if live != nil {
 		if protocol != "" {
 			live.native = &workbenchNativeStream{protocol: protocol}
 		}
@@ -197,20 +322,40 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 		defer close(stop)
 		defer func() {
 			if recover() != nil {
-				writer.failed = true
+				writer.err = errOfficeGatewayPanic
 			}
 		}()
 		router.ServeHTTP(writer, request)
 	}()
 	<-done
-	if live != nil && live.flush() != nil {
-		writer.failed = true
+	if writer.err == nil {
+		switch {
+		case writer.responses != nil && writer.responses.used:
+			writer.err = writer.responses.flushProgress()
+		case live != nil:
+			writer.err = live.flush()
+		}
 	}
 	complete := officeResponseComplete(writer)
 	reply := &OfficeGatewayReply{Status: writer.status, ContentType: writer.header.Get("Content-Type"),
 		Body: writer.body.Bytes(), RequestID: requestID}
+	var parseErr error
+	var stream *workbenchNativeStream
+	if live != nil {
+		stream = live.native
+	}
 	if protocol != "" && writer.status >= 200 && writer.status < 300 {
-		parsed, parseErr := parseWorkbenchNativeResponse(protocol, writer.body.Bytes())
+		var parsed workbenchNativeReply
+		if writer.responses != nil && writer.responses.used {
+			stream = &writer.responses.stream
+			parsed, parseErr = writer.responses.result()
+			if writer.err == nil && errors.Is(parseErr, io.ErrShortBuffer) {
+				writer.err = parseErr
+			}
+		} else {
+			stream = &workbenchNativeStream{protocol: protocol, preserveResponsesPartial: preserveResponsesPartial}
+			parsed, parseErr = stream.readResponse(writer.body.Bytes())
+		}
 		var upstream *workbenchNativeUpstreamError
 		switch {
 		case parseErr == nil:
@@ -218,24 +363,72 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 			complete = true
 		case errors.As(parseErr, &upstream):
 			reply.IncompleteReason = upstream.Reason
+			if upstream.Code != "" {
+				reply.Status, reply.ErrorCode = http.StatusBadGateway, upstream.Code
+			}
 			complete = true
 		default:
 			complete = false
 		}
+	} else if protocol != "" && writer.status >= 400 && writer.status <= 599 {
+		// An HTTP rejection is still known when its error body is empty or not JSON.
+		complete = true
 	}
-	if writer.failed || !complete {
-		if repo, ok := s.repo.(workbenchBrowserRepository); lease.Run.BrowserDriven && ok {
-			fence, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			defer stop()
-			return nil, repo.ResolveBrowserDispatch(fence, lease, operationID)
+	if protocol != "" && outcome.code != "" {
+		// A keepalive may have committed HTTP 200 before a gateway failure.
+		// Keep the parsed stream for the output and usage retry guards.
+		reply.Status = outcome.status
+		reply.ErrorCode = outcome.code
+		reply.Native, reply.IncompleteReason = nil, ""
+		complete = true
+	}
+	settlementStatus := reply.Status
+	if stream != nil && reply.ErrorCode != "" && writer.status == http.StatusOK {
+		// Preserve the gateway status for SSE failures, which may have usage.
+		settlementStatus = writer.status
+	}
+	if writer.err != nil || !complete {
+		var code, reason string
+		if lease.Run.BrowserDriven && protocol != "" && ctx.Err() == nil {
+			code, reason = workbenchModelResponseFailure(writer.err, parseErr, callCtx.Err())
 		}
-		return nil, s.unknownOfficeOperation(lease, operationID)
+		if code == "" {
+			if repo, ok := s.repo.(workbenchBrowserRepository); lease.Run.BrowserDriven && ok {
+				fence, stop := context.WithTimeout(context.Background(), 5*time.Second)
+				defer stop()
+				return nil, repo.ResolveBrowserDispatch(fence, lease, operationID)
+			}
+			return nil, s.unknownOfficeOperation(lease, operationID)
+		}
+		slog.Warn("workbench model response rejected", "request_id", requestID, "run_id", lease.Run.ID,
+			"operation_id", operationID, "protocol", protocol, "code", code, "reason", reason)
+		reply.Status, reply.ErrorCode = http.StatusBadGateway, code
+		reply.Native, reply.IncompleteReason = nil, ""
+		settlementStatus = writer.status
 	}
 	if protocol != "" {
-		reply.ErrorCode = officeGatewayErrorCode(reply.Body)
+		if reply.ErrorCode == "" {
+			reply.ErrorCode = officeGatewayErrorCode(reply.Body)
+		}
 		reply.Body = nil
+		if lease.Run.BrowserDriven && ctx.Err() == nil && (callCtx.Err() == nil || reply.ErrorCode == "MODEL_STREAM_TIMEOUT") {
+			reply.RetryAfterMillis = workbenchModelRetryAfter(writer.header.Get("Retry-After"), time.Now())
+			reply.Retryable = !outcome.hasUsage && isWorkbenchRetryableModelFailure(reply) &&
+				(stream == nil || (!stream.done && !stream.completed && !stream.hasUsage && !stream.hasResponseOutput()))
+		}
 	}
 	encoded, err := json.Marshal(reply)
+	if err == nil && captureResponses {
+		// The repository also bounds the outer result envelope.
+		envelope, _ := json.Marshal(OfficeOperationResult{HTTPStatus: settlementStatus})
+		if len(encoded)+len(envelope)-len("null") > OfficeMaxOperationResultBytes {
+			slog.Warn("workbench model response rejected", "request_id", requestID, "run_id", lease.Run.ID,
+				"operation_id", operationID, "protocol", protocol, "code", "MODEL_RESPONSE_TOO_LARGE", "reason", "stored response size limit")
+			reply = &OfficeGatewayReply{Status: http.StatusBadGateway, ContentType: reply.ContentType,
+				RequestID: reply.RequestID, ErrorCode: "MODEL_RESPONSE_TOO_LARGE"}
+			encoded, err = json.Marshal(reply)
+		}
+	}
 	if err != nil || len(encoded) > OfficeMaxOperationResultBytes {
 		return nil, s.unknownOfficeOperation(lease, operationID)
 	}
@@ -243,7 +436,7 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	// invocation is made. A cancelled run may accept only this original result.
 	storeCtx, storeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer storeCancel()
-	_, err = s.repo.RecordOperationResult(storeCtx, lease, operationID, OfficeOperationResult{Output: encoded, HTTPStatus: reply.Status})
+	_, err = s.repo.RecordOperationResult(storeCtx, lease, operationID, OfficeOperationResult{Output: encoded, HTTPStatus: settlementStatus})
 	if err != nil {
 		return nil, ErrOfficeResultUnknown
 	}
@@ -252,14 +445,26 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 
 func officeGatewayErrorCode(body []byte) string {
 	var decoded struct {
+		Code  json.RawMessage `json:"code"`
 		Error struct {
-			Code string `json:"code"`
+			Code json.RawMessage `json:"code"`
+			Type string          `json:"type"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(body, &decoded) != nil || !officeIdentifier(decoded.Error.Code, 64) {
+	if json.Unmarshal(body, &decoded) != nil {
 		return ""
 	}
-	return strings.ToUpper(decoded.Error.Code)
+	for _, field := range []json.RawMessage{decoded.Error.Code, decoded.Code} {
+		var code string
+		if json.Unmarshal(field, &code) == nil && officeIdentifier(code, 64) {
+			return strings.ToUpper(code)
+		}
+	}
+	switch decoded.Error.Type {
+	case "model_not_found", "billing_service_error", "rate_limit_exceeded":
+		return strings.ToUpper(decoded.Error.Type)
+	}
+	return ""
 }
 
 func (reply OfficeGatewayReply) workbenchResult(protocol workbenchProtocol) (workbenchNativeReply, error) {
@@ -270,26 +475,6 @@ func (reply OfficeGatewayReply) workbenchResult(protocol workbenchProtocol) (wor
 		return workbenchNativeReply{}, &workbenchNativeUpstreamError{Reason: reply.IncompleteReason}
 	}
 	return parseWorkbenchNativeResponse(protocol, reply.Body)
-}
-
-// Only admission is polled, before any new provider request exists. The
-// ordinary gateway writes usage asynchronously; a short delay must neither
-// exhaust a valid task budget nor permit another charge before it is visible.
-func (s *OfficeAgentService) prepareOfficeModelOperation(ctx context.Context, lease OfficeRunLease, in OfficeOperationPrepare, waitBudget time.Duration) (*OfficeOperation, error) {
-	until := time.Now().Add(waitBudget)
-	for {
-		op, _, err := s.repo.PrepareOperation(ctx, lease, in)
-		if !errors.Is(err, ErrOfficeSettlementPending) || !time.Now().Before(until) {
-			return op, err
-		}
-		timer := time.NewTimer(min(100*time.Millisecond, time.Until(until)))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
 }
 
 func (s *OfficeAgentService) unknownOfficeOperation(lease OfficeRunLease, operationID string) error {
@@ -458,14 +643,17 @@ func officeApprovedTool(name string) bool {
 	}
 }
 
+var errOfficeGatewayPanic = errors.New("model gateway handler panicked")
+
 type officeBoundedWriter struct {
-	header  http.Header
-	body    bytes.Buffer
-	status  int
-	limit   int
-	failed  bool
-	cancel  context.CancelFunc
-	onWrite func([]byte) error
+	header    http.Header
+	body      bytes.Buffer
+	status    int
+	limit     int
+	err       error
+	cancel    context.CancelFunc
+	onWrite   func([]byte) error
+	responses *officeResponsesCapture
 }
 
 func (w *officeBoundedWriter) Header() http.Header { return w.header }
@@ -478,16 +666,34 @@ func (w *officeBoundedWriter) Write(data []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	if w.failed || len(data) > w.limit-w.body.Len() {
-		w.failed = true
-		w.cancel()
-		return 0, io.ErrShortBuffer
+	if w.err != nil {
+		return 0, w.err
 	}
-	if w.onWrite != nil && w.status >= 200 && w.status < 300 && strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream") {
-		if err := w.onWrite(data); err != nil {
-			w.failed = true
+	streaming := w.status >= 200 && w.status < 300 && strings.HasPrefix(w.header.Get("Content-Type"), "text/event-stream")
+	if w.responses != nil && streaming {
+		if err := w.responses.write(data); err != nil {
+			w.err = err
 			w.cancel()
 			return 0, err
+		}
+		return len(data), nil
+	}
+	if len(data) > w.limit-w.body.Len() {
+		w.err = io.ErrShortBuffer
+		w.cancel()
+		return 0, w.err
+	}
+	if w.onWrite != nil && streaming {
+		if err := w.onWrite(data); err != nil {
+			var parseFailure workbenchNativeParseFailure
+			if !errors.As(err, &parseFailure) {
+				w.err = err
+				w.cancel()
+				return 0, err
+			}
+			// Stop publishing the draft. Keep receiving the bounded response so the
+			// gateway can collect usage and final validation sees the full stream.
+			w.onWrite = nil
 		}
 	}
 	return w.body.Write(data)

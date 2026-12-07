@@ -1,32 +1,11 @@
 <template>
-  <AppLayout>
-    <div class="mx-auto max-w-6xl space-y-4 px-4 py-5 sm:px-8">
-      <!-- 标题 + 新建 -->
-      <div class="flex items-center justify-between gap-3">
-        <h1 class="text-lg font-semibold text-gray-900 dark:text-white">
-          {{ t('tickets.myTitle') }}
-        </h1>
+  
+    <div class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl :model-value="activeStatus" :options="statusOptions" @update:model-value="selectStatus" />
         <button class="btn btn-primary" type="button" @click="openCreate">
           <Icon name="plus" size="sm" />
           {{ t('tickets.create') }}
-        </button>
-      </div>
-
-      <!-- 筛选 -->
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          v-for="tab in statusTabs"
-          :key="tab.value"
-          type="button"
-          class="rounded-full px-3 py-1.5 text-xs font-medium transition-colors"
-          :class="
-            activeStatus === tab.value
-              ? 'bg-primary-600 text-white'
-              : 'bg-white text-gray-600 ring-1 ring-gray-200 hover:bg-gray-50 dark:bg-dark-800 dark:text-dark-300 dark:ring-dark-600'
-          "
-          @click="selectStatus(tab.value)"
-        >
-          {{ t(tab.labelKey) }}
         </button>
       </div>
 
@@ -54,7 +33,7 @@
           <li v-for="ticket in tickets" :key="ticket.id">
             <button
               type="button"
-              class="flex w-full items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-gray-50 dark:hover:bg-dark-800"
+              class="flex w-full items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 dark:hover:bg-dark-800"
               @click="openDetail(ticket.id)"
             >
               <div class="min-w-0 flex-1">
@@ -153,7 +132,7 @@
         </div>
       </template>
     </BaseDialog>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -166,18 +145,19 @@
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import Input from '@/components/common/Input.vue'
 import Textarea from '@/components/common/TextArea.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import TicketScreenshotPicker from '@/components/tickets/TicketScreenshotPicker.vue'
 import TicketMessageAttachments from '@/components/tickets/TicketMessageAttachments.vue'
-import { createTicketOperation } from '@/lib/ticketAttachments'
+import { clearTicketAttachmentCache, createTicketOperation } from '@/lib/ticketAttachments'
 import { ticketErrorKey } from '@/lib/ticketErrors'
 import StatusBadge from '@/components/tickets/TicketStatusBadge.vue'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useTicketStore } from '@/stores/tickets'
 import {
   createTicket,
@@ -192,6 +172,7 @@ import {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const ticketStore = useTicketStore()
 
 const tickets = ref<Ticket[]>([])
@@ -202,12 +183,12 @@ const total = ref(0)
 const pages = ref(1)
 const activeStatus = ref<string>('')
 
-const statusTabs = [
-  { value: '', labelKey: 'tickets.filterAll' },
-  { value: 'pending', labelKey: 'tickets.status.pending' },
-  { value: 'replied', labelKey: 'tickets.status.replied' },
-  { value: 'closed', labelKey: 'tickets.status.closed' }
-] as const
+const statusOptions = computed(() => [
+  { value: '', label: t('tickets.filterAll') },
+  { value: 'pending', label: t('tickets.status.pending') },
+  { value: 'replied', label: t('tickets.status.replied') },
+  { value: 'closed', label: t('tickets.status.closed') }
+])
 
 const createOpen = ref(false)
 const form = reactive({ title: '', content: '' })
@@ -343,12 +324,15 @@ function closeDetail() {
 
 /** 删除当前工单。软删除，管理端仍可追溯。 */
 async function removeTicket() {
-  const id = detail.value?.ticket.id
-  if (!id || deleting.value || replying.value || replyPreparing.value) return
+  const currentDetail = detail.value
+  if (!currentDetail || deleting.value || replying.value || replyPreparing.value) return
   if (typeof window !== 'undefined' && !window.confirm(t('tickets.deleteConfirm'))) return
+  const id = currentDetail.ticket.id
+  const viewerId = authStore.user?.id
   deleting.value = true
   try {
     await deleteTicket(id)
+    if (viewerId) void clearTicketAttachmentCache(viewerId, currentDetail)
     replyDrafts.delete(id); activeTicketId = null; detailRequest++
     detailOpen.value = false; detail.value = null
     appStore.showSuccess(t('tickets.deleteSuccess'))

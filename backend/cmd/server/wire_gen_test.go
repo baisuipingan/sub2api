@@ -12,13 +12,11 @@ import (
 
 func TestProvideServiceBuildInfo(t *testing.T) {
 	in := handler.BuildInfo{
-		Version:         "v-test",
-		UpstreamVersion: "0.2.17",
-		BuildType:       "fork",
+		Version:   "v-test",
+		BuildType: "release",
 	}
 	out := provideServiceBuildInfo(in)
 	require.Equal(t, in.Version, out.Version)
-	require.Equal(t, in.UpstreamVersion, out.UpstreamVersion)
 	require.Equal(t, in.BuildType, out.BuildType)
 }
 
@@ -80,7 +78,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		&service.BatchImageCleanupService{},
 		nil, // batchImageWorker
 		pricingSvc,
-		nil, // desktopProfiles
 		emailQueueSvc,
 		billingCacheSvc,
 		&service.UsageRecordWorkerPool{},
@@ -96,11 +93,12 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // openAIGateway
 		nil, // scheduledTestRunner
 		nil, // backupSvc
-		nil, // gallery
-		nil, // officeResources
-		nil, // studioJobs
 		nil, // ticketAttachments
 		nil, // paymentOrderExpiry
+		nil, // haHaSearch
+		nil, // browserModel
+		nil, // nativeWebRead
+		nil, // officeResources
 		nil, // channelMonitorRunner
 		nil, // channelMonitorV2Aggregator
 		nil, // quotaFlusher

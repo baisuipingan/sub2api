@@ -5,9 +5,11 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -15,17 +17,47 @@ import (
 
 func TestWorkbenchRetentionPreservesLateSearchSettlementAndPartialAnswer(t *testing.T) {
 	ctx := context.Background()
-	const each = int64(75_000)
-	repo, lease := workbenchSearchBillingFixture(t, each)
-	op := prepareWorkbenchSearchBilling(t, repo, lease, "browser:tool:0:0")
-	quote := service.WorkbenchSearchQuote{Provider: "deepseek", AmountUSD: .00075, Billing: service.DefaultBillingCurrencyConfig()}
-	_, err := repo.DispatchWorkbenchSearch(ctx, lease, op.ID, quote)
+	base, input := officeTestAdmission(t)
+	repo := base.(*officeAgentRepository)
+	preserveWorkbenchSetting(t)
+	config, err := json.Marshal(service.WorkbenchConfig{ChatEnabled: true, SearchEnabled: true, AgentGroupID: input.GroupID})
 	require.NoError(t, err)
+	require.NoError(t, NewSettingRepository(testEntClient(t)).Set(ctx, service.SettingKeyWorkbenchConfig, string(config)))
+	_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET platform='openai' WHERE id=$1`, input.GroupID)
+	require.NoError(t, err)
+	input.BrowserDriven = true
+	_, _, err = repo.AdmitRun(ctx, input)
+	require.NoError(t, err)
+	claimed, _, err := repo.ClaimBrowserStep(ctx, input.UserID, input.RunID, time.Minute)
+	require.NoError(t, err)
+	lease := *claimed
+	op, _, err := repo.PrepareOperation(ctx, lease, service.OfficeOperationPrepare{
+		ID: "browser:tool:0:0", Kind: service.OfficeOperationTool, InputHash: strings.Repeat("b", 64),
+		Input: json.RawMessage(`{"tool":"web_search","query":"交付"}`), RequestID: uuid.NewString(),
+	})
+	require.NoError(t, err)
+	_, err = repo.DispatchOperation(ctx, lease, op.ID)
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET balance=1 WHERE id=$1`, input.UserID)
+	require.NoError(t, err)
+	search := NewHaHaSearchRepository(integrationDB)
+	searchID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("workbench-search:"+input.RunID+":"+op.ID)).String()
+	_, created, err := search.Reserve(ctx, service.HaHaSearchInput{
+		UserID: input.UserID, APIKeyID: input.APIKeyID, OperationID: searchID,
+		Query: "交付", Limit: 5, Provider: "deepseek", WorkbenchGroupID: input.GroupID,
+		WorkbenchRunID: input.RunID, WorkbenchOperationID: op.ID,
+	}, 0.00075, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, created)
 	for _, chunk := range []struct{ id, kind, text string }{
 		{"delta:a", "assistant.delta", `{"text":"部分","operation_id":"browser:model:0"}`},
 		{"summary:a", "reasoning.delta", `{"text":"摘要"}`},
 		{"delta:b", "assistant.delta", `{"text":"回答","operation_id":"browser:model:0"}`},
-		{"delta:c", "assistant.delta", `{"text":"下一步","operation_id":"browser:model:1"}`},
+		{"delta:abandoned", "assistant.delta", `{"text":"已丢弃的回答","operation_id":"browser:model:1"}`},
+		{"summary:abandoned", "reasoning.delta", `{"text":"已丢弃的摘要","operation_id":"browser:model:1"}`},
+		{"retry:one", "model.retrying", `{"operation_id":"browser:model:1","attempt":1,"max_retries":2}`},
+		{"delta:c", "assistant.delta", `{"text":"下一步","operation_id":"browser:model:1:retry:1"}`},
+		{"summary:b", "reasoning.delta", `{"text":"继续","operation_id":"browser:model:1:retry:1"}`},
 	} {
 		_, err := repo.AppendEvent(ctx, lease, chunk.id, chunk.kind, json.RawMessage(chunk.text))
 		require.NoError(t, err)
@@ -36,20 +68,26 @@ func TestWorkbenchRetentionPreservesLateSearchSettlementAndPartialAnswer(t *test
 	require.NoError(t, err)
 	cutoff := time.Now().Add(-24 * time.Hour)
 	require.NoError(t, repo.SweepWorkbenchPayloads(ctx, cutoff, cutoff, 20))
-	var retained, purged int
+	var snapshots, retries, deltas int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FILTER(WHERE event_type='assistant.partial'),
-		COUNT(*) FILTER(WHERE event_type IN ('assistant.delta','reasoning.delta')) FROM office_agent_run_events WHERE run_id=$1`, lease.Run.ID).Scan(&retained, &purged))
-	require.Equal(t, 1, retained)
-	require.Zero(t, purged)
+		COUNT(*) FILTER(WHERE event_type='model.retrying'),
+		COUNT(*) FILTER(WHERE event_type IN ('assistant.delta','reasoning.delta')) FROM office_agent_run_events WHERE run_id=$1`, lease.Run.ID).Scan(&snapshots, &retries, &deltas))
+	require.Equal(t, 1, snapshots)
+	require.Equal(t, 1, retries)
+	require.Zero(t, deltas)
 	var snapshot string
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT payload::text FROM office_agent_run_events
 		WHERE run_id=$1 AND event_type='assistant.partial'`, lease.Run.ID).Scan(&snapshot))
-	require.JSONEq(t, `{"text":"部分回答\n\n下一步","reasoning_summary":"摘要"}`, snapshot)
+	require.JSONEq(t, `{"text":"部分回答\n\n下一步","reasoning_summary":"摘要继续"}`, snapshot)
 	// A late result can still settle with the original dispatch identity; it only
 	// stores a bounded projection and its replay fingerprint after compaction.
-	result := service.OfficeOperationResult{Output: json.RawMessage(`{"provider":"deepseek","results":[{"url":"https://example.org/","title":"来源","snippet":"temporary payload"}]}`)}
+	settled, err := search.Finish(ctx, input.UserID, searchID, []websearch.SearchResult{{URL: "https://example.org/", Title: "来源", Snippet: "temporary payload"}}, "")
+	require.NoError(t, err)
+	receipt, err := json.Marshal(settled)
+	require.NoError(t, err)
+	result := service.OfficeOperationResult{Output: receipt}
 	for range 2 {
-		stored, err := repo.CompleteWorkbenchSearch(ctx, lease, op.ID, result, true)
+		stored, err := repo.RecordOperationResult(ctx, lease, op.ID, result)
 		require.NoError(t, err)
 		require.NotNil(t, stored.Result)
 		require.JSONEq(t, `null`, string(stored.Result.Output))
@@ -60,13 +98,12 @@ func TestWorkbenchRetentionPreservesLateSearchSettlementAndPartialAnswer(t *test
 		require.Len(t, stored.ToolProjection.Citations, 1)
 	}
 	changed := service.OfficeOperationResult{Output: json.RawMessage(`{"provider":"deepseek","results":[]}`)}
-	_, err = repo.CompleteWorkbenchSearch(ctx, lease, op.ID, changed, true)
+	_, err = repo.RecordOperationResult(ctx, lease, op.ID, changed)
 	require.ErrorIs(t, err, service.ErrOfficeConflict)
-	assertWorkbenchSearchWallet(t, lease.Run.UserID, 0, 0)
-	var ledgers int
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM billing_ledger WHERE user_id=$1 AND request_id=$2`,
-		lease.Run.UserID, "client:"+op.RequestID).Scan(&ledgers))
-	require.Equal(t, 1, ledgers)
+	var receipts int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_logs WHERE user_id=$1 AND request_id=$2`,
+		lease.Run.UserID, "hahacode-search:"+searchID).Scan(&receipts))
+	require.Equal(t, 1, receipts)
 	require.NoError(t, repo.SweepWorkbenchPayloads(ctx, cutoff, cutoff, 20))
 }
 

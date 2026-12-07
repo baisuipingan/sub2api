@@ -26,10 +26,12 @@ import (
 var (
 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
-	ErrUpdateManagedExternally   = infraerrors.Conflict("UPDATE_MANAGED_EXTERNALLY", "this fork build is deployed as an image; use the fork release workflow to update or roll back")
+	ErrManagedImageUpdate        = infraerrors.Conflict("MANAGED_IMAGE_UPDATE", "Deploy a verified HaHaCode image through the release process")
 )
 
 const (
+	managedImageBuildType = "managed-image"
+
 	updateCacheKey = "update_check_cache"
 	updateCacheTTL = 1200 // 20 minutes
 	githubRepo     = "Wei-Shaw/sub2api"
@@ -67,7 +69,7 @@ type UpdateService struct {
 	githubClient    GitHubReleaseClient
 	currentVersion  string
 	upstreamVersion string
-	buildType       string // "source", "release", or "fork"
+	buildType       string // source, release or managed-image
 }
 
 // NewUpdateService creates a new UpdateService
@@ -80,11 +82,14 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 	}
 }
 
-// WithUpstreamVersion records the official release baseline embedded in a fork
-// build. It is separate from Version, which identifies the fork image itself.
-func (s *UpdateService) WithUpstreamVersion(upstreamVersion string) *UpdateService {
-	s.upstreamVersion = strings.TrimSpace(upstreamVersion)
+// WithUpstreamVersion supplies the official baseline of the deployed image.
+func (s *UpdateService) WithUpstreamVersion(version string) *UpdateService {
+	s.upstreamVersion = strings.TrimPrefix(strings.TrimSpace(version), "v")
 	return s
+}
+
+func (s *UpdateService) CurrentVersion() string {
+	return s.currentVersion
 }
 
 // UpdateInfo contains update information
@@ -96,9 +101,7 @@ type UpdateInfo struct {
 	ReleaseInfo     *ReleaseInfo `json:"release_info,omitempty"`
 	Cached          bool         `json:"cached"`
 	Warning         string       `json:"warning,omitempty"`
-	BuildType       string       `json:"build_type"` // "source", "release", or "fork"
-	UpdateMode      string       `json:"update_mode"`
-	CanSelfUpdate   bool         `json:"can_self_update"`
+	BuildType       string       `json:"build_type"`
 }
 
 // ReleaseInfo contains GitHub release details
@@ -144,6 +147,11 @@ type GitHubAsset struct {
 
 // CheckUpdate checks for available updates
 func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInfo, error) {
+	if s.buildType == managedImageBuildType && !stableOfficialVersion.MatchString(s.upstreamVersion) {
+		info := s.updateInfo("", nil, false)
+		info.Warning = "The build does not identify a valid official baseline"
+		return info, nil
+	}
 	// Try cache first
 	if !force {
 		if cached, err := s.getFromCache(ctx); err == nil && cached != nil {
@@ -156,18 +164,15 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 	if err != nil {
 		// Return cached on error
 		if cached, cacheErr := s.getFromCache(ctx); cacheErr == nil && cached != nil {
-			cached.Warning = joinWarnings(cached.Warning, "Using cached data: "+err.Error())
+			cached.Warning = "Using cached data: " + err.Error()
 			return cached, nil
 		}
-		return &UpdateInfo{
-			CurrentVersion:  s.currentVersion,
-			UpstreamVersion: s.upstreamVersion,
-			HasUpdate:       false,
-			Warning:         joinWarnings(s.metadataWarning(), err.Error()),
-			BuildType:       s.buildType,
-			UpdateMode:      s.updateMode(),
-			CanSelfUpdate:   s.canSelfUpdate(),
-		}, nil
+		info := s.updateInfo("", nil, false)
+		info.Warning = err.Error()
+		if s.buildType != managedImageBuildType {
+			info.LatestVersion = s.currentVersion
+		}
+		return info, nil
 	}
 
 	// Cache result
@@ -178,8 +183,8 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 // PerformUpdate downloads and applies the update
 // Uses atomic file replacement pattern for safe in-place updates
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
-	if s.isForkBuild() {
-		return ErrUpdateManagedExternally
+	if s.buildType == managedImageBuildType {
+		return ErrManagedImageUpdate
 	}
 	info, err := s.CheckUpdate(ctx, true)
 	if err != nil {
@@ -299,8 +304,8 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 // Rollback restores the previous version
 func (s *UpdateService) Rollback() error {
-	if s.isForkBuild() {
-		return ErrUpdateManagedExternally
+	if s.buildType == managedImageBuildType {
+		return ErrManagedImageUpdate
 	}
 	exePath, err := os.Executable()
 	if err != nil {
@@ -328,7 +333,7 @@ func (s *UpdateService) Rollback() error {
 // strictly older than the current version (the current version itself is excluded),
 // newest first. Draft and prerelease entries are skipped.
 func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVersion, error) {
-	if s.isForkBuild() {
+	if s.buildType == managedImageBuildType {
 		return []RollbackVersion{}, nil
 	}
 	releases, err := s.fetchRollbackCandidates(ctx)
@@ -351,8 +356,8 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
 // The target must be one of the versions returned by ListRollbackVersions;
 // anything else (including the current version) is rejected.
 func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
-	if s.isForkBuild() {
-		return ErrUpdateManagedExternally
+	if s.buildType == managedImageBuildType {
+		return ErrManagedImageUpdate
 	}
 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if target == "" {
@@ -432,7 +437,18 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 		return nil, err
 	}
 
-	latestVersion := strings.TrimPrefix(release.TagName, "v")
+	if release == nil {
+		return nil, fmt.Errorf("GitHub did not return a release")
+	}
+	tag := strings.TrimSpace(release.TagName)
+	latestVersion := strings.TrimPrefix(tag, "v")
+	releaseURL := release.HTMLURL
+	if s.buildType == managedImageBuildType {
+		if release.Prerelease || release.Draft || !stableOfficialVersion.MatchString(latestVersion) {
+			return nil, fmt.Errorf("GitHub did not return a valid stable Sub2API release")
+		}
+		releaseURL = "https://github.com/" + githubRepo + "/releases/tag/" + tag
+	}
 
 	assets := make([]Asset, len(release.Assets))
 	for i, a := range release.Assets {
@@ -443,24 +459,13 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 		}
 	}
 
-	return &UpdateInfo{
-		CurrentVersion:  s.currentVersion,
-		UpstreamVersion: s.upstreamVersion,
-		LatestVersion:   latestVersion,
-		HasUpdate:       s.hasUpdateFor(latestVersion),
-		ReleaseInfo: &ReleaseInfo{
-			Name:        release.Name,
-			Body:        release.Body,
-			PublishedAt: release.PublishedAt,
-			HTMLURL:     release.HTMLURL,
-			Assets:      assets,
-		},
-		Cached:        false,
-		Warning:       s.metadataWarning(),
-		BuildType:     s.buildType,
-		UpdateMode:    s.updateMode(),
-		CanSelfUpdate: s.canSelfUpdate(),
-	}, nil
+	return s.updateInfo(latestVersion, &ReleaseInfo{
+		Name:        release.Name,
+		Body:        release.Body,
+		PublishedAt: release.PublishedAt,
+		HTMLURL:     releaseURL,
+		Assets:      assets,
+	}, false), nil
 }
 
 func (s *UpdateService) downloadFile(ctx context.Context, downloadURL, dest string) error {
@@ -643,77 +648,33 @@ func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
 		return nil, fmt.Errorf("cache expired")
 	}
 
+	if s.buildType == managedImageBuildType && !stableOfficialVersion.MatchString(cached.Latest) {
+		return nil, fmt.Errorf("cache does not contain a stable Sub2API release")
+	}
+	if s.buildType == managedImageBuildType && cached.ReleaseInfo != nil {
+		cached.ReleaseInfo.HTMLURL = "https://github.com/" + githubRepo + "/releases/tag/v" + cached.Latest
+	}
+	return s.updateInfo(cached.Latest, cached.ReleaseInfo, true), nil
+}
+
+var stableOfficialVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+
+func (s *UpdateService) updateInfo(latest string, release *ReleaseInfo, cached bool) *UpdateInfo {
+	baseline := s.currentVersion
+	upstream := ""
+	if s.buildType == managedImageBuildType {
+		baseline = s.upstreamVersion
+		upstream = baseline
+	}
 	return &UpdateInfo{
 		CurrentVersion:  s.currentVersion,
-		UpstreamVersion: s.upstreamVersion,
-		LatestVersion:   cached.Latest,
-		HasUpdate:       s.hasUpdateFor(cached.Latest),
-		ReleaseInfo:     cached.ReleaseInfo,
-		Cached:          true,
-		Warning:         s.metadataWarning(),
+		UpstreamVersion: upstream,
+		LatestVersion:   latest,
+		HasUpdate:       latest != "" && compareVersions(baseline, latest) < 0,
+		ReleaseInfo:     release,
+		Cached:          cached,
 		BuildType:       s.buildType,
-		UpdateMode:      s.updateMode(),
-		CanSelfUpdate:   s.canSelfUpdate(),
-	}, nil
-}
-
-func (s *UpdateService) isForkBuild() bool {
-	return strings.EqualFold(strings.TrimSpace(s.buildType), "fork")
-}
-
-func (s *UpdateService) canSelfUpdate() bool {
-	return strings.EqualFold(strings.TrimSpace(s.buildType), "release")
-}
-
-func (s *UpdateService) updateMode() string {
-	switch {
-	case s.isForkBuild():
-		return "external"
-	case s.canSelfUpdate():
-		return "self"
-	default:
-		return "manual"
 	}
-}
-
-func (s *UpdateService) comparisonVersion() string {
-	if s.isForkBuild() {
-		return strings.TrimSpace(s.upstreamVersion)
-	}
-	return s.currentVersion
-}
-
-func (s *UpdateService) hasUpdateFor(latestVersion string) bool {
-	baseline := s.comparisonVersion()
-	if !isValidVersion(baseline) || !isValidVersion(latestVersion) {
-		return false
-	}
-	return compareVersions(baseline, latestVersion) < 0
-}
-
-func (s *UpdateService) metadataWarning() string {
-	if s.isForkBuild() && !isValidVersion(s.upstreamVersion) {
-		return "fork build metadata is invalid: upstream_version is required"
-	}
-	return ""
-}
-
-func joinWarnings(existing, next string) string {
-	existing = strings.TrimSpace(existing)
-	next = strings.TrimSpace(next)
-	if existing == "" {
-		return next
-	}
-	if next == "" {
-		return existing
-	}
-	return existing + "; " + next
-}
-
-var semverPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
-
-func isValidVersion(version string) bool {
-	return semverPattern.MatchString(strings.TrimSpace(version))
 }
 
 func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {

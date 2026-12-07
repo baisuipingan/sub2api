@@ -55,7 +55,7 @@ func TestPrepareGrokImageEditSourceLimit(t *testing.T) {
 					require.NoError(t, writer.Close())
 					body, contentType = buffer.Bytes(), writer.FormDataContentType()
 				}
-				out, outputType, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, contentType, "grok-imagine-image-2.0")
+				out, outputType, err := prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, body, contentType)
 				if count > 5 {
 					var validationErr *GrokMediaInputValidationError
 					require.ErrorAs(t, err, &validationErr)
@@ -67,11 +67,10 @@ func TestPrepareGrokImageEditSourceLimit(t *testing.T) {
 				require.Equal(t, "application/json", outputType)
 				if format == "json" {
 					require.Len(t, gjson.GetBytes(out, "images").Array(), count-1)
-					require.NotEmpty(t, gjson.GetBytes(out, "image.url").String())
 				} else {
 					require.Len(t, gjson.GetBytes(out, "images").Array(), count)
-					require.False(t, gjson.GetBytes(out, "image").Exists())
 				}
+				require.NotEmpty(t, gjson.GetBytes(out, "image.url").String())
 				require.NotEmpty(t, gjson.GetBytes(out, "mask.url").String())
 			})
 		}

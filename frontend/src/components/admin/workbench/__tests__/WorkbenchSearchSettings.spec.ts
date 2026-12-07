@@ -1,7 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WorkbenchSearchSettings from '../WorkbenchSearchSettings.vue'
-import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
 
 const { load, save, testSearch, stepUpRun } = vi.hoisted(() => ({
   load: vi.fn(),
@@ -40,11 +39,10 @@ const wrappers: ReturnType<typeof mountSettings>[] = []
 describe('Workbench search provider configuration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    load.mockResolvedValue({ provider: 'brave', api_key_configured: true })
+    load.mockResolvedValue({ enabled: true, provider: 'brave', api_key_configured: true, ready: true, price_usd: 0 })
   })
   afterEach(() => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount())
-    setCurrentBillingCurrencySettings()
   })
 
   it('requires a fresh key when changing providers and clears the input after saving', async () => {
@@ -56,17 +54,40 @@ describe('Workbench search provider configuration', () => {
     const saveButton = wrapper.get('.btn-primary')
     expect(saveButton.attributes('disabled')).toBeDefined()
     await wrapper.get('#workbench-search-key').setValue('new-test-key')
-    save.mockResolvedValue({ provider: 'deepseek', api_key_configured: true })
+    save.mockResolvedValue({ enabled: true, provider: 'deepseek', api_key_configured: true, ready: true, price_usd: 0 })
     await saveButton.trigger('click')
     await flushPromises()
     expect(stepUpRun).toHaveBeenCalledOnce()
-    expect(save).toHaveBeenCalledWith({ provider: 'deepseek', api_key: 'new-test-key', price_per_1000_usd: 0 })
+    expect(save).toHaveBeenCalledWith({ enabled: true, provider: 'deepseek', api_key: 'new-test-key', price_usd: 0 })
     expect((wrapper.get('#workbench-search-key').element as HTMLInputElement).value).toBe('')
     expect(wrapper.get('#workbench-search-key').attributes('type')).toBe('password')
   })
 
+  it('preserves the search price when selecting, changing, or clearing a provider', async () => {
+    load.mockResolvedValue({ enabled: false, provider: '', api_key_configured: false, ready: false, price_usd: 0.005 })
+    const wrapper = mountSettings()
+    wrappers.push(wrapper)
+    await flushPromises()
+    const provider = wrapper.get('#workbench-search-provider')
+    await provider.setValue('brave')
+    const price = wrapper.get('#workbench-search-price')
+    expect((price.element as HTMLInputElement).value).toBe('5')
+    await price.setValue('6')
+    await provider.setValue('tavily')
+    expect((price.element as HTMLInputElement).value).toBe('6')
+    save.mockResolvedValue({ enabled: false, provider: 'tavily', api_key_configured: false, ready: false, price_usd: 0.006 })
+    await wrapper.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith({ enabled: false, provider: 'tavily', price_usd: 0.006 })
+    await provider.setValue('')
+    save.mockResolvedValue({ enabled: false, provider: '', api_key_configured: false, ready: false, price_usd: 0.006 })
+    await wrapper.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith({ enabled: false, provider: '', price_usd: 0.006 })
+  })
+
   it('updates DeepSeek price without replacing its key and permits making search free again', async () => {
-    load.mockResolvedValue({ provider: 'deepseek', api_key_configured: true, price_per_1000_usd: 8 })
+    load.mockResolvedValue({ enabled: true, provider: 'deepseek', api_key_configured: true, ready: true, price_usd: 0.008 })
     const wrapper = mountSettings()
     wrappers.push(wrapper)
     await flushPromises()
@@ -76,33 +97,21 @@ describe('Workbench search provider configuration', () => {
     expect(saveButton.attributes('disabled')).toBeDefined()
     await input.setValue('-1')
     expect(saveButton.attributes('disabled')).toBeDefined()
-    await input.setValue('0')
-    save.mockResolvedValue({ provider: 'deepseek', api_key_configured: true, price_per_1000_usd: 0 })
+    await input.setValue('5.25')
+    save.mockResolvedValue({ enabled: true, provider: 'deepseek', api_key_configured: true, ready: true, price_usd: 0.00525 })
     await saveButton.trigger('click')
     await flushPromises()
-    expect(save).toHaveBeenCalledWith({ provider: 'deepseek', price_per_1000_usd: 0 })
+    expect(save).toHaveBeenLastCalledWith({ enabled: true, provider: 'deepseek', price_usd: 0.00525 })
+    expect((input.element as HTMLInputElement).value).toBe('5.25')
+    await input.setValue('0')
+    save.mockResolvedValue({ enabled: true, provider: 'deepseek', api_key_configured: true, ready: true, price_usd: 0 })
+    await saveButton.trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith({ enabled: true, provider: 'deepseek', price_usd: 0 })
     expect(saveButton.attributes('disabled')).toBeDefined()
   })
-
-  it('edits the search price in the configured currency and saves the USD equivalent', async () => {
-    setCurrentBillingCurrencySettings({ billing_display_currency: 'CNY', billing_usd_to_cny: 6.8 })
-    load.mockResolvedValue({ provider: 'deepseek', api_key_configured: true, price_per_1000_usd: 5 })
-    const wrapper = mountSettings()
-    wrappers.push(wrapper)
-    await flushPromises()
-    const input = wrapper.get<HTMLInputElement>('#workbench-search-price')
-    expect(input.element.value).toBe('34')
-    expect(wrapper.get('.btn-primary').attributes('disabled')).toBeDefined()
-
-    await input.setValue('40.8')
-    save.mockResolvedValue({ provider: 'deepseek', api_key_configured: true, price_per_1000_usd: 6 })
-    await wrapper.get('.btn-primary').trigger('click')
-    await flushPromises()
-    expect(save).toHaveBeenCalledWith({ provider: 'deepseek', price_per_1000_usd: 6 })
-    expect(input.element.value).toBe('40.8')
-  })
-
   it('tests the saved provider and renders results without activating unsafe links', async () => {
+    load.mockResolvedValue({ enabled: false, provider: 'brave', api_key_configured: true, ready: false, price_usd: 0 })
     const wrapper = mountSettings()
     wrappers.push(wrapper)
     await flushPromises()
@@ -118,5 +127,19 @@ describe('Workbench search provider configuration', () => {
     expect(stepUpRun).toHaveBeenCalledOnce()
     expect(testSearch).toHaveBeenCalledWith('API docs')
     expect(wrapper.findAll('a').map(link => link.attributes('href'))).toEqual(['https://example.test/docs'])
+  })
+
+  it('uses server readiness and displays a localized provider test error', async () => {
+    load.mockResolvedValue({ enabled: true, provider: 'brave', api_key_configured: true, ready: false, price_usd: 0 })
+    const wrapper = mountSettings()
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.emitted('configured')).toEqual([[false]])
+    expect(wrapper.text()).toContain('admin.workbenchSettings.searchProviders.keyUnreadable')
+
+    testSearch.mockRejectedValue({ reason: 'SEARCH_PROVIDER_QUOTA_EXCEEDED', message: 'Provider quota exceeded' })
+    await wrapper.get('.btn-secondary').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('admin.workbenchSettings.searchProviders.quotaExceeded')
   })
 })

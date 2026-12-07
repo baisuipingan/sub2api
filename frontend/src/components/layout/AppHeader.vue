@@ -1,52 +1,44 @@
 <template>
-  <header class="glass sticky top-0 z-30 border-b border-gray-200/50 dark:border-dark-700/50">
-    <div class="flex h-16 items-center justify-between gap-2 px-2 sm:px-4 md:px-6">
-      <!-- Left: Mobile Menu Toggle + Page Title -->
-      <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
+  <header class="app-topbar sticky top-0 z-30 backdrop-blur-md" :class="{ 'is-embedded': embeddedTitle, 'is-immersive-chat': isImmersiveChat }">
+    <div class="app-topbar-row flex items-center justify-between gap-3 px-3 md:px-5" :class="isImmersiveChat ? 'h-12 md:px-7' : 'h-14'">
+      <!-- Left: Mobile Menu Toggle + Page Title (or unified immersive chat header portal) -->
+      <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
         <button
+          type="button"
           @click="toggleMobileSidebar"
-          class="btn-ghost btn-icon lg:hidden"
+          class="btn-ghost btn-icon pointer-events-auto lg:hidden"
           :aria-label="t('common.toggleMenu')"
+          :aria-controls="appSidebarId"
+          :aria-expanded="appStore.mobileOpen"
         >
           <Icon name="menu" size="md" />
         </button>
 
-        <div class="min-w-0">
-          <p v-if="workspace.area === 'workbench'" class="text-xs text-gray-500 dark:text-dark-400">{{ t(workspace.context === 'admin' ? 'nav.workbenchManagement' : 'nav.workbench') }}</p>
-          <h1 class="truncate text-sm font-semibold text-gray-900 dark:text-white sm:text-lg">
+        <template v-if="isImmersiveChat">
+          <h1 class="sr-only">{{ pageTitle }}</h1>
+          <div :ref="bindWorkbenchTopbarSlot" class="wb-topbar-portal flex min-w-0 flex-1 items-center justify-between gap-3" />
+        </template>
+        <h1 v-else-if="embeddedTitle" class="sr-only">{{ pageTitle }}</h1>
+        <div v-else class="min-w-0">
+          <p v-if="route.meta.workspaceArea === 'workbench'" class="oxa-page-sub">
+            {{ t(route.meta.requiresAdmin ? 'nav.workbenchManagement' : 'nav.workbench') }}
+          </p>
+          <h1 class="oxa-page-title truncate">
             {{ pageTitle }}
           </h1>
-          <p v-if="pageDescription && workspace.area !== 'workbench'" class="hidden text-xs text-gray-500 dark:text-dark-400 lg:block">
+          <p v-if="pageDescription && route.meta.workspaceArea !== 'workbench'" class="oxa-page-sub hidden lg:block">
             {{ pageDescription }}
           </p>
         </div>
       </div>
 
-      <!-- Right: Desktop Client + Announcements + Account Actions -->
-      <div class="flex shrink-0 items-center gap-1 sm:gap-3">
-        <router-link
-          v-if="user && (authStore.isAdmin || !appStore.backendModeEnabled)"
-          :to="downloadPath"
-          :title="t('nav.milocodeDownload')"
-          :aria-label="t('nav.milocodeDownload')"
-          data-testid="milocode-download-header"
-          class="group flex shrink-0 items-center gap-2 rounded-xl border border-primary-200/80 bg-primary-50 px-2 py-1.5 text-primary-700 transition-colors hover:border-primary-300 hover:bg-primary-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 dark:border-primary-800 dark:bg-primary-900/30 dark:text-primary-300 dark:hover:border-primary-700 dark:hover:bg-primary-900/50 dark:focus-visible:ring-offset-dark-900 sm:px-3"
-        >
-          <img :src="miloCodeIcon" alt="" width="28" height="28" class="h-7 w-7 shrink-0 rounded-md bg-white object-contain" data-testid="milocode-download-icon" />
-          <div class="hidden sm:block">
-            <div class="text-xs font-bold leading-5 sm:text-sm">MiloCode</div>
-            <div class="hidden text-[10px] leading-3 text-primary-600 dark:text-primary-400 xl:block">{{ t('nav.milocodeTagline') }}</div>
-          </div>
-          <Icon name="download" size="sm" class="hidden transition-transform group-hover:translate-y-0.5 sm:block" />
-        </router-link>
+      <!-- Right: language, announcements, theme -->
+      <div class="oxa-top-tools flex shrink-0 items-center" :class="isImmersiveChat ? 'gap-2' : 'gap-3'">
+        <span v-if="isImmersiveChat" class="hidden h-4 w-px bg-gray-200 dark:bg-white/10 sm:block" aria-hidden="true" />
 
-        <!-- Announcement Bell -->
-        <AnnouncementBell v-if="user" />
-
-        <!-- Keep secondary labels compact at tablet widths so account actions fit. -->
-        <!-- Docs Link -->
+        <!-- Docs Link (hidden on immersive chat to preserve single-bar focus) -->
         <a
-          v-if="docUrl"
+          v-if="docUrl && !isImmersiveChat"
           :href="docUrl"
           target="_blank"
           rel="noopener noreferrer"
@@ -56,9 +48,9 @@
           <span class="hidden sm:inline">{{ t('nav.docs') }}</span>
         </a>
 
-        <!-- Model Plaza Entry (icon only below lg) -->
+        <!-- Model Plaza Entry (hidden on immersive chat to preserve single-bar focus) -->
         <router-link
-          v-if="user && modelPlazaEnabled"
+          v-if="user && modelPlazaEnabled && !isImmersiveChat"
           :to="{ path: '/model-plaza', query: { embedded: '1' } }"
           :title="t('nav.modelPlaza')"
           :aria-label="t('nav.modelPlaza')"
@@ -68,67 +60,45 @@
           <span class="hidden lg:inline">{{ t('nav.modelPlaza') }}</span>
         </router-link>
 
-        <!-- Language Switcher -->
-        <LocaleSwitcher />
-
-        <!-- Subscription Progress (for users with active subscriptions; not mounted at all when the feature is off) -->
         <SubscriptionProgressMini v-if="user && subscriptionFeatureEnabled" />
+        <LocaleSwitcher variant="oxa" />
+        <AnnouncementBell v-if="user" appearance="oxa" />
 
-        <!-- Balance Display -->
-        <div
-          v-if="user"
-          class="group relative hidden items-center gap-2 rounded-xl bg-primary-50 px-3 py-1.5 dark:bg-primary-900/20 sm:flex"
-        >
-          <svg
-            class="h-4 w-4 text-primary-600 dark:text-primary-400"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            stroke-width="1.5"
+        <div v-if="user" ref="themeRef" class="oxa-tool-menu" @keydown.esc="escapeTheme" @focusout="leaveTheme">
+          <button
+            ref="themeTrigger"
+            type="button"
+            class="oxa-tool is-icon"
+            :title="themeTriggerLabel"
+            :aria-label="themeTriggerLabel"
+            :aria-expanded="themeOpen"
+            :aria-controls="themeOpen ? themeMenuId : undefined"
+            @click="themeOpen = !themeOpen"
           >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0zm3 0h.008v.008H18V10.5zm-12 0h.008v.008H6V10.5z"
-            />
-          </svg>
-          <span class="text-sm font-semibold text-primary-700 dark:text-primary-300">
-            {{ formatHeaderMoney(availableBalance) }}
-          </span>
-          <span
-            v-if="frozenBalance > 0"
-            class="rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-200"
-          >
-            {{ balanceFrozenLabel }}
-          </span>
-          <div
-            class="pointer-events-none absolute right-0 top-full mt-2 hidden w-56 rounded-lg border border-gray-200 bg-white p-3 text-xs shadow-lg group-hover:block dark:border-dark-700 dark:bg-dark-800"
-          >
-            <div class="flex items-center justify-between">
-              <span class="text-gray-500 dark:text-dark-400">{{ balanceAvailableText }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatHeaderMoney(availableBalance) }}</span>
-            </div>
-            <div class="mt-2 flex items-center justify-between">
-              <span class="text-gray-500 dark:text-dark-400">{{ balanceFrozenText }}</span>
-              <span class="font-medium text-amber-700 dark:text-amber-200">{{ formatHeaderMoney(frozenBalance) }}</span>
-            </div>
-            <div class="mt-2 border-t border-gray-100 pt-2 dark:border-dark-700">
-              <div class="flex items-center justify-between">
-                <span class="text-gray-500 dark:text-dark-400">{{ balanceTotalText }}</span>
-                <span class="font-semibold text-gray-900 dark:text-white">{{ formatHeaderMoney(totalBalance) }}</span>
-              </div>
-            </div>
+            <Icon :name="themeIcon" size="sm" />
+          </button>
+          <div v-if="themeOpen" :id="themeMenuId" class="oxa-pop">
+            <button
+              v-for="option in themeOptions"
+              :key="option.value"
+              type="button"
+              :aria-pressed="themePreference === option.value"
+              :class="{ 'is-on': themePreference === option.value }"
+              @click="selectTheme(option.value)"
+            >
+              <Icon :name="option.icon" size="sm" />
+              <span>{{ option.label }}</span>
+              <Icon v-if="themePreference === option.value" name="check" size="sm" class="ml-auto" aria-hidden="true" />
+            </button>
           </div>
         </div>
-
-        <AccountMenu />
       </div>
     </div>
   </header>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, useId, watch, type ComponentPublicInstance } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
@@ -141,43 +111,86 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveRouteMetaKeys } from '@/router/title'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
-import { formatCurrentBillingAmount } from '@/utils/billingCurrency'
-import { workspaceLocation } from '@/router/workspace'
-import { desktopDownloadPath } from '@/router/desktopDownloadRoutes'
-import miloCodeIcon from '@/assets/milocode-icon.png'
-import AccountMenu from './AccountMenu.vue'
+import { appSidebarId, workbenchTopbarTargetKey } from './shell'
+import {
+  useTheme,
+  resolvedThemeIconName,
+  themeModeI18nKey,
+  type ThemePreference,
+  type ThemeIconName,
+} from '@/composables/useTheme'
 
 const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
+const isImmersiveChat = computed(() => route.name === 'NativeWorkbenchChat')
+const workbenchTopbarTarget = inject(workbenchTopbarTargetKey, null)
+
+function bindWorkbenchTopbarSlot(el: Element | ComponentPublicInstance | null) {
+  if (!workbenchTopbarTarget) return
+  workbenchTopbarTarget.value = el instanceof HTMLElement ? el : null
+}
+
+onBeforeUnmount(() => {
+  if (workbenchTopbarTarget) workbenchTopbarTarget.value = null
+})
 const authStore = useAuthStore()
 const adminSettingsStore = useAdminSettingsStore()
-const workspace = computed(() => workspaceLocation(route, authStore.isAdmin
-  ? adminSettingsStore.customMenuItems.filter(item => item.visibility === 'admin').map(item => item.id)
-  : []))
-const downloadPath = computed(() => desktopDownloadPath(workspace.value.area, workspace.value.context))
 
 const user = computed(() => authStore.user)
 const docUrl = computed(() => sanitizeUrl(appStore.docUrl))
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
-const availableBalance = computed(() => Number(user.value?.balance || 0))
-const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
-const totalBalance = computed(() => availableBalance.value + frozenBalance.value)
-const balanceAvailableText = computed(() => t('common.availableBalance') === 'common.availableBalance' ? '可用余额' : t('common.availableBalance'))
-const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.frozenBalance' ? '冻结金额' : t('common.frozenBalance'))
-const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
-const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeaderMoney(frozenBalance.value)}`)
+const { themePreference, isDark, setThemePreference } = useTheme()
+const themeOpen = ref(false)
+const themeRef = ref<HTMLElement | null>(null)
+const themeTrigger = ref<HTMLButtonElement | null>(null)
+const themeMenuId = `theme-options-${useId()}`
 
-// 订阅功能关闭时不挂载顶栏订阅徽章（组件 onMounted 会拉取订阅接口）。
+const themeIcon = computed(() => resolvedThemeIconName(isDark.value))
+const themeTriggerLabel = computed(() => {
+  if (themePreference.value === 'system') {
+    const resolved = t(isDark.value ? 'nav.darkMode' : 'nav.lightMode')
+    return `${t('nav.theme')}: ${t('nav.systemMode')} (${resolved})`
+  }
+  return `${t('nav.theme')}: ${t(themeModeI18nKey(themePreference.value))}`
+})
+const themeOptions = computed<Array<{ value: ThemePreference; icon: ThemeIconName; label: string }>>(() => [
+  { value: 'light', icon: 'sun', label: t('nav.lightMode') },
+  { value: 'dark', icon: 'moon', label: t('nav.darkMode') },
+  { value: 'system', icon: 'monitor', label: t('nav.systemMode') },
+])
+
+function selectTheme(preference: ThemePreference) {
+  setThemePreference(preference)
+  themeOpen.value = false
+  themeTrigger.value?.focus()
+}
+
+function escapeTheme(event: KeyboardEvent) {
+  if (!themeOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  themeOpen.value = false
+  themeTrigger.value?.focus()
+}
+
+function leaveTheme(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !themeRef.value?.contains(event.relatedTarget)) themeOpen.value = false
+}
+
+function clickOutsideTheme(event: MouseEvent) {
+  if (themeRef.value && !themeRef.value.contains(event.target as Node)) themeOpen.value = false
+}
+
 const subscriptionFeatureEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.subscription))
 
-// /purchase 的标题/描述随站点计费模式切换，与 document.title 共用同一解析。
 const routeMetaKeys = computed(() => resolveRouteMetaKeys(route, {
   billingMode: resolveSiteBillingMode(appStore.cachedPublicSettings),
 }))
 
+const embeddedTitle = computed(() => route.meta.embeddedTitle === true)
+
 const pageTitle = computed(() => {
-  // For custom pages, use the menu item's label instead of generic "自定义页面"
   if (route.name === 'CustomPage') {
     const id = route.params.id as string
     const publicItems = appStore.cachedPublicSettings?.custom_menu_items ?? []
@@ -186,26 +199,36 @@ const pageTitle = computed(() => {
     if (menuItem?.label) return menuItem.label
   }
   const titleKey = routeMetaKeys.value.titleKey
-  if (titleKey) {
-    return t(titleKey)
-  }
+  if (titleKey) return t(titleKey)
   return (route.meta.title as string) || ''
 })
 
 const pageDescription = computed(() => {
   const descKey = routeMetaKeys.value.descriptionKey
-  if (descKey) {
-    return t(descKey)
-  }
+  if (descKey) return t(descKey)
   return (route.meta.description as string) || ''
 })
 
-function toggleMobileSidebar() {
+function toggleMobileSidebar(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
   appStore.toggleMobileSidebar()
 }
 
-function formatHeaderMoney(value: number) {
-  return formatCurrentBillingAmount(Number.isFinite(value) ? value : 0, 2)
-}
-
+watch(() => route.fullPath, () => { themeOpen.value = false })
+onMounted(() => document.addEventListener('click', clickOutsideTheme))
+onBeforeUnmount(() => document.removeEventListener('click', clickOutsideTheme))
 </script>
+
+<style scoped>
+@media (max-width: 1023px) {
+  .app-topbar.is-embedded {
+    position: sticky;
+    inset: 0 auto auto;
+    pointer-events: auto;
+  }
+  .app-topbar.is-embedded > .app-topbar-row {
+    min-height: 56px;
+    padding-inline: 12px;
+  }
+}
+</style>

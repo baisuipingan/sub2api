@@ -3,105 +3,167 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"strconv"
+	"errors"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
+const SettingKeyWorkbenchConfig = "hahacode_workbench_v1"
+
+const (
+	workbenchOutputProvider           = "provider"
+	workbenchOutputCustom             = "custom"
+	workbenchRunLimitUnlimited        = "unlimited"
+	workbenchRunLimitCapped           = "capped"
+	WorkbenchDefaultBrowserModelCalls = 64
+	WorkbenchDefaultBrowserToolCalls  = 256
+	WorkbenchMaxBrowserModelCalls     = 512
+	WorkbenchMaxBrowserToolCalls      = 9999
+)
+
+type WorkbenchConfig struct {
+	ChatEnabled          bool                        `json:"chat_enabled"`
+	BrowserNativeEnabled bool                        `json:"browser_native_enabled"`
+	OfficeEnabled        bool                        `json:"office_enabled"`
+	SearchEnabled        bool                        `json:"search_enabled"`
+	ImageEnabled         bool                        `json:"image_enabled"`
+	FilesEnabled         bool                        `json:"files_enabled"`
+	OutputLimitMode      string                      `json:"output_limit_mode,omitempty"`
+	MaxOutputTokens      *int                        `json:"max_output_tokens,omitempty"`
+	BrowserRunLimitMode  string                      `json:"browser_run_limit_mode,omitempty"`
+	BrowserMaxModelCalls int                         `json:"browser_max_model_calls,omitempty"`
+	BrowserMaxToolCalls  int                         `json:"browser_max_tool_calls,omitempty"`
+	AgentGroupID         int64                       `json:"agent_group_id"`
+	DefaultModelID       string                      `json:"default_model_id"`
+	Models               []WorkbenchAgentModel       `json:"models"`
+	DefaultImageModelID  string                      `json:"default_image_model_id,omitempty"`
+	ImageModels          []WorkbenchImageModelConfig `json:"image_models,omitempty"`
+	revision             string
+}
+
+// browserRunLimitMode 返回当前单轮预算模式：未显式配置或为 unlimited 时，默认采用 Codex 风格不限制调用次数。
+func (c *WorkbenchConfig) browserRunLimitMode() string {
+	if c != nil && c.BrowserRunLimitMode == workbenchRunLimitCapped {
+		return workbenchRunLimitCapped
+	}
+	return workbenchRunLimitUnlimited
+}
+
+func (c *WorkbenchConfig) browserRunLimits() (int, int) {
+	if c == nil {
+		return WorkbenchDefaultBrowserModelCalls, WorkbenchDefaultBrowserToolCalls
+	}
+	modelCalls, toolCalls := c.BrowserMaxModelCalls, c.BrowserMaxToolCalls
+	if modelCalls == 0 {
+		modelCalls = WorkbenchDefaultBrowserModelCalls
+	}
+	if toolCalls == 0 {
+		toolCalls = WorkbenchDefaultBrowserToolCalls
+	}
+	return modelCalls, toolCalls
+}
+
+func (c *WorkbenchConfig) workerOutputLimit(legacyValue int) int {
+	if c != nil && c.MaxOutputTokens != nil && validWorkbenchOutputLimit(*c.MaxOutputTokens) {
+		return *c.MaxOutputTokens
+	}
+	if validWorkbenchOutputLimit(legacyValue) {
+		return legacyValue
+	}
+	return config.OfficeAgentDefaultMaxOutputTokens
+}
+
+func (c *WorkbenchConfig) browserOutputLimit(legacyValue int) int {
+	if c != nil && c.OutputLimitMode == workbenchOutputProvider {
+		return 0
+	}
+	limit := c.workerOutputLimit(legacyValue)
+	if limit == config.OfficeAgentDefaultMaxOutputTokens && (c == nil || c.OutputLimitMode != workbenchOutputCustom) {
+		// Older settings pages wrote the deployment default on every save.
+		return 0
+	}
+	return limit
+}
+
+func (c *WorkbenchConfig) applyBrowserOutputLimit(legacyValue int) {
+	limit := c.browserOutputLimit(legacyValue)
+	c.OutputLimitMode = workbenchOutputProvider
+	if limit > 0 {
+		c.OutputLimitMode = workbenchOutputCustom
+	}
+	c.MaxOutputTokens = &limit
+}
+
+func validWorkbenchOutputLimit(tokens int) bool {
+	return tokens >= config.OfficeAgentMinOutputTokens && tokens <= config.OfficeAgentMaxOutputTokens
+}
+
+type WorkbenchAgentModel struct {
+	ID                     string                     `json:"id"`
+	DisplayName            string                     `json:"display_name,omitempty"`
+	DefaultReasoning       string                     `json:"default_reasoning,omitempty"`
+	DefaultMaxOutputTokens int                        `json:"default_max_output_tokens,omitempty"`
+	ProfileID              string                     `json:"profile_id,omitempty"`
+	ProfileOverrides       *WorkbenchProfileOverrides `json:"profile_overrides,omitempty"`
+}
+
+// Overrides describe a route's narrower capabilities. A nil value inherits
+// the profile. An explicitly empty reasoning list removes all selectable levels.
+type WorkbenchProfileOverrides struct {
+	ContextWindow    *int      `json:"context_window,omitempty"`
+	MaxInputTokens   *int      `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens  *int      `json:"max_output_tokens,omitempty"`
+	SupportsTools    *bool     `json:"supports_tools,omitempty"`
+	SupportsVision   *bool     `json:"supports_vision,omitempty"`
+	ReasoningEfforts *[]string `json:"reasoning_efforts,omitempty"`
+}
+
 func (s *SettingService) GetWorkbenchConfig(ctx context.Context) (*WorkbenchConfig, error) {
-	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyImageStudioEnabled, SettingKeyImageStudioGroupID, "workbench_chat_enabled", "workbench_office_enabled", "workbench_search_enabled", "workbench_files_enabled",
-		"workbench_model_profiles_v1", SettingKeyDesktopAgentConfig})
-	if err != nil {
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyWorkbenchConfig)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
 		return nil, err
 	}
-	agent := workbenchAgentSelection(values[SettingKeyDesktopAgentConfig])
-	cfg := WorkbenchConfig{
-		ChatEnabled:        values["workbench_chat_enabled"] == "true",
-		OfficeEnabled:      values["workbench_office_enabled"] == "true",
-		SearchEnabled:      values["workbench_search_enabled"] == "true",
-		FilesEnabled:       values["workbench_files_enabled"] == "true",
-		ImageStudioEnabled: values[SettingKeyImageStudioEnabled] != "false",
-		ImageStudioGroupID: parseInt64Setting(values[SettingKeyImageStudioGroupID]),
-		AgentGroupID:       agent.GroupID,
-		ModelProfiles:      map[string]DesktopAgentModelProfileBinding{},
-		agentSelection:     agent,
-	}
-	if raw := values["workbench_model_profiles_v1"]; raw != "" {
-		if len(raw) > 32<<10 || json.Unmarshal([]byte(raw), &cfg.ModelProfiles) != nil || len(cfg.ModelProfiles) > 128 || cfg.ModelProfiles == nil {
-			cfg.ModelProfiles = map[string]DesktopAgentModelProfileBinding{}
+	return decodeWorkbenchConfig(raw)
+}
+
+func decodeWorkbenchConfig(raw string) (*WorkbenchConfig, error) {
+	cfg := WorkbenchConfig{Models: []WorkbenchAgentModel{}}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return nil, err
 		}
+		cfg.revision = officeDigest([]byte(raw))
 	}
 	return &cfg, nil
 }
 
-type workbenchAgentModel struct {
-	ID                     string `json:"id"`
-	DisplayName            string `json:"display_name"`
-	DefaultReasoning       string `json:"default_reasoning"`
-	DefaultMaxOutputTokens int    `json:"default_max_output_tokens"`
+type workbenchConfigRepository interface {
+	SaveWorkbenchConfig(ctx context.Context, value string, groupID int64, expectedCatalog string) (savedValue string, cacheKeys []string, err error)
 }
 
-type workbenchAgentConfig struct {
-	GroupID        int64
-	DefaultModelID string
-	Models         []workbenchAgentModel
-	ModelProfiles  map[string]DesktopAgentModelProfileBinding
-	Revision       string
-}
-
-func workbenchAgentSelection(raw string) workbenchAgentConfig {
-	var selection struct {
-		Enabled        bool            `json:"enabled"`
-		GroupID        int64           `json:"group_id"`
-		DefaultModelID json.RawMessage `json:"default_model_id"`
-		Models         json.RawMessage `json:"models"`
-		ModelProfiles  json.RawMessage `json:"model_profiles"`
-		LegacyModel    json.RawMessage `json:"model"`
+func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig, expectedCatalog string) (*WorkbenchConfig, []string, error) {
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := json.Unmarshal([]byte(raw), &selection); err != nil {
-		return workbenchAgentConfig{}
+	repo, ok := s.settingRepo.(workbenchConfigRepository)
+	if !ok {
+		return nil, nil, errors.New("workbench configuration repository is not configured")
 	}
-	if !selection.Enabled || selection.GroupID <= 0 {
-		return workbenchAgentConfig{}
+	groupID := cfg.AgentGroupID
+	if !cfg.ChatEnabled {
+		groupID = 0
 	}
-	result := workbenchAgentConfig{GroupID: selection.GroupID, Revision: officeDigest([]byte(raw))}
-	if len(selection.Models) != 0 {
-		if json.Unmarshal(selection.Models, &result.Models) != nil {
-			result.Models = nil
-			return result
-		}
-	} else if len(selection.LegacyModel) != 0 {
-		var model workbenchAgentModel
-		if json.Unmarshal(selection.LegacyModel, &model) == nil && model.ID != "" {
-			result.Models = []workbenchAgentModel{model}
-			result.DefaultModelID = model.ID
-		}
+	saved, cacheKeys, err := repo.SaveWorkbenchConfig(ctx, string(encoded), groupID, expectedCatalog)
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(selection.DefaultModelID) != 0 {
-		_ = json.Unmarshal(selection.DefaultModelID, &result.DefaultModelID)
+	var persisted WorkbenchConfig
+	if err := json.Unmarshal([]byte(saved), &persisted); err != nil {
+		return nil, nil, err
 	}
-	if len(selection.ModelProfiles) != 0 && json.Unmarshal(selection.ModelProfiles, &result.ModelProfiles) != nil {
-		result.ModelProfiles = nil
-	}
-	return result
-}
-
-// UpdateWorkbenchConfig writes only the workbench keys. It must not load
-// and resave the full system settings document, which could overwrite a
-// concurrent administrator's unrelated settings with a stale snapshot.
-func (s *SettingService) UpdateWorkbenchConfig(ctx context.Context, cfg WorkbenchConfig) error {
-	if err := s.settingRepo.SetMultiple(ctx, map[string]string{
-		SettingKeyImageStudioEnabled: strconv.FormatBool(cfg.ImageStudioEnabled),
-		"workbench_chat_enabled":     strconv.FormatBool(cfg.ChatEnabled),
-		"workbench_office_enabled":   strconv.FormatBool(cfg.OfficeEnabled),
-		"workbench_search_enabled":   strconv.FormatBool(cfg.SearchEnabled),
-		"workbench_files_enabled":    strconv.FormatBool(cfg.FilesEnabled),
-		SettingKeyImageStudioGroupID: strconv.FormatInt(cfg.ImageStudioGroupID, 10),
-	}); err != nil {
-		return err
-	}
-	// These values have no independent runtime caches; invalidate the public
-	// settings/HTML response through the existing settings-update callback.
 	if s.onUpdate != nil {
 		s.onUpdate()
 	}
-	return nil
+	return &persisted, cacheKeys, nil
 }

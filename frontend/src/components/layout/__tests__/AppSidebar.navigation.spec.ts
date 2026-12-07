@@ -1,209 +1,215 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { reactive, ref } from 'vue'
-import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import AppSidebar from '../AppSidebar.vue'
-import { withWorkspaceMeta } from '@/router/workspace'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { workbenchRoutes } from '@/router/workbenchRoutes'
-import { desktopDownloadRoutes } from '@/router/desktopDownloadRoutes'
-import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
+import { withWorkspaceMeta } from '@/router/workspace'
+import { resetSharedNativeWorkspacesForTesting } from '@/workbench-native/workspace/shared'
+import AppSidebar from '../AppSidebar.vue'
 
-const appState = reactive({
-  sidebarCollapsed: false, mobileOpen: false, sidebarScrollTop: 0, backendModeEnabled: false,
-  siteName: 'MiloRouter', siteLogo: '', siteVersion: 'test', publicSettingsLoaded: true,
-  cachedPublicSettings: { custom_menu_items: [], payment_enabled: true } as Record<string, any>,
-  toggleSidebar: () => { appState.sidebarCollapsed = !appState.sidebarCollapsed },
-  setMobileOpen: (open: boolean) => { appState.mobileOpen = open },
+const { getStatus } = vi.hoisted(() => ({ getStatus: vi.fn() }))
+const app = reactive({
+  sidebarCollapsed: false,
+  mobileOpen: false,
+  backendModeEnabled: false,
+  siteName: 'HaHaCode',
+  siteLogo: '',
+  siteVersion: 'test',
+  publicSettingsLoaded: true,
+  cachedPublicSettings: { custom_menu_items: [] },
+  toggleSidebar: () => { app.sidebarCollapsed = !app.sidebarCollapsed },
+  setMobileOpen: (open: boolean) => { app.mobileOpen = open },
 })
-const authState = reactive({ isAdmin: true, isSimpleMode: false, user: { id: 7 } as { id: number } | null })
-const adminState = reactive({ customMenuItems: [] as Array<{ id: string; label: string; visibility: string; sort_order: number; icon_svg: string }>, opsMonitoringEnabled: true, paymentEnabled: true, fetch: vi.fn() })
-const mounted: VueWrapper[] = []
+const auth = reactive({ isAdmin: true, isSimpleMode: false, user: { id: 7, role: 'admin', username: 'Tester', email: 'test@example.test' } })
+const ticketCounts = reactive({ userUnreadCount: 0, adminUnreadCount: 0 })
+const adminSettings = { customMenuItems: [], fetch: vi.fn() }
+let wrapper: VueWrapper | undefined
+let desktopQuery: EventTarget & { matches: boolean }
 
-vi.mock('vue-i18n', async (importOriginal) => ({ ...await importOriginal<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string, args?: Record<string, string>) => args?.area ? key + args.area : key }) }))
+vi.mock('vue-i18n', async importOriginal => ({
+  ...await importOriginal<typeof import('vue-i18n')>(),
+  useI18n: () => ({ t: (key: string) => key }),
+}))
 vi.mock('@/stores', () => ({
-  useAppStore: () => appState,
-  useAuthStore: () => authState,
-  useAdminSettingsStore: () => adminState,
-  useOnboardingStore: () => ({ isCurrentStep: () => false, nextStep: vi.fn() }),
-  useTicketStore: () => ({ userUnreadCount: 0, adminUnreadCount: 0 }),
+  useAppStore: () => app,
+  useAuthStore: () => auth,
+  useAdminSettingsStore: () => adminSettings,
+  useOnboardingStore: () => ({ isCurrentStep: () => false }),
+  useTicketStore: () => ticketCounts,
 }))
-vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ ...appState, fetchPublicSettings: async () => appState.cachedPublicSettings }),
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
+vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { status: getStatus } }))
+vi.mock('@/workbench-native/workspace', () => ({
+  openNativeWorkspace: vi.fn().mockResolvedValue({
+    listSessions: vi.fn().mockResolvedValue([]),
+    listProjects: vi.fn().mockResolvedValue([]),
+    observe: vi.fn().mockReturnValue(() => {}),
+    close: vi.fn(),
+  }),
 }))
-vi.mock('@/api/workbenchChat', () => ({
-  workbenchChatApi: { status: async () => ({ enabled: false, files_enabled: false }) },
+vi.mock('@/workbench-native/workspace/conversationSync', () => ({
+  createNativeConversationSync: () => ({ list: vi.fn().mockResolvedValue({ more: false }), close: vi.fn() }),
 }))
-vi.mock('@/utils/featureFlags', async (importOriginal) => ({
+vi.mock('@/workbench-native/workspace/projectCloudSync', () => ({
+  createNativeProjectCloudSync: () => ({ refresh: vi.fn().mockResolvedValue([]), close: vi.fn() }),
+}))
+vi.mock('@/utils/featureFlags', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/featureFlags')>(),
-  makeSidebarFlag: (flag: { key: string }) => () => appState.cachedPublicSettings[flag.key] !== false,
+  makeSidebarFlag: () => () => true,
 }))
-vi.mock('@/composables/useBatchImageAccess', () => ({ useBatchImageAccess: () => ({ canUseBatchImage: ref(true), refreshBatchImageAccess: vi.fn() }) }))
+vi.mock('@/utils/siteBillingMode', () => ({ resolveSiteBillingMode: () => 'both' }))
+vi.mock('@/composables/useBatchImageAccess', () => ({
+  useBatchImageAccess: () => ({ canUseBatchImage: ref(false), refreshBatchImageAccess: vi.fn() }),
+}))
 
 async function setup(path: string) {
-  const pinia = createPinia(); setActivePinia(pinia)
   const component = { template: '<div />' }
   const router = createRouter({ history: createMemoryHistory(), routes: withWorkspaceMeta([
-    ...desktopDownloadRoutes.map(route => ({ ...route, component })),
-    ...workbenchRoutes.map(route => route.redirect ? route : { ...route, component }),
-    ...['/dashboard', '/keys', '/usage', '/profile', '/tickets', '/custom/:id', '/batch-image', '/available-channels', '/monitor', '/subscriptions', '/purchase', '/orders', '/redeem', '/affiliate', '/settings/mcp'].map(path => ({ path, component })),
-    ...['/admin/dashboard', '/admin/accounts', '/admin/settings', '/admin/ops', '/admin/users', '/admin/groups', '/admin/subscriptions', '/admin/plugins', '/admin/announcements', '/admin/proxies', '/admin/redeem', '/admin/promo-codes', '/admin/usage', '/admin/tickets', '/admin/audit-logs'].map(path => ({ path, component, meta: { requiresAdmin: true } })),
+    ...workbenchRoutes.map(route => ({ ...route, component })),
+    { path: '/admin/dashboard', component, meta: { requiresAdmin: true } },
+    ...['/dashboard', '/keys', '/usage', '/profile', '/tickets'].map(p => ({ path: p, component })),
+    { path: '/:pathMatch(.*)*', component },
   ]) })
-  const nav = useWorkspaceNavigationStore(); nav.syncUser(authState.user?.id ?? null)
-  router.afterEach(to => nav.remember(to))
   await router.push(path)
-  const wrapper = mount(AppSidebar, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { VersionBadge: true } } })
-  mounted.push(wrapper)
+  const sidebar = mount(AppSidebar, {
+    attachTo: document.body,
+    global: { plugins: [router, createPinia()], stubs: { VersionBadge: true } },
+  })
+  wrapper = sidebar
   await flushPromises()
-  return { wrapper, router, nav }
+  return { sidebar, router }
 }
 
-describe('workspace sidebar interactions', () => {
-  afterEach(() => { for (const wrapper of mounted.splice(0)) wrapper.unmount() })
+describe('workspace sidebar navigation', () => {
   beforeEach(() => {
-    document.body.innerHTML = ''; sessionStorage.clear()
-    appState.sidebarCollapsed = false; appState.mobileOpen = false; appState.backendModeEnabled = false
-    appState.cachedPublicSettings = { custom_menu_items: [], payment_enabled: true }
-    adminState.customMenuItems = []
-    authState.isAdmin = true; authState.isSimpleMode = false; authState.user = { id: 7 }
+    sessionStorage.clear()
+    app.sidebarCollapsed = false
+    app.mobileOpen = false
+    app.backendModeEnabled = false
+    app.cachedPublicSettings = { custom_menu_items: [] }
+    auth.isAdmin = true
+    auth.isSimpleMode = false
+    ticketCounts.userUnreadCount = 0
+    getStatus.mockReset().mockResolvedValue({ browser_native_enabled: true, files_enabled: true })
+    desktopQuery = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', (query: string) => query.includes('1024px') ? desktopQuery : { matches: false })
   })
 
-  it.each([
-    ['/downloads', false],
-    ['/workbench/downloads', false],
-    ['/admin/downloads', true],
-    ['/admin/workbench/downloads', true],
-  ] as const)('leaves MiloCode downloads out of the sidebar at %s', async (path, admin) => {
-    authState.isAdmin = admin
-    const { wrapper } = await setup(path)
-    expect(wrapper.find('[data-testid="milocode-download-nav"]').exists()).toBe(false)
-    expect(wrapper.findAll('.sidebar-nav a').some(link => link.attributes('href')?.endsWith('/downloads'))).toBe(false)
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    resetSharedNativeWorkspacesForTesting()
+    vi.unstubAllGlobals()
   })
 
-  it('returns to a header download page when switching workspace areas', async () => {
-    const { wrapper, router } = await setup('/admin/downloads')
-    await wrapper.get('.user-area-switcher a[href="/admin/workbench"]').trigger('click')
+  it('将工作台管理收拢为顶部可折叠分组，并在个人对话页默认折叠', async () => {
+    const { sidebar, router } = await setup('/admin/dashboard')
+    await sidebar.get('.user-area-switcher a[aria-label="nav.workbench"]').trigger('click')
     await flushPromises()
-    await wrapper.get('.user-area-switcher a[href="/admin/downloads"]').trigger('click')
+    expect(router.currentRoute.value.path).toBe('/admin/workbench')
+
+    // 在管理路由下，「工作台管理」分组自动展开
+    const adminGroupBtn = sidebar.get('.wb-admin-section button.sidebar-link')
+    expect(adminGroupBtn.text()).toContain('nav.workbenchManagement')
+    expect(adminGroupBtn.attributes('aria-expanded')).toBe('true')
+    expect(sidebar.get('.wb-admin-section a[href="/admin/workbench"]').classes()).toContain('sidebar-link-active')
+
+    // 单层侧栏内直接提供新建对话、我的文件、扩展入口
+    expect(sidebar.get('button.wb-new-chat-btn').text()).toContain('workbench.sidebar.newChat')
+    expect(sidebar.get('a[href="/workbench/files"]').text()).toContain('nav.workbenchFiles')
+    expect(sidebar.get('a[href^="/workbench/extensions"]').text()).toContain('nav.workbenchExtensions')
+
+    // 点击新建对话进入个人对话页后，管理分组默认折叠，释放纵向空间
+    await sidebar.get('button.wb-new-chat-btn').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/admin/downloads')
+    expect(router.currentRoute.value.path).toBe('/workbench/native')
+    expect(sidebar.get('.wb-admin-section button.sidebar-link').attributes('aria-expanded')).toBe('false')
+    expect(sidebar.find('a[href="/admin/workbench"]').exists()).toBe(false)
   })
 
-  it('shows workbench management above personal generation, with only the exact active management entry selected', async () => {
-    const { wrapper } = await setup('/admin/workbench/tasks')
-    expect(wrapper.text()).toContain('nav.workbenchManagement')
-    expect(wrapper.text()).toContain('nav.myCreations')
-    expect(wrapper.find('.sidebar-nav a[href="/admin/workbench/tasks"]').classes()).toContain('sidebar-link-active')
-    expect(wrapper.find('.sidebar-nav a[href="/admin/workbench"]').classes()).not.toContain('sidebar-link-active')
-    expect(wrapper.find('a[href="/workbench/image"]').exists()).toBe(true)
-    expect(wrapper.find('a[href="/admin/accounts"]').exists()).toBe(false)
-    expect(wrapper.find('a[href="/keys"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('preserves personal context when an administrator switches areas and returns to the last personal console page', async () => {
-    const { wrapper, router } = await setup('/usage?period=month')
-    await wrapper.find('.user-area-switcher a[href="/workbench/image"]').trigger('click')
+  it('普通用户工作台侧栏直接展示单层创作入口且不含管理分组', async () => {
+    auth.isAdmin = false
+    const { sidebar, router } = await setup('/usage?period=month')
+    await sidebar.get('.user-area-switcher a[aria-label="nav.workbench"]').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/workbench/image')
-    const consoleLink = wrapper.find('.user-area-switcher a[href="/usage?period=month"]')
-    expect(consoleLink.exists()).toBe(true)
-    await consoleLink.trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workbench/native')
+    expect(sidebar.find('.wb-admin-section').exists()).toBe(false)
+    expect(sidebar.find('a[href^="/admin/workbench"]').exists()).toBe(false)
+    expect(sidebar.get('button.wb-new-chat-btn').exists()).toBe(true)
+    expect(sidebar.get('a[href="/workbench/files"]').exists()).toBe(true)
+    expect(sidebar.get('a[href^="/workbench/extensions"]').exists()).toBe(true)
+
+    await sidebar.get('.user-area-switcher a[aria-label="nav.console"]').trigger('click')
+    await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/usage?period=month')
-    wrapper.unmount()
   })
 
-  it('uses management defaults while retaining the existing console menu', async () => {
-    const { wrapper, router } = await setup('/admin/dashboard')
-    expect(wrapper.find('a[href="/admin/accounts"]').exists()).toBe(true)
-    expect(wrapper.find('a[href="/keys"]').exists()).toBe(true)
-    expect(wrapper.find('a[href="/image-studio"]').exists()).toBe(false)
-    await wrapper.find('.user-area-switcher a[href="/admin/workbench"]').trigger('click'); await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/admin/workbench')
-    wrapper.unmount()
-  })
-
-  it('shows only image generation to ordinary workbench users', async () => {
-    authState.isAdmin = false
-    const { wrapper } = await setup('/workbench/image')
-    expect(wrapper.find('a[href="/workbench/image"]').exists()).toBe(true)
-    expect(wrapper.find('a[href^="/admin/"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('nav.workbenchManagement')
-    wrapper.unmount()
-  })
-
-  it('hides the personal image link even inside workbench management when disabled', async () => {
-    const { wrapper } = await setup('/admin/workbench/settings')
-    appState.cachedPublicSettings.image_studio_enabled = false
+  it('设置刷新后动态更新工作台入口权限而不影响管理分组', async () => {
+    const { sidebar } = await setup('/admin/workbench/settings')
+    getStatus.mockResolvedValue({ browser_native_enabled: false, files_enabled: true })
+    app.cachedPublicSettings = { custom_menu_items: [] }
     await flushPromises()
-    expect(wrapper.find('a[href="/workbench/image"]').exists()).toBe(false)
-    expect(wrapper.find('a[href="/admin/workbench/settings"]').exists()).toBe(true)
+    expect(sidebar.find('button.wb-new-chat-btn').exists()).toBe(false)
+    expect(sidebar.find('a[href="/workbench/files"]').exists()).toBe(true)
+    expect(sidebar.find('.sidebar-nav a[href="/admin/workbench/settings"]').exists()).toBe(true)
   })
 
-  it('keeps modified link clicks native and clears the same-user return memory on logout', async () => {
-    const { wrapper, router, nav } = await setup('/admin/dashboard')
-    expect(nav.paths['admin:console']).toBe('/admin/dashboard')
-    const link = wrapper.find('.user-area-switcher a[href="/admin/workbench"]')
-    // Suppress jsdom's unsupported native new-tab navigation after Vue's link
-    // handler has handled the modifier; the current router must stay put.
-    link.element.addEventListener('click', event => event.preventDefault(), { once: true })
-    await link.trigger('click', { ctrlKey: true })
+  it('桌面收起态保留图标动作并在移动端抽屉展开完整标签', async () => {
+    app.sidebarCollapsed = true
+    const { sidebar } = await setup('/workbench/native')
+    expect(sidebar.get('aside').classes()).toContain('w-[106px]')
+    expect(sidebar.find('.user-area-switcher a span').exists()).toBe(false)
+    expect(sidebar.get('button.wb-new-chat-btn').attributes('aria-label')).toBe('workbench.sidebar.newChat')
+    expect(sidebar.get('button[aria-label="workbench.sidebar.expandHistory"]').exists()).toBe(true)
+
+    desktopQuery.matches = false
+    desktopQuery.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
+    app.mobileOpen = true
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/admin/dashboard')
-    authState.user = null
-    await flushPromises()
-    expect(nav.paths).toEqual({})
-    authState.user = { id: 7 }
-    await flushPromises()
-    expect(nav.paths).toEqual({})
-    wrapper.unmount()
+    expect(sidebar.get('aside').classes()).toContain('w-[280px]')
+    expect(sidebar.find('.user-area-switcher a span').exists()).toBe(true)
+    expect(sidebar.get('a[href="/workbench/files"] .sidebar-label').attributes('aria-hidden')).toBe('false')
+    expect(app.sidebarCollapsed).toBe(true)
   })
 
-  it('hands off sidebar scroll ownership when custom menu context changes without unmounting', async () => {
-    adminState.customMenuItems = [{ id: 'ops', label: 'Operations', visibility: 'admin', sort_order: 0, icon_svg: '' }]
-    appState.cachedPublicSettings.custom_menu_items = [{ id: 'help', label: 'Help', visibility: 'user', sort_order: 0, icon_svg: '' }]
-    const { wrapper, router, nav } = await setup('/custom/ops')
-    const element = wrapper.get('.sidebar-nav').element as HTMLElement
-    element.scrollTop = 180
-    nav.saveScroll('personal:console', 32)
-    await router.push('/custom/help'); await flushPromises()
-    expect(wrapper.get('.sidebar-nav').element).toBe(element)
-    expect(nav.scrollPositions['admin:console']).toBe(180)
-    expect(element.scrollTop).toBe(32)
-    element.scrollTop = 66
-    await router.push('/custom/ops'); await flushPromises()
-    expect(nav.scrollPositions['personal:console']).toBe(66)
-    expect(element.scrollTop).toBe(180)
-    element.scrollTop = 210
-    wrapper.unmount()
-    expect(nav.scrollPositions['admin:console']).toBe(210)
-    expect(nav.scrollPositions['personal:console']).toBe(66)
+  it('移动端抽屉支持 Esc 关闭并恢复焦点，点击账户链接自动关闭', async () => {
+    desktopQuery.matches = false
+    const { sidebar, router } = await setup('/workbench/native')
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    try {
+      trigger.focus()
+      app.mobileOpen = true
+      await flushPromises()
+      const drawer = sidebar.get('[role="dialog"]')
+      expect(drawer.attributes('aria-modal')).toBe('true')
+      expect(document.activeElement).toBe(drawer.get('button[aria-label="common.close"]').element)
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(app.mobileOpen).toBe(false)
+      expect(document.activeElement).toBe(trigger)
+
+      app.mobileOpen = true
+      await flushPromises()
+      await sidebar.get('button[aria-label="common.userMenu"]').trigger('click')
+      await sidebar.get('.account-menu-popover a[href="/profile"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/profile')
+      expect(app.mobileOpen).toBe(false)
+    } finally {
+      trigger.remove()
+    }
   })
 
-  it('reuses the shared keyboard-accessible picker on a collapsed desktop rail', async () => {
-    appState.sidebarCollapsed = true
-    const { wrapper, router } = await setup('/admin/dashboard')
-    const trigger = wrapper.find('.user-area-switcher button')
-    expect(trigger.attributes('aria-expanded')).toBe('false')
-    await trigger.trigger('keydown', { key: 'ArrowDown' }); await flushPromises()
-    const listbox = document.querySelector('[role="listbox"]')
-    expect(listbox).not.toBeNull()
-    listbox!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-    listbox!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/admin/workbench')
-    await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull())
-    wrapper.unmount()
-  })
-
-  it('shows full labels in the mobile drawer despite a collapsed desktop preference', async () => {
-    const matchMedia = window.matchMedia
-    vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...matchMedia(query), matches: false }))
-    appState.sidebarCollapsed = true; appState.mobileOpen = true
-    const { wrapper } = await setup('/workbench/image')
-    expect(wrapper.find('aside').classes()).toContain('w-[220px]')
-    expect(wrapper.findAll('.user-area-switcher a')).toHaveLength(2)
-    wrapper.unmount()
-    vi.restoreAllMocks()
+  it('工作台区域内底部账户菜单保留工单未读数', async () => {
+    ticketCounts.userUnreadCount = 3
+    const { sidebar } = await setup('/workbench/native')
+    await sidebar.get('.account-menu > button').trigger('click')
+    const menu = sidebar.get('.account-menu-popover')
+    expect(menu.get('a[href="/tickets"]').text()).toContain('3')
+    expect(menu.get('a[href="/keys"]').text()).toContain('nav.apiKeys')
+    expect(menu.find('a[href*="github.com"]').exists()).toBe(false)
   })
 })

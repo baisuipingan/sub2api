@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // v29: group force_openai_ultrafast + fork integer credit wallet fields
+const apiKeyAuthSnapshotVersion = 29 // v29: key purpose for managed workbench gateway access
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -341,6 +341,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		UserID:      apiKey.UserID,
 		GroupID:     apiKey.GroupID,
 		Name:        apiKey.Name,
+		Purpose:     apiKey.Purpose,
 		Status:      apiKey.Status,
 		IPWhitelist: apiKey.IPWhitelist,
 		IPBlacklist: apiKey.IPBlacklist,
@@ -355,9 +356,6 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			Status:                     apiKey.User.Status,
 			Role:                       apiKey.User.Role,
 			Balance:                    apiKey.User.Balance,
-			BalanceCredits:             apiKey.User.BalanceCredits,
-			FrozenBalance:              apiKey.User.FrozenBalance,
-			FrozenBalanceCredits:       apiKey.User.FrozenBalanceCredits,
 			Concurrency:                apiKey.User.Concurrency,
 			AllowedGroups:              apiKey.User.AllowedGroups,
 			Email:                      apiKey.User.Email,
@@ -457,6 +455,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		GroupID:     snapshot.GroupID,
 		Key:         key,
 		Name:        snapshot.Name,
+		Purpose:     snapshot.Purpose,
 		Status:      snapshot.Status,
 		IPWhitelist: snapshot.IPWhitelist,
 		IPBlacklist: snapshot.IPBlacklist,
@@ -471,9 +470,6 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			Status:                      snapshot.User.Status,
 			Role:                        snapshot.User.Role,
 			Balance:                     snapshot.User.Balance,
-			BalanceCredits:              snapshot.User.BalanceCredits,
-			FrozenBalance:               snapshot.User.FrozenBalance,
-			FrozenBalanceCredits:        snapshot.User.FrozenBalanceCredits,
 			Concurrency:                 snapshot.User.Concurrency,
 			AllowedGroups:               snapshot.User.AllowedGroups,
 			Email:                       snapshot.User.Email,

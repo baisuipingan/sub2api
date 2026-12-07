@@ -52,7 +52,7 @@ func (s *OfficeAgentService) runWorkbenchTextTool(ctx context.Context, repo work
 	if err != nil {
 		return nil, err
 	}
-	reader, ok := store.(GalleryObjectReader)
+	reader, ok := store.(PrivateObjectReader)
 	if !ok {
 		return nil, ErrOfficeStorageUnavailable
 	}

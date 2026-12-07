@@ -16,9 +16,22 @@ function artifactFor(href: string): ChatArtifact | undefined {
 }
 const html = computed(() => {
   const rendered = marked.parse(props.content || '', { breaks: true, gfm: true, async: false, walkTokens(token) { if (token.type === 'link') { const file = artifactFor(token.href); if (file) token.href = `#workbench-file-${file.version_id}`; else { const citation = props.citations?.find(source => source.url === token.href); if (citation) token.href = `#workbench-source-${citation.id}` } } } }) as string
-  const clean = DOMPurify.sanitize(rendered, { USE_PROFILES: { html: true }, ALLOW_DATA_ATTR: false, FORBID_TAGS: ['iframe', 'object', 'embed', 'form', 'input', 'style', 'button', 'img', 'video', 'audio', 'source', 'picture'], ADD_ATTR: ['target', 'rel'] })
+  const clean = DOMPurify.sanitize(rendered, {
+    USE_PROFILES: { html: true },
+    ALLOW_DATA_ATTR: false,
+    FORBID_ATTR: ['style', 'background', 'id', 'autofocus', 'contenteditable', 'tabindex'],
+    FORBID_TAGS: ['iframe', 'object', 'embed', 'form', 'input', 'style', 'button', 'img', 'video', 'audio', 'source', 'picture', 'link', 'meta'],
+  })
   const fragment = document.createElement('template')
   fragment.innerHTML = clean
+  for (const element of fragment.content.querySelectorAll('[class]')) {
+    // Marked's fenced code language is the only model-derived class used by the renderer.
+    const language = element.matches('pre > code')
+      ? [...element.classList].find(value => /^language-[\w+.-]+$/.test(value))
+      : undefined
+    if (language) element.className = language
+    else element.removeAttribute('class')
+  }
   for (const anchor of fragment.content.querySelectorAll<HTMLAnchorElement>('a')) {
     const href = anchor.getAttribute('href') || ''
     if (props.files?.some(file => href === `#workbench-file-${file.version_id}`)) continue

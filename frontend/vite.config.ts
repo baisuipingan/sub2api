@@ -1,7 +1,8 @@
-import { defineConfig, loadEnv, Plugin } from 'vite'
+import { defineConfig, loadEnv, Plugin, searchForWorkspaceRoot } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import checker from 'vite-plugin-checker'
 import { resolve } from 'path'
+import { nativeOfficeAssets } from './tooling/native-office-assets.mjs'
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -32,7 +33,7 @@ function injectBranding(html: string, config: { site_name?: string; site_logo?: 
   if (siteName) {
     brandedHtml = brandedHtml.replace(
       /<title>[^<]*<\/title>/i,
-      `<title>${escapeHtml(siteName)} - AI API Gateway</title>`,
+      () => `<title>${escapeHtml(siteName)} - AI API Gateway</title>`,
     )
   }
 
@@ -40,7 +41,7 @@ function injectBranding(html: string, config: { site_name?: string; site_logo?: 
   if (siteLogo && isSafeImageUrl(siteLogo)) {
     brandedHtml = brandedHtml.replace(
       /<link\s+rel=["']icon["'][^>]*>/i,
-      `<link rel="icon" href="${escapeHtml(siteLogo)}" />`,
+      () => `<link rel="icon" href="${escapeHtml(siteLogo)}" />`,
     )
   }
   return brandedHtml
@@ -64,8 +65,9 @@ function injectPublicSettings(backendUrl: string): Plugin {
           if (response.ok) {
             const data = await response.json()
             if (data.code === 0 && data.data) {
-              const script = `<script>window.__APP_CONFIG__=${JSON.stringify(data.data)};</script>`
-              return injectBranding(html, data.data).replace('</head>', `${script}\n</head>`)
+              const settingsJSON = JSON.stringify(data.data).replace(/</g, '\\u003c')
+              const script = `<script>window.__APP_CONFIG__=${settingsJSON};</script>`
+              return injectBranding(html, data.data).replace('</head>', () => `${script}\n</head>`)
             }
           }
         } catch (e) {
@@ -84,8 +86,10 @@ export default defineConfig(({ mode }) => {
   const devPort = Number(env.VITE_DEV_PORT || 3000)
 
   return {
+    worker: { format: 'es' },
     plugins: [
       vue(),
+      nativeOfficeAssets(),
       checker({
         vueTsc: true
       }),
@@ -153,6 +157,9 @@ export default defineConfig(({ mode }) => {
     server: {
       host: '0.0.0.0',
       port: devPort,
+      fs: {
+        allow: [searchForWorkspaceRoot(process.cwd()), resolve(__dirname, '../services/workbench-office-tools/workbench_office_tools')]
+      },
       proxy: {
         '/api': {
           target: backendUrl,

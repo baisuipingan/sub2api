@@ -10,6 +10,7 @@ export default {
     docs: 'Docs',
     switchToLight: 'Switch to Light Mode',
     switchToDark: 'Switch to Dark Mode',
+    switchToSystem: 'Switch to System',
     dashboard: 'Dashboard',
     login: 'Login',
     getStarted: 'Get Started',

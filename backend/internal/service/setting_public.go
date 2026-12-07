@@ -181,7 +181,6 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAliyunCaptchaRegion,
 		SettingKeyAPIKeyACLTrustForwardedIP,
 		SettingKeySiteName,
-		SettingKeyBillingCurrencyConfig,
 		SettingKeySiteLogo,
 		SettingKeySiteSubtitle,
 		SettingKeyAPIBaseURL,
@@ -194,11 +193,11 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyPurchaseSubscriptionURL,
 		SettingKeyRechargeLinkMode,
 		SettingKeyRechargeCustomURL,
-		SettingKeyImageStudioEnabled,
-		SettingKeyImageStudioGroupID,
 		SettingKeyTableDefaultPageSize,
 		SettingKeyTablePageSizeOptions,
 		SettingKeyCustomMenuItems,
+		SettingKeyMediaBarEnabled,
+		SettingKeyMediaBarItems,
 		SettingKeyCustomEndpoints,
 		SettingKeyLinuxDoConnectEnabled,
 		SettingKeyDingTalkConnectEnabled,
@@ -253,7 +252,6 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	if err != nil {
 		return nil, fmt.Errorf("get public settings: %w", err)
 	}
-	billingCurrency := s.GetBillingCurrencyConfig(ctx)
 
 	linuxDoEnabled := false
 	if raw, ok := settings[SettingKeyLinuxDoConnectEnabled]; ok {
@@ -332,12 +330,6 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
 		SiteLogo:                            settings[SettingKeySiteLogo],
-		BillingCurrencyEnabled:              billingCurrency.Enabled,
-		BillingEngine:                       billingCurrency.EffectiveEngine(),
-		BillingDisplayCurrency:              billingCurrency.DisplayCurrency,
-		BillingUSDToCNY:                     billingCurrency.USDToCNY,
-		BillingCreditsPerUSD:                billingCurrency.CreditsPerUSD,
-		BillingSettingsVersion:              billingCurrency.Version,
 		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
 		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
 		ContactInfo:                         settings[SettingKeyContactInfo],
@@ -347,13 +339,13 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
 		PurchaseSubscriptionEnabled:         settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:             strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
-		RechargeLinkMode:                    strings.TrimSpace(settings[SettingKeyRechargeLinkMode]),
+		RechargeLinkMode:                    s.getStringOrDefault(settings, SettingKeyRechargeLinkMode, "internal"),
 		RechargeCustomURL:                   strings.TrimSpace(settings[SettingKeyRechargeCustomURL]),
-		ImageStudioEnabled:                  settings[SettingKeyImageStudioEnabled] != "false",
-		ImageStudioGroupID:                  parseInt64Setting(settings[SettingKeyImageStudioGroupID]),
 		TableDefaultPageSize:                tableDefaultPageSize,
 		TablePageSizeOptions:                tablePageSizeOptions,
 		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
+		MediaBarEnabled:                     settings[SettingKeyMediaBarEnabled] == "true",
+		MediaBarItems:                       settings[SettingKeyMediaBarItems],
 		CustomEndpoints:                     settings[SettingKeyCustomEndpoints],
 		LinuxDoOAuthEnabled:                 linuxDoEnabled,
 		DingTalkOAuthEnabled:                dingTalkEnabled,
@@ -613,11 +605,11 @@ type PublicSettingsInjectionPayload struct {
 	PurchaseSubscriptionURL             string                   `json:"purchase_subscription_url"`
 	RechargeLinkMode                    string                   `json:"recharge_link_mode"`
 	RechargeCustomURL                   string                   `json:"recharge_custom_url"`
-	ImageStudioEnabled                  bool                     `json:"image_studio_enabled"`
-	ImageStudioGroupID                  int64                    `json:"image_studio_group_id"`
 	TableDefaultPageSize                int                      `json:"table_default_page_size"`
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     json.RawMessage          `json:"custom_menu_items"`
+	MediaBarEnabled                     bool                     `json:"media_bar_enabled"`
+	MediaBarItems                       json.RawMessage          `json:"media_bar_items"`
 	CustomEndpoints                     json.RawMessage          `json:"custom_endpoints"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
@@ -633,12 +625,6 @@ type PublicSettingsInjectionPayload struct {
 	MCPEnabled                          bool                     `json:"mcp_enabled"`
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
 	PaymentBalanceDisabled              bool                     `json:"payment_balance_disabled"`
-	BillingCurrencyEnabled              bool                     `json:"billing_currency_enabled"`
-	BillingEngine                       string                   `json:"billing_engine"`
-	BillingCreditsPerUSD                int64                    `json:"billing_credits_per_usd"`
-	BillingDisplayCurrency              string                   `json:"billing_display_currency"`
-	BillingUSDToCNY                     float64                  `json:"billing_usd_to_cny"`
-	BillingSettingsVersion              int64                    `json:"billing_settings_version"`
 	Version                             string                   `json:"version"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用
 	ServerTimezone              string  `json:"server_timezone"`
@@ -680,6 +666,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 	if err != nil {
 		return nil, err
 	}
+	mediaBarEnabled, mediaBarItems := PublicMediaBarPayload(settings.MediaBarEnabled, settings.MediaBarItems)
 
 	return &PublicSettingsInjectionPayload{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
@@ -718,11 +705,11 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		PurchaseSubscriptionURL:             settings.PurchaseSubscriptionURL,
 		RechargeLinkMode:                    settings.RechargeLinkMode,
 		RechargeCustomURL:                   settings.RechargeCustomURL,
-		ImageStudioEnabled:                  settings.ImageStudioEnabled,
-		ImageStudioGroupID:                  settings.ImageStudioGroupID,
 		TableDefaultPageSize:                settings.TableDefaultPageSize,
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
 		CustomMenuItems:                     filterUserVisibleMenuItems(settings.CustomMenuItems),
+		MediaBarEnabled:                     mediaBarEnabled,
+		MediaBarItems:                       mediaBarItems,
 		CustomEndpoints:                     safeRawJSONArray(settings.CustomEndpoints),
 		LinuxDoOAuthEnabled:                 settings.LinuxDoOAuthEnabled,
 		DingTalkOAuthEnabled:                settings.DingTalkOAuthEnabled,
@@ -738,12 +725,6 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MCPEnabled:                          settings.MCPEnabled,
 		PaymentEnabled:                      settings.PaymentEnabled,
 		PaymentBalanceDisabled:              settings.PaymentBalanceDisabled,
-		BillingCurrencyEnabled:              settings.BillingCurrencyEnabled,
-		BillingEngine:                       settings.BillingEngine,
-		BillingCreditsPerUSD:                settings.BillingCreditsPerUSD,
-		BillingDisplayCurrency:              settings.BillingDisplayCurrency,
-		BillingUSDToCNY:                     settings.BillingUSDToCNY,
-		BillingSettingsVersion:              settings.BillingSettingsVersion,
 		Version:                             s.version,
 		ServerTimezone:                      timezone.Name(),
 		ServerUTCOffset:                     timezone.UTCOffset(),

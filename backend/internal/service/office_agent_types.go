@@ -40,7 +40,6 @@ var (
 	ErrOfficeLeaseLost           = errors.New("office agent lease is no longer valid")
 	ErrOfficeOperationDispatched = errors.New("office agent operation was already dispatched; replay its result instead")
 	ErrOfficeBudgetExceeded      = errors.New("office agent operation budget exceeded")
-	ErrOfficeSettlementPending   = errors.New("previous office model usage is not settled yet")
 	ErrOfficeResultUnknown       = errors.New("office agent operation result needs confirmation")
 )
 
@@ -50,11 +49,10 @@ type OfficeResourceVersion struct {
 }
 
 type OfficeRunLimits struct {
-	MaxModelCalls    int   `json:"max_model_calls"`
-	MaxToolCalls     int   `json:"max_tool_calls"`
-	MaxOutputTokens  int   `json:"max_output_tokens"`
-	MaxRunSeconds    int   `json:"max_run_seconds"`
-	MaxChargeCredits int64 `json:"max_charge_credits,omitempty"`
+	MaxModelCalls   int `json:"max_model_calls"`
+	MaxToolCalls    int `json:"max_tool_calls"`
+	MaxOutputTokens int `json:"max_output_tokens"`
+	MaxRunSeconds   int `json:"max_run_seconds"`
 }
 
 type OfficeConversation struct {
@@ -95,6 +93,8 @@ type OfficeRunAdmission struct {
 	UserContent         json.RawMessage
 	InputResources      []OfficeResourceVersion
 	Limits              OfficeRunLimits
+
+	ProfileCatalogDigest string
 }
 
 type OfficeRun struct {
@@ -129,6 +129,25 @@ type OfficeRun struct {
 	UpdatedAt    time.Time         `json:"updated_at"`
 	StartedAt    *time.Time        `json:"started_at,omitempty"`
 	FinishedAt   *time.Time        `json:"finished_at,omitempty"`
+}
+
+// ForUser projects a run for the browser without the upstream model used
+// internally to resolve capabilities. Keep the stored run intact for replay.
+func (r *OfficeRun) ForUser() *OfficeRun {
+	if r == nil {
+		return nil
+	}
+	result := *r
+	var parameters map[string]json.RawMessage
+	if err := json.Unmarshal(r.Parameters, &parameters); err != nil {
+		result.Parameters = nil
+		return &result
+	}
+	if _, exists := parameters["profile_model"]; exists {
+		delete(parameters, "profile_model")
+		result.Parameters, _ = json.Marshal(parameters)
+	}
+	return &result
 }
 
 type OfficeRunLease struct {
@@ -206,6 +225,12 @@ type OfficeAgentRepository interface {
 	MarkOperationUnknown(context.Context, OfficeRunLease, string, string) error
 	AppendEvent(context.Context, OfficeRunLease, string, string, json.RawMessage) (*OfficeRunEvent, error)
 	ListEvents(context.Context, int64, string, int64, int) ([]OfficeRunEvent, error)
+}
+
+// OfficeEventSnapshotRepository returns a run's state and next event page
+// from the same database snapshot.
+type OfficeEventSnapshotRepository interface {
+	EventSnapshot(context.Context, int64, string, int64, int) (string, []OfficeRunEvent, error)
 }
 
 // OfficeChatRepository groups conversation/recovery capabilities separately from

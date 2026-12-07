@@ -111,7 +111,6 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string) => messages[key] ?? key,
-      locale: { value: 'en' },
     }),
   }
 })
@@ -160,9 +159,9 @@ function mountUsageView() {
         Select: true,
         DateRangePicker: true,
         Icon: true,
-        UsageStatsCards: chartStub,
-        UsageTable: { ...chartStub, props: ['columns', 'data'] },
-        UserErrorRequestsTable: chartStub,
+        UsageStatsCards: { name: 'UsageStatsCards', props: ['stats'], template: '<div />' },
+        UsageTable: { ...chartStub, props: ['columns'] },
+        UserErrorRequestsTable: { name: 'UserErrorRequestsTable', props: ['rows', 'total', 'loading'], template: '<div />' },
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
         EndpointDistributionChart: chartStub,
@@ -218,6 +217,59 @@ describe('user UsageView', () => {
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
   })
 
+  it('invalidates the summary when the key changes and recovers on refresh', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const cards = () => wrapper.findComponent({ name: 'UsageStatsCards' })
+    expect(cards().props('stats').total_actual_cost).toBe(0.08)
+
+    let rejectStats!: (error: Error) => void
+    getStats.mockReturnValueOnce(new Promise((_, reject) => { rejectStats = reject }))
+    const select = wrapper.findAllComponents(Select).find((item) =>
+      item.props('options').some((option: SelectOption) => option.label === 'All API Keys')
+    )!
+    select.vm.$emit('update:modelValue', 1)
+    select.vm.$emit('change', 1)
+    await flushPromises()
+    expect(cards().exists()).toBe(false)
+
+    rejectStats(new Error('timeout'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('usage.statsUnavailable')
+    getStats.mockResolvedValueOnce({ total_actual_cost: 0 })
+    await wrapper.findAll('button').find((button) => button.text() === 'Refresh')!.trigger('click')
+    await flushPromises()
+    expect(cards().props('stats').total_actual_cost).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('only accepts the current error page response and loading state', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    let resolveFirst!: (result: unknown) => void
+    let rejectSecond!: (error: Error) => void
+    let resolveLatest!: (result: unknown) => void
+    listMyErrorRequests
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve }))
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectSecond = reject }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveLatest = resolve }))
+    await wrapper.findAll('button').find((button) => button.text() === 'Error records')!.trigger('click')
+    const table = wrapper.getComponent({ name: 'UserErrorRequestsTable' })
+    table.vm.$emit('update:page', 2)
+    table.vm.$emit('update:page', 3)
+    rejectSecond(new Error('obsolete request'))
+    await flushPromises()
+    expect(table.props('loading')).toBe(true)
+    expect(showError).not.toHaveBeenCalled()
+
+    resolveLatest({ items: [{ id: 3 }], total: 55 })
+    await flushPromises()
+    resolveFirst({ items: [{ id: 1 }], total: 10 })
+    await flushPromises()
+    expect(table.props()).toMatchObject({ rows: [{ id: 3 }], total: 55, loading: false })
+    wrapper.unmount()
+  })
+
   it('loads logs, stats, model stats, and snapshot on first render', async () => {
     const wrapper = mountUsageView()
     await flushPromises()
@@ -234,25 +286,6 @@ describe('user UsageView', () => {
     expect(list).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenCalledWith(1, 100)
     expect(getAvailable).toHaveBeenCalled()
-  })
-
-  it('shows workbench search charges through the standard per-request history', async () => {
-    const row = { ...usageLog, model: 'workbench-web-search', search_provider: 'deepseek', billing_mode: 'per_request' }
-    const wrapper = mountUsageView()
-    await flushPromises()
-    query.mockResolvedValue({ items: [row], total: 1 })
-
-    const selects = wrapper.findAllComponents(Select)
-    const billingMode = selects.find(select => select.props('options').some((option: SelectOption) => option.value === 'per_request'))!
-    billingMode.vm.$emit('update:modelValue', 'per_request')
-    await wrapper.vm.$nextTick()
-    billingMode.vm.$emit('change', 'per_request')
-    await flushPromises()
-
-    expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ billing_mode: 'per_request' }), expect.anything())
-    expect(wrapper.findComponent(UsageTable).props('data')).toEqual([row])
-    expect(wrapper.text()).toContain('Export CSV')
-    wrapper.unmount()
   })
 
   it('includes API keys after the first page in both record filters and queries by the selected key', async () => {
@@ -420,7 +453,7 @@ describe('user UsageView', () => {
     expect(showSuccess).toHaveBeenCalled()
     expect(csvContent.startsWith('\uFEFF')).toBe(true)
     expect(csvContent.slice(1)).toBe([
-      'Time,API Key Name,Model,Reasoning Effort,Inbound Endpoint,IP Address,Type,Billing Mode,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Rate Multiplier,Billed Cost ($),Original Cost ($),First Token (ms),Duration (ms)',
+      'Time,API Key Name,Model,Reasoning Effort,Inbound Endpoint,IP Address,Type,Billing Mode,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Rate Multiplier,Billed Cost,Original Cost,First Token (ms),Duration (ms)',
       '2026-03-08T00:00:00Z,demo-key,gpt-5.4,-,,203.0.113.10,Sync,Token,4057,101,278272,4,1,0.09288300,0.09288300,12,345',
     ].join('\n'))
     expect(csvContent).toContain('IP Address')

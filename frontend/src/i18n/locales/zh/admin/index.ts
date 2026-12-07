@@ -9,8 +9,6 @@ import promptAudit from './promptAudit'
 import plugins from './plugins'
 import workbench from './workbench'
 import workbenchSettings from './workbenchSettings'
-import agentSettings from './agentSettings'
-import desktopReleaseStorage from './desktopReleaseStorage'
 
 export default {
   ...overview,
@@ -24,6 +22,4 @@ export default {
   ...plugins,
   ...workbench,
   ...workbenchSettings,
-  ...agentSettings,
-  ...desktopReleaseStorage,
 }

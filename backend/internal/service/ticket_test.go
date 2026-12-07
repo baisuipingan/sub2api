@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
@@ -31,7 +32,7 @@ func (r *stubTicketRepo) Create(_ context.Context, userID int64, title, priority
 		CreatedAt: time.Now(), UpdatedAt: time.Now(), MessageCount: 1,
 	}
 	r.tickets[id] = tk
-	r.messages = append(r.messages, TicketMessage{ID: id, TicketID: id, SenderID: &userID, SenderRole: TicketSenderRoleUser, Content: content})
+	r.messages = append(r.messages, TicketMessage{ID: id, TicketID: id, SenderID: &userID, SenderRole: TicketSenderRoleUser, Content: content, CreatedAt: tk.LastMessageAt})
 	return tk, nil
 }
 
@@ -78,12 +79,14 @@ func (r *stubTicketRepo) AddMessage(_ context.Context, ticketID, senderID int64,
 	return &msg, nil
 }
 
-func (r *stubTicketRepo) MarkRead(_ context.Context, _ int64, _ string) error { return nil }
+func (r *stubTicketRepo) MarkRead(_ context.Context, _ int64, _ string, _ time.Time) error {
+	return nil
+}
 
 func (r *stubTicketRepo) CountUnread(_ context.Context, _ int64, _ string) (int64, error) {
 	var n int64
 	for _, tk := range r.tickets {
-		if tk.Unread && tk.Status != TicketStatusClosed {
+		if tk.Unread {
 			n++
 		}
 	}
@@ -168,9 +171,9 @@ func TestGetDetail_Ownership(t *testing.T) {
 	if _, _, err := svc.GetDetail(context.Background(), tk.ID, 1); err != nil {
 		t.Fatalf("本人应可读: %v", err)
 	}
-	// 他人不可读
-	if _, _, err := svc.GetDetail(context.Background(), tk.ID, 2); err == nil {
-		t.Fatal("他人工单应被拒绝")
+	// 他人的工单与不存在的工单使用相同的错误响应。
+	if _, _, err := svc.GetDetail(context.Background(), tk.ID, 2); !infraerrors.IsNotFound(err) {
+		t.Fatalf("他人工单应返回不存在: %v", err)
 	}
 	// 管理端（userID=0）可读
 	if _, _, err := svc.GetDetail(context.Background(), tk.ID, 0); err != nil {
@@ -211,13 +214,13 @@ func TestReplyAsUser_SetsPending(t *testing.T) {
 	}
 }
 
-func TestReplyAsUser_OtherUserForbidden(t *testing.T) {
+func TestReplyAsUser_OtherUserNotFound(t *testing.T) {
 	repo := newStubTicketRepo()
 	svc := NewTicketService(repo)
 	tk, _ := svc.Create(context.Background(), 1, "标题", "内容", "")
 
-	if _, err := svc.ReplyAsUser(context.Background(), tk.ID, 2, "插播"); err == nil {
-		t.Fatal("他人不应能回复")
+	if _, err := svc.ReplyAsUser(context.Background(), tk.ID, 2, "插播"); !infraerrors.IsNotFound(err) {
+		t.Fatalf("他人工单应返回不存在: %v", err)
 	}
 }
 
@@ -280,7 +283,7 @@ func TestUnreadCount_AdminReplyMarksUserUnread(t *testing.T) {
 	}
 }
 
-func TestUnreadCount_ExcludesClosed(t *testing.T) {
+func TestUnreadCount_IncludesClosedWithUnreadReply(t *testing.T) {
 	repo := newStubTicketRepo()
 	svc := NewTicketService(repo)
 	tk, _ := svc.Create(context.Background(), 1, "标题", "内容", "")
@@ -288,8 +291,8 @@ func TestUnreadCount_ExcludesClosed(t *testing.T) {
 	_, _ = svc.UpdateStatus(context.Background(), tk.ID, TicketStatusClosed)
 
 	n, _ := svc.UnreadCount(context.Background(), 1)
-	if n != 0 {
-		t.Fatalf("已关闭工单不应计入未读，实际=%d", n)
+	if n != 1 {
+		t.Fatalf("关闭工单不应清除未读回复的提醒，实际=%d", n)
 	}
 }
 

@@ -61,40 +61,11 @@ func (reversibleEncryptor) Decrypt(ciphertext string) (string, error) {
 	return rest, nil
 }
 
-type recordingStorage struct {
-	saved      []string
-	probeCalls int
-	probeErr   error
-}
+type recordingStorage struct{ saved []string }
 
 func (s *recordingStorage) Save(_ context.Context, key, _ string, _ []byte) (string, error) {
 	s.saved = append(s.saved, key)
 	return "https://cdn.example.com/" + key, nil
-}
-
-func (s *recordingStorage) ProbeReadWriteDelete(context.Context) error {
-	s.probeCalls++
-	return s.probeErr
-}
-
-func TestImageStorageGalleryConnectionProbe(t *testing.T) {
-	repo := newStubSettingRepo()
-	backup := NewBackupService(repo, &config.Config{Totp: config.TotpConfig{EncryptionKeyConfigured: true}}, reversibleEncryptor{}, nil, nil)
-	storage := &recordingStorage{}
-	settings := NewImageStorageSettingService(repo, reversibleEncryptor{}, backup,
-		func(context.Context, *config.ImageStorageConfig) (ImageStorage, error) { return storage, nil },
-		config.ImageStorageConfig{})
-	in := ImageStorageSettings{StudioGalleryEnabled: true, Bucket: "gallery", Endpoint: "https://s3.test", Region: "auto", AccessKeyID: "ak", SecretAccessKey: "enc:secret"}
-	require.NoError(t, settings.TestConnection(context.Background(), in))
-	require.Equal(t, 1, storage.probeCalls)
-	storage.probeErr = errors.New("read permission denied")
-	require.ErrorContains(t, settings.TestConnection(context.Background(), in), "read permission denied")
-	in.StudioGalleryEnabled = false
-	require.NoError(t, settings.TestConnection(context.Background(), in))
-	require.Equal(t, 2, storage.probeCalls)
-	in.StudioGalleryEnabled = true
-	in.PublicBaseURL = "https://public.example"
-	require.ErrorIs(t, settings.TestConnection(context.Background(), in), ErrGalleryPublicStorage)
 }
 
 func newImageStorageFixture(t *testing.T, fallback config.ImageStorageConfig) (*ImageStorageSettingService, *stubSettingRepo, *[]config.ImageStorageConfig) {
@@ -127,14 +98,6 @@ func seedBackupS3(t *testing.T, repo *stubSettingRepo, cfg BackupS3Config) {
 
 // The admin switch must take effect without a restart: that is the entire point
 // of moving image_storage out of config.yaml (#4542).
-func resolveImageStorageForTest(svc *ImageStorageSettingService) (*ImageResultUploader, bool) {
-	uploader, release, enabled := svc.Resolver()()
-	if release != nil {
-		release()
-	}
-	return uploader, enabled
-}
-
 func TestImageStorageSettingsToggleTakesEffectWithoutRestart(t *testing.T) {
 	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
 	ctx := context.Background()
@@ -144,102 +107,23 @@ func TestImageStorageSettingsToggleTakesEffectWithoutRestart(t *testing.T) {
 		Prefix: "backups/",
 	})
 
-	uploader, enabled := resolveImageStorageForTest(svc)
+	uploader, enabled := svc.resolve()
 	require.False(t, enabled, "disabled until an admin turns it on")
 	require.Nil(t, uploader)
 
 	_, err := svc.Update(ctx, ImageStorageSettings{Enabled: true, ReuseBackupS3: true})
 	require.NoError(t, err)
 
-	uploader, enabled = resolveImageStorageForTest(svc)
+	uploader, enabled = svc.resolve()
 	require.True(t, enabled, "saving the setting must enable the feature immediately")
 	require.NotNil(t, uploader)
 
 	_, err = svc.Update(ctx, ImageStorageSettings{Enabled: false, ReuseBackupS3: true})
 	require.NoError(t, err)
-	_, enabled = resolveImageStorageForTest(svc)
+	_, enabled = svc.resolve()
 	require.False(t, enabled, "turning it back off must also apply immediately")
 
 	require.Len(t, *built, 1, "the S3 client is built only when the feature is on")
-}
-
-func TestAsyncImageStorageBindingPinsTargetUntilTaskFinishes(t *testing.T) {
-	settings, _, _ := newImageStorageFixture(t, config.ImageStorageConfig{})
-	ctx := context.Background()
-	_, err := settings.Update(ctx, ImageStorageSettings{
-		Enabled: true, Bucket: "original-images", Endpoint: "https://s3.example.test",
-		Region: "auto", AccessKeyID: "ak", SecretAccessKey: "sk",
-	})
-	require.NoError(t, err)
-	uploader, release, enabled := settings.Resolver()()
-	require.True(t, enabled)
-	require.NotNil(t, uploader)
-	require.NotNil(t, release)
-	defer release()
-
-	_, err = settings.Update(ctx, ImageStorageSettings{
-		Enabled: true, Bucket: "different-images", Endpoint: "https://s3.example.test",
-		Region: "auto", AccessKeyID: "ak",
-	})
-	require.ErrorIs(t, err, ErrAsyncImageStorageTargetInUse)
-	_, err = settings.Update(ctx, ImageStorageSettings{
-		Enabled: true, Bucket: "original-images", Endpoint: "https://s3.example.test",
-		Region: "auto", AccessKeyID: "ak", Prefix: "new-prefix/",
-	})
-	require.NoError(t, err, "a pinned job keeps its original prefix; new jobs may use another")
-	_, err = settings.Update(ctx, ImageStorageSettings{
-		Enabled: false, Bucket: "original-images", Endpoint: "https://s3.example.test",
-		Region: "auto", AccessKeyID: "ak", Prefix: "new-prefix/",
-	})
-	require.NoError(t, err, "disabling admissions must not block accepted jobs")
-	_, _, enabled = settings.Resolver()()
-	require.False(t, enabled)
-
-	release()
-	_, err = settings.Update(ctx, ImageStorageSettings{
-		Enabled: true, Bucket: "different-images", Endpoint: "https://s3.example.test",
-		Region: "auto", AccessKeyID: "ak",
-	})
-	require.NoError(t, err, "target can change after accepted tasks finish")
-}
-
-func TestBackupS3TargetChangeRespectsNativeAsyncBinding(t *testing.T) {
-	settings, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
-	ctx := context.Background()
-	seedBackupS3(t, repo, BackupS3Config{
-		Endpoint: "https://original-s3.test", Region: "auto", Bucket: "backups",
-		AccessKeyID: "ak", SecretAccessKey: "sk", Prefix: "backups/",
-	})
-	_, err := settings.Update(ctx, ImageStorageSettings{
-		Enabled: true, ReuseBackupS3: true, Bucket: "images", Prefix: "images/",
-	})
-	require.NoError(t, err)
-	_, release, enabled := settings.Resolver()()
-	require.True(t, enabled)
-	defer release()
-	require.Len(t, *built, 1)
-
-	_, err = settings.backup.UpdateS3Config(ctx, BackupS3Config{
-		Endpoint: "https://different-s3.test", Region: "auto", Bucket: "backups",
-		AccessKeyID: "ak", SecretAccessKey: "sk", Prefix: "backups/",
-	})
-	require.ErrorIs(t, err, ErrAsyncImageStorageTargetInUse)
-	_, err = settings.backup.UpdateS3Config(ctx, BackupS3Config{
-		Endpoint: "https://original-s3.test", Region: "auto", Bucket: "backups",
-		AccessKeyID: "ak", SecretAccessKey: "sk", Prefix: "new-backups/",
-	})
-	require.NoError(t, err, "backup prefix may change without moving the image bucket")
-	_, nextRelease, enabled := settings.Resolver()()
-	require.True(t, enabled)
-	nextRelease()
-	require.Len(t, *built, 2, "the new admission must rebuild after backup settings change")
-
-	release()
-	_, err = settings.backup.UpdateS3Config(ctx, BackupS3Config{
-		Endpoint: "https://different-s3.test", Region: "auto", Bucket: "backups",
-		AccessKeyID: "ak", SecretAccessKey: "sk", Prefix: "new-backups/",
-	})
-	require.NoError(t, err, "target can change once all accepted jobs have completed")
 }
 
 func TestImageStorageSettingsReuseBackupCredentials(t *testing.T) {
@@ -253,7 +137,7 @@ func TestImageStorageSettingsReuseBackupCredentials(t *testing.T) {
 
 	_, err := svc.Update(ctx, ImageStorageSettings{Enabled: true, ReuseBackupS3: true, Prefix: "images"})
 	require.NoError(t, err)
-	_, enabled := resolveImageStorageForTest(svc)
+	_, enabled := svc.resolve()
 	require.True(t, enabled)
 
 	require.Len(t, *built, 1)
@@ -295,7 +179,7 @@ func TestImageStorageSettingsOwnCredentialsAreEncryptedAndMasked(t *testing.T) {
 	require.Empty(t, fetched.SecretAccessKey)
 	require.True(t, svc.SecretConfigured(ctx))
 
-	_, enabled := resolveImageStorageForTest(svc)
+	_, enabled := svc.resolve()
 	require.True(t, enabled)
 	require.Equal(t, "super-secret", (*built)[0].SecretAccessKey, "the stored secret must be decrypted before use")
 
@@ -305,7 +189,7 @@ func TestImageStorageSettingsOwnCredentialsAreEncryptedAndMasked(t *testing.T) {
 		Endpoint: "https://acct.r2.cloudflarestorage.com", AccessKeyID: "ak",
 	})
 	require.NoError(t, err)
-	resolveImageStorageForTest(svc)
+	svc.resolve()
 	require.Equal(t, "super-secret", (*built)[1].SecretAccessKey)
 }
 
@@ -344,7 +228,7 @@ func TestImageStorageSettingsIncompleteStaysDisabled(t *testing.T) {
 	_, err := svc.Update(ctx, ImageStorageSettings{Enabled: true, Bucket: "my-images"})
 	require.NoError(t, err)
 
-	_, enabled := resolveImageStorageForTest(svc)
+	_, enabled := svc.resolve()
 	require.False(t, enabled, "missing credentials must not enable the feature")
 	require.Empty(t, *built, "no client is built from an incomplete configuration")
 }
@@ -358,7 +242,7 @@ func TestImageStorageSettingsFallBackToConfigFile(t *testing.T) {
 		Prefix: "images/", MaxDownloadByte: 1024,
 	})
 
-	_, enabled := resolveImageStorageForTest(svc)
+	_, enabled := svc.resolve()
 	require.True(t, enabled, "config.yaml still enables the feature when nothing is stored yet")
 	require.Equal(t, "yaml-bucket", (*built)[0].Bucket)
 

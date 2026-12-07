@@ -13,9 +13,9 @@ function read(rel: string) {
 }
 
 describe('channel-monitor-v2 design system structure', () => {
-  it('user ChannelStatus V2 shell uses page-header, card, btn, tabs utilities', () => {
-    // Route wrapper may switch V1/V2; design chrome lives on the V2 implementation.
-    const src = read('views/user/ChannelStatusV2View.vue')
+  it('admin MonitorDiagnosticsView preserves Ops elevation and chart utilities', () => {
+    // 原 V2 深度排障看板迁至管理端，保持结构与样式契约不变
+    const src = read('features/channel-monitor-v2/MonitorDiagnosticsView.vue')
     expect(src).toContain('page-header')
     expect(src).toContain('page-title')
     expect(src).toContain('class="card')
@@ -43,6 +43,28 @@ describe('channel-monitor-v2 design system structure', () => {
     expect(src).toContain("trendView")
     expect(src).toContain("'platform_group'")
     expect(src).toContain('MonitorTrendChart')
+  })
+
+  it('user ChannelStatusV2View follows Krill × OxaPay minimal card layout', () => {
+    const src = read('views/user/ChannelStatusV2View.vue')
+    expect(src).not.toContain('bar-quiet')
+    expect(src).not.toContain('krill-bar-tooltip')
+    expect(src).not.toContain(':global(.dark)')
+    expect(src).toContain('bar-healthy')
+    expect(src).toContain('bar-warning')
+    expect(src).toContain('bar-critical')
+    expect(src).toContain('ProviderIcon')
+    expect(src).toContain("'platform_group_model'")
+  })
+
+  it('monitor & layout views do not use :global(.dark) in scoped styles', () => {
+    for (const rel of [
+      'features/channel-monitor-v2/RelayPulseMatrix.vue',
+      'components/layout/CommandLight.vue',
+      'views/KeyUsageView.vue',
+    ]) {
+      expect(read(rel)).not.toContain(':global(.dark)')
+    }
   })
 
   it('RelayPulseMatrix uses card chrome, matrix scroll, and hover tooltips (no click modal)', () => {

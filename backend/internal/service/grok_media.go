@@ -32,8 +32,8 @@ const (
 	GrokMediaEndpointVideoStatus       GrokMediaEndpoint = "video_status"
 	GrokMediaEndpointVideoContent      GrokMediaEndpoint = "video_content"
 
-	grokMediaLegacyEditSourceImages = 3
-	grokMediaMaxEditSourceImages    = 5
+	// Official xAI Imagine image-edit limit.
+	grokMediaMaxEditSourceImages = 5
 )
 
 type GrokMediaInputValidationError struct {
@@ -135,11 +135,6 @@ func ParseGrokMediaRequest(contentType string, body []byte) GrokMediaRequestInfo
 		parseGrokMediaJSONRequest(body, &info)
 	} else {
 		parseGrokMediaMultipartRequest(contentType, body, &info)
-	}
-	if info.Size == "" && info.ImageResolution != "" {
-		// Keep native resolution available to billing without adding a size field
-		// to the forwarded JSON body.
-		info.Size = imageSizeForCompatibleResolution(info.ImageResolution)
 	}
 	info.Model = strings.TrimSpace(info.Model)
 	info.Prompt = strings.TrimSpace(info.Prompt)
@@ -687,15 +682,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		return nil, err
 	}
 
-	editModel := ""
-	if endpoint == GrokMediaEndpointImagesEdits {
-		info := ParseGrokMediaRequest(contentType, body)
-		editModel = NormalizeGrokMediaModelForEndpoint(endpoint, info.Model, info.HasInputImage())
-		if mapped := strings.TrimSpace(account.GetMappedModel(editModel)); mapped != "" {
-			editModel = mapped
-		}
-	}
-	body, contentType, err = prepareGrokMediaForwardBody(endpoint, body, contentType, editModel)
+	body, contentType, err = prepareGrokMediaForwardBody(endpoint, body, contentType)
 	if err != nil {
 		return nil, err
 	}
@@ -744,7 +731,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		upstreamReq.Header.Set("Content-Type", contentType)
 	}
 	// 账号级请求头覆写最后应用，配置值优先于内置默认头。
-	account.ApplyHeaderOverrides(upstreamReq.Header)
+	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -848,7 +835,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(statusURL) {
 		applyGrokCLIHeaders(statusReq.Header)
 	}
-	account.ApplyHeaderOverrides(statusReq.Header)
+	account.ApplyHeaderOverrides(statusReq.Context(), statusReq.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -911,7 +898,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		if account.IsGrokOAuth() && isGrokCLIProxyTarget(contentURL) {
 			applyGrokCLIHeaders(contentReq.Header)
 		}
-		account.ApplyHeaderOverrides(contentReq.Header)
+		account.ApplyHeaderOverrides(contentReq.Context(), contentReq.Header)
 	}
 
 	contentResp, err := s.httpUpstream.Do(contentReq, proxyURL, account.ID, account.Concurrency)
@@ -979,22 +966,12 @@ func isGrokCLIProxyTarget(rawURL string) bool {
 	return err == nil && strings.EqualFold(parsed.Hostname(), "cli-chat-proxy.grok.com")
 }
 
-func grokMediaEditSourceImageLimit(model string) int {
-	// The documented five-image contract belongs to 2.0. Preserve the existing
-	// three-image limit for legacy models and unrecognized provider aliases.
-	if strings.EqualFold(strings.TrimSpace(model), "grok-imagine-image-2.0") {
-		return grokMediaMaxEditSourceImages
-	}
-	return grokMediaLegacyEditSourceImages
-}
-
-func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, contentType, model string) ([]byte, string, error) {
+func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, contentType string) ([]byte, string, error) {
 	if endpoint != GrokMediaEndpointImagesEdits {
 		return body, contentType, nil
 	}
-	maxSources := grokMediaEditSourceImageLimit(model)
 	if gjson.ValidBytes(body) {
-		out, err := normalizeGrokMediaJSONImageRefs(body, maxSources)
+		out, err := normalizeGrokMediaJSONImageRefs(body)
 		return out, contentType, err
 	}
 	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
@@ -1036,13 +1013,14 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 		}
 		images = append(images, grokMediaImageObject(dataURL))
 	}
-	if len(images) > maxSources {
-		return nil, "", &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", maxSources)}
+	if len(images) > grokMediaMaxEditSourceImages {
+		return nil, "", &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", grokMediaMaxEditSourceImages)}
 	}
-	if len(images) == 1 {
+	if len(images) > 0 {
 		payload["image"] = images[0]
-	} else if len(images) > 1 {
-		payload["images"] = images
+		if len(images) > 1 {
+			payload["images"] = images
+		}
 	}
 
 	maskImageURL := strings.TrimSpace(info.MaskImageURL)
@@ -1064,10 +1042,10 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 	return out, "application/json", nil
 }
 
-func normalizeGrokMediaJSONImageRefs(body []byte, maxSources int) ([]byte, error) {
+func normalizeGrokMediaJSONImageRefs(body []byte) ([]byte, error) {
 	info := ParseGrokMediaRequest("application/json", body)
-	if len(info.InputImageURLs) > maxSources {
-		return nil, &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", maxSources)}
+	if len(info.InputImageURLs) > grokMediaMaxEditSourceImages {
+		return nil, &GrokMediaInputValidationError{Reason: fmt.Sprintf("a maximum of %d source images is supported for image edits", grokMediaMaxEditSourceImages)}
 	}
 	out := body
 	var err error

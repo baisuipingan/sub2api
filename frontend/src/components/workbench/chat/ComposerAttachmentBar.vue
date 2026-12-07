@@ -1,5 +1,5 @@
 <template>
-  <div v-if="attachments.length || editTarget || uploading" class="bs-composer-attachments">
+  <div v-if="attachments.length || editTarget || uploading || preparingAttachments" class="bs-composer-attachments">
     <div class="bs-composer-attachment-frame">
       <button v-if="canLeft" type="button" class="bs-composer-attachment-arrow is-left" aria-label="向左查看附件" @click="page(-1)"><Icon name="chevronLeft" size="sm" /></button>
       <div ref="rail" class="bs-composer-attachment-rail" @scroll.passive="updateEdges">
@@ -13,7 +13,7 @@
           <span class="bs-composer-resource-body"><span class="bs-composer-resource-name" :title="file.name">{{ file.name }}</span><span class="bs-composer-resource-meta">{{ description(file) }}</span></span>
           <button type="button" class="bs-composer-resource-remove" :disabled="disabled" :aria-label="`移除${file.name}`" @click="emit('remove', file.version_id)"><Icon name="x" size="xs" /></button>
         </div>
-        <div v-if="uploading" class="bs-composer-chip" role="status"><span class="bs-composer-resource-icon"><Icon name="refresh" class="bs-chat-spin" size="lg" /></span><span class="bs-composer-resource-body"><span class="bs-composer-resource-name">正在上传文件…</span><span class="bs-composer-resource-meta">上传完成后即可发送</span></span></div>
+        <div v-if="uploading || preparingAttachments" class="bs-composer-chip" role="status"><span class="bs-composer-resource-icon"><Icon name="refresh" class="bs-chat-spin" size="lg" /></span><span class="bs-composer-resource-body"><span class="bs-composer-resource-name">{{ preparingAttachments ? '正在读取附件…' : '正在上传文件…' }}</span></span></div>
       </div>
       <div v-if="canLeft" class="bs-composer-attachment-fade is-left"></div><div v-if="canRight" class="bs-composer-attachment-fade is-right"></div>
       <button v-if="canRight" type="button" class="bs-composer-attachment-arrow is-right" aria-label="向右查看附件" @click="page(1)"><Icon name="chevronRight" size="sm" /></button>
@@ -25,7 +25,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { ChatResource } from '@/types/workbenchChat'
-const props = defineProps<{ attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; uploading?: boolean }>()
+const props = defineProps<{ attachments: ChatResource[]; editTarget?: { version_id: string; name: string } | null; disabled?: boolean; uploading?: boolean; preparingAttachments?: boolean }>()
 const emit = defineEmits<{ remove: [id: string]; clearEdit: [] }>()
 const rail = ref<HTMLElement | null>(null), canLeft = ref(false), canRight = ref(false)
 let observer: ResizeObserver | undefined
@@ -34,7 +34,7 @@ function updateEdges() { if (rail.value) { canLeft.value = rail.value.scrollLeft
 function page(direction: number) { const element = rail.value; if (element) element.scrollBy({ left: direction * element.clientWidth, behavior: 'smooth' }) }
 function onWheel(event: WheelEvent) { const element = rail.value; if (!element || element.scrollWidth <= element.clientWidth) return; const delta = Math.abs(event.deltaY) > Math.abs(event.deltaX) ? event.deltaY : event.deltaX; if (delta) { event.preventDefault(); element.scrollLeft += delta; updateEdges() } }
 function observe() { observer?.disconnect(); if (rail.value) { observer?.observe(rail.value); rail.value.addEventListener('wheel', onWheel, { passive: false }) } updateEdges() }
-watch(() => [props.attachments.at(-1)?.version_id, props.editTarget?.version_id, props.uploading], async () => { await nextTick(); observe(); rail.value?.scrollTo?.({ left: rail.value.scrollWidth, behavior: 'smooth' }); updateEdges() })
+watch(() => [props.attachments.at(-1)?.version_id, props.editTarget?.version_id, props.uploading, props.preparingAttachments], async () => { await nextTick(); observe(); rail.value?.scrollTo?.({ left: rail.value.scrollWidth, behavior: 'smooth' }); updateEdges() })
 onMounted(() => { if (typeof ResizeObserver !== 'undefined') observer = new ResizeObserver(updateEdges); observe() })
 onBeforeUnmount(() => { observer?.disconnect(); rail.value?.removeEventListener('wheel', onWheel) })
 </script>

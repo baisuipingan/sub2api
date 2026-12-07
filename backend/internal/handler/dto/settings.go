@@ -7,6 +7,15 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+// MediaBarItem is one icon on the left contact rail.
+type MediaBarItem struct {
+	ID        string `json:"id"`
+	Icon      string `json:"icon"`
+	Label     string `json:"label"`
+	URL       string `json:"url"`
+	SortOrder int    `json:"sort_order"`
+}
+
 // CustomMenuItem represents a user-configured custom menu entry.
 type CustomMenuItem struct {
 	ID             string `json:"id"`
@@ -149,26 +158,25 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string `json:"google_oauth_redirect_url"`
 	GoogleOAuthFrontendRedirectURL    string `json:"google_oauth_frontend_redirect_url"`
 
-	SiteName                    string `json:"site_name"`
-	SiteLogo                    string `json:"site_logo"`
-	SiteSubtitle                string `json:"site_subtitle"`
-	APIBaseURL                  string `json:"api_base_url"`
-	ContactInfo                 string `json:"contact_info"`
-	DocURL                      string `json:"doc_url"`
-	HomeContent                 string `json:"home_content"`
-	CompactHomeEnabled          bool   `json:"compact_home_enabled"`
-	HideCcsImportButton         bool   `json:"hide_ccs_import_button"`
-	PurchaseSubscriptionEnabled bool   `json:"purchase_subscription_enabled"`
-	PurchaseSubscriptionURL     string `json:"purchase_subscription_url"`
-	// 充值按钮跳转配置
-	RechargeLinkMode     string           `json:"recharge_link_mode"`
-	RechargeCustomURL    string           `json:"recharge_custom_url"`
-	ImageStudioEnabled   bool             `json:"image_studio_enabled"`
-	ImageStudioGroupID   int64            `json:"image_studio_group_id"`
-	TableDefaultPageSize int              `json:"table_default_page_size"`
-	TablePageSizeOptions []int            `json:"table_page_size_options"`
-	CustomMenuItems      []CustomMenuItem `json:"custom_menu_items"`
-	CustomEndpoints      []CustomEndpoint `json:"custom_endpoints"`
+	SiteName                    string           `json:"site_name"`
+	SiteLogo                    string           `json:"site_logo"`
+	SiteSubtitle                string           `json:"site_subtitle"`
+	APIBaseURL                  string           `json:"api_base_url"`
+	ContactInfo                 string           `json:"contact_info"`
+	DocURL                      string           `json:"doc_url"`
+	HomeContent                 string           `json:"home_content"`
+	CompactHomeEnabled          bool             `json:"compact_home_enabled"`
+	HideCcsImportButton         bool             `json:"hide_ccs_import_button"`
+	PurchaseSubscriptionEnabled bool             `json:"purchase_subscription_enabled"`
+	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`
+	RechargeLinkMode            string           `json:"recharge_link_mode"`
+	RechargeCustomURL           string           `json:"recharge_custom_url"`
+	TableDefaultPageSize        int              `json:"table_default_page_size"`
+	TablePageSizeOptions        []int            `json:"table_page_size_options"`
+	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
+	MediaBarEnabled             bool             `json:"media_bar_enabled"`
+	MediaBarItems               []MediaBarItem   `json:"media_bar_items"`
+	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
 	DefaultConcurrency           int                          `json:"default_concurrency"`
 	DefaultBalance               float64                      `json:"default_balance"`
@@ -407,11 +415,11 @@ type PublicSettings struct {
 	PurchaseSubscriptionURL             string                   `json:"purchase_subscription_url"`
 	RechargeLinkMode                    string                   `json:"recharge_link_mode"`
 	RechargeCustomURL                   string                   `json:"recharge_custom_url"`
-	ImageStudioEnabled                  bool                     `json:"image_studio_enabled"`
-	ImageStudioGroupID                  int64                    `json:"image_studio_group_id"`
 	TableDefaultPageSize                int                      `json:"table_default_page_size"`
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
+	MediaBarEnabled                     bool                     `json:"media_bar_enabled"`
+	MediaBarItems                       []MediaBarItem           `json:"media_bar_items"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
@@ -429,14 +437,8 @@ type PublicSettings struct {
 	// PaymentBalanceDisabled mirrors the payment-config BALANCE_PAYMENT_DISABLED switch so the
 	// user shell can derive the site billing mode (recharge & subscription / recharge only /
 	// subscription only) before any authenticated checkout call.
-	PaymentBalanceDisabled bool    `json:"payment_balance_disabled"`
-	BillingCurrencyEnabled bool    `json:"billing_currency_enabled"`
-	BillingEngine          string  `json:"billing_engine"`
-	BillingCreditsPerUSD   int64   `json:"billing_credits_per_usd"`
-	BillingDisplayCurrency string  `json:"billing_display_currency"`
-	BillingUSDToCNY        float64 `json:"billing_usd_to_cny"`
-	BillingSettingsVersion int64   `json:"billing_settings_version"`
-	Version                string  `json:"version"`
+	PaymentBalanceDisabled bool   `json:"payment_balance_disabled"`
+	Version                string `json:"version"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移，如 "Asia/Shanghai" / "+08:00"）。
 	// 高峰时段等按服务器本地时间判定的窗口，前端展示时据此标注，避免用户按浏览器本地时间误读。
 	ServerTimezone              string  `json:"server_timezone"`
@@ -606,6 +608,36 @@ type PreviewEmailTemplateRequest struct {
 type EmailTemplatePreviewResponse struct {
 	Subject string `json:"subject"`
 	HTML    string `json:"html"`
+}
+
+// ParseMediaBarItems parses a JSON string into media bar rows.
+// Returns an empty slice on empty or invalid input.
+func ParseMediaBarItems(raw string) []MediaBarItem {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return []MediaBarItem{}
+	}
+	var items []MediaBarItem
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return []MediaBarItem{}
+	}
+	if items == nil {
+		return []MediaBarItem{}
+	}
+	return items
+}
+
+// PublicMediaBar hides the rail unless it is enabled and at least one row has
+// a built-in icon plus an absolute http(s) link.
+func PublicMediaBar(enabled bool, raw string) (bool, []MediaBarItem) {
+	if !enabled {
+		return false, []MediaBarItem{}
+	}
+	items := ParseMediaBarItems(string(service.DisplayableMediaBarJSON(raw)))
+	if len(items) == 0 {
+		return false, []MediaBarItem{}
+	}
+	return true, items
 }
 
 // ParseCustomMenuItems parses a JSON string into a slice of CustomMenuItem.

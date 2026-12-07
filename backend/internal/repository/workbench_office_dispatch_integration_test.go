@@ -30,7 +30,10 @@ func TestWorkbenchOfficeDispatchReservesCapacityAndKeepsAttemptOwnership(t *test
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM workbench_office_nodes WHERE id IN ($1,$2)`, nodes[0], nodes[1])
 	})
 	for _, key := range keys {
-		job, err := repo.QueueOfficeDispatch(ctx, service.OfficeDispatch{Key: key, RunID: uuid.NewString(), UserID: 1})
+		agent, input := officeTestAdmission(t)
+		_, _, err := agent.AdmitRun(ctx, input)
+		require.NoError(t, err)
+		job, err := repo.QueueOfficeDispatch(ctx, service.OfficeDispatch{Key: key, RunID: input.RunID, UserID: input.UserID})
 		require.NoError(t, err)
 		require.Equal(t, "waiting", job.State)
 	}

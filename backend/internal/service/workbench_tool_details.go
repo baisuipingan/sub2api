@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"path"
 	"strings"
@@ -12,10 +11,11 @@ import (
 )
 
 type WorkbenchToolSummary struct {
-	ID    string `json:"id"`
-	Name  string `json:"name,omitempty"`
-	Title string `json:"title"`
-	State string `json:"state"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+	Preview string `json:"preview,omitempty"`
 }
 
 type WorkbenchToolArtifact struct {
@@ -36,25 +36,29 @@ type WorkbenchToolFile struct {
 
 type WorkbenchToolDetail struct {
 	WorkbenchToolSummary
-	Query         string                  `json:"query,omitempty"`
-	Provider      string                  `json:"provider,omitempty"`
-	ResultCount   *int                    `json:"result_count,omitempty"`
-	Source        string                  `json:"source,omitempty"`
-	FileName      string                  `json:"file_name,omitempty"`
-	SourceVersion string                  `json:"source_version_id,omitempty"`
-	Scope         string                  `json:"scope,omitempty"`
-	DurationMS    *int64                  `json:"duration_ms,omitempty"`
-	Replacements  *int                    `json:"replacements,omitempty"`
-	CellsChanged  *int                    `json:"cells_changed,omitempty"`
-	Calculated    *int                    `json:"calculated,omitempty"`
-	FormulaErrors *int                    `json:"formula_errors,omitempty"`
-	Processed     *int                    `json:"processed,omitempty"`
-	Skipped       *int                    `json:"skipped,omitempty"`
-	Failed        *int                    `json:"failed,omitempty"`
-	ErrorMessage  string                  `json:"error_message,omitempty"`
-	Artifacts     []WorkbenchToolArtifact `json:"artifacts,omitempty"`
-	Files         []WorkbenchToolFile     `json:"files,omitempty"`
-	SearchCharge  *WorkbenchSearchCharge  `json:"search_charge,omitempty"`
+	Query         string                     `json:"query,omitempty"`
+	Provider      string                     `json:"provider,omitempty"`
+	ResultCount   *int                       `json:"result_count,omitempty"`
+	Source        string                     `json:"source,omitempty"`
+	FileName      string                     `json:"file_name,omitempty"`
+	SourceVersion string                     `json:"source_version_id,omitempty"`
+	Scope         string                     `json:"scope,omitempty"`
+	DurationMS    *int64                     `json:"duration_ms,omitempty"`
+	Replacements  *int                       `json:"replacements,omitempty"`
+	CellsChanged  *int                       `json:"cells_changed,omitempty"`
+	Calculated    *int                       `json:"calculated,omitempty"`
+	FormulaErrors *int                       `json:"formula_errors,omitempty"`
+	Processed     *int                       `json:"processed,omitempty"`
+	Skipped       *int                       `json:"skipped,omitempty"`
+	Failed        *int                       `json:"failed,omitempty"`
+	ErrorMessage  string                     `json:"error_message,omitempty"`
+	Artifacts     []WorkbenchToolArtifact    `json:"artifacts,omitempty"`
+	Files         []WorkbenchToolFile        `json:"files,omitempty"`
+	SearchCharge  *WorkbenchToolSearchCharge `json:"search_charge,omitempty"`
+}
+
+type WorkbenchToolSearchCharge struct {
+	AmountUSD float64 `json:"amount_usd"`
 }
 
 // WorkbenchToolProjection retains display metadata when the original tool
@@ -161,23 +165,40 @@ func workbenchToolState(run OfficeRun, operation OfficeOperation, receipt toolRe
 // WorkbenchToolOperationSummary is also used by the journal's live event writer.
 func WorkbenchToolOperationSummary(run OfficeRun, operation OfficeOperation) WorkbenchToolSummary {
 	if operation.ToolProjection != nil {
-		summary := operation.ToolProjection.Detail.WorkbenchToolSummary
+		detail := operation.ToolProjection.Detail
+		summary := detail.WorkbenchToolSummary
 		summary.ID = operation.ID
 		summary.Title = workbenchToolTitle(summary.Name)
+		summary.Preview = workbenchToolNetworkPreview(summary.Name, detail.Query, detail.Source)
 		if operation.State != OfficeOperationCompleted {
 			summary.State = workbenchToolState(run, operation, toolReceipt{})
 		}
 		return summary
 	}
-	var input struct {
-		Tool string `json:"tool"`
-	}
+	summary, input, receipt := readWorkbenchToolOperation(run, operation)
+	query, source := input.networkDisplay(summary.Name, receipt)
+	summary.Preview = workbenchToolNetworkPreview(summary.Name, query, source)
+	return summary
+}
+
+func readWorkbenchToolOperation(run OfficeRun, operation OfficeOperation) (WorkbenchToolSummary, workbenchToolInput, toolReceipt) {
+	var input workbenchToolInput
 	_ = json.Unmarshal(operation.Input, &input)
 	var receipt toolReceipt
 	if operation.Result != nil {
 		_ = json.Unmarshal(operation.Result.Output, &receipt)
 	}
-	return WorkbenchToolSummary{ID: operation.ID, Name: toolSummaryText(input.Tool, 64), Title: workbenchToolTitle(input.Tool), State: workbenchToolState(run, operation, receipt)}
+	summary := WorkbenchToolSummary{
+		ID: operation.ID, Name: toolSummaryText(input.Tool, 64), Title: workbenchToolTitle(input.Tool),
+		State: workbenchToolState(run, operation, receipt),
+	}
+	return summary, input, receipt
+}
+
+type workbenchToolInput struct {
+	Tool string `json:"tool"`
+	toolArguments
+	Arguments toolArguments `json:"arguments"`
 }
 
 type toolArguments struct {
@@ -186,6 +207,35 @@ type toolArguments struct {
 	VersionID string `json:"version_id"`
 	Name      string `json:"name"`
 	Scope     string `json:"scope"`
+}
+
+func (input workbenchToolInput) networkDisplay(name string, receipt toolReceipt) (query, source string) {
+	switch name {
+	case "web_search":
+		query = toolSummaryText(firstToolValue(input.Arguments.Query, input.Query), 300)
+	case "web_read":
+		source = toolSource(receipt.URL)
+		if source == "" {
+			source = toolSource(firstToolValue(input.Arguments.URL, input.URL))
+		}
+	}
+	return query, source
+}
+
+func workbenchToolNetworkPreview(name, query, source string) string {
+	var value string
+	switch name {
+	case "web_search":
+		value = query
+	case "web_read":
+		value = source
+	}
+	const limit = 120
+	runes := []rune(value)
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return value
 }
 
 func toolSummaryText(value string, limit int) string {
@@ -235,21 +285,84 @@ func workbenchToolErrorMessage(name string, result OfficeOperationResult, state 
 	}
 	switch result.ErrorCode {
 	case "TOOL_TIMEOUT":
-		return "工具执行超时"
+		return "工具执行超时，可以在当前会话中重试此操作"
 	case "SEARCH_TIMEOUT":
 		return "搜索供应商响应超时"
 	case "SEARCH_UNAVAILABLE":
-		return "工作台搜索供应商尚未配置"
+		return "工作台联网搜索暂不可用"
 	case "SEARCH_QUERY_INVALID":
 		return "搜索关键词无效或过长"
+	case "content_policy_violation", "prompt_guard_blocked", "prompt_guard_unavailable", "prompt_guard_invalid_response":
+		if name == "web_search" {
+			if message := toolSummaryText(result.ErrorMessage, 300); message != "" {
+				return message
+			}
+			return "搜索请求未通过内容检查"
+		}
 	case "SEARCH_INSUFFICIENT_BALANCE":
 		return "余额不足，未发起联网搜索"
 	case "SEARCH_PRICE_CHANGED":
 		return "联网搜索价格已更新，请刷新工作台后重试"
+	case "MODEL_ROUTE_CHANGED":
+		return "工作台分组已变更，请重新发送消息"
+	case "GROUP_NOT_ALLOWED":
+		return "当前账号已无法使用此工作台分组，未发起联网搜索"
+	case "SEARCH_PROVIDER_AUTH_FAILED":
+		return "搜索供应商拒绝了认证，请联系管理员检查供应商配置"
+	case "SEARCH_PROVIDER_QUOTA_EXCEEDED":
+		return "搜索供应商的额度或计费不可用，请联系管理员"
+	case "SEARCH_PROVIDER_RATE_LIMITED":
+		return "搜索供应商限制了请求频率，请稍后重试"
+	case "SEARCH_PROVIDER_UNAVAILABLE":
+		return "搜索供应商暂不可用，请稍后重试"
 	case "WEB_READ_TIMEOUT":
 		return "网页读取超时"
+	case "WEB_READ_UNAVAILABLE":
+		return "工作台网页读取暂不可用"
+	case "WEB_READ_URL_INVALID":
+		return "网页地址无效，请使用完整的 HTTP 或 HTTPS 链接"
+	case "WEB_READ_ACCESS_DENIED":
+		return "目标网站拒绝访问，请换一个公开链接"
+	case "WEB_READ_NOT_FOUND":
+		return "网页不存在或已下线，请检查链接"
+	case "WEB_READ_RATE_LIMITED":
+		return "目标网站限制了访问频率，请稍后再试"
+	case "WEB_READ_UNSUPPORTED_CONTENT":
+		return "该链接未返回可读取的网页或纯文本"
+	case "WEB_READ_TOO_LARGE":
+		return "网页内容超过读取上限"
 	case "WEB_READ_FAILED":
 		return "网页无法访问或返回了暂不支持的内容"
+	case "OFFICE_OUTPUT_EXPIRED":
+		return "办公节点上的成品已过期，请重试文档操作。"
+	case "OFFICE_FILE_UNAVAILABLE", "INPUT_UNAVAILABLE":
+		return "文件无法读取，请选用当前对话的文件或重新上传"
+	case "FILE_QUOTA_EXCEEDED":
+		return "文件存储空间已满，请删除不再需要的文件或会话后重试"
+	case "FILE_TYPE_INVALID":
+		return "文件格式不符合此工具的要求"
+	case "FILE_STORAGE_UNAVAILABLE":
+		return "文件存储暂时不可用"
+	case "FILE_TOO_LARGE":
+		return "文件超过服务可处理的大小"
+	case "TOOL_RESULT_TOO_LARGE":
+		return "工具结果过大，请缩小读取范围后重试"
+	case "INVALID_ARGUMENT":
+		return "文件或工具参数无法处理，请检查文件版本和操作要求"
+	case "INVALID_DOCUMENT":
+		return "文档格式或内容无法处理，请检查文件后重新上传"
+	case "NO_MATCH":
+		return "没有找到要替换的内容，请核对原文后重试"
+	case "NO_DOCUMENTS_CHANGED":
+		return "这次批量操作没有成功修改任何 Word 文件，请检查压缩包和替换条件"
+	case "VERIFY_FAILED":
+		return "无法核对修改结果，请检查输入文档后重试"
+	case "CALC_UNAVAILABLE":
+		return "表格公式重算暂不可用"
+	case "CALC_FAILED":
+		return "表格公式重算失败，请检查工作簿后重试"
+	case "UNSUPPORTED_FORMULA":
+		return "工作簿包含外部引用，请移除外部引用后重试公式重算"
 	case "WORKER_BUSY", "OFFICE_WORKER_BUSY":
 		return "办公服务繁忙"
 	case "FILE_CONFLICT", "OFFICE_VERSION_CONFLICT":
@@ -269,28 +382,22 @@ func workbenchToolErrorMessage(name string, result OfficeOperationResult, state 
 }
 
 func workbenchToolDetail(run OfficeRun, operation OfficeOperation) WorkbenchToolDetail {
-	summary := WorkbenchToolOperationSummary(run, operation)
 	if operation.ToolProjection != nil {
 		detail := operation.ToolProjection.Detail
-		detail.WorkbenchToolSummary = summary
+		detail.WorkbenchToolSummary = WorkbenchToolOperationSummary(run, operation)
 		detail.DurationMS = workbenchToolDuration(operation)
 		return detail
 	}
+	summary, args, receipt := readWorkbenchToolOperation(run, operation)
 	detail := WorkbenchToolDetail{WorkbenchToolSummary: summary, DurationMS: workbenchToolDuration(operation)}
-	var args struct {
-		toolArguments
-		Arguments toolArguments `json:"arguments"`
-	}
-	_ = json.Unmarshal(operation.Input, &args)
-	var receipt toolReceipt
+	detail.Query, detail.Source = args.networkDisplay(detail.Name, receipt)
+	detail.Preview = workbenchToolNetworkPreview(detail.Name, detail.Query, detail.Source)
 	if operation.Result != nil {
-		_ = json.Unmarshal(operation.Result.Output, &receipt)
 		detail.ErrorMessage = workbenchToolErrorMessage(detail.Name, *operation.Result, detail.State)
 	}
 	switch detail.Name {
 	case "web_search":
-		detail.Query = toolSummaryText(firstToolValue(args.Arguments.Query, args.Query), 300)
-		if validWorkbenchSearchProvider(receipt.Provider) {
+		if haHaSearchProviderSupported(receipt.Provider) {
 			detail.Provider = receipt.Provider
 		}
 		var results []json.RawMessage
@@ -299,10 +406,6 @@ func workbenchToolDetail(run OfficeRun, operation OfficeOperation) WorkbenchTool
 			detail.ResultCount = &count
 		}
 	case "web_read":
-		detail.Source = toolSource(receipt.URL)
-		if detail.Source == "" {
-			detail.Source = toolSource(firstToolValue(args.Arguments.URL, args.URL))
-		}
 	default:
 		detail.FileName = toolSummaryText(receipt.Resource.Name, 240)
 		if detail.FileName == "" {
@@ -392,6 +495,7 @@ func BuildWorkbenchToolProjection(operation OfficeOperation) *WorkbenchToolProje
 	}
 	detail := workbenchToolDetail(OfficeRun{}, operation)
 	detail.ID, detail.Title, detail.DurationMS = "", "", nil
+	detail.Preview = ""
 	for i := range detail.Files {
 		detail.Files[i].Message = retainedToolFileMessage(detail.Files[i].Message)
 	}
@@ -517,13 +621,10 @@ func (s *OfficeAgentService) WorkbenchToolDetail(ctx context.Context, user int64
 		return nil, ErrOfficeNotFound
 	}
 	detail := workbenchToolDetail(*run, *operation)
-	if detail.Name == "web_search" {
-		if repo, ok := s.repo.(workbenchSearchBillingRepository); ok {
-			charge, chargeErr := repo.GetWorkbenchSearchCharge(ctx, run.UserID, runID, operationID)
-			if chargeErr != nil && !errors.Is(chargeErr, ErrOfficeNotFound) {
-				return nil, chargeErr
-			}
-			detail.SearchCharge = charge
+	if detail.Name == "web_search" && s.search != nil {
+		charge, err := s.search.Get(ctx, run.UserID, workbenchSearchOperationID(runID, operationID))
+		if err == nil && charge.Status == HaHaSearchSucceeded {
+			detail.SearchCharge = &WorkbenchToolSearchCharge{AmountUSD: charge.PriceUSD}
 		}
 	}
 	if detail.FileName == "" && detail.SourceVersion != "" && s.resources != nil {

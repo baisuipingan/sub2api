@@ -52,10 +52,6 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("marshal default forwarded client IP headers: %w", err)
 	}
-	billingCurrencyDefault, err := json.Marshal(DefaultBillingCurrencyConfig())
-	if err != nil {
-		return fmt.Errorf("marshal default billing currency settings: %w", err)
-	}
 
 	// 初始化默认设置
 	defaults := map[string]string{
@@ -72,17 +68,16 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyForwardedClientIPHeaders:                  string(forwardedClientIPHeadersJSON),
 		settingKeyForwardedClientIPModeV2:                   "true",
 		SettingKeySiteName:                                  "Sub2API",
-		SettingKeyBillingCurrencyConfig:                     string(billingCurrencyDefault),
 		SettingKeySiteLogo:                                  "",
 		SettingKeyPurchaseSubscriptionEnabled:               "false",
 		SettingKeyPurchaseSubscriptionURL:                   "",
 		SettingKeyRechargeLinkMode:                          "internal",
 		SettingKeyRechargeCustomURL:                         "",
-		SettingKeyImageStudioEnabled:                        "true",
-		SettingKeyImageStudioGroupID:                        "",
 		SettingKeyTableDefaultPageSize:                      "20",
 		SettingKeyTablePageSizeOptions:                      "[10,20,50,100]",
 		SettingKeyCustomMenuItems:                           "[]",
+		SettingKeyMediaBarEnabled:                           "false",
+		SettingKeyMediaBarItems:                             "[]",
 		SettingKeyCustomEndpoints:                           "[]",
 		SettingKeyWeChatConnectEnabled:                      "false",
 		SettingKeyWeChatConnectAppID:                        "",
@@ -379,11 +374,11 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		HideCcsImportButton:                    settings[SettingKeyHideCcsImportButton] == "true",
 		PurchaseSubscriptionEnabled:            settings[SettingKeyPurchaseSubscriptionEnabled] == "true",
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
-		RechargeLinkMode:                       strings.TrimSpace(settings[SettingKeyRechargeLinkMode]),
+		RechargeLinkMode:                       s.getStringOrDefault(settings, SettingKeyRechargeLinkMode, "internal"),
 		RechargeCustomURL:                      strings.TrimSpace(settings[SettingKeyRechargeCustomURL]),
-		ImageStudioEnabled:                     settings[SettingKeyImageStudioEnabled] != "false",
-		ImageStudioGroupID:                     parseInt64Setting(settings[SettingKeyImageStudioGroupID]),
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
+		MediaBarEnabled:                        settings[SettingKeyMediaBarEnabled] == "true",
+		MediaBarItems:                          settings[SettingKeyMediaBarItems],
 		CustomEndpoints:                        settings[SettingKeyCustomEndpoints],
 		BackendModeEnabled:                     settings[SettingKeyBackendModeEnabled] == "true",
 	}
@@ -1013,20 +1008,6 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	})
 
 	return result
-}
-
-// parseInt64Setting 把设置里的字符串解析成 int64，空值或非法值返回 0。
-// 用于「可选的分组 ID」这类字段：0 表示未配置。
-func parseInt64Setting(raw string) int64 {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return 0
-	}
-	value, err := strconv.ParseInt(trimmed, 10, 64)
-	if err != nil || value < 0 {
-		return 0
-	}
-	return value
 }
 
 func normalizeOpenAITTFTMode(mode string) string {

@@ -4,10 +4,9 @@ import { nextTick } from 'vue'
 import ChatComposer from '../ChatComposer.vue'
 import ComposerEditor from '../ComposerEditor.vue'
 import { readComposerDocument } from '../composerDocument'
-import { setCurrentBillingCurrencySettings } from '@/utils/billingCurrency'
 
 const wrappers: Array<ReturnType<typeof mount>> = []
-afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks(); setCurrentBillingCurrencySettings() })
+afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
 const base = { modelValue: '测试消息', model: 'model', models: [{ id: 'model', reasoning_efforts: ['low', 'high'] }], effort: '', webSearch: false, attachments: [], searchEnabled: true, uploadsEnabled: true }
 function composer(props = {}) { const wrapper = mount(ChatComposer, { props: { ...base, ...props }, attachTo: document.body, global: { stubs: { Select: true } } }); wrappers.push(wrapper); return wrapper }
 function editor(props = {}) { const wrapper = mount(ComposerEditor, { props: { modelValue: '', placeholder: '请输入', ...props }, attachTo: document.body }); wrappers.push(wrapper); return wrapper }
@@ -55,12 +54,21 @@ describe('Native workbench composer document', () => {
 })
 
 describe('Workbench composer controls', () => {
-  it('shows the public model ID even when the capability profile provides a display name', () => {
+  it('shows the alias when configured and emits the model ID for requests', () => {
     const id = 'deepseek-v4.1-flash'
-    const wrapper = composer({ model: id, models: [{ id, display_name: 'DeepSeek Flash' }] })
+    const fallbackId = 'no-configured-alias'
+    const wrapper = composer({
+      model: id,
+      models: [{ id, display_name: 'DeepSeek Flash' }, { id: fallbackId }],
+    })
     const select = wrapper.findComponent({ name: 'Select' })
     expect(select.props('modelValue')).toBe(id)
-    expect(select.props('options')).toEqual([{ value: id, label: id }])
+    expect(select.props('options')).toEqual([
+      { value: id, label: 'DeepSeek Flash' },
+      { value: fallbackId, label: fallbackId },
+    ])
+    select.vm.$emit('update:modelValue', fallbackId)
+    expect(wrapper.emitted('update:model')).toEqual([[fallbackId]])
   })
 
   it('shows the paid search price only while search is selected and available', async () => {
@@ -71,9 +79,6 @@ describe('Workbench composer controls', () => {
     const price = wrapper.get('.bs-composer-search-price')
     expect(price.text()).toBe('$5.25 / 千次搜索')
     expect(wrapper.get('[aria-label="关闭联网搜索"]').attributes('aria-describedby')).toBe(price.attributes('id'))
-    setCurrentBillingCurrencySettings({ billing_display_currency: 'CNY', billing_usd_to_cny: 6.8 })
-    await nextTick()
-    expect(price.text()).toBe('¥35.7 / 千次搜索')
     await wrapper.setProps({ webSearch: false })
     expect(wrapper.find('.bs-composer-search-price').exists()).toBe(false)
     await wrapper.setProps({ webSearch: true, searchEnabled: false })
@@ -97,17 +102,45 @@ describe('Workbench composer controls', () => {
     ])
   })
 
-  it('sends once on Enter, keeps draft editing during a run, and stops without sending', async () => {
+  it('steers a running turn with text and stops with an empty draft', async () => {
     const wrapper = composer()
-    await wrapper.find('[role=textbox]').trigger('keydown', { key: 'Enter' })
+    const field = wrapper.get('[role=textbox]')
+    await field.trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('send')).toHaveLength(1)
-    await wrapper.setProps({ busy: true })
-    expect(wrapper.find('[role=textbox]').attributes('contenteditable')).toBe('true')
-    await wrapper.find('[role=textbox]').trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('send')).toHaveLength(1)
-    await wrapper.find('[aria-label="停止生成"]').trigger('click')
+
+    await wrapper.setProps({ busy: true, modelValue: '  ' })
+    expect(field.attributes('contenteditable')).toBe('true')
+    expect(field.attributes('data-placeholder')).toBe('引导，但不打断')
+    expect(wrapper.findAllComponents({ name: 'Select' }).map(select => select.props('disabled'))).toEqual([true, true])
+    expect(wrapper.get('[aria-label="添加附件"]').attributes('disabled')).toBeDefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('stop')).toBeUndefined()
+    await wrapper.get('[aria-label="停止生成"]').trigger('click')
     expect(wrapper.emitted('stop')).toHaveLength(1)
-    expect(wrapper.find('[aria-label="添加附件"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ modelValue: '继续当前任务' })
+    expect(wrapper.find('[aria-label="停止生成"]').exists()).toBe(false)
+    const steer = wrapper.get('[aria-label="发送引导"]')
+    expect(steer.attributes('disabled')).toBeUndefined()
+    await steer.trigger('click')
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('steer')).toHaveLength(2)
+    expect(wrapper.emitted('send')).toHaveLength(1)
+    expect(wrapper.emitted('stop')).toHaveLength(1)
+    expect(document.activeElement).toBe(field.element)
+  })
+
+  it('lets the next steering draft be edited while the current steering is pending', async () => {
+    const wrapper = composer({ busy: true, steeringPending: true })
+    const field = wrapper.get('[role=textbox]')
+    expect(field.attributes('contenteditable')).toBe('true')
+    expect(wrapper.get('[aria-label="发送引导"]').attributes('disabled')).toBeDefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('steer')).toBeUndefined()
+    await wrapper.setProps({ steeringPending: false, steeringDisabled: true })
+    expect(wrapper.get('[aria-label="发送引导"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ steeringDisabled: false })
+    expect(wrapper.get('[aria-label="发送引导"]').attributes('disabled')).toBeUndefined()
   })
 
   it('blocks all send paths during upload, waiting for clarification, or without a model', async () => {
@@ -169,6 +202,21 @@ describe('Workbench composer controls', () => {
     await flushPromises()
     expect(document.querySelector('[role=menu]')).toBeNull()
     expect(document.activeElement).toBe(trigger.element)
+  })
+
+  it('opens the native workspace files through the attachment menu', async () => {
+    const wrapper = composer({ workspaceFilesEnabled: true })
+    await wrapper.get('button[aria-label="添加附件"]').trigger('click')
+    await flushPromises()
+
+    const option = [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
+      .find(button => button.textContent?.includes('从我的文件选取'))
+    expect(option).toBeDefined()
+    option?.click()
+    await flushPromises()
+
+    expect(wrapper.emitted('openWorkspaceFiles')).toEqual([[]])
+    expect(document.querySelector('[role=menu]')).toBeNull()
   })
 
   it('explains unavailable search and does not submit an active search request as plain chat', async () => {
@@ -245,5 +293,35 @@ describe('Workbench composer controls', () => {
     await wrapper.setProps({ busy: false })
     await wrapper.find('.bs-native-composer').trigger('drop', { dataTransfer: { files: [file] } })
     expect(wrapper.emitted('files')).toEqual([[[file]]])
+  })
+
+  it('opens the context usage guardrail popover and emits compactContext on click', async () => {
+    const wrapper = composer({
+      contextUsage: {
+        usedTokens: 96_000,
+        limitTokens: 120_000,
+        percent: 80,
+        source: 'usage',
+        inputTokens: 92_000,
+        cacheReadTokens: 70_000,
+        outputTokens: 4_000,
+        canCompact: true,
+      },
+    })
+    const ring = wrapper.get('.bs-composer-ctx')
+    expect(ring.classes()).toContain('is-warn')
+    expect(wrapper.find('.bs-composer-ctx-popover').exists()).toBe(false)
+
+    await ring.trigger('click')
+    const popover = wrapper.get('.bs-composer-ctx-popover')
+    expect(popover.text()).toContain('实测')
+    expect(popover.text()).toContain('80%')
+    expect(popover.text()).toContain('提示缓存命中')
+    const action = popover.get('.bs-composer-ctx-action')
+    expect(action.classes()).toContain('is-emphasized')
+
+    await action.trigger('click')
+    expect(wrapper.emitted('compactContext')).toHaveLength(1)
+    expect(wrapper.find('.bs-composer-ctx-popover').exists()).toBe(false)
   })
 })

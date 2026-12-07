@@ -5,8 +5,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/setup"
 
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
@@ -28,6 +33,7 @@ type Application struct {
 	Server        *http.Server
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
+	Rawdata       *service.RawdataControl
 	Cleanup       func()
 }
 
@@ -53,12 +59,13 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		// BuildInfo provider
 		provideServiceBuildInfo,
 		providePluginHostInfo,
+		provideRawdataControl,
 
 		// Cleanup function provider
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Rawdata", "Cleanup"),
 	)
 	return nil, nil
 }
@@ -80,6 +87,21 @@ func providePluginHostInfo(buildInfo handler.BuildInfo) service.PluginHostInfo {
 		Version:   buildInfo.Version,
 		BuildType: buildInfo.BuildType,
 	}
+}
+
+func provideRawdataControl(db *sql.DB, rdb *redis.Client, encryptor service.SecretEncryptor, cfg *config.Config) *service.RawdataControl {
+	resolveDir := func() string {
+		if dir := strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_SPOOL_DIR")); dir != "" {
+			return dir
+		}
+		return filepath.Join(setup.GetDataDir(), "gateway-rawdata")
+	}
+	node := strings.TrimSpace(os.Getenv("GATEWAY_RAWDATA_NODE"))
+	if node == "" {
+		node, _ = os.Hostname()
+	}
+	notifications := repository.NewRawdataConfigNotifications(rdb)
+	return service.NewRawdataControl(db, notifications, encryptor, cfg.Totp.EncryptionKeyConfigured, resolveDir, node, repository.NewRawdataS3Store)
 }
 
 func provideCleanup(
@@ -109,7 +131,6 @@ func provideCleanup(
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
 	pricing *service.PricingService,
-	desktopProfiles *service.DesktopAgentProfileCatalogService,
 	emailQueue *service.EmailQueueService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
@@ -125,11 +146,12 @@ func provideCleanup(
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
 	backupSvc *service.BackupService,
-	gallery *service.ImageStudioGalleryService,
-	officeResources *service.OfficeResourcesService,
-	studioJobs *service.StudioJobService,
 	ticketAttachments *service.TicketAttachmentService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
+	haHaSearch *service.HaHaSearchService,
+	browserModel *service.BrowserModelOperations,
+	nativeWebRead *service.NativeWebReadService,
+	officeResources *service.OfficeResourcesService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
@@ -144,6 +166,16 @@ func provideCleanup(
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if browserModel != nil {
+			if err := browserModel.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] BrowserModelOperations stopped with error: %v", err)
+			}
+		}
+		if nativeWebRead != nil {
+			if err := nativeWebRead.Stop(ctx); err != nil {
+				log.Printf("[Cleanup] NativeWebRead stopped with error: %v", err)
+			}
+		}
 
 		type cleanupStep struct {
 			name string
@@ -156,12 +188,6 @@ func provideCleanup(
 				if ticketAttachments != nil {
 					ticketAttachments.Stop()
 				}
-				return nil
-			}},
-			{"StudioJobService", func() error { studioJobs.Stop(); return nil }},
-			{"OfficeResourcesService", func() error { officeResources.Stop(); return nil }},
-			{"ImageStudioGalleryService", func() error {
-				gallery.StopCleaner()
 				return nil
 			}},
 			{"DigestSessionStore", func() error {
@@ -332,12 +358,6 @@ func provideCleanup(
 				}
 				return nil
 			}},
-			{"DesktopAgentProfileCatalogService", func() error {
-				if desktopProfiles != nil {
-					desktopProfiles.Stop()
-				}
-				return nil
-			}},
 			{"PricingService", func() error {
 				pricing.Stop()
 				return nil
@@ -403,6 +423,16 @@ func provideCleanup(
 			{"PaymentOrderExpiryService", func() error {
 				if paymentOrderExpiry != nil {
 					paymentOrderExpiry.Stop()
+				}
+				return nil
+			}},
+			{"OfficeResources", func() error {
+				officeResources.Stop()
+				return nil
+			}},
+			{"HaHaSearch", func() error {
+				if haHaSearch != nil {
+					haHaSearch.Stop()
 				}
 				return nil
 			}},

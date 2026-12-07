@@ -33,6 +33,10 @@ type officeBridgeTestRepo struct {
 	messageReads    int
 }
 
+func (r *officeBridgeTestRepo) AppendEvent(context.Context, OfficeRunLease, string, string, json.RawMessage) (*OfficeRunEvent, error) {
+	return &OfficeRunEvent{}, nil
+}
+
 func (r *officeBridgeTestRepo) ListMessages(_ context.Context, userID int64, conversation string, _ int64, _ int) ([]OfficeMessage, error) {
 	r.messageReads++
 	if userID != r.lease.Run.UserID || conversation != r.lease.Run.ConversationID {
@@ -123,6 +127,26 @@ func officeBridgeFixture(router http.Handler) (*OfficeAgentService, *officeBridg
 
 func officeBridgeBody(content string) []byte {
 	return []byte(fmt.Sprintf(`{"model":"public-model","messages":[{"role":"user","content":%q}],"max_tokens":1024}`, content))
+}
+
+func TestWorkbenchManagedAgentKeyFailureReasons(t *testing.T) {
+	group := &Group{ID: 7}
+	key := APIKey{
+		UserID: 42, Key: "fixture", Purpose: APIKeyPurposeWorkbench,
+		GroupID: &group.ID, Status: StatusAPIKeyActive, User: &User{Status: StatusActive},
+	}
+	require.NoError(t, checkOfficeAgentKey(&key, 42, group))
+	require.ErrorIs(t, checkOfficeAgentKey(&key, 43, group), ErrOfficeRouteChanged)
+
+	key.Status = StatusAPIKeyDisabled
+	require.ErrorIs(t, checkOfficeAgentKey(&key, 42, group), ErrOfficeAgentKeyDisabled)
+	key.Status = StatusAPIKeyExpired
+	require.ErrorIs(t, checkOfficeAgentKey(&key, 42, group), ErrAPIKeyExpired)
+	key.Status = StatusAPIKeyQuotaExhausted
+	require.ErrorIs(t, checkOfficeAgentKey(&key, 42, group), ErrAPIKeyQuotaExhausted)
+	key.Status = StatusAPIKeyActive
+	key.Quota, key.QuotaUsed = 5, 5
+	require.ErrorIs(t, checkOfficeAgentKey(&key, 42, group), ErrAPIKeyQuotaExhausted)
 }
 
 func TestOfficeBridgeUsesExistingRouterAndReplaysInboxWithoutSecondCall(t *testing.T) {
@@ -322,7 +346,7 @@ func TestOfficeToolCanonicalizationPreservesLargeIntegersAndRechecksPolicy(t *te
 }
 
 func TestWorkbenchModelCatalogUsesProtocolSpecificRoutes(t *testing.T) {
-	accounts := &desktopModelAccounts{accounts: []Account{desktopModelAccount(PlatformOpenAI, map[string]any{"target": "target"})}}
+	accounts := &workbenchFixtureModelAccounts{accounts: []Account{workbenchFixtureModelAccount(PlatformOpenAI, map[string]any{"target": "target"})}}
 	routes := compositeRouteRepoStub{routes: []CompositeModelRoute{
 		{ID: 1, GroupID: 12, Enabled: true, PublicModel: "chat-only", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointChatCompletions, TargetPlatform: PlatformOpenAI, UpstreamModel: "target"},
 		{ID: 2, GroupID: 12, Enabled: true, PublicModel: "responses-only", MatchType: CompositeRouteMatchExact, Endpoint: CompositeRouteEndpointResponses, TargetPlatform: PlatformOpenAI, UpstreamModel: "target"},
@@ -332,12 +356,48 @@ func TestWorkbenchModelCatalogUsesProtocolSpecificRoutes(t *testing.T) {
 	require.True(t, ok)
 	protocols, err := workbench.modelRoutes(context.Background(), group)
 	require.NoError(t, err)
-	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolChatCompletions}, protocols["chat-only"])
-	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true}, protocols["responses-only"])
-	desktop, err := NewDesktopAgentModelCatalog(accounts, routes).ModelsForGroup(context.Background(), group)
-	require.NoError(t, err)
-	require.Contains(t, desktop, "responses-only")
-	require.NotContains(t, desktop, "chat-only")
+	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolChatCompletions, upstreamModel: "target"}, protocols["chat-only"])
+	require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true, upstreamModel: "target"}, protocols["responses-only"])
+}
+
+func TestWorkbenchModelCatalogNativeDeepSeekResponses(t *testing.T) {
+	const model = "deepseek-v4.1-flash"
+	group := &Group{ID: 12, Platform: PlatformComposite}
+	routes := compositeRouteRepoStub{}
+	for _, tc := range []struct {
+		name, accountType, protocol, responsesMode string
+		native                                     bool
+	}{
+		{name: "adaptive", accountType: AccountTypeAPIKey, protocol: APIProtocolAdaptive, native: true},
+		{name: "responses", accountType: AccountTypeAPIKey, protocol: APIProtocolResponses, native: true},
+		{name: "chat only", accountType: AccountTypeAPIKey, protocol: APIProtocolChatCompletions},
+		{name: "anthropic only", accountType: AccountTypeAPIKey, protocol: APIProtocolAnthropic},
+		{name: "legacy default", accountType: AccountTypeAPIKey},
+		{name: "explicitly disabled", accountType: AccountTypeAPIKey, protocol: APIProtocolAdaptive, responsesMode: "force_chat_completions"},
+		{name: "oauth", accountType: AccountTypeOAuth, protocol: APIProtocolResponses},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := workbenchFixtureModelAccount(PlatformDeepseek, map[string]any{model: model})
+			account.Type = tc.accountType
+			account.Credentials["api_protocol"] = tc.protocol
+			if tc.responsesMode != "" {
+				account.Extra = map[string]any{"openai_responses_mode": tc.responsesMode}
+			}
+			accounts := &workbenchFixtureModelAccounts{accounts: []Account{account}}
+			catalog, ok := NewWorkbenchChatModelCatalog(accounts, routes, nil).(*workbenchChatModelCatalog)
+			require.True(t, ok)
+			choices, err := catalog.modelRoutes(context.Background(), group)
+			require.NoError(t, err)
+			if tc.native {
+				require.Equal(t, workbenchModelRoute{protocol: workbenchProtocolResponses, nativeResponses: true, nativeResponsesProvider: PlatformDeepseek, upstreamModel: model}, choices[model])
+				info, _ := workbenchChatModelInfo(WorkbenchAgentModel{ID: model}, choices[model], workbenchBuiltinProfiles())
+				require.Equal(t, PlatformDeepseek, info.NativeResponsesProvider)
+			} else {
+				require.NotEqual(t, workbenchProtocolResponses, choices[model].protocol)
+			}
+			require.Equal(t, tc.native, accountSupportsOpenAICapabilities(&account, WorkbenchNativeResponsesCapability(PlatformDeepseek), ""))
+		})
+	}
 }
 
 func TestOfficeBridgeCapacityDoesNotDispatchAnotherOperation(t *testing.T) {

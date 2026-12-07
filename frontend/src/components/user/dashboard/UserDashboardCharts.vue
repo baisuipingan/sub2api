@@ -1,65 +1,75 @@
 <template>
-  <div class="space-y-6">
-    <!-- Date Range Filter -->
-    <div class="card p-4">
-      <div class="flex flex-wrap items-center gap-4">
-        <div class="flex items-center gap-2">
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('dashboard.timeRange') }}:</span>
-          <DateRangePicker :start-date="startDate" :end-date="endDate" @update:startDate="$emit('update:startDate', $event)" @update:endDate="$emit('update:endDate', $event)" @change="$emit('dateRangeChange', $event)" />
+  <div class="oxa-charts">
+    <section class="card oxa-panel oxa-slot-model" :aria-busy="loading || undefined">
+      <header class="oxa-panel-head">
+        <div>
+          <h3>{{ t('dashboard.modelDistribution') }}</h3>
+          <p>{{ t('dashboard.modelDistributionHint') }}</p>
         </div>
-        <button @click="$emit('refresh')" :disabled="loading" class="btn btn-secondary">
-          {{ t('common.refresh') }}
-        </button>
-        <div class="ml-auto flex items-center gap-2">
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('dashboard.granularity') }}:</span>
-          <div class="w-28">
-            <Select :model-value="granularity" :options="[{value:'day', label:t('dashboard.day')}, {value:'hour', label:t('dashboard.hour')}]" @update:model-value="$emit('update:granularity', $event)" @change="$emit('granularityChange')" />
-          </div>
+        <div class="oxa-panel-tools min-w-0 flex-wrap">
+          <DateRangePicker quiet :start-date="startDate" :end-date="endDate" @update:startDate="$emit('update:startDate', $event)" @update:endDate="$emit('update:endDate', $event)" @change="$emit('dateRangeChange', $event)" />
+          <button type="button" class="oxa-icon-btn" :disabled="loading" :aria-label="t('common.refresh')" @click="$emit('refresh')">
+            <Icon name="refresh" size="sm" />
+          </button>
         </div>
-      </div>
-    </div>
-
-    <!-- Charts Grid -->
-    <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <!-- Model Distribution Chart -->
-      <div class="card relative overflow-hidden p-4">
-        <div v-if="loading" class="absolute inset-0 z-10 flex items-center justify-center bg-white/50 backdrop-blur-sm dark:bg-dark-800/50">
-          <LoadingSpinner size="md" />
+      </header>
+      <div v-if="modelData" class="oxa-model oxa-chart-fill">
+        <div class="oxa-donut">
+          <Doughnut :data="modelData" :options="doughnutOptions" />
         </div>
-        <h3 class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">{{ t('dashboard.modelDistribution') }}</h3>
-        <div class="flex flex-col items-center gap-4 sm:flex-row sm:gap-6">
-          <div class="h-48 w-48 shrink-0">
-            <Doughnut v-if="modelData" :data="modelData" :options="doughnutOptions" />
-            <div v-else class="flex h-full items-center justify-center text-sm text-gray-500 dark:text-gray-400">{{ t('dashboard.noDataAvailable') }}</div>
-          </div>
-          <div class="max-h-48 w-full min-w-0 flex-1 overflow-auto">
-            <table class="w-full text-xs">
-              <thead>
-                <tr class="text-gray-500 dark:text-gray-400">
-                  <th class="pb-2 text-left">{{ t('dashboard.model') }}</th>
-                  <th class="pb-2 text-right">{{ t('dashboard.requests') }}</th>
-                  <th class="pb-2 text-right">{{ t('dashboard.tokens') }}</th>
-                  <th class="pb-2 text-right">{{ t('dashboard.actual') }}</th>
-                  <th class="pb-2 text-right">{{ t('dashboard.standard') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="model in models" :key="model.model" class="border-t border-gray-100 dark:border-dark-700">
-                  <td class="max-w-[100px] truncate py-1.5 font-medium text-gray-900 dark:text-white" :title="model.model">{{ model.model }}</td>
-                  <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">{{ formatNumber(model.requests) }}</td>
-                  <td class="py-1.5 text-right text-gray-600 dark:text-gray-400">{{ formatTokens(model.total_tokens) }}</td>
-                  <td class="py-1.5 text-right text-green-600 dark:text-green-400">{{ formatCost(model.actual_cost) }}</td>
-                  <td class="py-1.5 text-right text-gray-400 dark:text-gray-500">{{ formatCost(model.cost) }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <div class="oxa-model-table">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('dashboard.model') }}</th>
+                <th>{{ t('dashboard.requests') }}</th>
+                <th>{{ t('dashboard.tokens') }}</th>
+                <th>{{ t('dashboard.actual') }}</th>
+                <th>{{ t('dashboard.standard') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(model, idx) in models" :key="model.model">
+                <td class="is-name" :title="model.model">
+                  <span class="inline-flex max-w-full items-center gap-2">
+                    <span class="h-2.5 w-2.5 shrink-0 rounded-[3px]" :style="{ backgroundColor: oxaChartColor(idx) }" aria-hidden="true" />
+                    <span class="truncate">{{ model.model }}</span>
+                  </span>
+                </td>
+                <td class="tabular-nums">{{ formatNumber(model.requests) }}</td>
+                <td class="tabular-nums">{{ formatTokens(model.total_tokens) }}</td>
+                <td class="font-medium tabular-nums text-[#121537] dark:text-white">{{ formatCost(model.actual_cost) }}</td>
+                <td class="is-muted tabular-nums">{{ formatCost(model.cost) }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
+      <div v-else-if="loading" class="oxa-chart-loading oxa-chart-fill"><LoadingSpinner size="md" /></div>
+      <div v-else class="oxa-chart-fill"><ChartFrame :caption="chartStatus" :error="loadError" /></div>
+    </section>
 
-      <!-- Token Usage Trend Chart -->
-      <TokenUsageTrend :trend-data="trend" :loading="loading" />
-    </div>
+    <section class="card oxa-panel oxa-slot-trend" :aria-busy="loading || undefined">
+      <header class="oxa-panel-head">
+        <div>
+          <h3>{{ t('dashboard.tokenUsageTrend') }}</h3>
+          <p>{{ t('dashboard.tokenTrendHint') }}</p>
+        </div>
+          <SegmentedControl
+            control="radio"
+            :model-value="granularity"
+            :options="granularityOptions"
+            :aria-label="t('dashboard.granularity')"
+            @update:model-value="setGranularity($event as 'day' | 'hour')"
+          />
+      </header>
+      <TokenUsageTrend v-if="trend.length" class="oxa-chart-fill" bare :trend-data="trend" :loading="loading" />
+      <div v-else-if="loading" class="oxa-chart-loading oxa-chart-fill"><LoadingSpinner size="md" /></div>
+      <div v-else class="oxa-chart-fill"><ChartFrame :caption="chartStatus" :error="loadError" /></div>
+    </section>
+    <p v-if="loadError && modelData && trend.length" class="col-span-full text-sm text-red-700 dark:text-red-400" role="alert">
+      {{ chartStatus }}
+    </p>
   </div>
 </template>
 
@@ -68,39 +78,71 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
-import Select from '@/components/common/Select.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
+import Icon from '@/components/icons/Icon.vue'
+import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { Doughnut } from 'vue-chartjs'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import { useIsDark } from '@/composables/useIsDark'
+import { oxaChartAxisColors, oxaChartColor, oxaChartTooltip } from '@/components/charts/chartTheme'
 import type { TrendDataPoint, ModelStat } from '@/types'
-import { formatNumberLocaleString as formatNumber, formatTokensK as formatTokens } from '@/utils/format'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
-import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler } from 'chart.js'
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler)
+import { formatNumberLocaleString as formatNumber, formatTokensK as formatTokens, formatUSD } from '@/utils/format'
+import { Chart as ChartJS, ArcElement, Tooltip } from 'chart.js'
 
-const props = defineProps<{ loading: boolean, startDate: string, endDate: string, granularity: string, trend: TrendDataPoint[], models: ModelStat[] }>()
-defineEmits(['update:startDate', 'update:endDate', 'update:granularity', 'dateRangeChange', 'granularityChange', 'refresh'])
+ChartJS.register(ArcElement, Tooltip)
+
+const props = defineProps<{
+  loading: boolean
+  loadError?: boolean
+  startDate: string
+  endDate: string
+  granularity: string
+  trend: TrendDataPoint[]
+  models: ModelStat[]
+}>()
+const emit = defineEmits(['update:startDate', 'update:endDate', 'update:granularity', 'dateRangeChange', 'granularityChange', 'refresh'])
 const { t } = useI18n()
-const { formatUSD } = useBillingCurrency()
+
+const chartStatus = computed(() => t(props.loadError ? 'dashboard.loadFailed' : 'dashboard.noDataAvailable'))
+
+const granularityOptions = computed(() => [
+  { value: 'day', label: t('dashboard.day') },
+  { value: 'hour', label: t('dashboard.hour') },
+])
+
+const setGranularity = (value: string) => {
+  if (value === props.granularity) return
+  emit('update:granularity', value)
+  emit('granularityChange')
+}
+
 const formatCost = (amountUSD: number) => formatUSD(amountUSD, 4)
+
+const isDarkMode = useIsDark()
 
 const modelData = computed(() => !props.models?.length ? null : {
   labels: props.models.map((m: ModelStat) => m.model),
   datasets: [{
     data: props.models.map((m: ModelStat) => m.total_tokens),
-    backgroundColor: ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16']
+    backgroundColor: props.models.map((_, idx) => oxaChartColor(idx)),
+    borderColor: oxaChartAxisColors(isDarkMode.value).sliceBorder,
+    borderWidth: props.models.length > 1 ? 2 : 0,
+    hoverOffset: 4,
   }]
 })
 
-const doughnutOptions = {
+const doughnutOptions = computed(() => ({
   responsive: true,
   maintainAspectRatio: false,
+  cutout: '76%',
   plugins: {
     legend: { display: false },
     tooltip: {
+      ...oxaChartTooltip(isDarkMode.value),
       callbacks: {
-        label: (context: any) => `${context.label}: ${formatTokens(context.parsed)} tokens`
+        label: (context: any) => `${context.label}: ${formatTokens(context.parsed)} ${t('dashboard.tokens')}`
       }
     }
   }
-}
+}))
 </script>

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	hclog "github.com/hashicorp/go-hclog"
 	hcplugin "github.com/hashicorp/go-plugin"
@@ -275,6 +276,13 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	if request == nil || request.URL == nil || account == nil {
 		return nil, errors.New("插件出站请求参数不完整")
 	}
+	attempt := rawdata.StartHTTP(request, "plugin_boundary")
+	var observedResponse bool
+	defer func() {
+		if !observedResponse {
+			attempt.Fail("plugin_transport_error")
+		}
+	}()
 	streamCtx, cancel := context.WithCancel(ctx)
 	stream, err := r.api.Forward(streamCtx)
 	if err != nil {
@@ -303,6 +311,9 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	sendErr := make(chan error, 1)
 	go func() {
 		err := sendPluginRequestBody(stream, request.Body)
+		if err == nil {
+			attempt.RequestEnd()
+		}
 		sendErr <- err
 		if err != nil {
 			cancel()
@@ -340,8 +351,12 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 		cancel: cancel,
 		done:   r.finishRequest,
 	}
-	go receivePluginResponseBody(stream, pipeWriter, sendErr)
-	return &http.Response{
+	var explicitEnd *atomic.Bool
+	if attempt != nil {
+		explicitEnd = &atomic.Bool{}
+	}
+	go receivePluginResponseBody(stream, pipeWriter, sendErr, explicitEnd)
+	response := &http.Response{
 		Status:        start.Status,
 		StatusCode:    int(start.StatusCode),
 		Proto:         start.Protocol,
@@ -351,7 +366,10 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 		Body:          body,
 		ContentLength: start.ContentLength,
 		Request:       request,
-	}, nil
+	}
+	rawdata.ObserveHTTP(request, response, attempt, explicitEnd)
+	observedResponse = true
+	return response, nil
 }
 
 type PluginTransportError struct {
@@ -413,7 +431,7 @@ func sendPluginRequestBody(stream pluginv1.TransportPlugin_ForwardClient, body i
 	return stream.CloseSend()
 }
 
-func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, writer *io.PipeWriter, sendErr <-chan error) {
+func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, writer *io.PipeWriter, sendErr <-chan error, explicitEnd *atomic.Bool) {
 	defer func() { _ = writer.Close() }()
 	for {
 		frame, err := stream.Recv()
@@ -431,6 +449,9 @@ func receivePluginResponseBody(stream pluginv1.TransportPlugin_ForwardClient, wr
 			continue
 		}
 		if frame.GetEnd() != nil {
+			if explicitEnd != nil {
+				explicitEnd.Store(true)
+			}
 			select {
 			case err := <-sendErr:
 				if err != nil {

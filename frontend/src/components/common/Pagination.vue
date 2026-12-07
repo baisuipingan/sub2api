@@ -1,8 +1,6 @@
 <template>
-  <div
-    class="flex items-center justify-between border-t border-gray-200 bg-white px-4 py-3 dark:border-dark-700 dark:bg-dark-800 sm:px-6"
-  >
-    <div class="flex flex-1 items-center justify-between sm:hidden">
+  <div class="pager flex items-center justify-between">
+    <div class="flex flex-1 flex-wrap items-center justify-between gap-2 sm:hidden">
       <!-- Mobile pagination -->
       <button
         @click="goToPage(page - 1)"
@@ -17,15 +15,15 @@
       <button
         @click="goToPage(page + 1)"
         :disabled="page === totalPages"
-        class="relative ml-3 inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+        class="relative inline-flex items-center rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
       >
         {{ t('pagination.next') }}
       </button>
     </div>
 
-    <div class="hidden sm:flex sm:flex-1 sm:items-center sm:justify-between">
+    <div class="hidden min-w-0 sm:flex sm:flex-1 sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
       <!-- Desktop pagination info -->
-      <div class="flex items-center space-x-4">
+      <div class="flex flex-wrap items-center gap-3">
         <p class="text-sm text-gray-700 dark:text-gray-300">
           {{ t('pagination.showing') }}
           <span class="font-medium">{{ fromItem }}</span>
@@ -45,6 +43,7 @@
             <Select
               :model-value="pageSize"
               :options="pageSizeSelectOptions"
+              :aria-label="t('pagination.perPage')"
               @update:model-value="handlePageSizeChange"
             />
           </div>
@@ -58,6 +57,7 @@
             min="1"
             :max="totalPages"
             class="input w-20 text-sm"
+            :aria-label="t('pagination.jumpTo')"
             :placeholder="t('pagination.jumpPlaceholder')"
             @keyup.enter="submitJump"
           />
@@ -68,10 +68,7 @@
       </div>
 
       <!-- Desktop pagination buttons -->
-      <nav
-        class="relative z-0 inline-flex -space-x-px rounded-md shadow-sm"
-        aria-label="Pagination"
-      >
+      <nav class="pager-nav" aria-label="Pagination">
         <!-- Previous button -->
         <button
           @click="goToPage(page - 1)"
@@ -242,6 +239,73 @@ const submitJump = () => {
 
 <style scoped>
 .page-size-select :deep(.select-trigger) {
-  @apply px-3 py-1.5 text-sm;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+</style>
+
+<style>
+.pager {
+  border-top: 1px solid #f0f0f2;
+  background: transparent;
+  padding: 12px clamp(12px, 2.5vw, 32px);
+  color: #7f8297;
+}
+
+.pager-nav {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 仅限定在分页导航区内的页码与翻页按钮，避免污染内部 Select 触发器或跳转按钮 */
+.pager-nav > button {
+  border-radius: 7px;
+  border-color: #ebedf1;
+  background: #fff;
+  color: #121537;
+  box-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.pager-nav > button:hover:not(:disabled):not([aria-current='page']) {
+  background: #f7f9fc;
+  border-color: #d5dbe6;
+}
+
+/* 当前激活页严格对齐 OxaPay 皇家蓝 #1a34c2 */
+.pager-nav > button[aria-current='page'] {
+  border-color: #1a34c2;
+  background: #1a34c2;
+  color: #fff;
+}
+
+.pager-nav > button:focus-visible {
+  outline: 2px solid #4b90f1;
+  outline-offset: 2px;
+}
+
+.dark .pager {
+  border-top-color: #1e1e2c;
+}
+
+.dark .pager-nav > button {
+  border-color: #323347;
+  background: #1e1e2c;
+  color: #d5dbe6;
+}
+
+.dark .pager-nav > button:hover:not(:disabled):not([aria-current='page']) {
+  background: #262636;
+  border-color: #464860;
+  color: #fff;
+}
+
+.dark .pager-nav > button[aria-current='page'] {
+  border-color: #1a34c2;
+  background: #1a34c2;
+  color: #fff;
 }
 </style>

@@ -12,14 +12,13 @@ import (
 	"unicode/utf8"
 )
 
-// https://api-docs.deepseek.com/api/search/
 const (
+	ProviderTypeDeepSeek   = "deepseek"
+	DeepSeekMaxQueryLength = 128
 	deepSeekSearchEndpoint = "https://api.deepseek.com/v1/tools/search"
-	deepSeekMaxQueryLength = 128
 	deepSeekMaxResults     = 50
 )
 
-// DeepSeekProvider uses the standalone Search API, independently of the model.
 type DeepSeekProvider struct {
 	apiKey string
 	client *http.Client
@@ -29,8 +28,6 @@ func NewDeepSeekProvider(apiKey string, client *http.Client) *DeepSeekProvider {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	// Keep the caller's transport and timeout. This adapter sends the key
-	// only to the fixed official endpoint.
 	searchClient := *client
 	searchClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &DeepSeekProvider{apiKey: strings.TrimSpace(apiKey), client: &searchClient}
@@ -42,8 +39,8 @@ func (p *DeepSeekProvider) Search(ctx context.Context, req SearchRequest) (*Sear
 	if p.apiKey == "" {
 		return nil, errors.New("deepseek search: API key is required")
 	}
-	if strings.TrimSpace(req.Query) == "" || !utf8.ValidString(req.Query) || utf8.RuneCountInString(req.Query) > deepSeekMaxQueryLength {
-		return nil, errors.New("deepseek search: query must contain 1–128 Unicode characters")
+	if strings.TrimSpace(req.Query) == "" || !utf8.ValidString(req.Query) || utf8.RuneCountInString(req.Query) > DeepSeekMaxQueryLength {
+		return nil, errors.New("deepseek search: query must contain 1-128 Unicode characters")
 	}
 	count := req.MaxResults
 	if count <= 0 {
@@ -67,7 +64,7 @@ func (p *DeepSeekProvider) Search(ctx context.Context, req SearchRequest) (*Sear
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("deepseek search: status %d", resp.StatusCode)
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, detail: fmt.Sprintf("deepseek search: status %d", resp.StatusCode)}
 	}
 	response, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
@@ -80,9 +77,8 @@ func (p *DeepSeekProvider) Search(ctx context.Context, req SearchRequest) (*Sear
 	if err := json.Unmarshal(response, &raw); err != nil || raw.Results == nil {
 		return nil, errors.New("deepseek search: invalid response")
 	}
-	count = min(len(raw.Results), count)
-	results := make([]SearchResult, 0, count)
-	for _, result := range raw.Results[:count] {
+	results := make([]SearchResult, 0, min(len(raw.Results), count))
+	for _, result := range raw.Results[:min(len(raw.Results), count)] {
 		snippet := result.Snippet
 		if strings.TrimSpace(snippet) == "" {
 			snippet = result.Summary

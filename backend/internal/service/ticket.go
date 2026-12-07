@@ -92,8 +92,8 @@ type TicketRepository interface {
 	ListMessages(ctx context.Context, ticketID int64) ([]TicketMessage, error)
 	AddMessage(ctx context.Context, ticketID, senderID int64, role, content, nextStatus string) (*TicketMessage, error)
 	UpdateStatus(ctx context.Context, ticketID int64, status string) error
-	// MarkRead 把某一角色对该工单的已读时间推到「该工单最后消息时间」
-	MarkRead(ctx context.Context, ticketID int64, role string) error
+	// MarkRead 把某一角色对该工单的已读时间推到本次实际返回的最后一条消息。
+	MarkRead(ctx context.Context, ticketID int64, role string, through time.Time) error
 	// CountUnread 统计某用户/管理员视角下的未读工单数
 	CountUnread(ctx context.Context, userID int64, role string) (int64, error)
 	// CountUserTicketsSince 统计用户在某时刻之后创建的工单数（防刷）
@@ -215,12 +215,8 @@ func (s *TicketService) GetDetail(ctx context.Context, ticketID, userID int64) (
 	if err != nil {
 		return nil, nil, err
 	}
-	if ticket == nil {
-		return nil, nil, infraerrors.NotFound("TICKET_NOT_FOUND", "ticket not found")
-	}
-	if userID > 0 && ticket.UserID != userID {
-		// 不用 NotFound，避免通过 id 探测别人工单是否存在
-		return nil, nil, infraerrors.Forbidden("TICKET_FORBIDDEN", "ticket does not belong to current user")
+	if ticket == nil || (userID > 0 && ticket.UserID != userID) {
+		return nil, nil, NewTicketNotFoundError(ticketID)
 	}
 	messages, err := s.repo.ListMessages(ctx, ticketID)
 	if err != nil {
@@ -238,7 +234,9 @@ func (s *TicketService) GetDetail(ctx context.Context, ticketID, userID int64) (
 	if userID > 0 {
 		role = TicketSenderRoleUser
 	}
-	_ = s.repo.MarkRead(ctx, ticketID, role)
+	if len(messages) > 0 {
+		_ = s.repo.MarkRead(ctx, ticketID, role, messages[len(messages)-1].CreatedAt)
+	}
 
 	ticket.Unread = false
 	return ticket, messages, nil
@@ -254,11 +252,8 @@ func (s *TicketService) ReplyAsUser(ctx context.Context, ticketID, userID int64,
 	if err != nil {
 		return nil, err
 	}
-	if ticket == nil {
-		return nil, infraerrors.NotFound("TICKET_NOT_FOUND", "ticket not found")
-	}
-	if ticket.UserID != userID {
-		return nil, infraerrors.Forbidden("TICKET_FORBIDDEN", "ticket does not belong to current user")
+	if ticket == nil || ticket.UserID != userID {
+		return nil, NewTicketNotFoundError(ticketID)
 	}
 	if ticket.Status == TicketStatusClosed {
 		return nil, infraerrors.BadRequest("TICKET_CLOSED", "ticket is closed")
@@ -294,11 +289,8 @@ func (s *TicketService) Delete(ctx context.Context, ticketID, userID int64) erro
 	if err != nil {
 		return err
 	}
-	if ticket == nil {
+	if ticket == nil || (userID > 0 && ticket.UserID != userID) {
 		return NewTicketNotFoundError(ticketID)
-	}
-	if userID > 0 && ticket.UserID != userID {
-		return infraerrors.Forbidden("TICKET_FORBIDDEN", "ticket does not belong to current user")
 	}
 	return s.repo.SoftDelete(ctx, ticketID)
 }

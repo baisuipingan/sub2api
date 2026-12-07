@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
 )
@@ -29,14 +27,10 @@ type ImageStorageFactory func(ctx context.Context, cfg *config.ImageStorageConfi
 // ReuseBackupS3 为真时不保存自己的凭证，直接借用数据库备份已配置的 S3 端点与密钥，
 // 只用自己的 Bucket/Prefix 区分对象；这样"数据走 backups/、图片走 images/"无需重复配置。
 type ImageStorageSettings struct {
-	Enabled                  bool `json:"enabled"`
-	StudioGalleryEnabled     bool `json:"studio_gallery_enabled"`
-	StudioJobsEnabled        bool `json:"studio_jobs_enabled"`
-	TicketAttachmentsEnabled bool `json:"ticket_attachments_enabled"`
-	ReuseBackupS3            bool `json:"reuse_backup_s3"`
+	Enabled       bool `json:"enabled"`
+	ReuseBackupS3 bool `json:"reuse_backup_s3"`
 
-	Bucket           string `json:"bucket"`        // 留空且复用备份时，沿用备份桶
-	OfficeBucket     string `json:"office_bucket"` // 可选独立办公桶，复用连接与凭证；留空沿用图片桶
+	Bucket           string `json:"bucket"` // 留空且复用备份时，沿用备份桶
 	Prefix           string `json:"prefix"`
 	PublicBaseURL    string `json:"public_base_url"`
 	PresignExpiry    int    `json:"presign_expiry_hours"`
@@ -56,8 +50,6 @@ type ImageStorageSettings struct {
 // Invalidate 清缓存，下一次请求即重建客户端——这是"后台开关立即生效、无需重启"的实现。
 type ImageStorageSettingService struct {
 	settingRepo SettingRepository
-	galleryRepo GalleryRepository
-	studioJobs  StudioJobRepository
 	encryptor   SecretEncryptor
 	backup      *BackupService
 	factory     ImageStorageFactory
@@ -70,49 +62,6 @@ type ImageStorageSettingService struct {
 	resolved bool
 	uploader *ImageResultUploader
 	enabled  bool
-	// activeAsyncTasks counts accepted native async requests still using a
-	// pinned uploader. Update holds mu while validating the target, so admission
-	// and a storage-target change cannot cross each other.
-	activeAsyncTasks    int
-	activeTicketStorage int
-	ticketStorageUsage  func(context.Context) (bool, error)
-	activeOfficeStorage int
-	officeStorageUsage  func(context.Context) (bool, error)
-}
-
-func (s *ImageStorageSettingService) SetGalleryRepository(repo GalleryRepository) {
-	s.galleryRepo = repo
-}
-
-func (s *ImageStorageSettingService) SetStudioJobRepository(repo StudioJobRepository) {
-	s.studioJobs = repo
-}
-
-// SetTicketStorageUsage includes pending and deleting attachments, so changing
-// the shared target cannot strand an upload or its cleanup on the old bucket.
-func (s *ImageStorageSettingService) SetTicketStorageUsage(check func(context.Context) (bool, error)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ticketStorageUsage = check
-}
-
-func (s *ImageStorageSettingService) SetOfficeStorageUsage(check func(context.Context) (bool, error)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.officeStorageUsage = check
-}
-
-var ErrGalleryStorageTargetInUse = infraerrors.Conflict("GALLERY_STORAGE_TARGET_IN_USE", "gallery contains assets; migrate or delete them before changing the S3 target")
-var ErrGalleryPublicStorage = infraerrors.BadRequest("GALLERY_PUBLIC_STORAGE", "cloud gallery requires a private object-storage target; clear public_base_url and verify the bucket is not public")
-var ErrAsyncImageStorageTargetInUse = infraerrors.Conflict("ASYNC_IMAGE_STORAGE_TARGET_IN_USE", "accepted async image tasks are still using this object-storage target")
-var ErrStudioJobStorageTargetInUse = infraerrors.Conflict("STUDIO_JOB_STORAGE_TARGET_IN_USE", "accepted Studio jobs are still using this object-storage target")
-var ErrTicketStorageTargetInUse = infraerrors.Conflict("TICKET_STORAGE_TARGET_IN_USE", "ticket attachments exist; delete them before changing the S3 target")
-var ErrTicketAttachmentsDisabled = infraerrors.BadRequest("TICKET_ATTACHMENTS_DISABLED", "ticket screenshot uploads are disabled")
-var ErrTicketStorageUnavailable = infraerrors.New(http.StatusServiceUnavailable, "TICKET_STORAGE_UNAVAILABLE", "ticket screenshot storage is unavailable; configure a private S3/R2 bucket and clear public_base_url")
-
-func sameGalleryStorageTarget(a, b *config.ImageStorageConfig) bool {
-	return a != nil && b != nil && a.Endpoint == b.Endpoint && a.Region == b.Region &&
-		a.Bucket == b.Bucket && a.ForcePathStyle == b.ForcePathStyle
 }
 
 func NewImageStorageSettingService(
@@ -122,51 +71,28 @@ func NewImageStorageSettingService(
 	factory ImageStorageFactory,
 	fallback config.ImageStorageConfig,
 ) *ImageStorageSettingService {
-	s := &ImageStorageSettingService{
+	return &ImageStorageSettingService{
 		settingRepo: settingRepo,
 		encryptor:   encryptor,
 		backup:      backup,
 		factory:     factory,
 		fallback:    fallback,
 	}
-	if backup != nil {
-		backup.setAsyncImageStorageSettings(s)
-	}
-	return s
 }
 
 // Resolver 返回可注入 ImageTaskService 的解析函数。
 func (s *ImageStorageSettingService) Resolver() ImageStorageResolver {
-	return func() (*ImageResultUploader, func(), bool) {
-		return s.acquireAsyncTaskBinding()
+	return func() (*ImageResultUploader, bool) {
+		return s.resolve()
 	}
 }
 
-func (s *ImageStorageSettingService) acquireAsyncTaskBinding() (*ImageResultUploader, func(), bool) {
+func (s *ImageStorageSettingService) resolve() (*ImageResultUploader, bool) {
 	if s == nil {
-		return nil, nil, false
+		return nil, false
 	}
 	s.mu.Lock()
-	uploader, enabled := s.resolveLocked()
-	if !enabled || uploader == nil {
-		s.mu.Unlock()
-		return nil, nil, false
-	}
-	s.activeAsyncTasks++
-	s.mu.Unlock()
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			s.mu.Lock()
-			s.activeAsyncTasks--
-			s.mu.Unlock()
-		})
-	}
-	return uploader, release, true
-}
-
-// resolveLocked must only be called with mu held.
-func (s *ImageStorageSettingService) resolveLocked() (*ImageResultUploader, bool) {
+	defer s.mu.Unlock()
 	if s.resolved {
 		return s.uploader, s.enabled
 	}
@@ -239,80 +165,7 @@ func (s *ImageStorageSettingService) SecretConfigured(ctx context.Context) bool 
 
 // Update 保存设置并立即生效。SecretAccessKey 留空表示沿用已保存的值。
 func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorageSettings) (*ImageStorageSettings, error) {
-	if s.galleryRepo != nil {
-		release, err := s.galleryRepo.LockTarget(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer release()
-	}
-	// Admission takes this same lock before pinning an uploader. A target update
-	// cannot race across that admission boundary while a job is still running.
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	normalizeImageStorageSettings(&in)
-	if in.StudioGalleryEnabled && in.PublicBaseURL != "" {
-		return nil, ErrGalleryPublicStorage
-	}
-	if in.TicketAttachmentsEnabled && in.PublicBaseURL != "" {
-		return nil, ErrTicketStorageUnavailable
-	}
-	hasAssets := false
-	hasStudioJobs := false
-	hasTicketAttachments := false
-	if s.galleryRepo != nil {
-		var err error
-		hasAssets, err = s.galleryRepo.HasAssets(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if s.studioJobs != nil {
-		var err error
-		hasStudioJobs, err = s.studioJobs.HasActive(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if s.ticketStorageUsage != nil {
-		var err error
-		hasTicketAttachments, err = s.ticketStorageUsage(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if s.activeAsyncTasks > 0 || hasAssets || hasStudioJobs || hasTicketAttachments || s.activeTicketStorage > 0 {
-		previous, err := s.effectiveConfig(ctx)
-		if err != nil {
-			return nil, err
-		}
-		next, err := s.storageTargetForSettings(ctx, &in)
-		if err != nil {
-			return nil, err
-		}
-		if s.activeAsyncTasks > 0 && !sameGalleryStorageTarget(previous, next) {
-			return nil, ErrAsyncImageStorageTargetInUse
-		}
-		if hasStudioJobs && !sameGalleryStorageTarget(previous, next) {
-			return nil, ErrStudioJobStorageTargetInUse
-		}
-		if hasTicketAttachments || s.activeTicketStorage > 0 {
-			if in.PublicBaseURL != "" {
-				return nil, ErrTicketStorageUnavailable
-			}
-			if !sameGalleryStorageTarget(previous, next) {
-				return nil, ErrTicketStorageTargetInUse
-			}
-		}
-		if hasAssets {
-			if in.PublicBaseURL != "" {
-				return nil, ErrGalleryPublicStorage
-			}
-			if !sameGalleryStorageTarget(previous, next) {
-				return nil, ErrGalleryStorageTargetInUse
-			}
-		}
-	}
 
 	if in.ReuseBackupS3 {
 		// 复用备份凭证时不落自己的密钥，避免同一份密钥在库里存两份。
@@ -334,15 +187,6 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 		}
 		in.SecretAccessKey = encrypted
 	}
-	if in.TicketAttachmentsEnabled || hasTicketAttachments || s.activeTicketStorage > 0 {
-		cfg, err := s.toImageStorageConfig(ctx, &in)
-		if err != nil || !cfg.IsConfigured() {
-			return nil, ErrTicketStorageUnavailable
-		}
-	}
-	if err := s.checkOfficeImageChange(ctx, &in); err != nil {
-		return nil, err
-	}
 
 	data, err := json.Marshal(in)
 	if err != nil {
@@ -351,30 +195,13 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 	if err := s.settingRepo.Set(ctx, settingKeyImageStorageConfig, string(data)); err != nil {
 		return nil, fmt.Errorf("save image storage settings: %w", err)
 	}
-	s.resolved = false
-	s.uploader = nil
-	s.enabled = false
+	s.Invalidate()
 
 	in.SecretAccessKey = ""
 	return &in, nil
 }
 
-func (s *ImageStorageSettingService) storageTargetForSettings(ctx context.Context, in *ImageStorageSettings) (*config.ImageStorageConfig, error) {
-	next := &config.ImageStorageConfig{Endpoint: in.Endpoint, Region: in.Region, Bucket: in.Bucket, ForcePathStyle: in.ForcePathStyle}
-	if in.ReuseBackupS3 {
-		backupCfg, err := s.backupCredentials(ctx)
-		if err != nil || backupCfg == nil {
-			return nil, ErrGalleryStorageTargetInUse
-		}
-		next.Endpoint, next.Region, next.ForcePathStyle = backupCfg.Endpoint, backupCfg.Region, backupCfg.ForcePathStyle
-		if next.Bucket == "" {
-			next.Bucket = backupCfg.Bucket
-		}
-	}
-	return next, nil
-}
-
-// TestConnection 用给定设置验证后台的"测试连接"按钮。
+// TestConnection 用给定设置试建一次客户端，用于后台的"测试连接"按钮。
 // 与 Update 一样支持留空 SecretAccessKey 表示沿用已保存的值。
 func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in ImageStorageSettings) error {
 	normalizeImageStorageSettings(&in)
@@ -391,59 +218,8 @@ func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in Imag
 	if !cfg.IsConfigured() {
 		return ErrImageStorageIncomplete
 	}
-	if in.StudioGalleryEnabled && cfg.PublicBaseURL != "" {
-		return ErrGalleryPublicStorage
-	}
-	if in.TicketAttachmentsEnabled && cfg.PublicBaseURL != "" {
-		return ErrTicketStorageUnavailable
-	}
-	if in.OfficeBucket != "" {
-		if cfg.PublicBaseURL != "" {
-			return ErrOfficeStorageUnavailable
-		}
-		officeCfg := *cfg
-		officeCfg.Bucket = in.OfficeBucket
-		officeCfg.Prefix = "workspace/v1/"
-		officeStore, err := s.factory(ctx, &officeCfg)
-		if err != nil {
-			return err
-		}
-		if prober, ok := officeStore.(interface {
-			ProbeReadWriteDeletePrefix(context.Context, string) error
-		}); ok {
-			if err = prober.ProbeReadWriteDeletePrefix(ctx, "workspace/v1/"); err != nil {
-				return err
-			}
-		} else if prober, ok := officeStore.(interface{ ProbeReadWriteDelete(context.Context) error }); ok {
-			if err = prober.ProbeReadWriteDelete(ctx); err != nil {
-				return err
-			}
-		} else {
-			return ErrOfficeStorageUnavailable
-		}
-	}
-	storage, err := s.factory(ctx, cfg)
-	if err != nil {
+	if _, err := s.factory(ctx, cfg); err != nil {
 		return err
-	}
-	if in.StudioGalleryEnabled || in.TicketAttachmentsEnabled {
-		if in.TicketAttachmentsEnabled {
-			if prober, ok := storage.(interface {
-				ProbeReadWriteDeletePrefix(context.Context, string) error
-			}); ok {
-				if err := prober.ProbeReadWriteDeletePrefix(ctx, "tickets/v1/"); err != nil {
-					return err
-				}
-				if !in.StudioGalleryEnabled {
-					return nil
-				}
-			}
-		}
-		prober, ok := storage.(interface{ ProbeReadWriteDelete(context.Context) error })
-		if !ok {
-			return fmt.Errorf("private image storage connection probe is unavailable")
-		}
-		return prober.ProbeReadWriteDelete(ctx)
 	}
 	return nil
 }
@@ -461,174 +237,7 @@ func (s *ImageStorageSettingService) effectiveConfig(ctx context.Context) (*conf
 	return s.toImageStorageConfig(ctx, settings)
 }
 
-// StudioGalleryConfig resolves the shared S3 credentials without coupling the
-// gallery to the async image task enablement flag. Reads and cleanup remain
-// possible after the gallery's write switch is turned off.
-func (s *ImageStorageSettingService) StudioGalleryConfig(ctx context.Context) (*config.ImageStorageConfig, bool, error) {
-	settings, err := s.load(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	if settings == nil {
-		return nil, false, nil
-	}
-	cfg, err := s.toImageStorageConfig(ctx, settings)
-	if err != nil {
-		return nil, false, err
-	}
-	if settings.StudioGalleryEnabled && cfg.PublicBaseURL != "" {
-		return nil, false, ErrGalleryPublicStorage
-	}
-	cfg.PublicBaseURL = "" // gallery objects are always private
-	return cfg, settings.StudioGalleryEnabled && cfg.IsConfigured(), nil
-}
-
-// TicketStorageConfig shares credentials with image storage, but its admission
-// switch and fixed prefix are independent of all image-generation features.
-// Existing attachments remain readable and deletable after uploads are disabled.
-func (s *ImageStorageSettingService) TicketStorageConfig(ctx context.Context, requireEnabled bool) (*config.ImageStorageConfig, error) {
-	if s == nil {
-		return nil, ErrTicketStorageUnavailable
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ticketStorageConfigLocked(ctx, requireEnabled)
-}
-
-func (s *ImageStorageSettingService) ticketStorageConfigLocked(ctx context.Context, requireEnabled bool) (*config.ImageStorageConfig, error) {
-	settings, err := s.load(ctx)
-	if err != nil {
-		return nil, ErrTicketStorageUnavailable.WithCause(err)
-	}
-	if settings == nil {
-		settings = settingsFromConfig(s.fallback)
-	}
-	if requireEnabled && !settings.TicketAttachmentsEnabled {
-		return nil, ErrTicketAttachmentsDisabled
-	}
-	cfg, err := s.toImageStorageConfig(ctx, settings)
-	if err != nil {
-		return nil, ErrTicketStorageUnavailable.WithCause(err)
-	}
-	if !cfg.IsConfigured() || cfg.PublicBaseURL != "" {
-		return nil, ErrTicketStorageUnavailable
-	}
-	cfg.Enabled = settings.TicketAttachmentsEnabled
-	cfg.Prefix = "tickets/v1/"
-	return cfg, nil
-}
-
-// AcquireTicketStorage protects the first pending attachment reservation from
-// racing a settings update, including across server instances. Callers release
-// immediately after recording pending objects in the database, before S3 I/O.
-// Keep the common lock order: target advisory lock, then settings.mu.
-func (s *ImageStorageSettingService) AcquireTicketStorage(ctx context.Context, requireEnabled bool) (*config.ImageStorageConfig, func(), error) {
-	if s == nil {
-		return nil, nil, ErrTicketStorageUnavailable
-	}
-	var releaseTarget func()
-	if s.galleryRepo != nil {
-		var err error
-		releaseTarget, err = s.galleryRepo.LockTarget(ctx)
-		if err != nil {
-			return nil, nil, ErrTicketStorageUnavailable.WithCause(err)
-		}
-	}
-	s.mu.Lock()
-	cfg, err := s.ticketStorageConfigLocked(ctx, requireEnabled)
-	if err == nil {
-		s.activeTicketStorage++
-	}
-	s.mu.Unlock()
-	if err != nil {
-		if releaseTarget != nil {
-			releaseTarget()
-		}
-		return nil, nil, err
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			s.mu.Lock()
-			s.activeTicketStorage--
-			s.mu.Unlock()
-			if releaseTarget != nil {
-				releaseTarget()
-			}
-		})
-	}
-	return cfg, release, nil
-}
-
-// Office storage is independent from image/gallery feature switches. It reuses
-// credentials and the private target, never the public native-async URL mode.
-func (s *ImageStorageSettingService) PrivateOfficeStorageConfig(ctx context.Context) (*config.ImageStorageConfig, error) {
-	if s == nil {
-		return nil, ErrOfficeStorageUnavailable
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.officeStorageConfigLocked(ctx)
-}
-func (s *ImageStorageSettingService) officeStorageConfigLocked(ctx context.Context) (*config.ImageStorageConfig, error) {
-	office, err := s.loadOfficeSettings(ctx)
-	if err != nil {
-		return nil, ErrOfficeStorageUnavailable
-	}
-	if office != nil && office.Source != officeStorageImages {
-		return s.resolveOfficeStorage(ctx, *office, nil, nil)
-	}
-	images, err := s.load(ctx)
-	if err != nil {
-		return nil, ErrOfficeStorageUnavailable
-	}
-	if office == nil {
-		return s.resolveLegacyOfficeStorage(ctx, images, nil)
-	}
-	return s.resolveOfficeStorage(ctx, *office, images, nil)
-}
-func (s *ImageStorageSettingService) AcquireOfficeStorage(ctx context.Context) (*config.ImageStorageConfig, func(), error) {
-	if s == nil {
-		return nil, nil, ErrOfficeStorageUnavailable
-	}
-	var targetRelease func()
-	if s.galleryRepo != nil {
-		var err error
-		targetRelease, err = s.galleryRepo.LockTarget(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	s.mu.Lock()
-	cfg, err := s.officeStorageConfigLocked(ctx)
-	if err == nil {
-		s.activeOfficeStorage++
-	}
-	s.mu.Unlock()
-	if err != nil {
-		if targetRelease != nil {
-			targetRelease()
-		}
-		return nil, nil, err
-	}
-	var once sync.Once
-	return cfg, func() {
-		once.Do(func() {
-			s.mu.Lock()
-			s.activeOfficeStorage--
-			s.mu.Unlock()
-			if targetRelease != nil {
-				targetRelease()
-			}
-		})
-	}, nil
-}
-
 func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, in *ImageStorageSettings) (*config.ImageStorageConfig, error) {
-	return s.toImageStorageConfigWithBackup(ctx, in, nil)
-}
-
-func (s *ImageStorageSettingService) toImageStorageConfigWithBackup(ctx context.Context, in *ImageStorageSettings, backupCfg *BackupS3Config) (*config.ImageStorageConfig, error) {
 	cfg := &config.ImageStorageConfig{
 		Enabled:         in.Enabled,
 		Bucket:          in.Bucket,
@@ -644,12 +253,9 @@ func (s *ImageStorageSettingService) toImageStorageConfigWithBackup(ctx context.
 	}
 
 	if in.ReuseBackupS3 {
-		if backupCfg == nil {
-			var err error
-			backupCfg, err = s.backupCredentials(ctx)
-			if err != nil {
-				return nil, err
-			}
+		backupCfg, err := s.backupCredentials(ctx)
+		if err != nil {
+			return nil, err
 		}
 		if backupCfg == nil {
 			return nil, errors.New("image storage is set to reuse the backup S3 configuration, but no backup S3 configuration exists")
@@ -716,7 +322,6 @@ func settingsFromConfig(cfg config.ImageStorageConfig) *ImageStorageSettings {
 
 func normalizeImageStorageSettings(in *ImageStorageSettings) {
 	in.Bucket = strings.TrimSpace(in.Bucket)
-	in.OfficeBucket = strings.TrimSpace(in.OfficeBucket)
 	in.Endpoint = strings.TrimSpace(in.Endpoint)
 	in.Region = strings.TrimSpace(in.Region)
 	in.AccessKeyID = strings.TrimSpace(in.AccessKeyID)

@@ -20,6 +20,9 @@ var officeFileMIMEs = map[string]string{
 	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 	".pdf":  "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
 	".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json",
+	".html": "text/html", ".htm": "text/html",
+	".js": "text/plain", ".mjs": "text/plain", ".cjs": "text/plain", ".jsx": "text/plain",
+	".ts": "text/plain", ".tsx": "text/plain", ".css": "text/plain",
 	".py": "text/x-python", ".drawio": "application/vnd.jgraph.mxfile", ".zip": "application/zip",
 }
 
@@ -58,10 +61,10 @@ func validateOfficeFile(name string, data []byte) (string, string, error) {
 		kind = "pdf"
 	case ".png", ".jpg", ".jpeg", ".webp":
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || galleryImageMIME(format) != mime {
+		if err != nil || privateImageMIME(format) != mime {
 			return "", "", ErrOfficeResourceType
 		}
-		if _, ok := studioImagePixels(cfg.Width, cfg.Height); !ok {
+		if _, ok := privateImagePixels(cfg.Width, cfg.Height); !ok {
 			return "", "", ErrOfficeResourceType
 		}
 		kind = "image"
@@ -127,7 +130,7 @@ func validateOfficeFile(name string, data []byte) (string, string, error) {
 			seen[name] = true
 			expanded += entry.UncompressedSize64
 		}
-	case ".txt", ".md", ".csv", ".json", ".py", ".drawio":
+	case ".txt", ".md", ".csv", ".json", ".py", ".drawio", ".html", ".htm", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css":
 		if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 			return "", "", ErrOfficeResourceType
 		}
@@ -135,8 +138,11 @@ func validateOfficeFile(name string, data []byte) (string, string, error) {
 			return "", "", ErrOfficeResourceType
 		}
 		kind = "text"
-		if ext == ".md" {
+		switch ext {
+		case ".md":
 			kind = "markdown"
+		case ".html", ".htm":
+			kind = "html"
 		}
 	}
 	return mime, kind, nil

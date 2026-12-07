@@ -25,33 +25,6 @@ func RegisterUserRoutes(
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
 	{
-		registerDesktopAgentUserRoutes(authenticated, h)
-		registerOfficeChatRoutes(authenticated, h)
-
-		// 生图工作台：返回（或按需创建）用户专属系统密钥
-		//
-		// 放在 JWT 认证组下而不是网关组：用户不需要知道自己有这把密钥，
-		// 前端拿到后直接用它调 /v1/images/*，计费仍走原有链路。
-		authenticated.GET("/image-studio/key", h.ImageStudio.GetKey)
-		authenticated.GET("/image-studio/models", h.ImageStudio.GetModels)
-		// 预估各模型单张实际成本（含倍率），供工作台展示
-		authenticated.POST("/image-studio/pricing", h.ImageStudio.EstimatePricing)
-		gallery := authenticated.Group("/image-studio/gallery")
-		gallery.GET("/status", h.ImageStudioGallery.Status)
-		gallery.PUT("/assets/:image_id", h.ImageStudioGallery.PutAsset)
-		gallery.GET("/assets/:image_id/url", h.ImageStudioGallery.AssetURL)
-		gallery.POST("/tasks", h.ImageStudioGallery.SaveTask)
-		gallery.GET("/tasks", h.ImageStudioGallery.ListTasks)
-		gallery.GET("/tasks/:id", h.ImageStudioGallery.GetTask)
-		gallery.DELETE("/tasks/:id", h.ImageStudioGallery.DeleteTask)
-		if h.ImageStudioJobs != nil {
-			jobs := authenticated.Group("/image-studio/jobs")
-			jobs.POST("", h.ImageStudioJobs.Submit)
-			jobs.GET("", h.ImageStudioJobs.List)
-			jobs.GET("/:id", h.ImageStudioJobs.Get)
-			jobs.DELETE("/:id", h.ImageStudioJobs.Delete)
-		}
-
 		// 用户接口
 		user := authenticated.Group("/user")
 		{
@@ -106,6 +79,58 @@ func RegisterUserRoutes(
 			}
 		}
 
+		if h.HaHaSearch != nil {
+			authenticated.GET("/hahacode/search/settings", h.HaHaSearch.Status)
+			search := authenticated.Group("/workbench/search", h.APIKey.WorkbenchWebToolAuth(settingService, service.ErrHaHaSearchUnavailable))
+			search.POST("", h.HaHaSearch.GatewaySearch)
+			search.GET("/:operation_id", h.HaHaSearch.GatewayGet)
+		}
+		if h.NativeWebRead != nil {
+			read := authenticated.Group("/workbench/read", h.APIKey.WorkbenchWebToolAuth(settingService, service.ErrNativeWebReadDisabled))
+			read.POST("", h.NativeWebRead.Submit)
+			read.GET("/:operation_id", h.NativeWebRead.Get)
+		}
+		registerOfficeChatRoutes(authenticated, h)
+		if h.NativeConversationSync != nil {
+			nativeConversations := authenticated.Group("/workbench/native-conversations")
+			nativeConversations.GET("", h.NativeConversationSync.List)
+			nativeConversations.GET("/:id", h.NativeConversationSync.Get)
+			nativeConversations.GET("/:id/delete-preview", h.NativeConversationSync.DeletePreview)
+			nativeConversations.GET("/:id/changes", panelRateLimiter.Heavy(), h.NativeConversationSync.Changes)
+			nativeConversations.POST("/:id/turns", panelRateLimiter.Heavy(), h.NativeConversationSync.AppendTurn)
+			nativeConversations.POST("/:id/forks", panelRateLimiter.Heavy(), h.NativeConversationSync.Fork)
+			nativeConversations.PUT("/:id/archive", h.NativeConversationSync.Archive)
+			nativeConversations.PUT("/:id/pin", h.NativeConversationSync.Pin)
+			nativeConversations.POST("/:id/files", h.NativeConversationSync.FileReady)
+			nativeConversations.PATCH("/:id", h.NativeConversationSync.Rename)
+			nativeConversations.PUT("/:id", panelRateLimiter.Heavy(), h.NativeConversationSync.Put)
+			nativeConversations.DELETE("/:id", h.NativeConversationSync.Delete)
+		}
+		if h.NativeProjects != nil {
+			projects := authenticated.Group("/workbench/native-projects")
+			projects.GET("", h.NativeProjects.List)
+			projects.PUT("/:id", h.NativeProjects.Put)
+			projects.PUT("/memberships/:id", h.NativeProjects.PutMembership)
+			if h.NativeProjectFiles != nil {
+				projects.GET("/:id/files", panelRateLimiter.Heavy(), h.NativeProjectFiles.ListFiles)
+				projects.PUT("/:id/files", panelRateLimiter.Heavy(), h.NativeProjectFiles.PutFiles)
+				projects.GET("/:id/files/:version", h.NativeProjectFiles.GetFile)
+			}
+		}
+		if h.NativeOperationPayload != nil {
+			payloads := authenticated.Group("/workbench/native-operation-payloads", panelRateLimiter.Heavy())
+			payloads.DELETE("/:operation_id", h.NativeOperationPayload.Delete)
+		}
+		if h.BrowserModel != nil {
+			models := authenticated.Group("/workbench/model-operations/:operation_id")
+			models.POST("", h.BrowserModel.Submit)
+			models.GET("", h.BrowserModel.Get)
+			models.GET("/events", h.BrowserModel.Events)
+			models.POST("/cancel", h.BrowserModel.Cancel)
+			models.DELETE("", h.BrowserModel.Forget)
+			authenticated.POST("/workbench/images", h.BrowserModel.SubmitImage)
+		}
+
 		// API Key管理
 		keys := authenticated.Group("/keys")
 		{
@@ -157,12 +182,10 @@ func RegisterUserRoutes(
 			announcements.POST("/:id/read", h.Announcement.MarkRead)
 		}
 
-		// 用户工单：只看自己的，回复按状态流转
 		tickets := authenticated.Group("/tickets")
 		{
 			tickets.GET("", h.Ticket.List)
 			tickets.POST("", h.Ticket.Create)
-			// 静态路径必须排在 /:id 之前
 			tickets.GET("/unread-count", h.Ticket.UnreadCount)
 			tickets.GET("/attachments/status", h.Ticket.AttachmentStatus)
 			tickets.GET("/:id/attachments/:attachment_id/url", h.Ticket.AttachmentURL)

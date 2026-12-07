@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>HaHaCode Isolated Preview Sandbox</title>
+</head>
+<body>
+<script>
+(() => {
+  'use strict'
+
+  // 防止重复初始化或被页面内部脚本二次接管
+  let initialized = false
+  let hostPort = null
+  // 仅在开始执行用户页面脚本后才收集运行期报错，避免被 CDN（如 Cloudflare）或浏览器扩展在宿主加载期注入的脚本报错误伤
+  let collectingErrors = false
+  const runtimeErrors = []
+  const createdObjectUrls = []
+
+  // 在 Opaque Origin (null) 下原生访问 localStorage/sessionStorage 会抛出 SecurityError，
+  // 提前注入完整兼容的内存版 Storage 垫片，保证番茄钟、待办、配置持久化等现代网页零报错运行。
+  function createMemoryStorage() {
+    const store = new Map()
+    return {
+      get length() { return store.size },
+      clear() { store.clear() },
+      getItem(key) { const k = String(key); return store.has(k) ? store.get(k) : null },
+      key(index) { return Array.from(store.keys())[index] ?? null },
+      removeItem(key) { store.delete(String(key)) },
+      setItem(key, value) { store.set(String(key), String(value)) },
+    }
+  }
+  function installStorageShim(name) {
+    try {
+      const probe = window[name]
+      if (probe) {
+        const key = '__hahacode_probe__'
+        probe.setItem(key, '1')
+        probe.removeItem(key)
+        return
+      }
+    } catch { /* Opaque origin throws SecurityError — install memory shim below */ }
+    const mem = createMemoryStorage()
+    try {
+      Object.defineProperty(window, name, { value: mem, configurable: true, enumerable: true, writable: false })
+    } catch { /* ignore */ }
+  }
+  installStorageShim('localStorage')
+  installStorageShim('sessionStorage')
+
+  // 收集用户脚本运行期未捕获错误，用于测试诊断与预览异常提示
+  function recordError(raw) {
+    if (!collectingErrors) return
+    const msg = String(raw || '未知脚本错误').trim().slice(0, 400)
+    if (!msg) return
+    if (runtimeErrors.length < 16) runtimeErrors.push(msg)
+    if (hostPort) {
+      try { hostPort.postMessage({ type: 'runtime-error', message: msg }) } catch { /* ignore */ }
+    }
+  }
+  window.addEventListener('error', event => {
+    const loc = event.filename ? '' : (event.lineno ? ` (行 ${event.lineno})` : '')
+    recordError((event.error && event.error.message) || event.message || `脚本执行失败${loc}`)
+  })
+  window.addEventListener('unhandledrejection', event => {
+    const reason = event.reason
+    recordError(reason instanceof Error ? reason.message : String(reason || '未处理的 Promise 拒绝'))
+  })
+
+  // 捕获动态注册的 DOMContentLoaded / load 回调，待注入的用户脚本全部跑完后按顺序触发
+  const origDocAdd = Document.prototype.addEventListener
+  const origWinAdd = Window.prototype.addEventListener
+  let capturingLifecycle = false
+  const pendingDomReady = []
+  const pendingWinLoad = []
+
+  Document.prototype.addEventListener = function(type, listener, options) {
+    if (capturingLifecycle && type === 'DOMContentLoaded' && typeof listener === 'function') {
+      pendingDomReady.push({ target: this, listener })
+      return
+    }
+    return origDocAdd.call(this, type, listener, options)
+  }
+  Window.prototype.addEventListener = function(type, listener, options) {
+    if (capturingLifecycle && type === 'load' && typeof listener === 'function') {
+      pendingWinLoad.push({ target: this, listener })
+      return
+    }
+    return origWinAdd.call(this, type, listener, options)
+  }
+
+  function decodeBase64Script(src) {
+    const match = /^data:(?:text|application)\/javascript(?:;charset=utf-8)?;base64,([a-z0-9+/=\s]+)$/i.exec(src)
+    if (!match) return null
+    const binary = atob(match[1].replace(/\s+/g, ''))
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  }
+
+  function sanitizeExternalAttributes(root) {
+    // 剔除指向外部网络地址的资源属性，避免离线沙箱产生无意义网络拦截报错；保留 data:/blob: 与页内锚点
+    for (const el of root.querySelectorAll('link[rel~="stylesheet"][href], link[href], img[src], audio[src], video[src], source[src]')) {
+      const attr = el.hasAttribute('href') ? 'href' : 'src'
+      const val = (el.getAttribute(attr) || '').trim()
+      if (val && !/^(?:data:|blob:|#)/i.test(val)) {
+        if (el.tagName === 'LINK') el.remove()
+        else el.removeAttribute(attr)
+      }
+    }
+    for (const el of root.querySelectorAll('base, iframe, frame, frameset, object, embed, meta[http-equiv="refresh" i]')) {
+      el.remove()
+    }
+  }
+
+  async function mountUserDocument(html, mode) {
+    const parser = new DOMParser()
+    const parsed = parser.parseFromString(String(html || ''), 'text/html')
+    sanitizeExternalAttributes(parsed)
+
+    // 提取并排序所有可执行脚本（经典脚本、ES Module、data:base64 内联脚本）
+    const executableTypes = new Set(['', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript', 'module'])
+    const scriptSpecs = []
+    const parsedScripts = Array.from(parsed.querySelectorAll('script'))
+    for (const node of parsedScripts) {
+      const type = (node.getAttribute('type') || '').split(';', 1)[0].trim().toLowerCase()
+      const nomodule = node.hasAttribute('nomodule')
+      const src = node.getAttribute('src')
+      const defer = node.hasAttribute('defer')
+      let code = node.textContent || ''
+      const isJsonOrData = type && !executableTypes.has(type)
+      if (!isJsonOrData && !nomodule) {
+        if (src !== null) {
+          const decoded = decodeBase64Script(src)
+          if (decoded !== null) code = decoded
+          else code = ''
+        }
+        if (code.trim()) {
+          scriptSpecs.push({ code, isModule: type === 'module', defer })
+        }
+        node.remove()
+      }
+    }
+    scriptSpecs.sort((a, b) => Number(a.isModule || a.defer) - Number(b.isModule || b.defer))
+
+    // 复制 html 属性与 head（保留现有 CSP meta）
+    document.documentElement.className = parsed.documentElement.className || ''
+    if (parsed.documentElement.getAttribute('lang')) {
+      document.documentElement.setAttribute('lang', parsed.documentElement.getAttribute('lang'))
+    }
+    for (const attr of Array.from(parsed.documentElement.attributes)) {
+      if (attr.name.startsWith('data-')) document.documentElement.setAttribute(attr.name, attr.value)
+    }
+
+    const head = document.head
+    const cspMeta = head.querySelector('meta[http-equiv="Content-Security-Policy"]')
+    head.innerHTML = ''
+    if (cspMeta) head.appendChild(cspMeta)
+    for (const node of Array.from(parsed.head.childNodes)) {
+      if (node.nodeType === 1 && node.tagName === 'META' && /^content-security-policy$/i.test(node.getAttribute('http-equiv') || '')) continue
+      head.appendChild(document.importNode(node, true))
+    }
+
+    // 替换 body 属性与完整真实 DOM（完整保留 form / dialog / template / svg / canvas 等现代元素）
+    document.body.className = parsed.body.className || ''
+    document.body.setAttribute('style', parsed.body.getAttribute('style') || '')
+    for (const attr of Array.from(parsed.body.attributes)) {
+      if (attr.name !== 'class' && attr.name !== 'style' && !attr.name.startsWith('on')) {
+        document.body.setAttribute(attr.name, attr.value)
+      }
+    }
+    document.body.innerHTML = ''
+    for (const node of Array.from(parsed.body.childNodes)) {
+      document.body.appendChild(document.importNode(node, true))
+    }
+
+    // 冒泡阶段兜底阻止 <form> 原生导航提交，且不影响用户脚本自己的 submit 监听处理逻辑
+    document.addEventListener('submit', event => {
+      event.preventDefault()
+    })
+    // 拦截外链跳转
+    document.addEventListener('click', event => {
+      const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
+      if (!anchor) return
+      const href = (anchor.getAttribute('href') || '').trim()
+      if (href && !href.startsWith('#')) event.preventDefault()
+    })
+    // Esc 关闭交互预览时通知父容器（仅在没有打开原生 <dialog> 时）
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]') && hostPort) {
+        try { hostPort.postMessage({ type: 'escape' }) } catch { /* ignore */ }
+      }
+    })
+
+    // 按顺序执行全部用户脚本（此时才开启用户运行期错误收集）
+    runtimeErrors.length = 0
+    collectingErrors = true
+    capturingLifecycle = true
+    try {
+      for (const spec of scriptSpecs) {
+        await executeScript(spec)
+      }
+    } finally {
+      capturingLifecycle = false
+    }
+
+    // 依次触发用户注册的 DOMContentLoaded 和 load 回调
+    for (const entry of pendingDomReady.splice(0)) {
+      try { entry.listener.call(entry.target, new Event('DOMContentLoaded')) } catch (err) { recordError(err instanceof Error ? err.message : err) }
+    }
+    for (const entry of pendingWinLoad.splice(0)) {
+      try { entry.listener.call(entry.target, new Event('load')) } catch (err) { recordError(err instanceof Error ? err.message : err) }
+    }
+    if (typeof window.onload === 'function') {
+      try { window.onload(new Event('load')) } catch (err) { recordError(err instanceof Error ? err.message : err) }
+    }
+    await settleFrame(mode === 'test')
+    if (mode === 'test') {
+      // 等待跨源隔离 OOPIF 同步父容器视口尺寸，并强制刷新一次布局，避免刚挂载时误报 0×0
+      await waitForViewport()
+    }
+  }
+
+  async function waitForViewport() {
+    void document.documentElement.offsetHeight
+    const deadline = Date.now() + 240
+    while (window.innerWidth === 0 && window.innerHeight === 0 && Date.now() < deadline) {
+      await delay(16)
+      void document.documentElement.offsetHeight
+    }
+  }
+
+  function executeScript(spec) {
+    return new Promise(resolve => {
+      const script = document.createElement('script')
+      if (spec.isModule) {
+        script.type = 'module'
+        const blobUrl = URL.createObjectURL(new Blob([spec.code], { type: 'text/javascript' }))
+        createdObjectUrls.push(blobUrl)
+        script.src = blobUrl
+        script.onload = () => resolve()
+        script.onerror = () => { recordError('ES Module 脚本加载失败'); resolve() }
+        document.body.appendChild(script)
+      } else {
+        script.textContent = spec.code
+        document.body.appendChild(script)
+        resolve()
+      }
+    })
+  }
+
+  // 跨源隔离 iframe（sandbox="allow-scripts" 无 allow-same-origin）在离屏或不可见时，
+  // Chromium 会彻底冻结 requestAnimationFrame 导致永久挂起；测试态固定用 setTimeout，预览态加 50ms 兜底竞速。
+  function settleFrame(isTest = true) {
+    if (isTest || typeof requestAnimationFrame !== 'function') {
+      return new Promise(resolve => setTimeout(resolve, 20))
+    }
+    return new Promise(resolve => {
+      let done = false
+      const finish = () => { if (!done) { done = true; resolve() } }
+      const timer = setTimeout(finish, 50)
+      requestAnimationFrame(() => { clearTimeout(timer); setTimeout(finish, 16) })
+    })
+  }
+
+  function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms))
+  }
+
+  function normalizeText(value) {
+    return String(value ?? '').replace(/\s+/g, ' ').trim()
+  }
+
+  function describeTarget(target, defaultTag) {
+    if (!target) return `<${defaultTag}>`
+    if (target.id) return `#${target.id}`
+    if (target.selector) return target.selector
+    if (target.tag) return `<${target.tag}>`
+    return `<${defaultTag}>`
+  }
+
+  function resolveTarget(target, defaultTag = 'body') {
+    let el = null
+    if (target?.id) {
+      el = document.getElementById(target.id)
+    } else if (target?.selector) {
+      try {
+        el = document.querySelector(target.selector)
+      } catch {
+        throw new Error(`无效的 CSS 选择器：${target.selector}`)
+      }
+    } else {
+      el = document.querySelector(target?.tag || defaultTag)
+    }
+    if (!el) {
+      throw new Error(`页面中找不到目标元素：${describeTarget(target, defaultTag)}`)
+    }
+    return el
+  }
+
+  function inspectVisibility(el) {
+    if (!el || !el.isConnected) return { visible: false, reason: '节点未挂载到文档' }
+    // 沿祖先链检查 hidden / inert / 未打开的 <dialog> / display:none / visibility:hidden / opacity:0
+    let cur = el
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) {
+        return { visible: false, reason: cur === el ? '存在 hidden 属性' : `祖先节点 <${cur.tagName.toLowerCase()}> 存在 hidden 属性` }
+      }
+      if (cur.tagName === 'DIALOG' && !cur.open) {
+        return { visible: false, reason: '位于未打开的 <dialog> 弹窗内' }
+      }
+      const st = window.getComputedStyle(cur)
+      if (st.display === 'none') {
+        return { visible: false, reason: cur === el ? 'display=none' : `祖先节点 <${cur.tagName.toLowerCase()}> display=none` }
+      }
+      if (st.visibility === 'hidden' || st.visibility === 'collapse') {
+        return { visible: false, reason: cur === el ? `visibility=${st.visibility}` : `祖先节点 <${cur.tagName.toLowerCase()}> visibility=${st.visibility}` }
+      }
+      if (parseFloat(st.opacity) === 0) {
+        return { visible: false, reason: cur === el ? 'opacity=0' : `祖先节点 <${cur.tagName.toLowerCase()}> opacity=0` }
+      }
+      cur = cur.parentElement
+    }
+
+    const ownStyle = window.getComputedStyle(el)
+    if (ownStyle.display === 'contents') {
+      // display:contents 自身不生成盒模型，只要存在可见子元素即视为可见
+      const hasVisibleChild = Array.from(el.children).some(child => inspectVisibility(child).visible)
+      return hasVisibleChild ? { visible: true, reason: '' } : { visible: false, reason: 'display=contents 且无可见子元素' }
+    }
+
+    // 后台标签页下 Chromium 可能暂缓向新建跨源 OOPIF 提交视口尺寸（innerWidth/innerHeight 为 0）；
+    // 此时已完成完整 CSS/DOM 可见性校验，不再因宿主视口未同步而误判页面元素为 0×0 不可见。
+    const viewportReady = window.innerWidth > 0 || window.innerHeight > 0
+    if (!viewportReady) {
+      return { visible: true, reason: '' }
+    }
+
+    const rects = el.getClientRects()
+    const box = el.getBoundingClientRect()
+    if (!rects.length || (box.width <= 0 && box.height <= 0)) {
+      return {
+        visible: false,
+        reason: `布局尺寸 ${Math.round(box.width)}×${Math.round(box.height)}，视口 ${window.innerWidth}×${window.innerHeight}`,
+      }
+    }
+    return { visible: true, reason: '' }
+  }
+
+  function isElementVisible(el) {
+    return inspectVisibility(el).visible
+  }
+
+  function hasVisibleAssociatedLabel(el) {
+    if (!(el instanceof HTMLInputElement)) return false
+    if (el.type !== 'checkbox' && el.type !== 'radio') return false
+    const labels = el.labels ? Array.from(el.labels) : []
+    const parentLabel = el.closest('label')
+    if (parentLabel && !labels.includes(parentLabel)) labels.push(parentLabel)
+    return labels.some(label => inspectVisibility(label).visible)
+  }
+
+  function assertInteractable(el, target) {
+    if (el.matches(':disabled')) {
+      throw new Error(`目标元素当前已禁用（disabled）：${describeTarget(target, 'body')}`)
+    }
+    const vis = inspectVisibility(el)
+    if (!vis.visible && !hasVisibleAssociatedLabel(el)) {
+      throw new Error(`目标元素当前不可见（${vis.reason || '隐藏或位于未打开的弹窗内'}）：${describeTarget(target, 'body')}`)
+    }
+  }
+
+  function readElementValueOrText(el) {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+      return normalizeText(el.value)
+    }
+    return normalizeText(el.textContent || '')
+  }
+
+  async function runSteps(steps) {
+    const report = { status: 'passed', checks: [] }
+    for (let i = 0; i < steps.length; i += 1) {
+      const step = steps[i]
+      const check = { step: i + 1, action: step.action, passed: true }
+      const errCountBefore = runtimeErrors.length
+      try {
+        if (step.action === 'wait') {
+          await delay(Math.min(3000, Math.max(16, Number(step.milliseconds) || 16)))
+        } else if (step.action === 'expect-text') {
+          const el = resolveTarget(step.target)
+          check.actual = readElementValueOrText(el).slice(0, 400)
+          if (typeof step.contains === 'string' && step.contains.length > 0) {
+            const needle = normalizeText(step.contains)
+            check.passed = check.actual.includes(needle)
+            if (!check.passed) check.reason = `文本未包含 "${needle}"，实际为 "${check.actual}"`
+          } else {
+            const expected = normalizeText(step.expected ?? '')
+            check.passed = check.actual === expected
+            if (!check.passed) check.reason = `期望文本 "${expected}"，实际为 "${check.actual}"`
+          }
+        } else if (step.action === 'expect-visible') {
+          const el = resolveTarget(step.target)
+          const vis = inspectVisibility(el)
+          const expectedVisible = step.visible !== false
+          check.actual = vis.visible ? 'visible' : 'hidden'
+          check.passed = vis.visible === expectedVisible
+          if (!check.passed) {
+            check.reason = expectedVisible
+              ? `期望元素可见，但 ${describeTarget(step.target, 'body')} 当前不可见（${vis.reason}）`
+              : `期望元素隐藏，但 ${describeTarget(step.target, 'body')} 当前仍可见`
+          }
+        } else if (step.action === 'expect-pixel') {
+          const canvas = resolveTarget(step.target, 'canvas')
+          if (!(canvas instanceof HTMLCanvasElement)) throw new Error('目标不是 <canvas> 元素。')
+          if (step.x >= canvas.width || step.y >= canvas.height) throw new Error('像素坐标超出画布范围。')
+          const ctx = canvas.getContext('2d')
+          if (!ctx) throw new Error('无法读取 2D 画布上下文。')
+          const pixel = ctx.getImageData(step.x, step.y, 1, 1).data
+          check.actual = '#' + Array.from(pixel).map(c => c.toString(16).padStart(2, '0')).join('')
+          const want = step.expected.length === 7 ? step.expected.toLowerCase() + 'ff' : step.expected.toLowerCase()
+          check.passed = check.actual === want
+          if (!check.passed) check.reason = `像素 (${step.x},${step.y}) 期望 ${want}，实际为 ${check.actual}`
+        } else if (step.action === 'fill') {
+          const el = resolveTarget(step.target)
+          assertInteractable(el, step.target)
+          if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
+            throw new Error(`fill 仅支持 input/textarea/select，当前为 <${el.tagName.toLowerCase()}>`)
+          }
+          el.focus()
+          if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+            el.checked = step.value === 'true' || step.value === '1' || step.value === 'on'
+          } else {
+            el.value = String(step.value ?? '')
+          }
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          el.dispatchEvent(new Event('change', { bubbles: true }))
+          await settleFrame(true)
+        } else if (step.action === 'click') {
+          const el = resolveTarget(step.target)
+          assertInteractable(el, step.target)
+          const rect = el.getBoundingClientRect()
+          const coords = {
+            clientX: rect.left + rect.width / 2,
+            clientY: rect.top + rect.height / 2,
+            button: 0,
+            bubbles: true,
+            cancelable: true,
+          }
+          el.dispatchEvent(new PointerEvent('pointerdown', { ...coords, pointerType: 'mouse' }))
+          el.dispatchEvent(new MouseEvent('mousedown', coords))
+          el.dispatchEvent(new PointerEvent('pointerup', { ...coords, pointerType: 'mouse' }))
+          el.dispatchEvent(new MouseEvent('mouseup', coords))
+          if (typeof el.click === 'function') {
+            el.click()
+          } else {
+            el.dispatchEvent(new MouseEvent('click', coords))
+          }
+          await settleFrame(true)
+        } else if (step.action === 'press') {
+          const el = step.target ? resolveTarget(step.target) : (document.activeElement || document.body)
+          const key = step.key === 'Space' ? ' ' : step.key
+          const code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : key
+          const init = { key, code, bubbles: true, cancelable: true }
+          el.dispatchEvent(new KeyboardEvent('keydown', init))
+          el.dispatchEvent(new KeyboardEvent('keyup', init))
+          await settleFrame(true)
+        } else {
+          throw new Error(`不支持的测试动作：${step.action}`)
+        }
+
+        if (runtimeErrors.length > errCountBefore) {
+          check.passed = false
+          check.reason = `脚本运行时报错：${runtimeErrors.slice(errCountBefore).join('；')}`
+        }
+      } catch (err) {
+        check.passed = false
+        check.reason = err instanceof Error ? err.message : String(err)
+      }
+      report.checks.push(check)
+      if (!check.passed) {
+        report.status = 'failed'
+        break
+      }
+    }
+    if (report.status === 'passed' && runtimeErrors.length > 0) {
+      report.status = 'failed'
+      report.checks.push({
+        step: report.checks.length + 1,
+        action: 'wait',
+        passed: false,
+        reason: `页面初始化存在脚本报错：${runtimeErrors.join('；')}`,
+      })
+    }
+    return report
+  }
+
+  // 等待父页面通过 postMessage 传入一次性独占 MessageChannel 端口
+  window.addEventListener('message', async event => {
+    if (initialized || event.source !== window.parent) return
+    const data = event.data
+    if (!data || data.type !== 'hahacode-sandbox-init' || !event.ports || !event.ports[0]) return
+    initialized = true
+    hostPort = event.ports[0]
+    hostPort.start()
+
+    try {
+      await mountUserDocument(data.html, data.mode)
+      if (data.mode === 'test') {
+        const report = await runSteps(Array.isArray(data.steps) ? data.steps : [])
+        hostPort.postMessage({ type: 'test-report', report })
+      } else {
+        hostPort.postMessage({ type: 'ready', runtimeErrors: runtimeErrors.slice() })
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      hostPort.postMessage({ type: 'error', message: msg })
+    }
+  })
+
+  window.addEventListener('pagehide', () => {
+    for (const url of createdObjectUrls.splice(0)) {
+      try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+    }
+  })
+
+  // 通知父页面沙箱宿主已就绪，可以开始握手传入 HTML
+  try {
+    window.parent.postMessage({ type: 'hahacode-sandbox-boot' }, '*')
+  } catch { /* ignore */ }
+})()
+</script>
+</body>
+</html>

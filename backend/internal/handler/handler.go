@@ -8,14 +8,15 @@ import (
 // AdminHandlers contains all admin-related HTTP handlers
 type AdminHandlers struct {
 	Dashboard              *admin.DashboardHandler
-	Workbench              *admin.WorkbenchHandler
 	User                   *admin.UserHandler
 	Group                  *admin.GroupHandler
 	Account                *admin.AccountHandler
 	Announcement           *admin.AnnouncementHandler
 	Ticket                 *admin.TicketHandler
+	Workbench              *admin.WorkbenchHandler
 	DataManagement         *admin.DataManagementHandler
 	Backup                 *admin.BackupHandler
+	Rawdata                *admin.RawdataHandler
 	OAuth                  *admin.OAuthHandler
 	OpenAIOAuth            *admin.OpenAIOAuthHandler
 	GeminiOAuth            *admin.GeminiOAuthHandler
@@ -49,42 +50,43 @@ type AdminHandlers struct {
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
-	Auth                  *AuthHandler
-	User                  *UserHandler
-	MCPOAuth              *MCPOAuthHandler
-	APIKey                *APIKeyHandler
-	Usage                 *UsageHandler
-	Redeem                *RedeemHandler
-	Subscription          *SubscriptionHandler
-	Announcement          *AnnouncementHandler
-	Ticket                *TicketHandler
-	ChannelMonitor        *ChannelMonitorUserHandler
-	ChannelMonitorV2      *ChannelMonitorV2Handler
-	Admin                 *AdminHandlers
-	Gateway               *GatewayHandler
-	OpenAIGateway         *OpenAIGatewayHandler
-	Setting               *SettingHandler
-	Totp                  *TotpHandler
-	Passkey               *PasskeyHandler
-	Payment               *PaymentHandler
-	PaymentWebhook        *PaymentWebhookHandler
-	AvailableChannel      *AvailableChannelHandler
-	ModelPlaza            *ModelPlazaHandler
-	AsyncImage            *AsyncImageHandler
-	BatchImage            *BatchImageHandler
-	DesktopAgent          *DesktopAgentHandler
-	DesktopReleaseStorage *DesktopReleaseStorageHandler
-	DesktopAuth           *DesktopAuthHandler
-	ImageStudio           *ImageStudioHandler
-	ImageStudioGallery    *ImageStudioGalleryHandler
-	ImageStudioJobs       *StudioJobHandler
-	OfficeAgent           *OfficeAgentHandler
-	OfficeResources       *OfficeResourcesHandler
+	Auth                   *AuthHandler
+	User                   *UserHandler
+	MCPOAuth               *MCPOAuthHandler
+	APIKey                 *APIKeyHandler
+	Usage                  *UsageHandler
+	Redeem                 *RedeemHandler
+	Subscription           *SubscriptionHandler
+	Announcement           *AnnouncementHandler
+	Ticket                 *TicketHandler
+	HaHaSearch             *HaHaSearchHandler
+	BrowserModel           *BrowserModelOperationHandler
+	NativeConversationSync *NativeConversationSyncHandler
+	NativeProjects         *NativeProjectsHandler
+	NativeProjectFiles     *NativeProjectFilesHandler
+	NativeWebRead          *NativeWebReadHandler
+	NativeOperationPayload *NativeOperationPayloadHandler
+	OfficeAgent            *OfficeAgentHandler
+	OfficeResources        *OfficeResourcesHandler
+	ChannelMonitor         *ChannelMonitorUserHandler
+	ChannelMonitorV2       *ChannelMonitorV2Handler
+	Admin                  *AdminHandlers
+	Gateway                *GatewayHandler
+	OpenAIGateway          *OpenAIGatewayHandler
+	Setting                *SettingHandler
+	Totp                   *TotpHandler
+	Passkey                *PasskeyHandler
+	Payment                *PaymentHandler
+	PaymentWebhook         *PaymentWebhookHandler
+	AvailableChannel       *AvailableChannelHandler
+	ModelPlaza             *ModelPlazaHandler
+	AsyncImage             *AsyncImageHandler
+	BatchImage             *BatchImageHandler
 }
 
 // BuildInfo contains build-time information
 type BuildInfo struct {
 	Version         string
 	UpstreamVersion string
-	BuildType       string // "source" for manual builds, "release" for CI builds, "fork" for fork images
+	BuildType       string // source, release or managed-image
 }

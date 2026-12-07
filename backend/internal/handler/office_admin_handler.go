@@ -1,14 +1,15 @@
 package handler
 
 import (
+	"net/http"
+	"strconv"
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"net/http"
-	"strconv"
-	"strings"
 )
 
 func officeFullAdmin(c *gin.Context) bool {
@@ -19,6 +20,41 @@ func officeFullAdmin(c *gin.Context) bool {
 	c.Header("Cache-Control", "no-store")
 	return true
 }
+func (h *OfficeAgentHandler) AdminChatModelOptions(c *gin.Context) {
+	if !officeFullAdmin(c) {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.ErrorFrom(c, service.ErrWorkbenchInvalid)
+		return
+	}
+	models, err := h.service.AdminChatModelOptions(c.Request.Context(), groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"models": models})
+}
+
+// AdminImageModelOptions 返回指定工作台分组下所有可配置的生图模型及官方能力档案。
+func (h *OfficeAgentHandler) AdminImageModelOptions(c *gin.Context) {
+	if !officeFullAdmin(c) {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.ErrorFrom(c, service.ErrWorkbenchInvalid)
+		return
+	}
+	options, err := h.service.AdminImageModelOptions(c.Request.Context(), groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, options)
+}
+
 func officeAdminFilter(c *gin.Context) (service.OfficeAdminFilter, error) {
 	f := service.OfficeAdminFilter{Page: 1, PageSize: 20, Mode: c.Query("mode"), Status: c.Query("status"), Model: c.Query("model"), Execution: c.Query("execution")}
 	for name, ptr := range map[string]*int{"page": &f.Page, "page_size": &f.PageSize, "days": &f.Days} {
@@ -48,47 +84,44 @@ func officeAdminFilter(c *gin.Context) (service.OfficeAdminFilter, error) {
 	}
 	return f, nil
 }
-func (h *OfficeAgentHandler) AdminOverview(c *gin.Context) {
+func (h *OfficeAgentHandler) AdminStorageUsage(c *gin.Context) {
 	if !officeFullAdmin(c) {
 		return
 	}
-	days := 7
-	if raw, ok := c.GetQuery("days"); ok {
-		var e error
-		days, e = strconv.Atoi(raw)
-		if e != nil {
-			officeHandlerError(c, service.ErrOfficeInvalid)
-			return
-		}
+	repo, e := h.service.AdminRepository()
+	if officeHandlerError(c, e) {
+		return
 	}
-	result, e := h.service.AdminOverview(c.Request.Context(), days)
+	result, e := repo.AdminStorageUsage(c.Request.Context())
 	if officeHandlerError(c, e) {
 		return
 	}
 	response.Success(c, result)
 }
 
-func (h *OfficeAgentHandler) AdminSearchUsage(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	page, pageSize := response.ParsePagination(c)
-	start, end, ok := workbenchSearchUsageDates(c)
-	if !ok {
+// AdminWorkbenchStats 返回工作台管理端指定天数内的真实运营聚合统计
+func (h *OfficeAgentHandler) AdminWorkbenchStats(c *gin.Context) {
+	if !officeFullAdmin(c) {
 		return
 	}
-	var userID int64
-	if raw, exists := c.GetQuery("user_id"); exists {
-		id, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid user_id")
+	days := 7
+	if raw, ok := c.GetQuery("days"); ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 90 {
+			officeHandlerError(c, service.ErrOfficeInvalid)
 			return
 		}
-		userID = id
+		days = parsed
 	}
-	items, total, err := h.service.ListAdminSearchCharges(c.Request.Context(), userID, page, pageSize, start, end)
-	if officeHandlerError(c, err) {
+	repo, e := h.service.AdminRepository()
+	if officeHandlerError(c, e) {
 		return
 	}
-	response.Paginated(c, items, total, page, pageSize)
+	result, e := repo.AdminWorkbenchStats(c.Request.Context(), days)
+	if officeHandlerError(c, e) {
+		return
+	}
+	response.Success(c, result)
 }
 
 func (h *OfficeAgentHandler) AdminRuns(c *gin.Context) {
@@ -185,6 +218,7 @@ func (h *OfficeAgentHandler) AdminResourceAccess(c *gin.Context) {
 		return
 	}
 	middleware.SetAuditAction(c, "workbench.resource.access")
+	middleware.SetAuditExtra(c, map[string]any{"variant": variant})
 	result, e := h.service.AdminResourceAccess(c.Request.Context(), c.Param("version_id"), variant)
 	if officeHandlerError(c, e) {
 		return

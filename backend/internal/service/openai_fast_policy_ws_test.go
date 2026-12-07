@@ -1120,7 +1120,7 @@ func TestPassthroughUsageMeta_TracksReasoningEffortAcrossTurns(t *testing.T) {
 		if updated := openAIWSPassthroughPolicyModelFromSessionFrame(account, payload); updated != "" {
 			capturedSessionModel = updated
 		}
-		meta.updateSessionRequestModel(payload)
+		meta.updateSession(payload)
 		requestModelForThisFrame := meta.requestModelForFrame(payload)
 		model := openAIWSPassthroughPolicyModelForFrame(account, payload)
 		if model == "" {

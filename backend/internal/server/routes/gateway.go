@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -28,7 +29,7 @@ func RegisterGatewayRoutes(
 	settingService *service.SettingService,
 	compositeResolver *service.CompositeRouteResolver,
 	cfg *config.Config,
-) *pkghttputil.BodyMemoryBudget {
+) {
 	bodyMemoryBudget := pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes)
 	bodyLimit := middleware.RequestBodyLimit(cfg.Gateway.MaxBodySize, bodyMemoryBudget)
 	textBodyLimit := middleware.RequestBodyLimit(cfg.Gateway.TextMaxBodySize, bodyMemoryBudget)
@@ -37,6 +38,8 @@ func RegisterGatewayRoutes(
 	textBodyRoutes := map[string]bool{
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
+		"/v1/hahacode/search":             true,
+		"/v1/hahacode/read":               true,
 		"/v1/embeddings":                  true,
 		"/backend-api/codex/alpha/search": true,
 	}
@@ -50,6 +53,7 @@ func RegisterGatewayRoutes(
 	clientRequestID := middleware.ClientRequestID()
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
+	rawdataCapture := middleware.CaptureGatewayRawdata()
 	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
 
@@ -204,13 +208,24 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	if h.HaHaSearch != nil {
+		gateway.GET("/hahacode/search/settings", h.HaHaSearch.Status)
+		gateway.POST("/hahacode/search", h.HaHaSearch.GatewaySearch)
+		gateway.GET("/hahacode/search/:id", h.HaHaSearch.GatewayGet)
+		gateway.DELETE("/hahacode/search/:id", h.HaHaSearch.GatewayDelete)
+	}
+	if h.NativeWebRead != nil {
+		gateway.POST("/hahacode/read", h.NativeWebRead.Submit)
+		gateway.GET("/hahacode/read/:operation_id", h.NativeWebRead.Get)
+		gateway.DELETE("/hahacode/read/:operation_id", h.NativeWebRead.Delete)
+	}
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
 	gateway.Use(requireGroupAnthropic)
 	{
 		// /v1/messages: auto-route based on group platform
-		gateway.POST("/messages", func(c *gin.Context) {
+		gateway.POST("/messages", rawdataCapture, func(c *gin.Context) {
 			if native, _ := c.Request.Context().Value(ctxkey.WorkbenchAnthropicMessages).(bool); native && getGroupPlatform(c) != service.PlatformAnthropic {
 				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"type": "error", "error": gin.H{
 					"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native Anthropic Messages route is unavailable",
@@ -238,11 +253,8 @@ func RegisterGatewayRoutes(
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
 		// OpenAI Responses API: auto-route based on group platform
-		gateway.POST("/responses", func(c *gin.Context) {
-			if native, _ := c.Request.Context().Value(ctxkey.WorkbenchNativeResponses).(bool); native && getGroupPlatform(c) != service.PlatformOpenAI {
-				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
-					"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native OpenAI Responses route is unavailable",
-				}})
+		gateway.POST("/responses", rawdataCapture, func(c *gin.Context) {
+			if !bindWorkbenchResponsesRoute(c) {
 				return
 			}
 			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
@@ -251,7 +263,7 @@ func RegisterGatewayRoutes(
 			}
 			h.Gateway.Responses(c)
 		})
-		gateway.POST("/responses/*subpath", guardResponsesSubpath(func(c *gin.Context) {
+		gateway.POST("/responses/*subpath", rawdataCapture, guardResponsesSubpath(func(c *gin.Context) {
 			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
 				h.OpenAIGateway.Responses(c)
 				return
@@ -259,11 +271,11 @@ func RegisterGatewayRoutes(
 			h.Gateway.Responses(c)
 		}))
 		gateway.POST("/alpha/search", h.OpenAIGateway.AlphaSearch)
-		gateway.GET("/responses", func(c *gin.Context) {
+		gateway.GET("/responses", rawdataCapture, func(c *gin.Context) {
 			h.OpenAIGateway.ResponsesWebSocket(c)
 		})
 		// OpenAI Chat Completions API: auto-route based on group platform
-		gateway.POST("/chat/completions", func(c *gin.Context) {
+		gateway.POST("/chat/completions", rawdataCapture, func(c *gin.Context) {
 			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
 				h.OpenAIGateway.ChatCompletions(c)
 				return
@@ -382,7 +394,7 @@ func RegisterGatewayRoutes(
 		gemini.GET("/models", h.Gateway.GeminiV1BetaListModels)
 		gemini.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
 		// Gin treats ":" as a param marker, but Gemini uses "{model}:{action}" in the same segment.
-		gemini.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
+		gemini.POST("/models/*modelAction", rawdataCapture, h.Gateway.GeminiV1BetaModels)
 		// 显式上下文缓存：网关自管资源 ID 与账号绑定，list/get 只读本地记录。
 		gemini.POST("/cachedContents", h.Gateway.GeminiCachedContentsCreate)
 		gemini.GET("/cachedContents", h.Gateway.GeminiCachedContentsList)
@@ -402,7 +414,12 @@ func RegisterGatewayRoutes(
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
 	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
-		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+		middlewares := []gin.HandlerFunc{limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic}
+		switch path {
+		case "/responses", "/responses/*subpath", "/chat/completions":
+			middlewares = append(middlewares, rawdataCapture)
+		}
+		r.Handle(method, path, append(middlewares, handler)...)
 	}
 	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
 		rootRoute(http.MethodPost, prefix+"/contents/generations/tasks", bodyLimit, h.OpenAIGateway.SeedanceTasks)
@@ -423,10 +440,10 @@ func RegisterGatewayRoutes(
 	{
 		codexDirect.POST("/realtime/calls", h.OpenAIGateway.Live)
 		codexDirect.GET("/:call_id", h.OpenAIGateway.LiveSideband)
-		codexDirect.POST("/responses", responsesHandler)
-		codexDirect.POST("/responses/*subpath", guardResponsesSubpath(responsesHandler))
+		codexDirect.POST("/responses", rawdataCapture, responsesHandler)
+		codexDirect.POST("/responses/*subpath", rawdataCapture, guardResponsesSubpath(responsesHandler))
 		codexDirect.POST("/alpha/search", h.OpenAIGateway.AlphaSearch)
-		codexDirect.GET("/responses", func(c *gin.Context) {
+		codexDirect.GET("/responses", rawdataCapture, func(c *gin.Context) {
 			h.OpenAIGateway.ResponsesWebSocket(c)
 		})
 		codexDirect.GET("/models", codexModelsHandler)
@@ -536,7 +553,7 @@ func RegisterGatewayRoutes(
 	antigravityV1.Use(rejectConflictingFields)
 	antigravityV1.Use(requireGroupAnthropic)
 	{
-		antigravityV1.POST("/messages", h.Gateway.Messages)
+		antigravityV1.POST("/messages", rawdataCapture, h.Gateway.Messages)
 		antigravityV1.POST("/messages/count_tokens", h.Gateway.CountTokens)
 		antigravityV1.GET("/models", h.Gateway.AntigravityModels)
 		antigravityV1.GET("/usage", h.Gateway.Usage)
@@ -555,10 +572,8 @@ func RegisterGatewayRoutes(
 	{
 		antigravityV1Beta.GET("/models", h.Gateway.GeminiV1BetaListModels)
 		antigravityV1Beta.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
-		antigravityV1Beta.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
+		antigravityV1Beta.POST("/models/*modelAction", rawdataCapture, h.Gateway.GeminiV1BetaModels)
 	}
-
-	return bodyMemoryBudget
 }
 
 func dispatchCodexModelsGateway(c *gin.Context, openAIHandler, generatedHandler gin.HandlerFunc) {
@@ -567,6 +582,23 @@ func dispatchCodexModelsGateway(c *gin.Context, openAIHandler, generatedHandler 
 		return
 	}
 	generatedHandler(c)
+}
+
+func bindWorkbenchResponsesRoute(c *gin.Context) bool {
+	ctx := c.Request.Context()
+	if native, _ := ctx.Value(ctxkey.WorkbenchNativeResponses).(bool); !native {
+		return true
+	}
+	platform := getGroupPlatform(c)
+	legacyProvider, _ := ctx.Value(ctxkey.WorkbenchLegacyResponsesProvider).(string)
+	if service.WorkbenchNativeResponsesCapability(platform) == "" || legacyProvider != "" && legacyProvider != platform {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
+			"type": "api_error", "code": "MODEL_ROUTE_CHANGED", "message": "Native Responses route is unavailable",
+		}})
+		return false
+	}
+	c.Request = c.Request.WithContext(context.WithValue(ctx, ctxkey.WorkbenchResponsesProvider, platform))
+	return true
 }
 
 // getGroupPlatform extracts the group platform from the API Key stored in context.

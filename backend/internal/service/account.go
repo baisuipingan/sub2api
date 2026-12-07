@@ -108,6 +108,9 @@ const (
 	// credentials["openai_capabilities"] 配置集。仅用于生图意图的 /v1/responses
 	// 调度，避免把请求调度到会在 forward 阶段被降级为 Chat Completions 的账号（#4417）。
 	OpenAIEndpointCapabilityResponses OpenAIEndpointCapability = "responses"
+	// The browser workbench needs the native DeepSeek Responses wire and cannot
+	// dispatch to an account configured for another upstream protocol.
+	OpenAIEndpointCapabilityWorkbenchDeepSeekResponses OpenAIEndpointCapability = "workbench_deepseek_responses"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -1941,6 +1944,12 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	}
 	if capability == "" {
 		return true
+	}
+	if capability == OpenAIEndpointCapabilityWorkbenchDeepSeekResponses {
+		if a.Platform != PlatformDeepseek || a.Type != AccountTypeAPIKey || !a.UsesNativeCNResponses() {
+			return false
+		}
+		capability = OpenAIEndpointCapabilityResponses
 	}
 	if !a.IsOpenAICompatible() {
 		return false

@@ -40,7 +40,7 @@ describe("groupsReasoningEffort", () => {
         reasoningEffortSourceOptionsForPlatform(platform).map(
           (option) => option.value,
         ),
-      ).toEqual(["none", ...expected]);
+      ).toEqual(["unspecified", "none", ...expected]);
       expect(
         reasoningEffortTargetOptionsForPlatform(platform).map(
           (option) => option.value,
@@ -102,6 +102,22 @@ describe("groupsReasoningEffort", () => {
       [invalidTarget.pairs[0].id]: { to: "unsupportedTo" },
     });
     expect(normalizeReasoningEffortForPlatform("openai", "none")).toBe("");
+  });
+
+  it("round-trips unspecified independently of none on OpenAI and Composite", () => {
+    const mappings = [
+      { from: "unspecified", to: "high", model: "gpt", match_type: "prefix" as const },
+      { from: "none", to: "low", model: "gpt", match_type: "prefix" as const },
+    ];
+    for (const platform of ["openai", "composite"] as const) {
+      const rows = reasoningEffortMappingsToRows(mappings, platform);
+      expect(validateReasoningEffortMappings(rows, platform)).toEqual({});
+      expect(reasoningEffortMappingsToAPI(rows)).toEqual(mappings);
+      expect(normalizeReasoningEffortTargetForPlatform(platform, "unspecified")).toBe("");
+      expect(normalizeReasoningEffortForPlatform(platform, "unspecified")).toBe("");
+    }
+    expect(reasoningEffortMappingsToAPI(reasoningEffortMappingsToRows(mappings, "anthropic")))
+      .toEqual([mappings[1]]);
   });
 
   it("hydrates and validates deny only as a mapping target", () => {

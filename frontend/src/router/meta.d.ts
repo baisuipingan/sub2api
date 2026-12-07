@@ -11,6 +11,10 @@ declare module 'vue-router' {
     workspaceArea?: 'console' | 'workbench'
     workspaceContext?: 'admin' | 'personal'
     /**
+     * 会话外壳模式。immersive 用于对话、文件和扩展，外壳保持挂载，只切换内容区尺寸。
+     */
+    shell?: 'console' | 'immersive'
+    /**
      * Whether this route requires authentication
      * @default true
      */
@@ -73,5 +77,10 @@ declare module 'vue-router' {
      * i18n key for the page description
      */
     descriptionKey?: string
+
+    /**
+     * 页面自己绘制标题，顶栏只保留右侧工具。
+     */
+    embeddedTitle?: boolean
   }
 }

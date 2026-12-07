@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <TablePageLayout>
       <template #filters>
         <!-- Top Toolbar: Left (search + filters) / Right (actions) -->
@@ -261,9 +261,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    {{ formatUSD(row.daily_usage_usd ?? 0, 2) }}
+                    ${{ row.daily_usage_usd?.toFixed(2) || '0.00' }}
                     <span class="text-gray-400">/</span>
-                    {{ formatUSD(row.group?.daily_limit_usd ?? 0, 2) }}
+                    ${{ row.group?.daily_limit_usd?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.daily_window_start">
@@ -298,9 +298,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    {{ formatUSD(row.weekly_usage_usd ?? 0, 2) }}
+                    ${{ row.weekly_usage_usd?.toFixed(2) || '0.00' }}
                     <span class="text-gray-400">/</span>
-                    {{ formatUSD(row.group?.weekly_limit_usd ?? 0, 2) }}
+                    ${{ row.group?.weekly_limit_usd?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.weekly_window_start">
@@ -335,9 +335,9 @@
                     ></div>
                   </div>
                   <span class="usage-amount">
-                    {{ formatUSD(row.monthly_usage_usd ?? 0, 2) }}
+                    ${{ row.monthly_usage_usd?.toFixed(2) || '0.00' }}
                     <span class="text-gray-400">/</span>
-                    {{ formatUSD(row.group?.monthly_limit_usd ?? 0, 2) }}
+                    ${{ row.group?.monthly_limit_usd?.toFixed(2) }}
                   </span>
                 </div>
                 <div class="reset-info" v-if="row.monthly_window_start">
@@ -836,7 +836,7 @@
         </div>
       </transition>
     </teleport>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
@@ -852,8 +852,6 @@ import BulkSubscriptionActionDialog from '@/components/admin/subscription/BulkSu
 import type { Column } from '@/components/common/types'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
-import { useBillingCurrency } from '@/composables/useBillingCurrency'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -873,7 +871,6 @@ import {
 import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
 
 const { t } = useI18n()
-const { formatUSD } = useBillingCurrency()
 const appStore = useAppStore()
 
 interface GroupOption {

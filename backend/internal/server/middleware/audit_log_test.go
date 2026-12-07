@@ -3,10 +3,10 @@ package middleware
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,37 +32,6 @@ func TestDeriveAuditAction(t *testing.T) {
 		if got := deriveAuditAction(tc.method, tc.path); got != tc.want {
 			t.Fatalf("deriveAuditAction(%q, %q) = %q, want %q", tc.method, tc.path, got, tc.want)
 		}
-	}
-}
-
-func TestTicketAuditDoesNotReadOrPersistScreenshots(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	repo := &auditCaptureRepository{}
-	audit := service.NewAuditLogService(repo, nil)
-	audit.Start()
-	router := gin.New()
-	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
-	const privateBody = "private-ticket-screenshot-bytes"
-	for _, path := range []string{"/api/v1/tickets", "/api/v1/tickets/:id/messages", "/api/v1/admin/tickets/:id/messages"} {
-		router.POST(path, func(c *gin.Context) {
-			body, err := io.ReadAll(c.Request.Body)
-			require.NoError(t, err)
-			require.Equal(t, privateBody, string(body))
-			c.Status(http.StatusCreated)
-		})
-	}
-	for _, path := range []string{"/api/v1/tickets", "/api/v1/tickets/1/messages", "/api/v1/admin/tickets/1/messages"} {
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(privateBody))
-		req.Header.Set("Content-Type", "multipart/form-data; boundary=test")
-		router.ServeHTTP(httptest.NewRecorder(), req)
-	}
-	audit.Stop()
-	repo.mu.Lock()
-	defer repo.mu.Unlock()
-	require.Len(t, repo.logs, 3)
-	for _, entry := range repo.logs {
-		require.NotContains(t, entry.RequestBody, privateBody)
-		require.Contains(t, entry.RequestBody, "omitted")
 	}
 }
 
@@ -185,6 +154,65 @@ func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *test
 	require.Contains(t, auditBodyOmittedRoutes, route)
 }
 
+func TestWorkbenchAuditOmitsPrivateBodies(t *testing.T) {
+	for _, route := range []string{
+		"POST /api/v1/workbench/model-operations/:operation_id",
+		"PUT /api/v1/workbench/native-conversations/:id",
+		"POST /api/v1/workbench/search",
+		"POST /api/v1/workbench/read",
+		"POST /api/v1/workbench/chat/resources",
+	} {
+		require.Contains(t, auditPrivateBodyRoutes, route)
+	}
+}
+
+func TestPrivateContentAuditSkipsRequestReadAndRecordsAdminTarget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repository := &auditCaptureRepository{}
+	auditService := service.NewAuditLogService(repository, nil)
+	auditService.Start()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 77})
+		c.Set(string(ContextKeyUserRole), service.RoleAdmin)
+		c.Next()
+	})
+	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(auditService)))
+	const body = `{"content":"private content"}`
+	for route := range auditPrivateBodyRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		router.Handle(method, path, func(c *gin.Context) {
+			_, untouched := c.Request.Body.(*privateAuditRequestBody)
+			require.True(t, untouched)
+			actual, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			require.Equal(t, body, string(actual))
+			c.Status(http.StatusNoContent)
+		})
+		concrete := strings.NewReplacer(":id", "17", ":operation_id", "example").Replace(path)
+		request := httptest.NewRequest(method, concrete, &privateAuditRequestBody{strings.NewReader(body)})
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), request)
+	}
+	router.GET("/api/v1/admin/workbench/chat/runs/:id/messages", func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/admin/workbench/chat/runs/example/messages", nil))
+	auditService.Stop()
+	require.Len(t, repository.logs, len(auditPrivateBodyRoutes)+1)
+	for _, entry := range repository.logs {
+		if entry.Method == http.MethodGet {
+			require.Equal(t, "admin.workbench.chat.messages.read", entry.Action)
+			require.NotContains(t, entry.RequestBody, "private content")
+			require.Empty(t, entry.RequestBody)
+		} else {
+			require.Equal(t, "<private request body omitted>", entry.RequestBody)
+		}
+	}
+}
+
+type privateAuditRequestBody struct{ *strings.Reader }
+
+func (*privateAuditRequestBody) Close() error { return nil }
+
 // Ollama 会话保存的请求体整体就是浏览器 Cookie 明文，键级脱敏清单曾漏掉裸键
 // "session"，必须走整体不入库路径，防止会话凭证长期留存在 audit_logs。
 func TestOllamaCloudUsageSessionRouteOmitsAuditBody(t *testing.T) {
@@ -256,62 +284,4 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	require.Equal(t, "admin.users.read", logs[0].Action)
 	require.Equal(t, "grant-1", logs[0].Extra["mcp_grant_id"])
 	require.Equal(t, "admin_list_users", logs[0].Extra["mcp_tool"])
-}
-
-func TestWorkbenchSensitiveReadsAreAuditedWithoutResponseContents(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	repository := &auditCaptureRepository{}
-	auditService := service.NewAuditLogService(repository, nil)
-	auditService.Start()
-	router := gin.New()
-	router.Use(func(c *gin.Context) {
-		c.Set(string(ContextKeyUser), AuthSubject{UserID: 77})
-		c.Set(string(ContextKeyUserRole), service.RoleAdmin)
-		c.Next()
-	})
-	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(auditService)))
-	// Deliberately include sensitive response canaries: audit records the access,
-	// never a response body or arbitrary handler-supplied image/prompt metadata.
-	respond := func(c *gin.Context) {
-		SetAuditExtra(c, map[string]any{"result": "success", "url": "gallery-signed-url-canary", "prompt": "gallery-prompt-canary"})
-		c.JSON(http.StatusOK, gin.H{"url": "https://private-store.test/gallery-signed-url-canary?signature=gallery-signature-canary", "prompt": "gallery-prompt-canary"})
-	}
-	router.GET("/api/v1/admin/workbench/gallery", respond)
-	router.GET("/api/v1/admin/workbench/gallery/:user_id/tasks/:task_id/images/:image_id/url", respond)
-	router.GET("/api/v1/admin/workbench/chat/runs/:id/messages", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"messages": []string{"transcript-message-canary"}})
-	})
-	for _, path := range []string{
-		"/api/v1/admin/workbench/gallery?user_id=7&task_id=task-one",
-		"/api/v1/admin/workbench/gallery/7/tasks/task-one/images/image-one/url?variant=thumbnail",
-		"/api/v1/admin/workbench/chat/runs/run-one/messages?before_seq=7",
-	} {
-		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		require.Equal(t, http.StatusOK, recorder.Code)
-	}
-	auditService.Stop()
-	repository.mu.Lock()
-	logs := append([]*service.AuditLog(nil), repository.logs...)
-	repository.mu.Unlock()
-	require.Len(t, logs, 3)
-	byAction := make(map[string]*service.AuditLog, len(logs))
-	for _, entry := range logs {
-		byAction[entry.Action] = entry
-		require.Empty(t, entry.RequestBody)
-		require.NotNil(t, entry.ActorUserID)
-		require.Equal(t, int64(77), *entry.ActorUserID)
-		require.Equal(t, http.StatusOK, entry.StatusCode)
-		require.NotContains(t, entry.Extra, "url")
-		require.NotContains(t, entry.Extra, "prompt")
-	}
-	require.NotNil(t, byAction["admin.workbench.gallery.list"])
-	require.NotNil(t, byAction["admin.workbench.gallery.image.read"])
-	require.NotNil(t, byAction["admin.workbench.chat.messages.read"])
-	require.Equal(t, map[string]string{"id": "run-one"}, byAction["admin.workbench.chat.messages.read"].Extra["params"])
-	encoded, err := json.Marshal(logs)
-	require.NoError(t, err)
-	for _, secret := range []string{"gallery-signed-url-canary", "gallery-signature-canary", "gallery-prompt-canary", "private-store.test", "transcript-message-canary"} {
-		require.NotContains(t, string(encoded), secret)
-	}
 }

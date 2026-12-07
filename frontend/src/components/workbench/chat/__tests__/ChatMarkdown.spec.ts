@@ -30,6 +30,15 @@ describe('workbench markdown', () => {
     expect(links[4]!.attributes()).toMatchObject({ href: 'https://example.test/', target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' })
     expect(wrapper.find('img, video, audio, iframe, source').exists()).toBe(false)
   })
+  it('renders content without untrusted presentation attributes', () => {
+    const wrapper = mount(ChatMarkdown, {
+      props: { content: '<p id="user-markup" class="text-primary" style="color: red">内容</p>' },
+    })
+    expect(wrapper.get('p').text()).toBe('内容')
+    expect(wrapper.get('p').attributes()).not.toHaveProperty('style')
+    expect(wrapper.get('p').attributes()).not.toHaveProperty('class')
+    expect(wrapper.get('p').attributes()).not.toHaveProperty('id')
+  })
   it('builds code copy controls after sanitizing model-supplied buttons', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })

@@ -1,24 +1,26 @@
 <template>
-  <div class="min-h-screen bg-gray-50 dark:bg-dark-950">
-    <!-- Background Decoration -->
-    <div v-if="!immersive" class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
+  <div
+    class="min-h-screen bg-[#F9FAFB] text-[#121537] dark:bg-black dark:text-white"
+    :class="{ 'h-dvh overflow-hidden': immersive }"
+  >
+    <AppSidebar @personal-workbench-access="personalWorkbenchAccess = $event" />
+    <MediaRail
+      v-if="authStore.isAuthenticated && !appStore.mobileOpen"
+      :class="{ 'workbench-media-rail': immersive }"
+    />
 
-    <!-- Sidebar -->
-    <AppSidebar />
-
-    <!-- Main Content Area -->
-    <!-- 左偏移必须与 AppSidebar 实际宽度一致（展开 220px / 收起 58px），
-         用 ml-64(256px) 会多出 36px 空白缝隙 -->
     <div
-      class="relative min-h-screen transition-all duration-300"
-      :class="[sidebarCollapsed ? 'lg:ml-[58px]' : 'lg:ml-[220px]']"
+      class="app-frame relative min-h-screen transition-[margin-left] duration-300"
+      :class="[sidebarCollapsed ? 'lg:ml-[148px]' : 'lg:ml-[322px]', { 'is-immersive': immersive }]"
+      :inert="appStore.mobileOpen"
     >
-      <!-- Header -->
       <AppHeader />
 
-      <!-- Main Content -->
-      <main :class="immersive ? 'workbench-immersive-main' : 'p-4 md:p-6 lg:p-8'">
-        <slot />
+      <main :class="immersive ? 'workbench-immersive-main' : ['app-main px-4 pb-16 lg:px-8', embeddedTitle ? 'pt-4 lg:pt-0' : 'pt-5']">
+        <slot v-if="slots.default" />
+        <RouterView v-else v-slot="{ Component, route: childRoute }">
+          <component :is="Component" :key="pageStateKey(childRoute)" />
+        </RouterView>
       </main>
     </div>
   </div>
@@ -26,45 +28,109 @@
 
 <script setup lang="ts">
 import '@/styles/onboarding.css'
-import { computed, onBeforeUnmount, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from 'vue'
+import { RouterView, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
 import { useOnboardingStore } from '@/stores/onboarding'
-import { useTicketStore } from '@/stores/tickets'
+import { pageStateKey } from '@/router/pageStateKey'
 import AppSidebar from './AppSidebar.vue'
 import AppHeader from './AppHeader.vue'
+import MediaRail from './MediaRail.vue'
+import { appShellKey, personalWorkbenchAccessKey, workbenchTopbarTargetKey } from './shell'
 
-withDefaults(defineProps<{ immersive?: boolean }>(), { immersive: false })
+const props = defineProps<{ immersive?: boolean }>()
 
+const slots = useSlots()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const route = useRoute()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const embeddedTitle = computed(() => route.meta.embeddedTitle === true)
+const immersive = computed(() => props.immersive === true || route.meta.shell === 'immersive')
 const isAdmin = computed(() => authStore.user?.role === 'admin')
+const onConsolePage = computed(() => route.meta.shell !== 'immersive' && route.meta.workspaceArea !== 'workbench')
 
-const { replayTour } = useOnboardingTour({
+provide(appShellKey, true)
+const personalWorkbenchAccess = ref(false)
+provide(personalWorkbenchAccessKey, personalWorkbenchAccess)
+const workbenchTopbarTarget = ref<HTMLElement | null>(null)
+provide(workbenchTopbarTargetKey, workbenchTopbarTarget)
+
+const { replayTour, startTour, hasSeen } = useOnboardingTour({
   storageKey: isAdmin.value ? 'admin_guide' : 'user_guide',
-  autoStart: route.meta.workspaceArea !== 'workbench'
+  autoStart: false,
 })
 
 const onboardingStore = useOnboardingStore()
-const ticketStore = useTicketStore()
+let tourTimer: ReturnType<typeof setTimeout> | null = null
+let tourArmed = false
+
+watch(onConsolePage, (active) => {
+  if (!active) {
+    if (tourTimer) {
+      clearTimeout(tourTimer)
+      tourTimer = null
+    }
+    return
+  }
+  if (tourArmed || authStore.isSimpleMode || authStore.user?.role !== 'admin' || hasSeen()) return
+  tourTimer = setTimeout(() => {
+    tourTimer = null
+    if (!onConsolePage.value || hasSeen()) return
+    tourArmed = true
+    void startTour()
+  }, 1000)
+}, { immediate: true })
 
 onMounted(() => {
   onboardingStore.setReplayCallback(replayTour)
-  // 侧栏工单红点：进入应用后开始轮询，管理员额外拉一次管理端未读
-  ticketStore.startPolling(isAdmin.value)
 })
 
 onBeforeUnmount(() => {
-  ticketStore.stopPolling()
+  if (tourTimer) clearTimeout(tourTimer)
 })
 
 defineExpose({ replayTour })
 </script>
 
 <style scoped>
-.workbench-immersive-main{height:calc(100dvh - 64px);min-height:0;overflow:hidden;padding:0}
+.app-frame.is-immersive {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  height: auto;
+  min-height: 0;
+  flex-direction: column;
+  padding-top: 0;
+  overflow: hidden;
+}
+.app-frame.is-immersive > :deep(header.app-topbar) {
+  flex: 0 0 auto;
+}
+.workbench-immersive-main {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 16px max(12px, env(safe-area-inset-bottom));
+}
+@media (max-width: 1023px) {
+  .workbench-media-rail {
+    display: none;
+  }
+}
+@media (min-width: 1024px) {
+  .app-frame.is-immersive {
+    top: 18px;
+    bottom: 18px;
+  }
+  .workbench-immersive-main {
+    padding: 6px 28px 0;
+  }
+}
 </style>

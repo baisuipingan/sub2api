@@ -40,7 +40,7 @@
         <Icon
           name="chevronDown"
           size="md"
-          :class="['transition-transform duration-200', isOpen && 'rotate-180']"
+          :class="['transition-transform duration-200', chevronPointsUp && 'rotate-180']"
         />
       </span>
     </button>
@@ -146,6 +146,7 @@ interface Props {
   error?: boolean
   searchable?: boolean | 'auto'
   compact?: boolean
+  chevronFollowsPlacement?: boolean
   searchPlaceholder?: string
   emptyText?: string
   valueKey?: string
@@ -192,6 +193,7 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const dropdownRef = ref<HTMLElement | null>(null)
 const optionsListRef = ref<HTMLElement | null>(null)
 const dropdownPosition = ref<'bottom' | 'top'>('bottom')
+const chevronPointsUp = computed(() => isOpen.value && (!props.chevronFollowsPlacement || dropdownPosition.value === 'top'))
 const triggerRect = ref<DOMRect | null>(null)
 const dropdownViewportPadding = 8
 
@@ -522,26 +524,53 @@ onUnmounted(() => {
 
 <style scoped>
 .select-trigger {
-  @apply flex w-full items-center justify-between gap-2;
-  @apply rounded-xl px-4 py-2.5 text-sm;
-  @apply bg-white dark:bg-dark-800;
-  @apply border border-gray-200 dark:border-dark-600;
-  @apply text-gray-900 dark:text-gray-100;
-  @apply transition-all duration-200;
-  @apply focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/30;
-  @apply hover:border-gray-300 dark:hover:border-dark-500;
-  @apply cursor-pointer;
+  --select-border: #d5dbe6;
+  --select-hover-border: #c5cedd;
+  --select-focus-border: #3478f6;
+  --select-focus-shadow: rgba(52, 120, 246, 0.2);
+  display: flex;
+  width: 100%;
+  height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--select-border);
+  background: #fff;
+  padding: 0 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #10142c;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.select-trigger-open {
-  @apply border-primary-500 ring-2 ring-primary-500/30;
+.dark .select-trigger {
+  --select-border: #3a4050;
+  --select-hover-border: #4a5164;
+  background: #1e1e2c;
+  color: #f4f6fa;
 }
 
-.select-trigger-error {
-  @apply border-red-500 focus:border-red-500 focus:ring-red-500/30;
+.select-trigger:hover:enabled {
+  border-color: var(--select-hover-border);
 }
 
-.select-trigger-disabled {
+.select-trigger:focus-visible,
+.select-trigger.select-trigger-open {
+  border-color: var(--select-focus-border);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--select-focus-shadow);
+}
+
+.select-trigger.select-trigger-error {
+  --select-border: #ef4444;
+  --select-hover-border: #ef4444;
+  --select-focus-border: #ef4444;
+  --select-focus-shadow: rgba(239, 68, 68, 0.3);
+}
+
+.select-trigger.select-trigger-disabled {
   @apply cursor-not-allowed bg-gray-100 opacity-60 dark:bg-dark-900;
 }
 
@@ -563,46 +592,62 @@ onUnmounted(() => {
 <style>
 .select-dropdown-portal {
   @apply w-max min-w-[200px];
-  @apply bg-white dark:bg-dark-800;
-  @apply rounded-xl;
-  @apply border border-gray-200 dark:border-dark-700;
-  @apply shadow-lg shadow-black/10 dark:shadow-black/30;
+  background-color: #ffffff;
+  border-radius: 12px;
+  border: 1px solid #f0f0f2;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.09);
   @apply overflow-hidden;
   pointer-events: auto !important;
 }
 
+.dark .select-dropdown-portal {
+  background-color: #12121c;
+  border-color: #2b2c36;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
 .select-dropdown-portal .select-search {
   @apply flex items-center gap-2 px-3 py-2;
-  @apply border-b border-gray-100 dark:border-dark-700;
+  border-bottom: 1px solid #f0f0f2;
+}
+
+.dark .select-dropdown-portal .select-search {
+  border-bottom-color: #2b2c36;
 }
 
 .select-dropdown-portal .select-search-input {
   @apply flex-1 bg-transparent text-sm;
-  @apply text-gray-900 dark:text-gray-100;
-  @apply placeholder:text-gray-400 dark:placeholder:text-dark-400;
+  @apply text-[#121537] dark:text-white;
+  @apply placeholder:text-[#a2a5b5] dark:placeholder:text-[#7f8297];
   @apply focus:outline-none;
 }
 
 .select-dropdown-portal .select-options {
-  @apply max-h-80 overflow-y-auto py-1 outline-none;
+  @apply max-h-80 overflow-y-auto p-1.5 outline-none;
 }
 
 .select-dropdown-portal .select-option {
   @apply flex items-center justify-between gap-2;
-  @apply px-4 py-2.5 text-sm;
-  @apply text-gray-700 dark:text-gray-300;
+  @apply rounded-lg px-3 py-2 text-sm;
+  @apply text-[#121537] dark:text-[#d5dbe6];
   @apply cursor-pointer transition-colors duration-150;
-  @apply hover:bg-gray-50 dark:hover:bg-dark-700;
+  @apply hover:bg-[#f7f9fc] dark:hover:bg-[#1e1e2c];
   pointer-events: auto !important;
 }
 
 .select-dropdown-portal .select-option-selected {
-  @apply bg-primary-50 dark:bg-primary-900/20;
-  @apply text-primary-700 dark:text-primary-300;
+  background-color: rgba(26, 52, 194, 0.08);
+  color: #1a34c2;
+  font-weight: 500;
+}
+
+.dark .select-dropdown-portal .select-option-selected {
+  background-color: rgba(75, 144, 241, 0.16);
+  color: #98b9ff;
 }
 
 .select-dropdown-portal .select-option-focused {
-  @apply bg-gray-100 dark:bg-dark-700;
+  @apply bg-[#f7f9fc] dark:bg-[#1e1e2c];
 }
 
 .select-dropdown-portal .select-option-disabled {
@@ -610,14 +655,14 @@ onUnmounted(() => {
 }
 
 .select-dropdown-portal .select-option-group {
-  @apply cursor-default select-none;
-  @apply bg-gray-50 dark:bg-dark-900;
-  @apply text-[11px] font-bold uppercase tracking-wider;
-  @apply text-gray-500 dark:text-gray-400;
+  @apply cursor-default select-none rounded-none;
+  @apply bg-transparent px-3 py-1.5;
+  @apply text-[11px] font-semibold uppercase tracking-wider;
+  @apply text-[#a2a5b5] dark:text-[#7f8297];
 }
 
 .select-dropdown-portal .select-option-group:hover {
-  @apply bg-gray-50 dark:bg-dark-900;
+  @apply bg-transparent;
 }
 
 .select-dropdown-portal .select-option-label {
@@ -626,7 +671,7 @@ onUnmounted(() => {
 
 .select-dropdown-portal .select-empty {
   @apply px-4 py-8 text-center text-sm;
-  @apply text-gray-500 dark:text-dark-400;
+  @apply text-[#a2a5b5] dark:text-[#7f8297];
 }
 
 .select-dropdown-enter-active,

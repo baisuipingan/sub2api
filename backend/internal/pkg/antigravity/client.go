@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 )
 
 // ForbiddenError 表示上游返回 403 Forbidden
@@ -39,7 +40,13 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 		apiURL += "?alt=sse"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
+	var req *http.Request
+	var err error
+	if isStream || action == "generateContent" {
+		req, err = rawdata.NewModelRequest(ctx, http.MethodPost, apiURL, body, "antigravity", "")
+	} else {
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
+	}
 	if err != nil {
 		return nil, err
 	}

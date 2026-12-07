@@ -5,12 +5,16 @@
             type="button"
             @click="toggleDropdown"
             :aria-expanded="dropdownOpen"
+            :aria-controls="dropdownOpen ? menuId : undefined"
             @keydown.down.prevent="openAndFocus"
             @keydown.esc="onTriggerEscape"
             class="flex items-center gap-2 rounded-xl p-1.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-800"
-            :aria-label="t('common.userMenu')"
+            :aria-label="accountLabel"
           >
-            <div class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-sm font-medium text-white shadow-sm">
+            <div
+              class="flex h-8 w-8 items-center justify-center overflow-hidden text-sm font-medium"
+              :class="placement === 'sidebar' ? 'account-avatar' : 'rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-white shadow-sm'"
+            >
               <img
                 v-if="avatarUrl"
                 :src="avatarUrl"
@@ -20,19 +24,20 @@
               <span v-else>{{ userInitials }}</span>
             </div>
             <div class="account-menu-identity hidden min-w-0 text-left md:block">
-              <div class="truncate text-sm font-medium text-gray-900 dark:text-white">
-                {{ displayName }}
+              <div class="account-menu-name truncate">
+                {{ placement === 'sidebar' ? (user.email || displayName) : displayName }}
               </div>
-              <div class="text-xs text-gray-500 dark:text-dark-400">
+              <div v-if="placement !== 'sidebar'" class="text-xs text-gray-500 dark:text-dark-400">
                 {{ t('admin.users.roles.' + user.role) }}
               </div>
             </div>
-            <Icon :name="placement === 'sidebar' ? 'more' : 'chevronDown'" size="sm" class="account-menu-chevron hidden shrink-0 text-gray-400 md:block" />
+            <Icon :name="placement === 'sidebar' ? 'cog' : 'chevronDown'" size="sm" class="account-menu-chevron hidden shrink-0 text-gray-400 md:block" />
+            <span v-if="unreadTickets > 0" class="account-menu-unread" aria-hidden="true"></span>
           </button>
 
           <!-- Dropdown Menu -->
           <transition name="dropdown">
-            <div v-if="dropdownOpen" ref="menuRef" class="dropdown account-menu-popover right-0 mt-2 w-56" :class="{ 'account-menu-popover-above': placement === 'sidebar' }" @keydown="onMenuKeydown">
+            <div v-if="dropdownOpen" :id="menuId" ref="menuRef" class="dropdown account-menu-popover w-56" :class="placement === 'sidebar' ? 'account-menu-popover-above' : 'right-0 mt-2'" @keydown="onMenuKeydown">
               <!-- User Info -->
               <div class="border-b border-gray-100 px-4 py-3 dark:border-dark-700">
                 <div class="text-sm font-medium text-gray-900 dark:text-white">
@@ -67,7 +72,7 @@
                 </router-link>
 
                 <a
-                  v-if="authStore.isAdmin"
+                  v-if="authStore.isAdmin && !workbenchContext"
                   href="https://github.com/Wei-Shaw/sub2api"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -150,14 +155,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import Icon from '@/components/icons/Icon.vue'
-import { formatCurrentBillingAmount } from '@/utils/billingCurrency'
+import { formatUSD } from '@/utils/format'
 
-withDefaults(defineProps<{ placement?: 'header' | 'sidebar'; collapsed?: boolean }>(), { placement: 'header', collapsed: false })
+const props = withDefaults(defineProps<{ placement?: 'header' | 'sidebar'; collapsed?: boolean; workbenchContext?: boolean; unreadTickets?: number }>(), {
+  placement: 'header', collapsed: false, unreadTickets: 0,
+})
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
@@ -177,13 +184,20 @@ const dropdownRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLElement | null>(null)
 const dropdownOpen = ref(false)
-function formatHeaderMoney(value: number) { return formatCurrentBillingAmount(Number.isFinite(value) ? value : 0, 2) }
+const menuId = `account-menu-${useId()}`
+const accountLabel = computed(() => props.unreadTickets > 0
+  ? `${t('common.userMenu')}, ${t('tickets.unreadCount', { count: props.unreadTickets })}`
+  : t('common.userMenu'))
+function formatHeaderMoney(value: number) { return formatUSD(Number.isFinite(value) ? value : 0, 2) }
 function closeDropdown() { dropdownOpen.value = false }
 function closeAndRestore() { closeDropdown(); triggerRef.value?.focus() }
 function onTriggerEscape(event: KeyboardEvent) { if (dropdownOpen.value) { event.preventDefault(); event.stopPropagation(); closeAndRestore() } }
 function toggleDropdown() { dropdownOpen.value = !dropdownOpen.value }
 async function openAndFocus() { dropdownOpen.value = true; await nextTick(); menuItems()[0]?.focus() }
-function menuItems() { return [...(menuRef.value?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])') ?? [])] }
+function menuItems() {
+  return [...(menuRef.value?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])') ?? [])]
+    .filter(item => getComputedStyle(item).display !== 'none' && getComputedStyle(item).visibility !== 'hidden')
+}
 function onMenuKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeAndRestore(); return }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
@@ -206,11 +220,19 @@ onBeforeUnmount(() => { document.removeEventListener('click', handleClickOutside
 </script>
 
 <style scoped>
-.account-menu-sidebar > button { width:100%; padding:4px; gap:8px; border-radius:8px; }
-.account-menu-sidebar .account-menu-identity { display:block; flex:1; }
-.account-menu-sidebar .account-menu-chevron { display:block; }
+.account-menu-name { font-size:14px; font-weight:500; line-height:20px; color:#121537; }
+.dark .account-menu-name { color:#fff; }
+.account-menu-sidebar > button { position:relative; width:100%; padding:0; gap:10px; border-radius:0; background:transparent; }
+.account-menu-sidebar > button:hover { background:transparent; }
+.account-menu-sidebar .account-avatar { width:36px; height:36px; border-radius:999px; background:#eceef3; color:#5f6276; box-shadow:none; font-size:13px; font-weight:500; }
+.account-menu-sidebar .account-menu-identity { display:block; flex:1; min-width:0; }
+.account-menu-sidebar .account-menu-name { font-size:14px; font-weight:400; line-height:20px; color:#121537; }
+.account-menu-sidebar .account-menu-chevron { display:block; color:#7f8297; }
+.dark .account-menu-sidebar .account-avatar { background:#1e1e2c; color:#7f8297; }
+.dark .account-menu-sidebar .account-menu-name { color:#fff; }
 .account-menu-collapsed > button { justify-content:center; padding:2px; }
 .account-menu-collapsed .account-menu-identity,.account-menu-collapsed .account-menu-chevron { display:none; }
+.account-menu-unread { position:absolute; top:0; right:0; width:7px; height:7px; border-radius:50%; background:#ef4444; }
 .account-menu-popover { z-index:70; max-width:calc(100vw - 24px); max-height:calc(100dvh - 32px); overflow-y:auto; }
 .account-menu-popover-above { inset:auto auto calc(100% + 8px) 0; margin:0; }
 .dropdown-enter-active,.dropdown-leave-active { transition:opacity .15s ease,transform .15s ease; }

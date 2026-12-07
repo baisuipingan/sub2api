@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-col gap-3">
@@ -748,13 +748,12 @@
         </div>
       </template>
     </BaseDialog>
-  </AppLayout>
+  
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -764,7 +763,6 @@ import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize, setPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useAppStore } from '@/stores/app'
-import { formatCurrentBillingAmount } from '@/utils/billingCurrency'
 import { keysAPI } from '@/api'
 import {
   cancelBatchImageJob,
@@ -2386,8 +2384,8 @@ function friendlyItemError(error: BatchImageItem['error']) {
 }
 
 function formatMoney(value: number | null | undefined) {
-  const amount = Number(value)
-  return formatCurrentBillingAmount(Number.isFinite(amount) ? amount : 0, 2)
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '$0.00'
+  return `$${Number(value).toFixed(2)}`
 }
 
 function terminalZeroCost(job: Pick<BatchImageJob, 'status' | 'actual_cost'>) {

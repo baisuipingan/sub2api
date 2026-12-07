@@ -8,7 +8,7 @@ import (
 
 func workbenchOfficeExtension(name string, remote bool) bool {
 	switch strings.ToLower(path.Ext(name)) {
-	case ".docx", ".txt", ".md", ".csv", ".json", ".py", ".drawio":
+	case ".docx", ".txt", ".md", ".csv", ".json", ".py", ".drawio", ".html", ".htm":
 		return true
 	case ".xlsx", ".pptx", ".zip":
 		return remote

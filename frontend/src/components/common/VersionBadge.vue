@@ -1,6 +1,6 @@
 <template>
   <div class="relative">
-    <ForkVersionPanel v-if="isAdmin && buildType === 'fork'" :version="version" />
+    <ForkVersionPanel v-if="isAdmin && isManagedImage" :version="version" />
     <!-- Admin: Full version badge with dropdown -->
     <template v-else-if="isAdmin">
       <button
@@ -639,7 +639,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
@@ -732,6 +732,9 @@ const activeManualCommand = computed(() =>
 
 // Only show update check for release builds (binary/docker deployment)
 const isReleaseBuild = computed(() => buildType.value === 'release')
+const isManagedImage = computed(() =>
+  buildType.value === 'managed-image' || /^v?\d+\.\d+\.\d+-haha\.\d+$/.test(props.version || '')
+)
 
 function toggleDropdown() {
   dropdownOpen.value = !dropdownOpen.value
@@ -911,11 +914,11 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 
+watch(isAdmin, (admin) => {
+  if (admin) void appStore.fetchVersion()
+}, { immediate: true })
+
 onMounted(() => {
-  if (isAdmin.value) {
-    // Use cached version if available, otherwise fetch
-    appStore.fetchVersion(false)
-  }
   document.addEventListener('click', handleClickOutside)
 })
 

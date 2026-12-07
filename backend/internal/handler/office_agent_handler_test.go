@@ -25,6 +25,42 @@ type officeHandlerRepo struct {
 	lease  *service.OfficeRunLease
 }
 
+type officeHandlerSettings struct{ values map[string]string }
+
+func (r *officeHandlerSettings) Get(context.Context, string) (*service.Setting, error) {
+	return nil, service.ErrSettingNotFound
+}
+func (r *officeHandlerSettings) GetValue(_ context.Context, key string) (string, error) {
+	if value, ok := r.values[key]; ok {
+		return value, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+func (r *officeHandlerSettings) Set(_ context.Context, key, value string) error {
+	r.values[key] = value
+	return nil
+}
+func (r *officeHandlerSettings) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	for _, key := range keys {
+		values[key] = r.values[key]
+	}
+	return values, nil
+}
+func (r *officeHandlerSettings) SetMultiple(_ context.Context, values map[string]string) error {
+	for key, value := range values {
+		r.values[key] = value
+	}
+	return nil
+}
+func (r *officeHandlerSettings) GetAll(context.Context) (map[string]string, error) {
+	return r.values, nil
+}
+func (r *officeHandlerSettings) Delete(_ context.Context, key string) error {
+	delete(r.values, key)
+	return nil
+}
+
 func (r *officeHandlerRepo) ClaimRun(context.Context, string, time.Duration) (*service.OfficeRunLease, error) {
 	r.claims++
 	return r.lease, nil
@@ -142,6 +178,26 @@ func TestOfficeHandlerDisabledAndWorkerCredentialsAreIndependentOfJWT(t *testing
 	require.Equal(t, 401, rec.Code)
 }
 
+func TestOfficeWorkerClaimsAreDisabledInBrowserNativeMode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &officeHandlerRepo{}
+	token := strings.Repeat("office-test-", 4)
+	cfg := &config.Config{OfficeAgent: config.OfficeAgentConfig{Enabled: true, WorkerToken: token,
+		MaxConcurrentCalls: 1, MaxModelCalls: 8, MaxToolCalls: 16, MaxOutputTokens: 8192, MaxRunSeconds: 600}}
+	settings := service.NewSettingService(&officeHandlerSettings{values: map[string]string{
+		service.SettingKeyWorkbenchConfig: `{"chat_enabled":true,"browser_native_enabled":true,"office_enabled":true,"agent_group_id":7}`,
+	}}, cfg)
+	agent := service.NewOfficeAgentService(repo, cfg, settings, nil, nil, nil, nil, nil)
+	agent.BindGatewayRouter(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	handler := NewOfficeAgentHandler(agent)
+	router := gin.New()
+	router.POST("/claim", handler.Claim)
+	recorder := officeHandlerRequest(router, http.MethodPost, "/claim", `{"worker_id":"worker-1"}`, token)
+	require.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Body.String(), "OFFICE_DISABLED")
+	require.Zero(t, repo.claims)
+}
+
 func TestOfficeHandlerRejectsAmbiguousOversizedAndEncodedInputs(t *testing.T) {
 	r, repo, token := officeHandlerFixture(t, true, false)
 	for _, body := range []string{`{}`, `{"worker_id":"worker-1","user_id":7}`, `{"worker_id":"worker-1"}{}`, `null`, `{"worker_id":"../worker"}`} {
@@ -189,6 +245,28 @@ func TestOfficeHandlerUncertainResultsAreExplicitWithoutLeakingInternalError(t *
 	officeHandlerError(ctx, errors.New("private-key-and-database-credentials"))
 	require.Equal(t, 500, rec.Code)
 	require.NotContains(t, rec.Body.String(), "private-key")
+}
+
+func TestOfficeHandlerManagedAgentKeyFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{service.ErrAPIKeyExpired, http.StatusForbidden, "API_KEY_EXPIRED"},
+		{service.ErrOfficeAgentKeyDisabled, http.StatusForbidden, "API_KEY_DISABLED"},
+		{service.ErrAPIKeyQuotaExhausted, http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED"},
+		{service.ErrUserNotActive, http.StatusForbidden, "USER_INACTIVE"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			require.True(t, officeHandlerError(ctx, tc.err))
+			require.Equal(t, tc.status, rec.Code)
+			require.Contains(t, rec.Body.String(), `"code":"`+tc.code+`"`)
+			require.Contains(t, rec.Body.String(), `"retryable":false`)
+		})
+	}
 }
 
 func TestOfficeModelReplyMarksOnlyConfirmedInboxResponses(t *testing.T) {

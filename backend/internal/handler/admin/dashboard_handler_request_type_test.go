@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ type dashboardUsageRepoCapture struct {
 	trendMismatch         *bool
 	modelMismatch         *bool
 	groupMismatch         *bool
+	trendFilters          usagestats.UsageLogFilters
+	modelFilters          usagestats.UsageLogFilters
+	groupFilters          usagestats.UsageLogFilters
 	rankingLimit          int
 	ranking               []usagestats.UserSpendingRankingItem
 	rankingTotal          float64
@@ -40,6 +44,7 @@ func (s *dashboardUsageRepoCapture) GetUsageTrendWithUsageFilters(
 	s.trendStream = filters.Stream
 	s.trendNativeCompaction = filters.NativeCompactionV2
 	s.trendMismatch = filters.UpstreamModelMismatch
+	s.trendFilters = filters
 	return []usagestats.TrendDataPoint{}, nil
 }
 
@@ -68,6 +73,7 @@ func (s *dashboardUsageRepoCapture) GetModelStatsWithUsageFiltersBySource(
 	s.modelStream = filters.Stream
 	s.modelNativeCompaction = filters.NativeCompactionV2
 	s.modelMismatch = filters.UpstreamModelMismatch
+	s.modelFilters = filters
 	return []usagestats.ModelStat{}, nil
 }
 
@@ -78,6 +84,7 @@ func (s *dashboardUsageRepoCapture) GetGroupStatsWithUsageFilters(
 ) ([]usagestats.GroupStat, error) {
 	s.groupNativeCompaction = filters.NativeCompactionV2
 	s.groupMismatch = filters.UpstreamModelMismatch
+	s.groupFilters = filters
 	return []usagestats.GroupStat{}, nil
 }
 
@@ -116,6 +123,7 @@ func newDashboardRequestTypeTestRouter(repo *dashboardUsageRepoCapture) *gin.Eng
 	router.GET("/admin/dashboard/trend", handler.GetUsageTrend)
 	router.GET("/admin/dashboard/models", handler.GetModelStats)
 	router.GET("/admin/dashboard/groups", handler.GetGroupStats)
+	router.GET("/admin/dashboard/snapshot-v2", handler.GetSnapshotV2)
 	router.GET("/admin/dashboard/users-ranking", handler.GetUserSpendingRanking)
 	return router
 }
@@ -293,6 +301,45 @@ func TestDashboardModelAuditFilterRejectsInvalidBoolean(t *testing.T) {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadRequest, rec.Code, path)
+	}
+}
+
+func TestDashboardChartsCompareRequestedModelAndBillingModeAcrossCacheEntries(t *testing.T) {
+	resetDashboardReadCachesForTest()
+	t.Cleanup(resetDashboardReadCachesForTest)
+	repo := &dashboardUsageRepoCapture{}
+	router := newDashboardRequestTypeTestRouter(repo)
+	run := func(path string, params url.Values) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/admin/dashboard/"+path+"?"+params.Encode(), nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	params := url.Values{
+		"start_date":          {"2026-01-02"},
+		"end_date":            {"2026-01-03"},
+		"include_stats":       {"false"},
+		"include_group_stats": {"true"},
+		"group_id":            {"77"},
+		"model":               {"public-alias"},
+		"model_source":        {"upstream"},
+		"billing_mode":        {"per_request"},
+	}
+	run("snapshot-v2", params)
+	run("models", params)
+	for _, got := range []usagestats.UsageLogFilters{repo.trendFilters, repo.modelFilters, repo.groupFilters} {
+		require.Equal(t, "public-alias", got.Model)
+		require.Equal(t, "per_request", got.BillingMode)
+		require.EqualValues(t, 77, got.GroupID)
+	}
+	require.Equal(t, usagestats.ModelSourceRequested, repo.modelFilters.ModelFilterSource)
+	params.Set("billing_mode", "token")
+	run("snapshot-v2", params)
+	run("models", params)
+	for _, got := range []usagestats.UsageLogFilters{repo.trendFilters, repo.modelFilters, repo.groupFilters} {
+		require.Equal(t, "token", got.BillingMode)
 	}
 }
 

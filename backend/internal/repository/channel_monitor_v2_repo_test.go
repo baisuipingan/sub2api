@@ -483,3 +483,82 @@ func TestChannelMonitorV2CatalogFilterClearsMultiSelectDimensions(t *testing.T) 
 	require.Equal(t, []int64{3, 4}, configuredChannelMonitorV2GroupIDs(catalog, cfg))
 	require.Equal(t, []int64{3}, configuredChannelMonitorV2GroupIDs(filter, cfg))
 }
+
+func TestChannelMonitorV2RollupPlanAndOutputTPS(t *testing.T) {
+	b, exact := channelMonitorV2RollupPlan(service.ChannelMonitorV2Filter{Bucket: 30 * time.Minute})
+	require.Equal(t, 300, b)
+	require.False(t, exact)
+
+	b, exact = channelMonitorV2RollupPlan(service.ChannelMonitorV2Filter{Bucket: 90 * time.Minute})
+	require.Equal(t, 300, b)
+	require.False(t, exact)
+
+	b, exact = channelMonitorV2RollupPlan(service.ChannelMonitorV2Filter{Bucket: 3 * time.Hour})
+	require.Equal(t, 3600, b)
+	require.False(t, exact)
+
+	// 纯生成耗时 = 2400 - 400 = 2000ms，output = 50 -> 25.0 tok/s
+	acc := newMetricAccumulator()
+	acc.success = 2
+	acc.output = 50
+	acc.ttftCount = 2
+	acc.ttftSum = 400
+	acc.durationCount = 2
+	acc.durationSum = 2400
+	m := acc.metric(1, false)
+	require.NotNil(t, m.OutputTPS)
+	require.InDelta(t, 25.0, *m.OutputTPS, 0.0001)
+
+	// 极小输出非流式探测请求（ttftCount=0 且平均 output < 10）：过滤后不输出失真 OutputTPS
+	probeAcc := newMetricAccumulator()
+	probeAcc.success = 3
+	probeAcc.output = 9
+	probeAcc.durationCount = 3
+	probeAcc.durationSum = 18000
+	probeMetric := probeAcc.metric(1, false)
+	require.Nil(t, probeMetric.OutputTPS)
+
+	// 混合流式与少量非流式请求（ttftCount < durationCount）：仍应扣除已采集的 ttftSum，避免整体吞吐被严重拉低
+	mixedAcc := newMetricAccumulator()
+	mixedAcc.success = 3
+	mixedAcc.output = 100
+	mixedAcc.ttftCount = 2
+	mixedAcc.ttftSum = 2000
+	mixedAcc.durationCount = 3
+	mixedAcc.durationSum = 4000
+	mixedMetric := mixedAcc.metric(1, false)
+	require.NotNil(t, mixedMetric.OutputTPS)
+	require.InDelta(t, 50.0, *mixedMetric.OutputTPS, 0.0001)
+}
+
+func TestSortChannelMonitorV2MatrixItemsRespectsConfigOrder(t *testing.T) {
+	g3, g47, g17 := int64(3), int64(47), int64(17)
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{
+			{Platform: "openai", Enabled: true, Models: []string{"gpt-6.2-sol", "gpt-6.2-astra"}},
+			{Platform: "anthropic", Enabled: true, Models: []string{"claude-opus-5-5", "claude-opus-5"}},
+		},
+		GroupIDs: []int64{47, 3, 17},
+	}
+	items := []service.ChannelMonitorV2MatrixRow{
+		{Platform: "anthropic", GroupID: &g17, GroupName: "Kiro", Model: "claude-opus-5"},
+		{Platform: "anthropic", GroupID: &g17, GroupName: "Kiro", Model: "claude-opus-5-5"},
+		{Platform: "openai", GroupID: &g3, GroupName: "GPT-特惠", Model: "gpt-6.2-astra"},
+		{Platform: "openai", GroupID: &g47, GroupName: "GPT-不降智", Model: "gpt-6.2-astra"},
+		{Platform: "openai", GroupID: &g47, GroupName: "GPT-不降智", Model: "gpt-6.2-sol"},
+	}
+
+	sortChannelMonitorV2MatrixItems(items, cfg)
+
+	require.Equal(t, "openai", items[0].Platform)
+	require.Equal(t, int64(47), *items[0].GroupID)
+	require.Equal(t, "gpt-6.2-sol", items[0].Model)
+
+	require.Equal(t, int64(47), *items[1].GroupID)
+	require.Equal(t, "gpt-6.2-astra", items[1].Model)
+
+	require.Equal(t, int64(3), *items[2].GroupID)
+	require.Equal(t, "anthropic", items[3].Platform)
+	require.Equal(t, "claude-opus-5-5", items[3].Model)
+	require.Equal(t, "claude-opus-5", items[4].Model)
+}
