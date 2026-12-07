@@ -47,7 +47,6 @@ export default {
       moveTitle: '移动对话',
       selectProject: '选择项目',
       moveFailed: '无法移动对话。',
-      localDirectory: '本机目录',
       export: '导出对话',
       openInNewTab: '在新标签页打开',
       retrySync: '重试同步',
@@ -117,7 +116,6 @@ export default {
       approvalAllowOnce: '允许本次',
       approvalExternalToolTitle: '外部工具授权',
       approvalDelegatedTitle: '合并子任务修改',
-      approvalDirectoryTitle: '本机目录写入授权',
     },
     files: {
       storageQuota: '空间占用',

@@ -66,8 +66,6 @@
           <span>后台对话「{{ item.title }}」正在等待你确认操作。</span>
           <RouterLink :to="sessionRoute(item.id)" class="wb-mono-btn is-ghost">前往处理</RouterLink>
         </div>
-        <NativeDirectoryDialog v-if="directoryOpen && !activeProjectId && auth.user?.id" :show="directoryOpen" :user-id="auth.user.id"
-          :session-id="sessionId" :busy="active" @close="directoryOpen = false" />
 
         <div class="native-body">
           <div class="bs-chat-column native-conversation" :class="{ 'native-landing': landing }" :inert="(filesOpen && (compactFiles || previewExpanded)) || (projectFilesOpen && compactFiles)">
@@ -454,7 +452,6 @@ import { goalTextLimit, type NativeGoalChange, type NativeGoalRef, type NativeWo
 import { preserveNativeSkillDraft, takeNativeSkillDraft, type NativeSkillDraftAttachment } from '@/workbench-native/skillDraft'
 import { selectNativeExtensions } from '@/workbench-native/extensions/catalog'
 import { getNativeExtensionPolicy, nativeGrantAllowed, type NativeExtensionPolicy } from '@/workbench-native/extensions/policy'
-import NativeDirectoryDialog from '@/components/workbench/chat/NativeDirectoryDialog.vue'
 import type { NativeConversationChange } from '@/workbench-native/workspace/conversationRecord'
 import { workbenchTextExtensions } from '@/utils/workbenchTextFiles'
 import '@/components/workbench/chat/chat.css'
@@ -479,7 +476,6 @@ const catalogDefaultModel = ref('')
 const modelId = ref('')
 const effort = ref('')
 const searchPreference = ref(true)
-const directoryOpen = ref(false)
 const explicitSearchPreference = ref(false)
 const conversationSearchPreference = ref<boolean>()
 const loading = ref(true)
@@ -1144,7 +1140,6 @@ watch([workspace, activeProjectId], ([current], [previous]) => {
   checkedProjectId.value = undefined
   if (current !== previous) projectDetails.value = undefined
   projectFilesOpen.value = false
-  directoryOpen.value = false
   void refreshProject().catch(report)
 }, { immediate: true })
 watch([projectDetails, () => route.query.panel], ([project, panel]) => {
@@ -1234,7 +1229,6 @@ watch(sessionId, (nextId) => {
   draftGoal.value = undefined
   actionError.value = ''
   renameOpen.value = false
-  directoryOpen.value = false
   chatExportOpen.value = false
   staged.value = new Map()
   const handoff = pendingHandoffDraft
@@ -1345,10 +1339,6 @@ watch([() => workbenchStore.pendingSessionAction, currentSession, checkingSessio
   if (!request || request.sessionId !== sessionId.value || checking || opening) return
   workbenchStore.clearSessionAction(request)
   if (request.userId !== auth.user?.id || !session || startupError.value) return
-  if (request.action === 'directory') {
-    if (!session.projectId) directoryOpen.value = true
-    return
-  }
   if (request.action === 'export') {
     if (exportMessages.value.length) chatExportOpen.value = true
     else report(new Error('这条对话暂无可导出的消息。'))

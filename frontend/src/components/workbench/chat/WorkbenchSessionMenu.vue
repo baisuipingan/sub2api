@@ -81,7 +81,6 @@ const items = computed<WorkbenchAction[]>(() => [
   { id: 'rename', label: t('workbench.sessionMenu.rename'), icon: 'edit', disabled: locked.value },
   { id: 'branch', label: t('workbench.sessionMenu.branch'), icon: 'gitBranch', disabled: locked.value || props.canBranch === false },
   { id: 'move', label: t('workbench.sessionMenu.moveToProject'), icon: 'folder', disabled: locked.value },
-  ...(!props.session.projectId ? [{ id: 'directory', label: t('workbench.sessionMenu.localDirectory'), icon: 'folder' as const }] : []),
   { id: 'export', label: t('workbench.sessionMenu.export'), icon: 'download', disabled: props.canExport === false },
   { id: 'open', label: t('workbench.sessionMenu.openInNewTab'), icon: 'externalLink' },
   ...(props.canRetrySync ? [{ id: 'sync', label: t('workbench.sessionMenu.retrySync'), icon: 'sync' as const, disabled: locked.value }] : []),

@@ -4,7 +4,6 @@
 export type WorkbenchSessionAction =
   | 'rename'
   | 'branch'
-  | 'directory'
   | 'export'
   | 'archive'
   | 'delete'

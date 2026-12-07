@@ -3,7 +3,6 @@ import { officeActions, officeAttachmentIDs, type OfficeActionName } from './off
 import { toolActivityID } from './presentation'
 import type { NativeCheckPoint } from './protocol'
 import type { NativeCompletedTurn, NativeSessionLease } from './workspace'
-import { nativeDirectoryToolNames } from './workspace/directoryProtocol'
 import { isNativeMCPTool } from './extensions/definitions'
 import { piTodoToolName } from './extensions/pi/todo'
 import { structuredAnswerFromText, structuredOutputToolName } from './extensions/pi/structuredOutput'
@@ -19,8 +18,10 @@ const prunableHistoricalTools = new Set(['read_text', 'search_text', 'web_read']
 // 轮中上下文接近预算时允许瘦身的工具集：包含单轮调研中最占篇幅的搜索、网页读取与代码模式输出
 const prunableMidTurnTools = new Set(['read_text', 'search_text', 'web_read', 'web_search', 'execute_code', 'parallel_read_files'])
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+// 兼容历史对话记录中的已归档本机目录工具名，确保老记录重放时仍按私有扩展工具处理
+const legacyLocalDirectoryToolNames = ['list_local_files', 'search_local_text', 'read_local_text', 'read_local_guidance', 'apply_local_patch']
 const privateExtensionTools = new Set(['load_skill', 'project_guidance', 'list_connected_resources', 'read_connected_resource', 'parallel_read_files',
-  'execute_code', 'delegate_readonly', 'merge_child_patch', 'validate_web_project', 'build_web_project', 'test_html_interaction', ...nativeDirectoryToolNames])
+  'execute_code', 'delegate_readonly', 'merge_child_patch', 'validate_web_project', 'build_web_project', 'test_html_interaction', ...legacyLocalDirectoryToolNames])
 export function isPrivateExtensionTool(name: string): boolean {
   return privateExtensionTools.has(name) || isNativeMCPTool(name)
 }

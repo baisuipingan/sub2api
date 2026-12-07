@@ -155,7 +155,7 @@ async function setup() {
         BaseDialog: true, ChatComposer: true, ChatExportDialog: true, Icon: true,
         RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' },
         WorkbenchSessionMenu: true,
-        ProjectFilesDrawer: true, NativeDirectoryDialog: true,
+        ProjectFilesDrawer: true,
       },
     },
   })
@@ -270,10 +270,6 @@ it('opens a browser project in hosted chat and supplies the project to the accou
   expect(view.text()).toContain('已同步到账号')
   await view.get('button[aria-label="项目文件"]').trigger('click')
   expect(view.getComponent({ name: 'ProjectFilesDrawer' }).props('project')).toEqual(project)
-
-  useWorkbenchStore(pinia).requestSessionAction({ userId: 42, sessionId: session.id, action: 'directory' })
-  await flushPromises()
-  expect(view.findComponent({ name: 'NativeDirectoryDialog' }).exists()).toBe(false)
 
   const composer = view.getComponent(ChatComposer)
   composer.vm.$emit('update:modelValue', '读取项目文件')

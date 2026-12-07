@@ -47,7 +47,6 @@ export default {
       moveTitle: 'Move Conversation',
       selectProject: 'Select project',
       moveFailed: 'Failed to move conversation.',
-      localDirectory: 'Local directory',
       export: 'Export conversation',
       openInNewTab: 'Open in new tab',
       retrySync: 'Retry sync',
@@ -117,7 +116,6 @@ export default {
       approvalAllowOnce: 'Allow once',
       approvalExternalToolTitle: 'External tool approval',
       approvalDelegatedTitle: 'Merge delegated changes',
-      approvalDirectoryTitle: 'Local directory write approval',
     },
     files: {
       storageQuota: 'Storage Usage',

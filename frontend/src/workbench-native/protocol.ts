@@ -4,7 +4,6 @@ import type { NativeModelOperation } from './modelTransport'
 import type { NativePresentedCheckPoint, NativeToolActivity } from './presentation'
 import type { NativeContextState } from './context'
 import type { NativeConnectorCall, NativeConnectorCallResult, NativeExtensionEvent, NativeExtensionGrant, NativeExtensionResource, NativeExtensionSelection } from './extensions/definitions'
-import type { NativeDirectoryAction, NativeDirectoryGrant } from './workspace/directoryProtocol'
 import type { NativeGoalRef, NativeGoalReport } from './workspace/goal'
 import type { HtmlInteractionReport, HtmlInteractionStep } from './htmlPreviewProtocol'
 import type { NativeImageGenPolicy } from './imageGenConfig'
@@ -59,7 +58,6 @@ export interface NativeRunInput {
   goal?: NativeGoalRef
   autoGoal?: true
   extensions?: NativeExtensionSelection
-  directoryGrant?: NativeDirectoryGrant
 }
 
 export interface NativeAttachmentLabel {
@@ -172,7 +170,6 @@ export interface NativeCheckPoint {
   error?: string
   extensions?: NativeExtensionSelection
   privateOutputUnavailable?: boolean
-  directoryGrantId?: string
   execution?: { sequence: number; items: NativeExecutionItem[] }
 }
 
@@ -184,7 +181,6 @@ export type NativeWorkerCommand =
   | { type: 'steer'; id: string; text: string; expectedTurnId: string }
   | { type: 'refresh-auth-result'; requestId: string; userId: number; token?: string }
   | { type: 'extension-result'; id: string; allowed?: boolean; resource?: NativeExtensionResource; result?: NativeConnectorCallResult; error?: string }
-  | { type: 'directory-result'; id: string; value?: object; error?: string }
   | { type: 'html-test-result'; id: string; report?: HtmlInteractionReport; error?: string }
   | { type: 'approval-decision'; turnId: string; itemId: string; allowed: boolean }
 
@@ -213,7 +209,6 @@ export type NativeWorkerEvent =
   | { type: 'error'; message: string }
   | { type: 'refresh-auth'; requestId: string; userId: number; failedToken: string }
   | { type: 'extension-request'; id: string; grant: NativeExtensionGrant; uri?: string; call?: NativeConnectorCall }
-  | { type: 'directory-request'; id: string; turnId: string; itemId: string; grantId: string; action: NativeDirectoryAction }
   | { type: 'html-test-request'; id: string; turnId: string; versionId: string; steps: HtmlInteractionStep[] }
   | { type: 'image-progress'; progress: NativeImageProgressEvent }
   | { type: 'extension-event'; event: NativeExtensionEvent }

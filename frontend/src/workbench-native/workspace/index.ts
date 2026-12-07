@@ -17,7 +17,6 @@ import { assertProjectFileTree, nativeProjectName, normalizeNativeProjectPath, n
   projectFileHeadKey, projectFileScope, publicProjectVersion, putNativeProject, readNativeProject, readProjectFileHeads,
   type NativeProjectCloudFile, type NativeProjectCloudManifest, type NativeProjectCloudMembership,
   type NativeProjectRecord, type NativeProjectUpdate, type NativeWorkspaceProject, type ProjectFileHead, type ProjectMembershipRecord } from './project'
-import type { NativeDirectoryGrant } from './directoryProtocol'
 import {
   compareTimestampDesc, NativeProjectFilesBusyError, NativeWorkspaceBusyError, NativeWorkspaceConflictError,
   type NativeCloudFile, type NativeCloudUpload, type NativeCompletedTurn, type NativeFileCommit, type NativeFileInput, type NativeFileSync,
@@ -889,12 +888,10 @@ export class NativeWorkspace {
     })
   }
 
-  async createProject(name: string, directory?: FileSystemDirectoryHandle, directoryMode: NativeDirectoryGrant['mode'] = 'read'):
-    Promise<NativeWorkspaceProject> {
+  async createProject(name: string): Promise<NativeWorkspaceProject> {
     const now = new Date().toISOString()
     const project: NativeWorkspaceProject = {
       id: crypto.randomUUID(), name: nativeProjectName(name), createdAt: now, updatedAt: now,
-      ...(directory && { directory, directoryMode, directoryRevision: crypto.randomUUID() }),
     }
     await this.tx(['receipts'], 'readwrite', async tx => { putNativeProject(tx.objectStore('receipts'), project) })
     this.emit({ type: 'project', projectId: project.id })
@@ -907,12 +904,7 @@ export class NativeWorkspace {
       const before = await readNativeProject(store, id)
       if (!before) throw new Error('项目不存在。')
       const name = update.name === undefined ? before.name : nativeProjectName(update.name)
-      const directory = update.directory === undefined ? before.directory : update.directory ?? undefined
-      const directoryMode = directory ? update.directoryMode ?? before.directoryMode ?? 'read' : undefined
-      const directoryRevision = directory
-        ? update.directory !== undefined || directoryMode !== before.directoryMode ? crypto.randomUUID() : before.directoryRevision
-        : undefined
-      const changed = { ...before, name, directory, directoryMode, directoryRevision, updatedAt: new Date().toISOString() }
+      const changed = { ...before, name, updatedAt: new Date().toISOString() }
       putNativeProject(store, changed)
       return changed
     })
