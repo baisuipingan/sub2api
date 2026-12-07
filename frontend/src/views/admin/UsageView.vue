@@ -1,44 +1,33 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
+    <div class="oxa-usage-page">
       <UsageStatsCards :stats="usageStats" />
-      <!-- Charts Section -->
-      <div class="space-y-4">
-        <div class="card p-4">
-          <div class="flex flex-wrap items-center gap-4">
-            <div class="flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
-              <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
-                @change="onDateRangeChange"
-              />
-            </div>
-            <div class="ml-auto flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-28">
-                <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+      <div class="oxa-usage-charts">
+          <section class="card oxa-panel">
+            <header class="oxa-panel-head">
+              <div>
+                <h3>{{ t('admin.dashboard.tokenUsageTrend') }}</h3>
+                <p>{{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}</p>
               </div>
-            </div>
-          </div>
-        </div>
-        <!-- C 方案布局：趋势占主位，三个分布合并为 Tab 横条 -->
-        <div class="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-[1.45fr_1fr]">
-          <div class="card flex flex-col overflow-hidden">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 px-4 py-2.5 dark:border-dark-700/60">
-              <h3 class="text-[13px] font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.dashboard.tokenUsageTrend') }}
-              </h3>
-              <span class="text-[10.5px] text-gray-400">
-                {{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}
-              </span>
-            </div>
-            <div class="flex-1 p-4">
-              <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
-            </div>
-          </div>
+              <div class="oxa-panel-tools">
+                <DateRangePicker
+                  quiet
+                  v-model:start-date="startDate"
+                  v-model:end-date="endDate"
+                  @change="onDateRangeChange"
+                />
+                <SegmentedControl
+                  :model-value="granularity"
+                  :options="granularityOptions"
+                  :aria-label="t('admin.dashboard.granularity')"
+                  @update:model-value="setGranularity"
+                />
+              </div>
+            </header>
+            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
+          </section>
 
-          <div class="card overflow-hidden">
+          <section class="card oxa-panel oxa-usage-dist">
             <DistributionBars
               v-model:metric="distributionMetric"
               v-model:model-source="modelDistributionSource"
@@ -60,30 +49,19 @@
               :breakdown-refresh-key="breakdownRefreshKey"
               default-tab="model"
             />
-          </div>
-        </div>
+          </section>
       </div>
 
-      <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
-      <div class="card">
-        <div class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4">
-          <button
-            v-for="tab in detailTabs"
-            :key="tab.key"
-            type="button"
-            data-testid="usage-detail-tab"
-            class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-3 text-sm font-medium transition-colors sm:px-4"
-            :class="activeTab === tab.key
-              ? 'border-primary-500 text-primary-600 dark:text-primary-400'
-              : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-dark-500 dark:hover:text-gray-200'"
-            @click="switchTab(tab.key)"
-          >
-            <Icon :name="tab.icon" size="sm" />
-            {{ tab.label }}
-          </button>
-        </div>
+      <div class="card oxa-panel">
+        <header class="oxa-panel-head">
+          <SegmentedControl
+            :model-value="activeTab"
+            :options="detailTabOptions"
+            @update:model-value="switchTab($event as DetailTab)"
+          />
+        </header>
 
-        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" class="border-b border-gray-100 dark:border-dark-700/50" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
+        <UsageFilters v-model="filters" ref="usageFiltersRef" flat :mode="activeTab" :start-date="startDate" :end-date="endDate" :exporting="exporting" :model-options="modelNameOptions" @change="applyFilters" @refresh="refreshData" @reset="resetFilters" @cleanup="openCleanupDialog" @export="exportToExcel">
           <template #after-reset>
             <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
               <button
@@ -193,7 +171,8 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import { formatReasoningEffort } from '@/utils/format'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
-import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
@@ -299,6 +278,10 @@ const handleRankingSelectUser = (userId: number, email: string) => {
 }
 
 const granularityOptions = computed(() => [{ value: 'day', label: t('admin.dashboard.day') }, { value: 'hour', label: t('admin.dashboard.hour') }])
+function setGranularity(value: string) {
+  granularity.value = value === 'hour' ? 'hour' : 'day'
+  loadChartData()
+}
 // Use local timezone to avoid UTC timezone issues
 const formatLD = (d: Date) => {
   const year = d.getFullYear()
@@ -819,6 +802,7 @@ const detailTabs = computed(() => [
   { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
   { key: 'ranking' as const, label: t('usage.tabs.ranking'), icon: 'chart' as const },
 ])
+const detailTabOptions = computed(() => detailTabs.value.map((tab) => ({ value: tab.key, label: tab.label, testId: 'usage-detail-tab' })))
 const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 const rankingMounted = ref(false)
 const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)

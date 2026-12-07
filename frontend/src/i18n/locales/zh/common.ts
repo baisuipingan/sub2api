@@ -231,11 +231,16 @@ export default {
     contentModeration: '内容审计',
     promptAudit: '提示词审计',
     auditLogs: '操作日志',
+    commandLight: '快速跳转',
+    commandLightHint: '搜索页面或功能',
+    commandLightEmpty: '没有匹配的页面',
   },
 
   // Auth
   auth: {
     welcomeBack: '欢迎回来',
+    heroHeadline: '在一个面板里\n管好密钥和用量',
+    heroSupport: '余额、调用和充值放在一起，费用看得清。',
     signInToAccount: '登录您的账户以继续',
     signIn: '登录',
     signingIn: '登录中...',

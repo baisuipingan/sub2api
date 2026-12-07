@@ -1,27 +1,45 @@
 <template>
   <AppLayout>
-    <div class="space-y-6">
-      <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
-      <template v-else-if="stats">
-        <UserDashboardStats :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" />
-        <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :trend="trendData" :models="modelStats" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div class="lg:col-span-2"><UserDashboardRecentUsage :data="recentUsage" :loading="loadingUsage" /></div>
-          <div class="lg:col-span-1"><UserDashboardQuickActions /></div>
+    <div v-if="loading" class="flex items-center justify-center py-12"><LoadingSpinner /></div>
+    <div v-else-if="stats" class="oxa-home">
+      <div class="oxa-home-main">
+        <header class="oxa-home-head">
+          <h2>{{ t('auth.welcomeBack') }}</h2>
+          <p>{{ t('dashboard.welcomeMessage') }}</p>
+        </header>
+        <div class="oxa-home-top oxa-bento">
+          <UserDashboardStats :stats="stats" :balance="user?.balance || 0" :is-simple="authStore.isSimpleMode" :platform-quotas="platformQuotas" />
+          <UserDashboardCharts v-model:startDate="startDate" v-model:endDate="endDate" v-model:granularity="granularity" :loading="loadingCharts" :trend="trendData" :models="modelStats" @dateRangeChange="loadCharts" @granularityChange="loadCharts" @refresh="refreshAll" />
+          <UserDashboardRecentUsage class="oxa-slot-recent" :data="recentUsage" :loading="loadingUsage" />
         </div>
-      </template>
+      </div>
+      <aside class="oxa-home-rail">
+        <UserDashboardWallet v-if="!authStore.isSimpleMode" class="oxa-rail-wallet" :today-cost="stats.today_actual_cost || 0" :today-requests="stats.today_requests || 0" />
+        <div class="oxa-rail-rest">
+          <UserDashboardQuickActions />
+        </div>
+      </aside>
     </div>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'; import { useAuthStore } from '@/stores/auth'; import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
-import AppLayout from '@/components/layout/AppLayout.vue'; import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'; import UserDashboardCharts from '@/components/user/dashboard/UserDashboardCharts.vue'
-import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'; import UserDashboardQuickActions from '@/components/user/dashboard/UserDashboardQuickActions.vue'
+import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
+import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'
+import UserDashboardCharts from '@/components/user/dashboard/UserDashboardCharts.vue'
+import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
+import UserDashboardQuickActions from '@/components/user/dashboard/UserDashboardQuickActions.vue'
+import UserDashboardWallet from '@/components/user/dashboard/UserDashboardWallet.vue'
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import { getMyPlatformQuotas } from '@/api/user'
 import { formatDateLocalInput } from '@/utils/format'
+
+const { t } = useI18n()
 
 const authStore = useAuthStore(); const user = computed(() => authStore.user)
 const stats = ref<UserStatsType | null>(null); const loading = ref(false); const loadingUsage = ref(false); const loadingCharts = ref(false)
@@ -38,3 +56,90 @@ const refreshAll = () => { loadStats(); loadCharts(); loadRecent(); loadPlatform
 
 onMounted(() => { refreshAll() })
 </script>
+
+<style scoped>
+.oxa-home {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.oxa-home-main,
+.oxa-home-rail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.oxa-home-rail {
+  order: -1;
+}
+
+.oxa-home-head {
+  order: -2;
+}
+
+.oxa-home-head h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 2rem;
+}
+
+.oxa-home-head p {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+
+.oxa-home-top {
+  display: grid;
+  gap: 20px;
+}
+
+@media (min-width: 1024px) {
+  .oxa-home-head {
+    min-height: 52px;
+    padding-right: 280px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .oxa-home {
+    margin-right: 400px;
+  }
+
+  .oxa-home-rail {
+    position: fixed;
+    top: 32px;
+    right: 0;
+    bottom: 32px;
+    z-index: 20;
+    width: 400px;
+    order: 0;
+    overflow: visible;
+    padding: 0 32px 32px 16px;
+  }
+}
+
+.oxa-rail-wallet {
+  position: relative;
+  z-index: 2;
+  flex: none;
+}
+
+.oxa-rail-rest {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+}
+
+@media (min-width: 1536px) {
+  .oxa-home-head {
+    padding-right: 0;
+  }
+}
+</style>

@@ -10,7 +10,10 @@
             class="flex items-center gap-2 rounded-xl p-1.5 transition-colors hover:bg-gray-100 dark:hover:bg-dark-800"
             :aria-label="t('common.userMenu')"
           >
-            <div class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-sm font-medium text-white shadow-sm">
+            <div
+              class="flex h-8 w-8 items-center justify-center overflow-hidden text-sm font-medium"
+              :class="placement === 'sidebar' ? 'account-avatar' : 'rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-white shadow-sm'"
+            >
               <img
                 v-if="avatarUrl"
                 :src="avatarUrl"
@@ -20,19 +23,19 @@
               <span v-else>{{ userInitials }}</span>
             </div>
             <div class="account-menu-identity hidden min-w-0 text-left md:block">
-              <div class="truncate text-sm font-medium text-gray-900 dark:text-white">
-                {{ displayName }}
+              <div class="account-menu-name truncate">
+                {{ placement === 'sidebar' ? (user.email || displayName) : displayName }}
               </div>
-              <div class="text-xs text-gray-500 dark:text-dark-400">
+              <div v-if="placement !== 'sidebar'" class="text-xs text-gray-500 dark:text-dark-400">
                 {{ t('admin.users.roles.' + user.role) }}
               </div>
             </div>
-            <Icon :name="placement === 'sidebar' ? 'more' : 'chevronDown'" size="sm" class="account-menu-chevron hidden shrink-0 text-gray-400 md:block" />
+            <Icon :name="placement === 'sidebar' ? 'cog' : 'chevronDown'" size="sm" class="account-menu-chevron hidden shrink-0 text-gray-400 md:block" />
           </button>
 
           <!-- Dropdown Menu -->
           <transition name="dropdown">
-            <div v-if="dropdownOpen" ref="menuRef" class="dropdown account-menu-popover right-0 mt-2 w-56" :class="{ 'account-menu-popover-above': placement === 'sidebar' }" @keydown="onMenuKeydown">
+            <div v-if="dropdownOpen" ref="menuRef" class="dropdown account-menu-popover w-56" :class="placement === 'sidebar' ? 'account-menu-popover-above' : 'right-0 mt-2'" @keydown="onMenuKeydown">
               <!-- User Info -->
               <div class="border-b border-gray-100 px-4 py-3 dark:border-dark-700">
                 <div class="text-sm font-medium text-gray-900 dark:text-white">
@@ -206,9 +209,16 @@ onBeforeUnmount(() => { document.removeEventListener('click', handleClickOutside
 </script>
 
 <style scoped>
-.account-menu-sidebar > button { width:100%; padding:4px; gap:8px; border-radius:8px; }
-.account-menu-sidebar .account-menu-identity { display:block; flex:1; }
-.account-menu-sidebar .account-menu-chevron { display:block; }
+.account-menu-name { font-size:14px; font-weight:500; line-height:20px; color:#121537; }
+.dark .account-menu-name { color:#fff; }
+.account-menu-sidebar > button { width:100%; padding:0; gap:10px; border-radius:0; background:transparent; }
+.account-menu-sidebar > button:hover { background:transparent; }
+.account-menu-sidebar .account-avatar { width:36px; height:36px; border-radius:999px; background:#eceef3; color:#5f6276; box-shadow:none; font-size:13px; font-weight:500; }
+.account-menu-sidebar .account-menu-identity { display:block; flex:1; min-width:0; }
+.account-menu-sidebar .account-menu-name { font-size:14px; font-weight:400; line-height:20px; color:#121537; }
+.account-menu-sidebar .account-menu-chevron { display:block; color:#7f8297; }
+.dark .account-menu-sidebar .account-avatar { background:#1e1e2c; color:#7f8297; }
+.dark .account-menu-sidebar .account-menu-name { color:#fff; }
 .account-menu-collapsed > button { justify-content:center; padding:2px; }
 .account-menu-collapsed .account-menu-identity,.account-menu-collapsed .account-menu-chevron { display:none; }
 .account-menu-popover { z-index:70; max-width:calc(100vw - 24px); max-height:calc(100dvh - 32px); overflow-y:auto; }

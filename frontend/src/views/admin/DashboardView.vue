@@ -7,237 +7,25 @@
       </div>
 
       <template v-else-if="stats">
-        <!-- Row 1: Core Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <!-- Total API Keys -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="key" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.apiKeys') }}
-                </p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ stats.total_api_keys }}
-                </p>
-                <p class="text-xs text-primary-600 dark:text-primary-400">
-                  {{ stats.active_api_keys }} {{ t('common.active') }}
-                </p>
-              </div>
-            </div>
-          </div>
+        <!-- bento -->
 
-          <!-- Service Accounts -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="server" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.accounts') }}
-                </p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ stats.total_accounts }}
-                </p>
-                <p class="text-xs">
-                  <span class="text-primary-600 dark:text-primary-400"
-                    >{{ stats.normal_accounts }} {{ t('common.active') }}</span
-                  >
-                  <span v-if="stats.error_accounts > 0" class="ml-1 text-red-500"
-                    >{{ stats.error_accounts }} {{ t('common.error') }}</span
-                  >
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Today Requests -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="chart" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.todayRequests') }}
-                </p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ stats.today_requests }}
-                </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('common.total') }}: {{ formatNumber(stats.total_requests) }}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- New Users Today -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="userPlus" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.users') }}
-                </p>
-                <p class="text-xl font-bold text-primary-600 dark:text-primary-400">
-                  +{{ stats.today_new_users }}
-                </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('common.total') }}: {{ formatNumber(stats.total_users) }}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Row 2: Token Stats -->
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <!-- Today Tokens -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="cube" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.todayTokens') }}
-                </p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ formatTokens(stats.today_tokens) }}
-                </p>
-                <p class="text-xs">
-                  <span
-                    class="text-primary-600 dark:text-primary-400"
-                    :title="t('admin.dashboard.actual')"
-                    >{{ formatCost(stats.today_actual_cost) }}</span
-                  >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
-                  <span
-                    class="text-orange-500 dark:text-orange-400"
-                    :title="t('admin.dashboard.accountCost')"
-                    >{{ formatCost(stats.today_account_cost) }}</span
-                  >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
-                  <span
-                    class="text-gray-400 dark:text-gray-500"
-                    :title="t('admin.dashboard.standard')"
-                    >{{ formatCost(stats.today_cost) }}</span
-                  >
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Total Tokens -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="database" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.totalTokens') }}
-                </p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ formatTokens(stats.total_tokens) }}
-                </p>
-                <p class="text-xs">
-                  <span
-                    class="text-primary-600 dark:text-primary-400"
-                    :title="t('admin.dashboard.actual')"
-                    >{{ formatCost(stats.total_actual_cost) }}</span
-                  >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
-                  <span
-                    class="text-orange-500 dark:text-orange-400"
-                    :title="t('admin.dashboard.accountCost')"
-                    >{{ formatCost(stats.total_account_cost) }}</span
-                  >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
-                  <span
-                    class="text-gray-400 dark:text-gray-500"
-                    :title="t('admin.dashboard.standard')"
-                    >{{ formatCost(stats.total_cost) }}</span
-                  >
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Performance (RPM/TPM) -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="bolt" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div class="flex-1">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.performance') }}
-                </p>
-                <div class="flex items-baseline gap-2">
-                  <p class="text-xl font-bold text-gray-900 dark:text-white">
-                    {{ formatTokens(stats.rpm) }}
-                  </p>
-                  <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
-                </div>
-                <div class="flex items-baseline gap-2">
-                  <p class="text-sm font-semibold text-primary-600 dark:text-primary-400">
-                    {{ formatTokens(stats.tpm) }}
-                  </p>
-                  <span class="text-xs text-gray-500 dark:text-gray-400">TPM</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Avg Response Time -->
-          <div class="card p-4">
-            <div class="flex items-center gap-3">
-              <div class="rounded-lg bg-primary-50 p-2 dark:bg-primary-900/20">
-                <Icon name="clock" size="md" class="text-primary-600 dark:text-primary-400" :stroke-width="2" />
-              </div>
-              <div>
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.dashboard.avgResponse') }}
-                </p>
-                <p class="text-xl font-bold text-gray-900 dark:text-white">
-                  {{ formatDuration(stats.average_duration_ms) }}
-                </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ stats.active_users }} {{ t('admin.dashboard.activeUsers') }}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Quick Actions -->
-        <div class="card p-4">
-          <div class="mb-3 flex items-center justify-between">
-            <h2 class="text-sm font-semibold text-gray-900 dark:text-white">
-              {{ t('admin.dashboard.quickActions') }}
-            </h2>
-          </div>
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div class="oxa-assets">
+          <h3 class="oxa-assets-title">{{ t('admin.dashboard.quickActions') }}</h3>
+          <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
             <button
               v-if="canUseBatchImage"
               type="button"
-              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-sky-50 dark:bg-dark-800/50 dark:hover:bg-sky-900/20"
+              class="oxa-list-row"
               @click="router.push('/batch-image')"
             >
-              <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-600 dark:bg-primary-900/20 dark:text-primary-400">
+              <span class="qa-tile-icon">
                 <Icon name="sparkles" size="md" :stroke-width="2" />
               </span>
-              <span class="min-w-0 flex-1">
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">
+              <span class="qa-tile-body">
+                <span class="qa-tile-title">
                   {{ t('admin.dashboard.batchImage') }}
                 </span>
-                <span class="block text-xs text-gray-500 dark:text-gray-400">
+                <span class="qa-tile-desc">
                   {{ t('admin.dashboard.batchImageDesc') }}
                 </span>
               </span>
@@ -245,17 +33,17 @@
             </button>
             <button
               type="button"
-              class="group flex items-center gap-3 rounded-lg bg-gray-50 p-3 text-left transition-colors hover:bg-emerald-50 dark:bg-dark-800/50 dark:hover:bg-emerald-900/20"
+              class="oxa-list-row"
               @click="router.push('/admin/groups')"
             >
-              <span class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-600 dark:bg-primary-900/20 dark:text-primary-400">
+              <span class="qa-tile-icon">
                 <Icon name="grid" size="md" :stroke-width="2" />
               </span>
-              <span class="min-w-0 flex-1">
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">
+              <span class="qa-tile-body">
+                <span class="qa-tile-title">
                   {{ t('admin.dashboard.groupPricing') }}
                 </span>
-                <span class="block text-xs text-gray-500 dark:text-gray-400">
+                <span class="qa-tile-desc">
                   {{ t('admin.dashboard.groupPricingDesc') }}
                 </span>
               </span>
@@ -266,40 +54,75 @@
 
         <!-- Charts Section -->
         <div class="space-y-6">
-          <!-- Date Range Filter -->
-          <div class="card p-4">
-            <div class="flex flex-wrap items-center gap-4">
-              <div class="flex items-center gap-2">
-                <span class="text-sm font-medium text-gray-700 dark:text-gray-300"
-                  >{{ t('admin.dashboard.timeRange') }}:</span
-                >
-                <DateRangePicker
-                  v-model:start-date="startDate"
-                  v-model:end-date="endDate"
-                  @change="onDateRangeChange"
-                />
-              </div>
-              <button @click="loadDashboardStats" :disabled="chartsLoading" class="btn btn-secondary">
+          <div class="oxa-chart-toolbar">
+            <p>{{ displayRange }}</p>
+            <div class="oxa-chart-toolbar-tools">
+              <SegmentedControl
+                :model-value="granularity"
+                :options="granularityOptions"
+                @update:model-value="onGranularity"
+              />
+              <button type="button" class="oxa-filter-btn" @click="openFilter">
+                <Icon name="filter" size="sm" />
+                {{ t('common.filter') }}
+              </button>
+              <button type="button" class="oxa-filter-btn" :disabled="chartsLoading" @click="loadDashboardStats">
                 {{ t('common.refresh') }}
               </button>
-              <div class="ml-auto flex items-center gap-2">
-                <span class="text-sm font-medium text-gray-700 dark:text-gray-300"
-                  >{{ t('admin.dashboard.granularity') }}:</span
-                >
-                <div class="w-28">
-                  <Select
-                    v-model="granularity"
-                    :options="granularityOptions"
-                    @change="loadChartData"
-                  />
-                </div>
-              </div>
             </div>
           </div>
+          <OxaFilterDialog :open="filterOpen" :title="t('common.filter')" @close="filterOpen = false" @reset="resetFilter" @apply="applyFilter">
+            <section class="oxa-filter-section">
+              <div class="oxa-filter-section-head">{{ t('admin.dashboard.timeRange') }}</div>
+              <DateRangePicker quiet v-model:start-date="draftStart" v-model:end-date="draftEnd" @change="onDraftRange" />
+            </section>
+            <section class="oxa-filter-section">
+              <div class="oxa-filter-section-head">{{ t('admin.dashboard.granularity') }}</div>
+              <SegmentedControl v-model="draftGranularity" block :options="granularityOptions" />
+            </section>
+          </OxaFilterDialog>
 
-          <!-- Charts Grid -->
-          <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div class="oxa-bento">
+            <section class="card oxa-panel oxa-slot-metrics">
+              <header class="oxa-panel-head">
+                <div>
+                  <h3>{{ t('admin.dashboard.title') }}</h3>
+                  <p>{{ t('admin.dashboard.description') }}</p>
+                </div>
+              </header>
+              <dl class="oxa-stats">
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ stats.total_api_keys }}</strong>
+                    <small class="is-good">{{ stats.active_api_keys }} {{ t('common.active') }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.apiKeys') }}</dt>
+                </div>
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ stats.total_accounts }}</strong>
+                    <small>{{ stats.normal_accounts }} {{ t('common.active') }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.accounts') }}</dt>
+                </div>
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ stats.today_requests }}</strong>
+                    <small>{{ t('common.total') }} {{ formatNumber(stats.total_requests) }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.todayRequests') }}</dt>
+                </div>
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>+{{ stats.today_new_users }}</strong>
+                    <small>{{ t('common.total') }} {{ formatNumber(stats.total_users) }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.users') }}</dt>
+                </div>
+              </dl>
+            </section>
             <ModelDistributionChart
+              class="oxa-slot-model"
               :model-stats="modelStats"
               :enable-ranking-view="true"
               :ranking-items="rankingItems"
@@ -313,33 +136,62 @@
               :end-date="endDate"
               @ranking-click="goToUserUsage"
             />
-            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
-          </div>
-
-          <!-- User Usage Trend (Full Width) -->
-          <div class="card p-4">
+            <section class="card oxa-panel oxa-slot-metrics-b">
+              <header class="oxa-panel-head">
+                <div>
+                  <h3>{{ t('admin.dashboard.usageBoard') }}</h3>
+                  <p>{{ t('admin.dashboard.usageBoardHint') }}</p>
+                </div>
+              </header>
+              <dl class="oxa-stats">
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ formatTokens(stats.today_tokens) }}</strong>
+                    <small>{{ formatCost(stats.today_actual_cost) }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.todayTokens') }}</dt>
+                </div>
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ formatTokens(stats.total_tokens) }}</strong>
+                    <small>{{ formatCost(stats.total_actual_cost) }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.totalTokens') }}</dt>
+                </div>
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ formatTokens(stats.rpm) }} <span>RPM</span> / {{ formatTokens(stats.tpm) }} <span>TPM</span></strong>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.performance') }}</dt>
+                </div>
+                <div class="oxa-metric">
+                  <dd>
+                    <strong>{{ formatDuration(stats.average_duration_ms) }}</strong>
+                    <small>{{ stats.active_users }} {{ t('admin.dashboard.activeUsers') }}</small>
+                  </dd>
+                  <dt>{{ t('admin.dashboard.avgResponse') }}</dt>
+                </div>
+              </dl>
+            </section>
+            <TokenUsageTrend class="oxa-slot-trend" :trend-data="trendData" :loading="chartsLoading" />
+            <div class="card p-4 oxa-slot-usertrend">
             <div class="mb-4 flex items-center justify-between gap-3">
-              <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.dashboard.recentUsage') }} (Top 12)</h3>
-              <div class="flex gap-1" role="group" :aria-label="t('admin.dashboard.recentUsage')">
-                <button v-for="metric in (['tokens', 'actual_cost'] as const)" :key="metric" type="button"
-                  class="rounded px-2 py-1 text-xs" :class="userTrendMetric === metric ? 'bg-blue-600 text-white' : 'text-gray-600 dark:text-gray-300'"
-                  :aria-pressed="userTrendMetric === metric" @click="setUserTrendMetric(metric)">
-                  {{ t(metric === 'tokens' ? 'admin.dashboard.tokens' : 'admin.dashboard.actualSpending', { currency: billingSymbol }) }}
-                </button>
-              </div>
+              <h3 class="text-lg font-semibold leading-7 text-[#121537] dark:text-white">{{ t('admin.dashboard.recentUsage') }} (Top 12)</h3>
+              <SegmentedControl
+                :model-value="userTrendMetric"
+                :options="userTrendOptions"
+                :aria-label="t('admin.dashboard.recentUsage')"
+                @update:model-value="setUserTrendMetric($event as 'tokens' | 'actual_cost')"
+              />
             </div>
             <div class="h-64">
               <div v-if="userTrendLoading" class="flex h-full items-center justify-center">
                 <LoadingSpinner size="md" />
               </div>
               <Line v-else-if="userTrendChartData" :data="userTrendChartData" :options="lineOptions" />
-              <div
-                v-else
-                class="flex h-full items-center justify-center text-sm text-gray-500 dark:text-gray-400"
-              >
-                {{ t('admin.dashboard.noDataAvailable') }}
-              </div>
+              <ChartFrame v-else :labels="[]" :caption="t('admin.dashboard.noDataAvailable')" />
             </div>
+          </div>
           </div>
         </div>
       </template>
@@ -366,9 +218,11 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
-import Select from '@/components/common/Select.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
+import OxaFilterDialog from '@/components/common/OxaFilterDialog.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useBillingCurrency } from '@/composables/useBillingCurrency'
 
@@ -439,8 +293,21 @@ const granularity = ref<'day' | 'hour'>('hour')
 const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
+const filterOpen = ref(false)
+const draftStart = ref(defaultRange.start)
+const draftEnd = ref(defaultRange.end)
+const draftGranularity = ref<'day' | 'hour'>('hour')
 
 // Granularity options for Select component
+const displayRange = computed(() => {
+  const fmt = (value: string) => {
+    const [, month, day] = value.split('-')
+    if (!month || !day) return value
+    return `${Number(month)}月${Number(day)}日`
+  }
+  return `${fmt(startDate.value)} – ${fmt(endDate.value)}`
+})
+
 const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day') },
   { value: 'hour', label: t('admin.dashboard.hour') }
@@ -453,9 +320,14 @@ const isDarkMode = computed(() => {
 
 // Chart colors
 const chartColors = computed(() => ({
-  text: isDarkMode.value ? '#e5e7eb' : '#374151',
-  grid: isDarkMode.value ? '#374151' : '#e5e7eb'
+  text: isDarkMode.value ? '#7f8297' : '#a2a5b5',
+  ink: isDarkMode.value ? '#ffffff' : '#121537',
+  grid: isDarkMode.value ? '#3a3b4b' : '#edeef6'
 }))
+const userTrendOptions = computed(() => [
+  { value: 'tokens', label: t('admin.dashboard.tokens') },
+  { value: 'actual_cost', label: t('admin.dashboard.actualSpending', { currency: billingSymbol.value }) },
+])
 
 // Line chart options (for user trend chart)
 const lineOptions = computed(() => ({
@@ -469,12 +341,13 @@ const lineOptions = computed(() => ({
     legend: {
       position: 'top' as const,
       labels: {
-        color: chartColors.value.text,
+        color: chartColors.value.ink,
         usePointStyle: true,
         pointStyle: 'circle',
-        padding: 15,
+        padding: 14,
         font: {
-          size: 11
+          size: 14,
+          weight: 400
         }
       }
     },
@@ -499,7 +372,8 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.text,
         font: {
-          size: 10
+          size: 12,
+          weight: 400
         }
       }
     },
@@ -510,7 +384,8 @@ const lineOptions = computed(() => ({
       ticks: {
         color: chartColors.value.text,
         font: {
-          size: 10
+          size: 12,
+          weight: 400
         },
         callback: (value: string | number) => formatUserTrendValue(Number(value))
       }
@@ -627,25 +502,15 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
   })
 }
 
-// Date range change handler
-const onDateRangeChange = (range: {
+const onDraftRange = (range: {
   startDate: string
   endDate: string
   preset: string | null
 }) => {
-  // Auto-select granularity based on date range
   const start = new Date(range.startDate)
   const end = new Date(range.endDate)
   const daysDiff = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
-
-  // If range is 1 day, use hourly granularity
-  if (daysDiff <= 1) {
-    granularity.value = 'hour'
-  } else {
-    granularity.value = 'day'
-  }
-
-  loadChartData()
+  draftGranularity.value = daysDiff <= 1 ? 'hour' : 'day'
 }
 
 // Load data
@@ -682,6 +547,35 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
       chartsLoading.value = false
     }
   }
+}
+
+const openFilter = () => {
+  draftStart.value = startDate.value
+  draftEnd.value = endDate.value
+  draftGranularity.value = granularity.value
+  filterOpen.value = true
+}
+
+const resetFilter = () => {
+  const range = getLast24HoursRangeDates()
+  draftStart.value = range.start
+  draftEnd.value = range.end
+  draftGranularity.value = 'hour'
+}
+
+const applyFilter = () => {
+  startDate.value = draftStart.value
+  endDate.value = draftEnd.value
+  granularity.value = draftGranularity.value
+  filterOpen.value = false
+  loadChartData()
+}
+
+const onGranularity = (value: string) => {
+  if (value !== 'day' && value !== 'hour') return
+  if (granularity.value === value) return
+  granularity.value = value
+  loadChartData()
 }
 
 const setUserTrendMetric = (metric: 'tokens' | 'actual_cost') => {

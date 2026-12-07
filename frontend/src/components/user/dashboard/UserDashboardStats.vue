@@ -1,139 +1,77 @@
 <template>
-  <!-- Row 1: Core Stats -->
-  <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-    <!-- Balance：唯一的饱和色块，其余卡片保持原版样式 -->
-    <div v-if="!isSimple" class="balance-hero">
+  <div class="card oxa-panel oxa-slot-metrics">
+    <header class="oxa-panel-head">
       <div>
-        <p class="balance-hero-label">{{ t('dashboard.balance') }}</p>
-        <p class="balance-hero-value">{{ formatBalance(balance) }}</p>
+        <h3>{{ t('dashboard.overview') }}</h3>
+        <p>{{ t('dashboard.overviewHint') }}</p>
       </div>
-      <div class="balance-hero-actions">
-        <button type="button" class="balance-hero-btn balance-hero-btn-solid" @click="goToPurchase">
-          {{ t('nav.recharge') }}
-        </button>
-        <button type="button" class="balance-hero-btn" @click="goToRedeem">
-          {{ t('dashboard.redeemCode') }}
-        </button>
+    </header>
+    <dl class="oxa-stats">
+      <div v-if="!isSimple" class="oxa-metric">
+        <dd><strong>{{ formatBalance(balance) }}</strong></dd>
+        <dt>{{ t('dashboard.balance') }}</dt>
       </div>
-    </div>
-
-    <!-- API Keys -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-blue-100 p-2 dark:bg-blue-900/30">
-          <Icon name="key" size="md" class="text-blue-600 dark:text-blue-400" :stroke-width="2" />
-        </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.apiKeys') }}</p>
-          <p class="text-xl font-bold text-gray-900 dark:text-white">{{ stats?.total_api_keys || 0 }}</p>
-          <p class="text-xs text-green-600 dark:text-green-400">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</p>
-        </div>
+      <div class="oxa-metric">
+        <dd>
+          <strong>{{ stats?.total_api_keys || 0 }}</strong>
+          <small class="is-good">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</small>
+        </dd>
+        <dt>{{ t('dashboard.apiKeys') }}</dt>
       </div>
-    </div>
-
-    <!-- Today Requests -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-green-100 p-2 dark:bg-green-900/30">
-          <Icon name="chart" size="md" class="text-green-600 dark:text-green-400" :stroke-width="2" />
-        </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.todayRequests') }}</p>
-          <p class="text-xl font-bold text-gray-900 dark:text-white">{{ stats?.today_requests || 0 }}</p>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('common.total') }}: {{ formatNumber(stats?.total_requests || 0) }}</p>
-        </div>
+      <div class="oxa-metric">
+        <dd>
+          <strong>{{ stats?.today_requests || 0 }}</strong>
+          <small>{{ t('common.total') }} {{ formatNumber(stats?.total_requests || 0) }}</small>
+        </dd>
+        <dt>{{ t('dashboard.todayRequests') }}</dt>
       </div>
-    </div>
-
-    <!-- Today Cost -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-purple-100 p-2 dark:bg-purple-900/30">
-          <Icon name="dollar" size="md" class="text-purple-600 dark:text-purple-400" :stroke-width="2" />
-        </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.todayCost') }}</p>
-          <p class="text-xl font-bold text-gray-900 dark:text-white">
-            <span class="text-purple-600 dark:text-purple-400" :title="t('dashboard.actual')">{{formatCost(stats?.today_actual_cost || 0) }}</span>
-            <span class="text-sm font-normal text-gray-400 dark:text-gray-500" :title="t('dashboard.standard')"> / {{formatCost(stats?.today_cost || 0) }}</span>
-          </p>
-          <p class="text-xs">
-            <span class="text-gray-500 dark:text-gray-400">{{ t('common.total') }}: </span>
-            <span class="text-purple-600 dark:text-purple-400" :title="t('dashboard.actual')">{{formatCost(stats?.total_actual_cost || 0) }}</span>
-            <span class="text-gray-400 dark:text-gray-500" :title="t('dashboard.standard')"> / {{formatCost(stats?.total_cost || 0) }}</span>
-          </p>
-        </div>
+      <div class="oxa-metric">
+        <dd>
+          <strong :title="t('dashboard.actual')">{{ formatCost(stats?.today_actual_cost || 0) }}</strong>
+          <small :title="t('dashboard.standard')">{{ t('common.total') }} {{ formatCost(stats?.total_actual_cost || 0) }}</small>
+        </dd>
+        <dt>{{ t('dashboard.todayCost') }}</dt>
       </div>
-    </div>
+    </dl>
   </div>
 
-  <!-- Row 2: Token Stats -->
-  <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-    <!-- Today Tokens -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-amber-100 p-2 dark:bg-amber-900/30">
-          <Icon name="cube" size="md" class="text-amber-600 dark:text-amber-400" :stroke-width="2" />
-        </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.todayTokens') }}</p>
-          <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatTokens(stats?.today_tokens || 0) }}</p>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('dashboard.input') }}: {{ formatTokens(stats?.today_input_tokens || 0) }} / {{ t('dashboard.output') }}: {{ formatTokens(stats?.today_output_tokens || 0) }} / {{ t('dashboard.cache') }}: {{ formatTokens((stats?.today_cache_creation_tokens || 0) + (stats?.today_cache_read_tokens || 0)) }}</p>
-        </div>
+  <div class="card oxa-panel oxa-slot-metrics-b">
+    <header class="oxa-panel-head">
+      <div>
+        <h3>{{ t('dashboard.usageBoard') }}</h3>
+        <p>{{ t('dashboard.usageBoardHint') }}</p>
       </div>
-    </div>
-
-    <!-- Total Tokens -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-indigo-100 p-2 dark:bg-indigo-900/30">
-          <Icon name="database" size="md" class="text-indigo-600 dark:text-indigo-400" :stroke-width="2" />
-        </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.totalTokens') }}</p>
-          <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatTokens(stats?.total_tokens || 0) }}</p>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('dashboard.input') }}: {{ formatTokens(stats?.total_input_tokens || 0) }} / {{ t('dashboard.output') }}: {{ formatTokens(stats?.total_output_tokens || 0) }} / {{ t('dashboard.cache') }}: {{ formatTokens((stats?.total_cache_creation_tokens || 0) + (stats?.total_cache_read_tokens || 0)) }}</p>
-        </div>
+    </header>
+    <dl class="oxa-stats">
+      <div class="oxa-metric">
+        <dd>
+          <strong>{{ formatTokens(stats?.today_tokens || 0) }}</strong>
+          <small>{{ t('dashboard.input') }} {{ formatTokens(stats?.today_input_tokens || 0) }} / {{ t('dashboard.output') }} {{ formatTokens(stats?.today_output_tokens || 0) }}</small>
+        </dd>
+        <dt>{{ t('dashboard.todayTokens') }}</dt>
       </div>
-    </div>
-
-    <!-- Performance (RPM/TPM) -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-violet-100 p-2 dark:bg-violet-900/30">
-          <Icon name="bolt" size="md" class="text-violet-600 dark:text-violet-400" :stroke-width="2" />
-        </div>
-        <div class="flex-1">
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.performance') }}</p>
-          <div class="flex items-baseline gap-2">
-            <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatTokens(stats?.rpm || 0) }}</p>
-            <span class="text-xs text-gray-500 dark:text-gray-400">RPM</span>
-          </div>
-          <div class="flex items-baseline gap-2">
-            <p class="text-sm font-semibold text-violet-600 dark:text-violet-400">{{ formatTokens(stats?.tpm || 0) }}</p>
-            <span class="text-xs text-gray-500 dark:text-gray-400">TPM</span>
-          </div>
-        </div>
+      <div class="oxa-metric">
+        <dd>
+          <strong>{{ formatTokens(stats?.total_tokens || 0) }}</strong>
+          <small>{{ t('dashboard.input') }} {{ formatTokens(stats?.total_input_tokens || 0) }} / {{ t('dashboard.output') }} {{ formatTokens(stats?.total_output_tokens || 0) }}</small>
+        </dd>
+        <dt>{{ t('dashboard.totalTokens') }}</dt>
       </div>
-    </div>
-
-    <!-- Avg Response Time -->
-    <div class="card p-4">
-      <div class="flex items-center gap-3">
-        <div class="rounded-lg bg-rose-100 p-2 dark:bg-rose-900/30">
-          <Icon name="clock" size="md" class="text-rose-600 dark:text-rose-400" :stroke-width="2" />
-        </div>
-        <div>
-          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('dashboard.avgResponse') }}</p>
-          <p class="text-xl font-bold text-gray-900 dark:text-white">{{ formatDuration(stats?.average_duration_ms || 0) }}</p>
-          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('dashboard.averageTime') }}</p>
-        </div>
+      <div class="oxa-metric">
+        <dd>
+          <strong>{{ formatTokens(stats?.rpm || 0) }} <span>RPM</span> / {{ formatTokens(stats?.tpm || 0) }} <span>TPM</span></strong>
+        </dd>
+        <dt>{{ t('dashboard.performance') }}</dt>
       </div>
-    </div>
+      <div class="oxa-metric">
+        <dd><strong>{{ formatDuration(stats?.average_duration_ms || 0) }}</strong></dd>
+        <dt>{{ t('dashboard.avgResponse') }}</dt>
+      </div>
+    </dl>
   </div>
 
   <!-- Row 3: Per-platform breakdown -->
-  <div v-if="!isSimple && platformCards.length > 0" class="card p-4">
+  <div v-if="!isSimple && platformCards.length > 0" class="card oxa-panel oxa-slot-platforms">
     <div class="mb-3 flex items-center justify-between">
       <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('dashboard.platformBreakdown') }}</h3>
       <span class="text-xs text-gray-500 dark:text-gray-400">
@@ -227,10 +165,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
-import { useAppStore } from '@/stores'
 import { useBillingCurrency } from '@/composables/useBillingCurrency'
-import Icon from '@/components/icons/Icon.vue'
 import type { PlatformDashboardStats, UserDashboardStats as UserStatsType } from '@/api/usage'
 import type { PlatformQuotaItem } from '@/types'
 
@@ -252,42 +187,6 @@ const props = defineProps<{
 }>()
 const { t } = useI18n()
 const { formatUSD } = useBillingCurrency()
-const router = useRouter()
-const appStore = useAppStore()
-
-/** 余额卡「充值」：跳转到购买页 */
-/**
- * 「充值」按钮跳转。
- *
- * 三种情况：
- * 1. 配置了自定义链接且以 http(s) 开头 → 新标签打开（卡网等外部站点）
- * 2. 配置了自定义链接且以 / 开头 → 站内路由
- * 3. 未配置 → 站内 /purchase
- *
- * 用新标签打开外部链接，避免把用户从工作台带走。
- */
-const goToPurchase = () => {
-  const mode = appStore.rechargeLinkMode
-  const custom = (appStore.rechargeCustomUrl || '').trim()
-
-  if (mode === 'custom' && custom) {
-    if (/^https?:\/\//i.test(custom)) {
-      window.open(custom, '_blank', 'noopener,noreferrer')
-      return
-    }
-    if (custom.startsWith('/')) {
-      router.push(custom)
-      return
-    }
-    // 既不是 URL 也不是站内路径 —— 当作相对路径兜底
-    router.push('/' + custom)
-    return
-  }
-
-  router.push('/purchase')
-}
-/** 余额卡「兑换码」：跳转到兑换页 */
-const goToRedeem = () => router.push('/redeem')
 
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',

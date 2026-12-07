@@ -3,12 +3,16 @@
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
-        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">
+        <h2 class="text-[28px] font-semibold tracking-tight text-[#121537] dark:text-white">
           {{ t('auth.createAccount') }}
         </h2>
-        <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
+        <p class="mt-2 text-sm text-[#5F6276] dark:text-dark-400">
           {{ t('auth.signUpToStart', { siteName }) }}
         </p>
+      </div>
+      <div v-if="settingsLoaded && registrationEnabled" class="auth-switch" role="tablist">
+        <router-link to="/login" class="auth-switch-item">{{ t('auth.signIn') }}</router-link>
+        <router-link to="/register" class="auth-switch-item is-active">{{ t('auth.signUp') }}</router-link>
       </div>
 
       <!-- Registration Disabled Message -->
@@ -349,18 +353,6 @@
       </div>
     </div>
 
-    <!-- Footer -->
-    <template #footer>
-      <p class="text-gray-500 dark:text-dark-400">
-        {{ t('auth.alreadyHaveAccount') }}
-        <router-link
-          to="/login"
-          class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
-        >
-          {{ t('auth.signIn') }}
-        </router-link>
-      </p>
-    </template>
   </AuthLayout>
 </template>
 

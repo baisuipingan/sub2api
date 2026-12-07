@@ -30,27 +30,12 @@
           </Input>
         </div>
 
-        <div
-          class="task-filter-segments flex shrink-0 items-center gap-0.5 rounded-lg bg-gray-100 p-0.5 dark:bg-white/[0.06]"
-          role="group"
+        <SegmentedControl
+          :model-value="state.filterStatus"
+          :options="statusOptions"
           :aria-label="t('imageStudio.search.filterLabel')"
-        >
-          <button
-            v-for="status in statuses"
-            :key="status"
-            type="button"
-            class="btn btn-ghost btn-sm text-[11px]"
-            :class="
-              state.filterStatus === status
-                ? 'bg-white text-gray-900 shadow-sm dark:bg-white/[0.12] dark:text-white'
-                : 'text-gray-500 hover:text-gray-800 dark:text-dark-400 dark:hover:text-dark-200'
-            "
-            :aria-pressed="state.filterStatus === status"
-            @click="state.setFilterStatus(status)"
-          >
-            {{ t(`imageStudio.search.status.${status}`) }}
-          </button>
-        </div>
+          @update:model-value="state.setFilterStatus($event as typeof statuses[number])"
+        />
       </header>
 
       <div class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 py-3 sm:px-5">
@@ -234,6 +219,7 @@ import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import { formatBytes } from '@/utils/format'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Input from '@/components/common/Input.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import StudioIcon from './StudioIcon.vue'
 import StudioSquarePreview from './StudioSquarePreview.vue'
 import StudioBatchFilmstrip from './StudioBatchFilmstrip.vue'
@@ -286,6 +272,10 @@ async function onRetrySync() {
 }
 
 const statuses = ['all', 'done', 'running', 'error'] as const
+const statusOptions = computed(() => statuses.map((status) => ({
+  value: status,
+  label: t(`imageStudio.search.status.${status}`),
+})))
 
 const filteredTasks = computed(() => {
   const q = state.searchQuery.trim().toLowerCase()

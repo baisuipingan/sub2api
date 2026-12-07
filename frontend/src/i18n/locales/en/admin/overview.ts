@@ -3,6 +3,8 @@ export default {
     dashboard: {
       title: 'Admin Dashboard',
       description: 'System overview and real-time statistics',
+      usageBoard: 'Usage',
+      usageBoardHint: 'Tokens, rate, and response time',
       apiKeys: 'API Keys',
       totalApiKeys: 'Total API Keys',
       activeApiKeys: 'Active Keys',

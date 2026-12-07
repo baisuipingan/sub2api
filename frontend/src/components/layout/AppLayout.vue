@@ -1,8 +1,5 @@
 <template>
-  <div class="min-h-screen bg-gray-50 dark:bg-dark-950">
-    <!-- Background Decoration -->
-    <div v-if="!immersive" class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
-
+  <div class="min-h-screen bg-[#F9FAFB] text-[#121537] dark:bg-black dark:text-white">
     <!-- Sidebar -->
     <AppSidebar />
 
@@ -10,14 +7,14 @@
     <!-- 左偏移必须与 AppSidebar 实际宽度一致（展开 220px / 收起 58px），
          用 ml-64(256px) 会多出 36px 空白缝隙 -->
     <div
-      class="relative min-h-screen transition-all duration-300"
-      :class="[sidebarCollapsed ? 'lg:ml-[58px]' : 'lg:ml-[220px]']"
+      class="app-frame relative min-h-screen transition-all duration-300"
+      :class="[sidebarCollapsed ? 'lg:ml-[148px]' : 'lg:ml-[322px]']"
     >
       <!-- Header -->
       <AppHeader />
 
       <!-- Main Content -->
-      <main :class="immersive ? 'workbench-immersive-main' : 'p-4 md:p-6 lg:p-8'">
+      <main :class="immersive ? 'workbench-immersive-main' : ['px-3 pb-16 md:px-5', embeddedTitle ? 'pt-4 lg:pt-0' : 'pt-5']">
         <slot />
       </main>
     </div>
@@ -42,6 +39,7 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const route = useRoute()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
+const embeddedTitle = computed(() => route.meta.embeddedTitle === true)
 const isAdmin = computed(() => authStore.user?.role === 'admin')
 
 const { replayTour } = useOnboardingTour({

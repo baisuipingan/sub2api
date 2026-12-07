@@ -51,13 +51,10 @@ export default {
       },
       fontFamily: {
         sans: [
-          'system-ui',
-          '-apple-system',
-          'BlinkMacSystemFont',
-          'Segoe UI',
-          'Roboto',
-          'Helvetica Neue',
-          'Arial',
+          'SF Pro Display',
+          'SF Pro Text',
+          'Inter',
+          'Helvetica',
           'PingFang SC',
           'Hiragino Sans GB',
           'Microsoft YaHei',

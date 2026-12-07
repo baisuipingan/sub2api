@@ -1,24 +1,16 @@
 <template>
   <!-- bare=true 时去掉自带卡片与标题，供父级卡片内嵌使用 -->
-  <div :class="bare ? '' : 'card p-4'">
-    <h3 v-if="!bare" class="mb-4 text-sm font-semibold text-gray-900 dark:text-white">
+  <div :class="bare ? 'oxa-chart-fill' : 'card p-4'">
+    <h3 v-if="!bare" class="mb-4 text-lg font-semibold leading-7 text-[#121537] dark:text-white">
       {{ t('admin.dashboard.tokenUsageTrend') }}
     </h3>
-    <div v-if="loading" :class="['flex items-center justify-center', bare ? 'h-[250px]' : 'h-48']">
+    <div v-if="loading" :class="['flex items-center justify-center', bare ? 'oxa-chart-fill-plot' : 'h-48']">
       <LoadingSpinner />
     </div>
-    <div v-else-if="trendData.length > 0 && chartData" :class="bare ? 'h-[250px]' : 'h-48'">
+    <div v-else-if="trendData.length > 0 && chartData" :class="bare ? 'oxa-chart-fill-plot' : 'h-48'">
       <Line :data="chartData" :options="lineOptions" />
     </div>
-    <div
-      v-else
-      :class="[
-        'flex items-center justify-center text-sm text-gray-500 dark:text-gray-400',
-        bare ? 'h-[250px]' : 'h-48',
-      ]"
-    >
-      {{ t('admin.dashboard.noDataAvailable') }}
-    </div>
+    <ChartFrame v-else :labels="[]" caption="" />
   </div>
 </template>
 
@@ -38,6 +30,7 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { useBillingCurrency } from '@/composables/useBillingCurrency'
 import type { TrendDataPoint } from '@/types'
 
@@ -66,9 +59,15 @@ const isDarkMode = computed(() => {
   return document.documentElement.classList.contains('dark')
 })
 
+const chartFont = {
+  family: '"SF Pro Display", "SF Pro Text", Inter, Helvetica, "PingFang SC", sans-serif',
+  size: 12,
+  weight: 400
+}
+
 const chartColors = computed(() => ({
-  text: isDarkMode.value ? '#e5e7eb' : '#374151',
-  grid: isDarkMode.value ? '#374151' : '#e5e7eb',
+  text: isDarkMode.value ? '#7f8297' : '#a2a5b5',
+  grid: isDarkMode.value ? '#3a3b4b' : '#edeef6',
   input: '#3b82f6',
   output: '#10b981',
   cacheCreation: '#f59e0b',
@@ -143,14 +142,16 @@ const lineOptions = computed(() => ({
       position: 'top' as const,
       align: 'end' as const,
       labels: {
-        color: chartColors.value.text,
+        color: isDarkMode.value ? '#ffffff' : '#121537',
         usePointStyle: true,
         pointStyle: 'circle',
-        boxWidth: 6,
-        boxHeight: 6,
-        padding: 10,
+        boxWidth: 8,
+        boxHeight: 8,
+        padding: 14,
         font: {
-          size: 10
+          family: chartFont.family,
+          size: 14,
+          weight: 400
         }
       }
     },
@@ -180,9 +181,7 @@ const lineOptions = computed(() => ({
       },
       ticks: {
         color: chartColors.value.text,
-        font: {
-          size: 10
-        }
+        font: chartFont
       }
     },
     y: {
@@ -191,9 +190,7 @@ const lineOptions = computed(() => ({
       },
       ticks: {
         color: chartColors.value.text,
-        font: {
-          size: 10
-        },
+        font: chartFont,
         callback: (value: string | number) => formatTokens(Number(value))
       }
     },
@@ -206,9 +203,7 @@ const lineOptions = computed(() => ({
       },
       ticks: {
         color: chartColors.value.cacheHitRate,
-        font: {
-          size: 10
-        },
+        font: chartFont,
         callback: (value: string | number) => `${value}%`
       }
     }

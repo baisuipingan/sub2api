@@ -73,5 +73,10 @@ declare module 'vue-router' {
      * i18n key for the page description
      */
     descriptionKey?: string
+
+    /**
+     * 页面自己绘制标题，顶栏只保留右侧工具。
+     */
+    embeddedTitle?: boolean
   }
 }

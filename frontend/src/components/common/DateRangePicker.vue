@@ -3,7 +3,7 @@
     <button
       type="button"
       @click="toggle"
-      :class="['date-picker-trigger', isOpen && 'date-picker-trigger-open']"
+      :class="['date-picker-trigger', quiet && 'date-picker-trigger-quiet', isOpen && 'date-picker-trigger-open']"
     >
       <span class="date-picker-icon">
         <Icon name="calendar" size="sm" />
@@ -89,6 +89,7 @@ interface DatePreset {
 interface Props {
   startDate: string
   endDate: string
+  quiet?: boolean
 }
 
 interface Emits {

@@ -231,11 +231,16 @@ export default {
     contentModeration: 'Content Moderation',
     promptAudit: 'Prompt Audit',
     auditLogs: 'Audit Logs',
+    commandLight: 'Jump to',
+    commandLightHint: 'Search pages',
+    commandLightEmpty: 'No matching pages',
   },
 
   // Auth
   auth: {
     welcomeBack: 'Welcome Back',
+    heroHeadline: 'Keys, usage, and balance\nin one panel',
+    heroSupport: 'See what you spend, and top up without leaving the dashboard.',
     signInToAccount: 'Sign in to your account to continue',
     signIn: 'Sign In',
     signingIn: 'Signing in...',

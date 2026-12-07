@@ -16,43 +16,21 @@
         {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
       </p>
 
-      <div class="space-y-4">
-        <div class="card p-4">
-          <div class="flex flex-wrap items-center gap-4">
-            <div class="flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
-              <DateRangePicker
-                v-model:start-date="startDate"
-                v-model:end-date="endDate"
-                @change="onDateRangeChange"
-              />
-            </div>
-            <div class="ml-auto flex items-center gap-2">
-              <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-28">
-                <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+      <div class="oxa-usage-charts">
+          <section class="card oxa-panel">
+            <header class="oxa-panel-head">
+              <div>
+                <h3>{{ t('admin.dashboard.tokenUsageTrend') }}</h3>
+                <p>{{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}</p>
               </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- C 方案布局：趋势占主位，三个分布合并为 Tab 横条 -->
-        <div class="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-[1.45fr_1fr]">
-          <div class="card flex flex-col overflow-hidden">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 px-4 py-2.5 dark:border-dark-700/60">
-              <h3 class="text-[13px] font-semibold text-gray-900 dark:text-white">
-                {{ t('admin.dashboard.tokenUsageTrend') }}
-              </h3>
-              <span class="text-[10.5px] text-gray-400">
-                {{ t('admin.dashboard.totalTokens') }} {{ formatTokens(totalTokens) }}
-              </span>
-            </div>
-            <div class="flex-1 p-4">
-              <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
-            </div>
-          </div>
-
-          <div class="card overflow-hidden">
+              <div class="oxa-panel-tools">
+                <DateRangePicker quiet v-model:start-date="startDate" v-model:end-date="endDate" @change="onDateRangeChange" />
+                <SegmentedControl :model-value="granularity" :options="granularityOptions" @update:model-value="setGranularity" />
+              </div>
+            </header>
+            <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" bare />
+          </section>
+          <section class="card oxa-panel oxa-usage-dist">
             <DistributionBars
               v-model:metric="distributionMetric"
               :model-stats="requestedModelStats"
@@ -61,8 +39,7 @@
               :loading="chartsLoading || modelStatsLoading || endpointStatsLoading"
               default-tab="model"
             />
-          </div>
-        </div>
+          </section>
       </div>
 
       <div class="card p-6">
@@ -218,6 +195,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -381,10 +359,14 @@ const sortState = reactive({
   sort_order: 'desc' as 'asc' | 'desc',
 })
 
-const granularityOptions = computed<SelectOption[]>(() => [
+const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day') },
   { value: 'hour', label: t('admin.dashboard.hour') },
 ])
+function setGranularity(value: string) {
+  granularity.value = value === 'hour' ? 'hour' : 'day'
+  loadChartData()
+}
 const requestTypeOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allTypes') },
   { value: 'ws_v2', label: t('usage.ws') },
