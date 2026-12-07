@@ -1060,7 +1060,16 @@ async function initialize() {
     conversationSync.value = sync
     deliveries.value = createNativeDeliveries(account, opened)
     unobserve = opened.observe(event => {
+      if (event.type === 'deleted' && event.projectId && event.sessionId === sessionId.value && !active.value) {
+        forgetWorkbenchConversation(account, event.sessionId)
+        void router.replace(sessionRoute()).catch(report)
+        return
+      }
       if (event.type === 'project') {
+        if (event.deleted && event.projectId === activeProjectId.value) projectFilesOpen.value = false
+        if (event.deleted && event.projectId === draftProjectId.value) {
+          void router.replace(sessionRoute()).catch(report)
+        }
         void refreshProject().catch(report)
         return
       }

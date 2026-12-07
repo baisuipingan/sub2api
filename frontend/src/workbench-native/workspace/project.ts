@@ -30,6 +30,11 @@ export interface NativeProjectCloudMembership {
   revision: number
 }
 
+export interface NativeProjectDeletion {
+  conversationIds: readonly string[]
+  keepFiles: boolean
+}
+
 export interface ProjectMembershipRecord {
   sessionId: typeof projectCatalogScope
   kind: 'project-membership'

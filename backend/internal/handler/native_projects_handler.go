@@ -81,6 +81,51 @@ func (h *NativeProjectsHandler) PutMembership(c *gin.Context) {
 	writeNativeProjectMutation(c, record, conflict, err)
 }
 
+func (h *NativeProjectsHandler) Delete(c *gin.Context) {
+	userID, ok := nativeProjectIdentity(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		ExpectedRevision *int64 `json:"expected_revision"`
+		KeepFiles        bool   `json:"keep_files,omitempty"`
+	}
+	if !decodeNativeProjectRequest(c, &input) || input.ExpectedRevision == nil {
+		response.ErrorFrom(c, service.ErrNativeProjectInvalid)
+		return
+	}
+	result, conflict, err := h.service.Delete(c.Request.Context(), userID, c.Param("id"), service.NativeProjectDelete{
+		ExpectedRevision: *input.ExpectedRevision, KeepFiles: input.KeepFiles,
+	})
+	if err != nil || conflict != nil {
+		writeNativeProjectMutation(c, conflict, conflict != nil, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+func (h *NativeProjectsHandler) GetDeletion(c *gin.Context) {
+	userID, ok := nativeProjectIdentity(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.GetDeletion(c.Request.Context(), userID, c.Param("id"))
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, result)
+	}
+}
+
+func (h *NativeProjectsHandler) DeletePreview(c *gin.Context) {
+	userID, ok := nativeProjectIdentity(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.DeletePreview(c.Request.Context(), userID, c.Param("id"))
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, result)
+	}
+}
+
 func decodeNativeProjectRequest(c *gin.Context, input any) bool {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
 	decoder := json.NewDecoder(c.Request.Body)

@@ -15,7 +15,7 @@ import type { NativeCloudResource } from './cloud'
 import { assertProjectFileTree, nativeProjectName, normalizeNativeProjectPath, normalizeProjectFileChanges, projectCatalogScope,
   projectCloudManifestKey, projectFileStageScope, projectMembershipKey,
   projectFileHeadKey, projectFileScope, publicProjectVersion, putNativeProject, readNativeProject, readProjectFileHeads,
-  type NativeProjectCloudFile, type NativeProjectCloudManifest, type NativeProjectCloudMembership,
+  type NativeProjectCloudFile, type NativeProjectCloudManifest, type NativeProjectCloudMembership, type NativeProjectDeletion,
   type NativeProjectRecord, type NativeProjectUpdate, type NativeWorkspaceProject, type ProjectFileHead, type ProjectMembershipRecord } from './project'
 import {
   compareTimestampDesc, NativeProjectFilesBusyError, NativeWorkspaceBusyError, NativeWorkspaceConflictError,
@@ -912,6 +912,74 @@ export class NativeWorkspace {
     return project
   }
 
+  async deleteProject(projectId: string, signal: AbortSignal, confirmDeletion: () => Promise<NativeProjectDeletion>): Promise<void> {
+    await this.withProjectActivity(projectId, 'exclusive', signal, async () => {
+      const { conversationIds, keepFiles } = await confirmDeletion()
+      const scope = projectFileScope(projectId)
+      const stage = projectFileStageScope(projectId)
+      const deleted = await this.withFiles('exclusive', signal, async () => {
+        const result = await this.tx(['receipts', 'sessions', 'checkpoints', 'retiredSessions', ...fileStores, ...conversationStores], 'readwrite', async tx => {
+          const receipts = tx.objectStore('receipts')
+          const sessions = tx.objectStore('sessions')
+          const references = tx.objectStore('references')
+          const versions = tx.objectStore('versions')
+          const remoteDeleted = new Set(conversationIds)
+          const localDeleted = new Set<string>()
+          const detached: string[] = []
+          const affected = new Set<string>()
+          receipts.delete([projectCatalogScope, 'project', projectId])
+          receipts.delete(projectCloudManifestKey(projectId))
+          receipts.delete(IDBKeyRange.bound([scope, 'project-file-head'], [scope, 'project-file-head', []]))
+          const memberships = await readRecords<ProjectMembershipRecord>(receipts,
+            IDBKeyRange.bound([projectCatalogScope, 'project-membership'], [projectCatalogScope, 'project-membership', []]))
+          for (const record of memberships) {
+            const membership = record.membership?.project_id === projectId
+              ? { ...record.membership, project_id: null } : record.membership
+            const desired = record.desired?.projectId === projectId ? undefined : record.desired
+            if (membership !== record.membership || desired !== record.desired) {
+              receipts.put({ ...record, membership, desired })
+            }
+          }
+          for (const session of await readRecords<SessionRecord>(sessions)) {
+            if (session.projectId !== projectId || remoteDeleted.has(session.id) || session.legacy) continue
+            const state = await this.readConversationState(tx, session.id)
+            if (!state.remote?.revision && !state.deleted) {
+              localDeleted.add(session.id)
+            } else {
+              // A synced conversation may already have moved elsewhere in the cloud.
+              sessions.put({ ...session, projectId: undefined })
+              detached.push(session.id)
+            }
+          }
+          for (const sessionId of remoteDeleted) {
+            receipts.delete(projectMembershipKey(sessionId))
+            await this.releaseSessionInTransaction(tx, sessionId, affected, { cloudDeleted: true })
+          }
+          for (const sessionId of localDeleted) {
+            receipts.delete(projectMembershipKey(sessionId))
+            await this.releaseSessionInTransaction(tx, sessionId, affected, { keepFiles })
+          }
+          for (const namespace of [scope, stage]) {
+            for (const { versionId } of await sessionReferences(tx, namespace)) {
+              references.delete([namespace, versionId])
+              const version = await readRecord<FileVersionRecord>(versions, versionId)
+              if (version) affected.add(version.resourceId)
+            }
+          }
+          signal.throwIfAborted()
+          return { removed: await pruneVersions(tx, affected), remoteDeleted, localDeleted, detached }
+        })
+        await deleteBytes(this.directory, result.removed)
+        return result
+      })
+      this.emit({ type: 'project', projectId, deleted: true })
+      for (const sessionId of deleted.detached) this.emit({ type: 'session', sessionId })
+      for (const sessionId of [...deleted.remoteDeleted, ...deleted.localDeleted]) this.emit({ type: 'deleted', sessionId, projectId })
+      for (const sessionId of deleted.localDeleted) this.emit({ type: 'conversation-outbox', sessionId })
+      this.emit({ type: 'files' })
+    })
+  }
+
   listProjectFiles(projectId: string): Promise<NativeProjectFileVersion[]> {
     const scope = projectFileScope(projectId)
     return this.tx(['receipts', 'versions'], 'readonly', async tx => {
@@ -1411,7 +1479,13 @@ export class NativeWorkspace {
       if (!session) throw new Error('会话已删除或不存在')
       locked.throwIfAborted()
       const run = () => work(this.lease(sessionId, locked, session.projectId))
-      return options?.lockProject && session.projectId ? this.withProjectActivity(session.projectId, 'shared', locked, run) : run()
+      if (!options?.lockProject || !session.projectId) return run()
+      return this.withProjectActivity(session.projectId, 'shared', locked, async () => {
+        if ((await this.getSession(sessionId))?.projectId !== session.projectId) {
+          throw new Error('当前对话的项目已变更，请重试。')
+        }
+        return run()
+      })
     }, signal)
   }
 
@@ -1427,40 +1501,45 @@ export class NativeWorkspace {
   private releaseSession(sessionId: string, signal: AbortSignal, conversation?: { revision?: number; remote?: NativeConversationRecord; keepFiles?: boolean }): Promise<void> {
     return this.withFiles('exclusive', signal, async () => {
       const removed = await this.tx(['sessions', 'retiredSessions', 'checkpoints', 'receipts', ...fileStores, ...conversationStores], 'readwrite', async tx => {
-        const state = await this.readConversationState(tx, sessionId)
-        await this.clearConversationPending(tx, sessionId)
-        const changes = tx.objectStore('conversationChanges')
-        for (const key of await readKeys(changes.index('session'), sessionId)) changes.delete(key)
-        tx.objectStore('receipts').delete(IDBKeyRange.bound([sessionId], [sessionId, []]))
-        const revision = conversation?.remote?.revision ?? conversation?.revision ?? state.remote?.revision ?? 0
-        tx.objectStore('conversationState').put({ sessionId, deleted: true, revision, remote: conversation?.remote } satisfies NativeStoredConversation)
-        if (conversation && !conversation.remote) {
-          tx.objectStore('conversationOutbox').put({ kind: 'delete', sessionId, operationId: crypto.randomUUID(), sequence: 1,
-            baseRevision: revision, keepFiles: conversation.keepFiles } satisfies NativeConversationMutation)
-        }
-        const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
-        if (!session) return []
-        const versions = tx.objectStore('versions')
         const affected = new Set<string>()
-        for (const version of await readRecords<FileVersionRecord>(versions.index('owner'), sessionId)) {
-          affected.add(version.resourceId)
-          const released = { ...version }
-          delete released.ownerSessionId
-          versions.put(released)
-        }
-        for (const reference of await sessionReferences(tx, sessionId)) {
-          const version = await readRecord<FileVersionRecord>(versions, reference.versionId)
-          if (version) affected.add(version.resourceId)
-          tx.objectStore('references').delete([sessionId, reference.versionId])
-        }
-        tx.objectStore('checkpoints').delete(sessionId)
-        tx.objectStore('sessions').delete(sessionId)
-        const retired: RetiredSessionRecord = { id: sessionId, ...(session.legacy && { legacy: true }) }
-        tx.objectStore('retiredSessions').put(retired)
+        await this.releaseSessionInTransaction(tx, sessionId, affected, conversation)
         return pruneVersions(tx, affected)
       })
       await deleteBytes(this.directory, removed)
     })
+  }
+
+  private async releaseSessionInTransaction(tx: IDBTransaction, sessionId: string, affected: Set<string>,
+    conversation?: { revision?: number; remote?: NativeConversationRecord; keepFiles?: boolean; cloudDeleted?: boolean }): Promise<void> {
+    const state = await this.readConversationState(tx, sessionId)
+    await this.clearConversationPending(tx, sessionId)
+    const changes = tx.objectStore('conversationChanges')
+    for (const key of await readKeys(changes.index('session'), sessionId)) changes.delete(key)
+    tx.objectStore('receipts').delete(IDBKeyRange.bound([sessionId], [sessionId, []]))
+    const revision = conversation?.remote?.revision ?? conversation?.revision ?? state.remote?.revision ?? 0
+    tx.objectStore('conversationState').put({ sessionId, deleted: true, revision, remote: conversation?.remote } satisfies NativeStoredConversation)
+    if (conversation && !conversation.remote && !conversation.cloudDeleted) {
+      tx.objectStore('conversationOutbox').put({ kind: 'delete', sessionId, operationId: crypto.randomUUID(), sequence: 1,
+        baseRevision: revision, keepFiles: conversation.keepFiles } satisfies NativeConversationMutation)
+    }
+    const session = await readRecord<SessionRecord>(tx.objectStore('sessions'), sessionId)
+    if (!session) return
+    const versions = tx.objectStore('versions')
+    for (const version of await readRecords<FileVersionRecord>(versions.index('owner'), sessionId)) {
+      affected.add(version.resourceId)
+      const released = { ...version }
+      delete released.ownerSessionId
+      versions.put(released)
+    }
+    for (const reference of await sessionReferences(tx, sessionId)) {
+      const version = await readRecord<FileVersionRecord>(versions, reference.versionId)
+      if (version) affected.add(version.resourceId)
+      tx.objectStore('references').delete([sessionId, reference.versionId])
+    }
+    tx.objectStore('checkpoints').delete(sessionId)
+    tx.objectStore('sessions').delete(sessionId)
+    const retired: RetiredSessionRecord = { id: sessionId, ...(session.legacy && { legacy: true }) }
+    tx.objectStore('retiredSessions').put(retired)
   }
 
   async loadCheckpoint<T>(sessionId: string): Promise<T | undefined> {

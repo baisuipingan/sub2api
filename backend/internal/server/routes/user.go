@@ -110,6 +110,9 @@ func RegisterUserRoutes(
 			projects := authenticated.Group("/workbench/native-projects")
 			projects.GET("", h.NativeProjects.List)
 			projects.PUT("/:id", h.NativeProjects.Put)
+			projects.GET("/:id/deletion", h.NativeProjects.GetDeletion)
+			projects.GET("/:id/delete-preview", panelRateLimiter.Heavy(), h.NativeProjects.DeletePreview)
+			projects.DELETE("/:id", panelRateLimiter.Heavy(), h.NativeProjects.Delete)
 			projects.PUT("/memberships/:id", h.NativeProjects.PutMembership)
 			if h.NativeProjectFiles != nil {
 				projects.GET("/:id/files", panelRateLimiter.Heavy(), h.NativeProjectFiles.ListFiles)

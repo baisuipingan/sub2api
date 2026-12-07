@@ -283,26 +283,35 @@ func (r *nativeConversationSyncRepository) Delete(ctx context.Context, userID in
 	if current.Revision != expected {
 		return current, true, nil
 	}
+	record, err := deleteNativeConversationInTransaction(ctx, tx, userID, id, len(keepFiles) > 0 && keepFiles[0])
+	if err != nil {
+		return record, false, err
+	}
+	return record, false, tx.Commit()
+}
+
+// The caller holds the account lock and has verified the conversation owner.
+func deleteNativeConversationInTransaction(ctx context.Context, tx *sql.Tx, userID int64, id string, keepFiles bool) (service.NativeConversationRecord, error) {
 	record, err := scanNativeConversation(tx.QueryRowContext(ctx, `UPDATE hahacode_browser_conversations SET
 		revision=revision+1,title='Deleted',snapshot='{}',head_turn_id=NULL,context_version='',history_bytes=0,
 		branch_from=NULL,legacy_revision=NULL,deleted_at=NOW(),updated_at=NOW()
 		WHERE user_id=$1 AND id=$2 RETURNING `+nativeConversationMetadataColumns, userID, id), false)
 	if err != nil {
-		return record, false, err
+		return record, err
 	}
-	if len(keepFiles) > 0 && keepFiles[0] {
+	if keepFiles {
 		if err := retainNativeConversationResources(ctx, tx, userID, id); err != nil {
-			return record, false, err
+			return record, err
 		}
 	}
 	if err := trashUnreferencedNativeConversationResources(ctx, tx, userID, id); err != nil {
-		return record, false, err
+		return record, err
 	}
 	if err := purgeNativeConversationOperations(ctx, tx, userID, id); err != nil {
-		return record, false, err
+		return record, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM hahacode_browser_conversation_changes WHERE user_id=$1 AND conversation_id=$2`, userID, id); err != nil {
-		return record, false, err
+		return record, err
 	}
-	return record, false, tx.Commit()
+	return record, nil
 }

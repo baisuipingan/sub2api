@@ -184,7 +184,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
 
   function refreshSidebarHistory(epoch = historyEpoch) {
-    if (chatHost.value || !activeProjectSync || epoch !== historyEpoch) return
+    if (!activeProjectSync || epoch !== historyEpoch) return
     void activeProjectSync.refresh()
       .then(() => refreshLocalSnapshot(epoch))
       .catch(() => {
@@ -212,13 +212,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         void refreshLocalSnapshot(epoch).catch(() => {})
       })
       const onVisible = () => {
-        if (document.visibilityState === 'visible' && !chatHost.value) {
-          void pullRemoteList(false, epoch)
-        }
+        if (document.visibilityState === 'visible') refreshSidebarHistory(epoch)
       }
-      const onOnline = () => {
-        if (!chatHost.value) void pullRemoteList(false, epoch)
-      }
+      const onOnline = () => refreshSidebarHistory(epoch)
       document.addEventListener('visibilitychange', onVisible)
       window.addEventListener('online', onOnline)
       activeCleanup = () => {
@@ -228,7 +224,6 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       }
 
       await refreshLocalSnapshot(epoch)
-      // 当对话主视图未接管时，由共享 Store 负责远端项目与对话同步
       refreshSidebarHistory(epoch)
     } catch (cause) {
       if (epoch === historyEpoch) {
@@ -356,6 +351,27 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     }
   }
 
+  async function deleteProject(userId: number, project: NativeWorkspaceProject, keepFiles: boolean): Promise<void> {
+    assertWorkbenchAccountToken(userId)
+    if (activeOwnerId === userId && activeProjectSync && activeLease) {
+      const epoch = historyEpoch
+      await activeProjectSync.deleteProject(project.id, project.cloudRevision, keepFiles)
+      assertWorkbenchAccountToken(userId)
+      await refreshLocalSnapshot(epoch)
+      return
+    }
+    const lease = await acquireSharedNativeWorkspace(userId)
+    const sync = createNativeProjectCloudSync(userId, lease.workspace)
+    try {
+      assertWorkbenchAccountToken(userId)
+      await sync.deleteProject(project.id, project.cloudRevision, keepFiles)
+      assertWorkbenchAccountToken(userId)
+    } finally {
+      sync.close()
+      lease.release()
+    }
+  }
+
   // ==================== 会话置顶状态（经由云端同步接口持久化 + 多端实时同步） ====================
   const pinInflight = new Set<string>()
 
@@ -431,6 +447,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     loadMoreSessions,
     refreshProjects,
     saveProject,
+    deleteProject,
     moveConversationToProject,
     pinnedSessionIds,
     isSessionPinned,

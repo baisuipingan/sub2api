@@ -57,6 +57,10 @@ function browser(files: NativeProjectFileVersion[], base?: NativeProjectCloudMan
     listProjects: vi.fn(async () => [current]),
     getProject: vi.fn(async () => current),
     getSession: vi.fn(async () => ({ id: conversationId, projectId: membership })),
+    deleteProject: vi.fn(async (_id: string, _signal: AbortSignal, confirmDeletion: () => Promise<unknown>) => {
+      await confirmDeletion()
+      workspace.listProjects.mockResolvedValue([])
+    }),
     applyCloudProjects: vi.fn(async ([account]: NativeWorkspaceProject[]) => {
       if (account) current = { ...current, ...account }
     }),
@@ -204,7 +208,7 @@ it('re-fetches the current manifest if a peer removes a file during hydration', 
 it('registers only the preexisting project explicitly used by the current conversation', async () => {
   const { sync, workspace } = browser([localFile(original)], undefined, false)
   const legacy = { id: projectId, name: '浏览器项目', createdAt, updatedAt: createdAt }
-  workspace.listProjects.mockResolvedValueOnce([legacy]).mockResolvedValueOnce([legacy]).mockResolvedValueOnce([legacy])
+  workspace.listProjects.mockResolvedValue([legacy])
   workspace.getProject.mockResolvedValueOnce(legacy)
   http.request.mockImplementation(async (url: string, init: RequestInit) => {
     if (url === endpoint) return { projects: [], memberships: [] }
@@ -217,4 +221,59 @@ it('registers only the preexisting project explicitly used by the current conver
   await sync.prepareRun(projectId, conversationId)
   expect(http.request.mock.calls.map(([url]) => url)).toEqual([endpoint, endpoint, path])
   expect(workspace.readProjectFile).not.toHaveBeenCalled()
+})
+
+it('sends the confirmed project revision before removing the local project', async () => {
+  const { sync, workspace } = browser([])
+  http.request.mockResolvedValue({ deleted: true, conversation_ids: [conversationId], kept_files: true })
+
+  await sync.deleteProject(projectId, 1, true)
+
+  expect(http.request).toHaveBeenCalledWith(path, expect.objectContaining({
+    method: 'DELETE', body: JSON.stringify({ expected_revision: 1, keep_files: true }),
+  }))
+  expect(workspace.deleteProject).toHaveBeenCalledWith(projectId, expect.any(AbortSignal), expect.any(Function))
+  expect(await workspace.listProjects()).toEqual([])
+})
+
+it('removes a known cloud project missing from the catalog and preserves local-only projects', async () => {
+  const { sync, workspace } = browser([])
+  const localOnly = { id: crypto.randomUUID(), name: '本机项目', createdAt, updatedAt: createdAt }
+  workspace.listProjects.mockResolvedValueOnce([
+    { id: projectId, name: '云端项目', cloudRevision: 1, createdAt, updatedAt: createdAt },
+    localOnly,
+  ])
+  workspace.deleteProject.mockImplementation(async (_id, _signal, confirmDeletion) => {
+    expect(await confirmDeletion()).toEqual({ conversationIds: [conversationId], keepFiles: true })
+    workspace.listProjects.mockResolvedValue([localOnly])
+  })
+  http.request.mockResolvedValueOnce({ projects: [], memberships: [] })
+    .mockResolvedValueOnce({ deleted: true, conversation_ids: [conversationId], kept_files: true })
+
+  expect(await sync.refresh()).toEqual([localOnly])
+  expect(workspace.deleteProject).toHaveBeenCalledOnce()
+  expect(workspace.deleteProject).toHaveBeenCalledWith(projectId, expect.any(AbortSignal), expect.any(Function))
+  expect(http.request).toHaveBeenLastCalledWith(path + '/deletion', { signal: expect.any(AbortSignal) })
+})
+
+it('preserves local files and refreshes the project after a stale delete request', async () => {
+  const { sync, workspace } = browser([localFile(original)])
+  http.request
+    .mockRejectedValueOnce(Object.assign(new Error('Conflict'), { status: 409, reason: 'NATIVE_PROJECT_CONFLICT' }))
+    .mockResolvedValueOnce({ projects: [project(true, 2)], memberships: [] })
+
+  await expect(sync.deleteProject(projectId, 1, false)).rejects.toThrow('Conflict')
+  expect(http.request.mock.calls.map(([url]) => url)).toEqual([path, endpoint])
+  expect(await workspace.listProjectFiles()).toEqual([localFile(original)])
+  expect((await workspace.listProjects())[0]?.cloudRevision).toBe(2)
+})
+
+it('never treats an empty catalog as confirmation to delete a conversation', async () => {
+  const { sync, workspace } = browser([])
+  http.request.mockResolvedValueOnce({ projects: [], memberships: [] })
+    .mockRejectedValueOnce(Object.assign(new Error('Not found'), { status: 404 }))
+
+  expect((await sync.refresh()).map(item => item.id)).toEqual([projectId])
+  expect(http.request).toHaveBeenLastCalledWith(path + '/deletion', { signal: expect.any(AbortSignal) })
+  expect(await workspace.getSession()).toMatchObject({ projectId })
 })
