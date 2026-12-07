@@ -1,8 +1,10 @@
 package rawdata
 
 import (
+	"archive/zip"
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"unicode/utf8"
 
@@ -10,24 +12,57 @@ import (
 )
 
 func (b *batchWriter) append(entry *record, expected int64) error {
-	out := bufio.NewWriterSize(b.file, 16<<10)
-	if b.Records > 0 {
-		if err := out.WriteByte(','); err != nil {
+	if b.zipWriter != nil {
+		// ZIP 模式：每次调用作为压缩包内一个独立的 .json 文件（纯 JSON 对象而非数组）
+		header := &zip.FileHeader{
+			Name:     fmt.Sprintf("%04d_%s.json", b.Records+1, entry.ID),
+			Method:   zip.Deflate,
+			Modified: entry.Started,
+		}
+		entryWriter, err := b.zipWriter.CreateHeader(header)
+		if err != nil {
 			return err
 		}
-		b.size++
+		out := bufio.NewWriterSize(entryWriter, 16<<10)
+		if err := writeRecord(out, entry); err != nil {
+			return err
+		}
+		if err := out.WriteByte('\n'); err != nil {
+			return err
+		}
+		if err := out.Flush(); err != nil {
+			return err
+		}
+		if err := b.zipWriter.Flush(); err != nil {
+			return err
+		}
+		// 按实际压缩落盘字节数统计（并预留 ZIP 中央目录开销），避免高压缩比 JSON 被未压缩体积误触发 32 MiB 提前切包
+		if pos, err := b.file.Seek(0, io.SeekCurrent); err == nil {
+			b.size = pos + int64(b.Records+1)*256
+		} else {
+			b.size += expected + 1
+		}
+	} else {
+		out := bufio.NewWriterSize(b.file, 16<<10)
+		if b.Records > 0 {
+			if err := out.WriteByte(','); err != nil {
+				return err
+			}
+			b.size++
+		}
+		if err := writeRecord(out, entry); err != nil {
+			return err
+		}
+		if err := out.Flush(); err != nil {
+			return err
+		}
+		b.size += expected
 	}
-	if err := writeRecord(out, entry); err != nil {
-		return err
-	}
-	if err := out.Flush(); err != nil {
-		return err
-	}
-	b.size += expected
 	b.Records++
 	b.Models[entry.Attempts[len(entry.Attempts)-1].Model]++
 	b.spool.mu.Lock()
 	b.spool.openSize = b.size
+	b.spool.openRecords = b.Records
 	b.spool.mu.Unlock()
 	return nil
 }

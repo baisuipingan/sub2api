@@ -13,6 +13,7 @@ interface RawdataSettings {
   user_ids: number[]
   model_allowlist: string[]
   records_per_file: number
+  archive_format?: 'json' | 'zip'
   retention_hours: number
   pause_upload: boolean
   storage_mode: 'local' | 's3'
@@ -29,15 +30,44 @@ export interface RawdataConfigUpdate extends RawdataSettings {
   s3?: RawdataS3Input
 }
 
+export interface RawdataS3Capabilities {
+  checked: boolean
+  can_list: boolean
+  can_delete: boolean
+}
+
+export interface RawdataS3Object {
+  key: string
+  filename: string
+  bytes: number
+  last_modified: string
+}
+
+export interface RawdataBatchDeleteResult {
+  deleted_ids: string[]
+  s3_deleted: string[]
+  failed?: Record<string, string>
+  s3_failed?: Record<string, string>
+  s3_capabilities?: RawdataS3Capabilities | null
+}
+
+export interface RawdataS3DeleteResult {
+  deleted: string[]
+  failed?: Record<string, string>
+  s3_capabilities: RawdataS3Capabilities
+}
+
 export interface RawdataStatus {
   node: string
   ready: boolean
   active_version: number
+  s3_capabilities?: RawdataS3Capabilities | null
   stats: {
     active: number
     memory_bytes: number
     queue_depth: number
     saved: number
+    open_records?: number
     dropped: Record<string, number> | null
     spool_bytes: number
     cleanup_failures?: number
@@ -76,8 +106,14 @@ export async function updateConfig(config: RawdataConfigUpdate): Promise<Rawdata
   return data
 }
 
-export async function testStorage(expected_version: number, s3: RawdataS3Input): Promise<{ ok: boolean }> {
-  const { data } = await apiClient.post<{ ok: boolean }>(`${resource}/storage/test`, { expected_version, s3 })
+export async function testStorage(
+  expected_version: number,
+  s3: RawdataS3Input
+): Promise<{ ok: boolean; s3_capabilities?: RawdataS3Capabilities }> {
+  const { data } = await apiClient.post<{ ok: boolean; s3_capabilities?: RawdataS3Capabilities }>(
+    `${resource}/storage/test`,
+    { expected_version, s3 }
+  )
   return data
 }
 
@@ -91,8 +127,10 @@ export async function listBatches(): Promise<RawdataBatchList> {
   return data
 }
 
-export async function downloadBatch(id: string): Promise<Blob> {
+export async function downloadBatch(id: string, filename = ''): Promise<Blob> {
   const { data } = await apiClient.get<ArrayBuffer>(`${resource}/batches/${encodeURIComponent(id)}/download`, {
+    // 适配最大 256 MiB 的大包下载，取消默认 30 秒 Axios 超时限制
+    timeout: 0,
     responseType: 'arraybuffer',
     transformResponse: [(data: unknown, _headers, status) => {
       // Preserve the attachment bytes and decode JSON errors for the shared 2FA handler.
@@ -108,9 +146,36 @@ export async function downloadBatch(id: string): Promise<Blob> {
       }
     }],
   })
-  return new Blob([data], { type: 'application/json' })
+  const mimeType = filename.endsWith('.zip') ? 'application/zip' : 'application/json'
+  return new Blob([data], { type: mimeType })
 }
 
 export async function deleteBatch(id: string): Promise<void> {
   await apiClient.delete(`${resource}/batches/${encodeURIComponent(id)}`)
+}
+
+export async function flushBatch(): Promise<{ flushed: boolean }> {
+  const { data } = await apiClient.post<{ flushed: boolean }>(`${resource}/batches/flush`)
+  return data
+}
+
+export async function batchDeleteBatches(ids: string[], delete_s3 = false): Promise<RawdataBatchDeleteResult> {
+  const { data } = await apiClient.post<RawdataBatchDeleteResult>(`${resource}/batches/delete`, { ids, delete_s3 })
+  return data
+}
+
+export async function listS3Objects(limit = 200): Promise<{
+  objects: RawdataS3Object[]
+  s3_capabilities: RawdataS3Capabilities
+}> {
+  const { data } = await apiClient.get<{
+    objects: RawdataS3Object[]
+    s3_capabilities: RawdataS3Capabilities
+  }>(`${resource}/s3/objects`, { params: { limit } })
+  return data
+}
+
+export async function deleteS3Objects(filenames: string[]): Promise<RawdataS3DeleteResult> {
+  const { data } = await apiClient.post<RawdataS3DeleteResult>(`${resource}/s3/objects/delete`, { filenames })
+  return data
 }

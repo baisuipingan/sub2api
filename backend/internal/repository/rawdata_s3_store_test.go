@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
@@ -61,6 +62,11 @@ func TestRawdataS3UploadsSealedBytesAndProbesPrefix(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
@@ -79,21 +85,97 @@ func TestRawdataS3UploadsSealedBytesAndProbesPrefix(t *testing.T) {
 	checksum := fmt.Sprintf("%x", sha256.Sum256(body))
 	require.NoError(t, store.Upload(t.Context(), filename, filePath, checksum))
 	require.NoError(t, store.Upload(t.Context(), filename, filePath, checksum))
-	require.NoError(t, store.Test(t.Context()))
+	caps, err := store.Test(t.Context())
+	require.NoError(t, err)
+	require.True(t, caps.Checked)
+	require.True(t, caps.CanDelete)
+	require.True(t, caps.CanList)
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, requests, 4)
+	require.Len(t, requests, 5)
 	want := request{http.MethodPut, "/rawdata-bucket/gateway/capture/" + filename, "application/json", checksum, body}
 	require.Equal(t, want, requests[0])
 	require.Equal(t, want, requests[1])
-	probePut, probeDelete := requests[2], requests[3]
+	probePut, probeDelete, probeList := requests[2], requests[3], requests[4]
 	require.Equal(t, http.MethodPut, probePut.method)
 	require.Regexp(t, "^/rawdata-bucket/gateway/capture/\\.probe/[a-f0-9-]{36}\\.json$", probePut.path)
 	require.JSONEq(t, `{"probe":"sub2api-rawdata"}`, string(probePut.body))
 	require.Empty(t, probePut.checksum)
 	require.Equal(t, http.MethodDelete, probeDelete.method)
 	require.Equal(t, probePut.path, probeDelete.path)
+	require.Equal(t, http.MethodGet, probeList.method)
+}
+
+func TestRawdataS3ListDeleteAndWriteOnlyCapabilities(t *testing.T) {
+	// 1. 模拟只写桶：List 与 Delete 均返回 403 AccessDenied
+	writeOnlyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`))
+	}))
+	defer writeOnlyServer.Close()
+
+	woClient, err := newS3Client(t.Context(), s3ClientParams{
+		Endpoint: writeOnlyServer.URL, Region: "us-east-1", AccessKeyID: "writer", SecretAccessKey: "secret",
+		ForcePathStyle: true, HTTPClient: writeOnlyServer.Client(),
+	})
+	require.NoError(t, err)
+	woStore := &rawdataS3Store{client: woClient, bucket: "bucket", prefix: "raw"}
+
+	caps := woStore.ProbeCapabilities(t.Context())
+	require.True(t, caps.Checked)
+	require.False(t, caps.CanList)
+	require.False(t, caps.CanDelete)
+	require.ErrorIs(t, woStore.Delete(t.Context(), "batch-1.zip"), service.ErrRawdataS3Forbidden)
+	require.Error(t, woStore.Delete(t.Context(), "../escape.zip"))
+
+	// 2. 模拟具备完整权限的桶：List 过滤 .probe/ 且按时间倒序，Delete 成功
+	var deletedPaths []string
+	fullServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>false</IsTruncated>
+  <Contents><Key>raw/.probe/ignore.json</Key><Size>12</Size><LastModified>2026-12-07T02:00:00Z</LastModified></Contents>
+  <Contents><Key>raw/older.json</Key><Size>100</Size><LastModified>2026-12-07T01:00:00Z</LastModified></Contents>
+  <Contents><Key>raw/newer.zip</Key><Size>2048</Size><LastModified>2026-12-07T03:00:00Z</LastModified></Contents>
+</ListBucketResult>`))
+		case http.MethodDelete:
+			deletedPaths = append(deletedPaths, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer fullServer.Close()
+
+	fullClient, err := newS3Client(t.Context(), s3ClientParams{
+		Endpoint: fullServer.URL, Region: "us-east-1", AccessKeyID: "admin", SecretAccessKey: "secret",
+		ForcePathStyle: true, HTTPClient: fullServer.Client(),
+	})
+	require.NoError(t, err)
+	fullStore := &rawdataS3Store{client: fullClient, bucket: "bucket", prefix: "raw"}
+
+	fullCaps := fullStore.ProbeCapabilities(t.Context())
+	require.True(t, fullCaps.CanList)
+	require.True(t, fullCaps.CanDelete)
+
+	items, err := fullStore.List(t.Context(), 50)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	require.Equal(t, "newer.zip", items[0].Filename)
+	require.Equal(t, int64(2048), items[0].Bytes)
+	require.Equal(t, "older.json", items[1].Filename)
+
+	require.NoError(t, fullStore.Delete(t.Context(), "newer.zip"))
+	require.Contains(t, deletedPaths, "/bucket/raw/newer.zip")
 }
 
 func TestRawdataS3UploadRetryClassification(t *testing.T) {

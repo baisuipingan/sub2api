@@ -163,9 +163,20 @@
 
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
-          <KeepAlive>
-            <RawdataSettings v-if="activeTab === 'gateway'" />
-          </KeepAlive>
+          <!-- 上游原始数据采集独立入口提示卡 -->
+          <div class="card flex flex-wrap items-center justify-between gap-4 px-6 py-4">
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.rawdata.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.rawdata.movedNotice") }}
+              </p>
+            </div>
+            <router-link to="/admin/rawdata" class="btn btn-primary btn-sm shrink-0">
+              {{ t("admin.settings.rawdata.goToRawdata") }}
+            </router-link>
+          </div>
           <!-- Overload Cooldown (529) Settings -->
           <div class="card">
             <div
@@ -9210,7 +9221,6 @@ import Toggle from "@/components/common/Toggle.vue";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
-import RawdataSettings from "@/views/admin/settings/RawdataSettings.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
 import {

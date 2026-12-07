@@ -687,6 +687,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/rawdata',
+    name: 'AdminRawdata',
+    component: () => import('@/views/admin/RawdataView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Rawdata Capture',
+      titleKey: 'admin.settings.rawdata.title',
+      descriptionKey: 'admin.settings.rawdata.description'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
   },

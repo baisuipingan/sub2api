@@ -690,6 +690,7 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
+    { path: '/admin/rawdata', label: t('nav.rawdata'), icon: FolderIcon },
     { path: '/admin/tickets', label: t('nav.ticketManagement'), icon: TicketSupportIcon, badge: () => ticketStore.adminUnreadCount },
     { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
   ]

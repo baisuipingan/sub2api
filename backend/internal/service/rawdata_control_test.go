@@ -56,7 +56,8 @@ func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 	require.Equal(t, int64(1), defaults.Version)
 	require.False(t, defaults.Enabled)
 	require.Equal(t, "all", defaults.UserScope)
-	require.Equal(t, 1, defaults.RecordsPerFile)
+	require.Equal(t, 100, defaults.RecordsPerFile)
+	require.Equal(t, "zip", defaults.ArchiveFormat)
 
 	s3 := RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", SecretAccessKey: "canary"}
 	req := RawdataUpdateRequest{
@@ -176,4 +177,69 @@ func TestRawdataS3ValidatesEndpointAndPrefix(t *testing.T) {
 		})
 		require.Equal(t, tc.valid, validRawdataS3(cfg), tc.endpoint, tc.prefix)
 	}
+}
+
+type fakeRawdataStore struct {
+	caps      RawdataS3Capabilities
+	objects   []RawdataS3Object
+	deleted   []string
+	deleteErr error
+}
+
+func (f *fakeRawdataStore) Upload(context.Context, string, string, string) error { return nil }
+func (f *fakeRawdataStore) Test(context.Context) (RawdataS3Capabilities, error)  { return f.caps, nil }
+func (f *fakeRawdataStore) ProbeCapabilities(context.Context) RawdataS3Capabilities {
+	return f.caps
+}
+func (f *fakeRawdataStore) List(context.Context, int) ([]RawdataS3Object, error) {
+	if !f.caps.CanList {
+		return nil, ErrRawdataS3Forbidden
+	}
+	return f.objects, nil
+}
+func (f *fakeRawdataStore) Delete(_ context.Context, filename string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	f.deleted = append(f.deleted, filename)
+	return nil
+}
+func (f *fakeRawdataStore) Close() {}
+
+func TestRawdataS3CapabilitiesAndPermissionDegradeOnDelete(t *testing.T) {
+	// 探测阶段认为有权限，但真实删除返回 403 时应立即降级 CanDelete=false
+	store := &fakeRawdataStore{
+		caps:      RawdataS3Capabilities{Checked: true, CanList: true, CanDelete: true},
+		objects:   []RawdataS3Object{{Key: "raw/a.zip", Filename: "a.zip", Bytes: 1024}},
+		deleteErr: ErrRawdataS3Forbidden,
+	}
+	control := &RawdataControl{
+		node:           "test-node",
+		appliedVersion: 5,
+		destination:    "dest-1",
+		store:          store,
+	}
+	status := control.Status(context.Background())
+	require.NotNil(t, status.S3Capabilities)
+	require.True(t, status.S3Capabilities.CanList)
+	require.True(t, status.S3Capabilities.CanDelete)
+
+	objects, caps, err := control.ListS3Objects(context.Background(), 50)
+	require.NoError(t, err)
+	require.Len(t, objects, 1)
+	require.True(t, caps.CanDelete)
+
+	res, err := control.DeleteS3Objects(context.Background(), []string{"a.zip", "b.zip"})
+	require.NoError(t, err)
+	require.Empty(t, res.Deleted)
+	require.False(t, res.S3Capabilities.CanDelete)
+	require.Contains(t, res.Failed, "a.zip")
+
+	// 降级后再次查询状态与尝试删除应直接返回禁止删除
+	afterStatus := control.Status(context.Background())
+	require.NotNil(t, afterStatus.S3Capabilities)
+	require.False(t, afterStatus.S3Capabilities.CanDelete)
+
+	_, err = control.DeleteS3Objects(context.Background(), []string{"a.zip"})
+	require.ErrorIs(t, err, errRawdataS3DeleteDenied)
 }

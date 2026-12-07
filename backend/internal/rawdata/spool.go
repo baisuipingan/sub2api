@@ -1,6 +1,7 @@
 package rawdata
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,8 +23,9 @@ import (
 )
 
 const (
-	maxBatchBytes = 32 << 20
-	maxSpoolBytes = 512 << 20
+	// 单批次最大 256 MiB，本地缓存总配额 4 GiB，兼顾 100 条大上下文样本与磁盘保护
+	maxBatchBytes = 256 << 20
+	maxSpoolBytes = 4 << 30
 	maxSpoolFiles = 4096
 	minFreeSpace  = 128 << 20
 	deletedSuffix = ".deleted"
@@ -60,6 +62,7 @@ type spool struct {
 	tombstonesNeedSync bool
 	bytes              int64
 	openSize           int64
+	openRecords        int
 	fault              atomic.Bool
 	cleanupFailures    atomic.Uint64
 }
@@ -148,7 +151,8 @@ func (s *spool) load(id string) (Batch, error) {
 	}
 	batch := entry.Batch
 	hash, err := hex.DecodeString(batch.Checksum)
-	if batch.ID != id || batch.Filename != id+".json" || batch.Bytes <= 0 || batch.Bytes > maxBatchBytes ||
+	validName := batch.Filename == id+".json" || batch.Filename == id+".zip"
+	if batch.ID != id || !validName || batch.Bytes <= 0 || batch.Bytes > maxBatchBytes ||
 		batch.Records <= 0 || batch.Records > 1000 || err != nil || len(hash) != sha256.Size {
 		return Batch{}, errors.New("invalid Rawdata batch manifest")
 	}
@@ -187,7 +191,7 @@ func (s *spool) capacity(bytes int64) bool {
 		diskAvailable(s.dir, minFreeSpace+bytes)
 }
 
-func (s *spool) stats() (int64, int, int) {
+func (s *spool) stats() (int64, int, int, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var pending, uploaded int
@@ -203,7 +207,7 @@ func (s *spool) stats() (int64, int, int) {
 			uploaded++
 		}
 	}
-	return s.bytes + s.openSize, pending, uploaded
+	return s.bytes + s.openSize, s.openRecords, pending, uploaded
 }
 
 func (s *spool) list() []Batch {
@@ -220,6 +224,17 @@ func (s *spool) list() []Batch {
 	}
 	slices.SortFunc(out, func(a, b Batch) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return out
+}
+
+func (s *spool) get(id string) (Batch, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[id]
+	if !ok || !time.Now().Before(item.ExpiresAt) {
+		return Batch{}, false
+	}
+	item.Models = maps.Clone(item.Models)
+	return item, true
 }
 
 func (s *spool) open(id string) (*os.File, error) {
@@ -357,18 +372,23 @@ func (s *spool) markUploaded(id string) error {
 
 type batchWriter struct {
 	manifest
-	spool  *spool
-	config Config
-	dir    string
-	file   *os.File
-	size   int64
+	spool     *spool
+	config    Config
+	dir       string
+	file      *os.File
+	zipWriter *zip.Writer
+	size      int64
 }
 
 func (s *spool) create(cfg Config) (*batchWriter, error) {
 	id := uuid.NewString()
 	now := time.Now().UTC()
+	ext := ".json"
+	if cfg.ArchiveFormat == "zip" {
+		ext = ".zip"
+	}
 	b := &batchWriter{spool: s, config: cfg, dir: filepath.Join(s.dir, id+".partial")}
-	b.manifest = manifest{Batch: Batch{ID: id, Filename: id + ".json", CreatedAt: now,
+	b.manifest = manifest{Batch: Batch{ID: id, Filename: id + ext, CreatedAt: now,
 		ExpiresAt: now.Add(time.Duration(cfg.RetentionHours) * time.Hour), Models: make(map[string]int),
 		Destination: cfg.Destination, Status: statusFor(cfg.Destination)}, Version: cfg.Version, Target: cfg.Destination}
 	if err := os.Mkdir(b.dir, 0700); err != nil {
@@ -380,11 +400,16 @@ func (s *spool) create(cfg Config) (*batchWriter, error) {
 		b.abort()
 		return nil, err
 	}
-	if _, err := io.WriteString(b.file, "["); err != nil {
-		b.abort()
-		return nil, err
+	if cfg.ArchiveFormat == "zip" {
+		b.zipWriter = zip.NewWriter(b.file)
+		b.size = 0
+	} else {
+		if _, err := io.WriteString(b.file, "["); err != nil {
+			b.abort()
+			return nil, err
+		}
+		b.size = 1
 	}
-	b.size = 1
 	s.mu.Lock()
 	s.openSize = b.size
 	s.mu.Unlock()
@@ -393,15 +418,31 @@ func (s *spool) create(cfg Config) (*batchWriter, error) {
 
 func (b *batchWriter) sameScope(next *snapshot) bool {
 	return b.config.UserScope == next.UserScope && b.config.Destination == next.Destination &&
+		b.config.ArchiveFormat == next.ArchiveFormat &&
 		slices.Equal(b.config.GroupIDs, next.GroupIDs) && slices.Equal(b.config.UserIDs, next.UserIDs) &&
 		slices.Equal(b.config.ModelAllowlist, next.ModelAllowlist)
 }
 
 func (b *batchWriter) prepare() error {
-	if _, err := io.WriteString(b.file, "]\n"); err != nil {
-		return err
+	if b.zipWriter != nil {
+		if err := b.zipWriter.Close(); err != nil {
+			return err
+		}
+		b.zipWriter = nil
+		info, err := b.file.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Size() <= 0 || info.Size() > maxBatchBytes {
+			return errors.New("rawdata zip batch size out of range")
+		}
+		b.Bytes = info.Size()
+	} else {
+		if _, err := io.WriteString(b.file, "]\n"); err != nil {
+			return err
+		}
+		b.Bytes = b.size + 2
 	}
-	b.Bytes = b.size + 2
 	if _, err := b.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -417,6 +458,7 @@ func (b *batchWriter) prepare() error {
 	if err := b.file.Close(); err != nil {
 		return err
 	}
+	b.file = nil
 	data, err := json.Marshal(b.manifest)
 	if err != nil {
 		return err
@@ -444,18 +486,25 @@ func (b *batchWriter) publish() error {
 	s.items[b.ID] = b.Batch
 	s.bytes += b.Bytes
 	s.openSize = 0
+	s.openRecords = 0
 	return nil
 }
 
 func (b *batchWriter) abort() {
+	if b.zipWriter != nil {
+		_ = b.zipWriter.Close()
+		b.zipWriter = nil
+	}
 	if b.file != nil {
 		_ = b.file.Close()
+		b.file = nil
 	}
 	if err := os.RemoveAll(b.dir); err != nil {
 		b.spool.fault.Store(true)
 	}
 	b.spool.mu.Lock()
 	b.spool.openSize = 0
+	b.spool.openRecords = 0
 	b.spool.mu.Unlock()
 }
 

@@ -19,6 +19,7 @@ type Stats struct {
 	MemoryBytes     int64             `json:"memory_bytes"`
 	QueueDepth      int               `json:"queue_depth"`
 	Saved           uint64            `json:"saved"`
+	OpenRecords     int               `json:"open_records"`
 	Dropped         map[string]uint64 `json:"dropped"`
 	SpoolBytes      int64             `json:"spool_bytes"`
 	CleanupFailures uint64            `json:"cleanup_failures"`
@@ -45,6 +46,7 @@ type Manager struct {
 	ctx        context.Context
 	done       chan struct{}
 	wake       chan struct{}
+	flushCh    chan chan bool
 	uploadWake chan struct{}
 
 	controlMu    sync.Mutex // serializes configuration installation and the batch commit
@@ -66,6 +68,7 @@ func New(dir string, sink Uploader) *Manager {
 	m := &Manager{
 		ctx: ctx, cancel: cancel, queue: make(chan queuedRecord, 64),
 		done: make(chan struct{}), wake: make(chan struct{}, 1),
+		flushCh:    make(chan chan bool, 1),
 		uploadWake: make(chan struct{}, 1), upload: sink,
 	}
 	m.spool, _ = openSpool(dir)
@@ -208,7 +211,7 @@ func (m *Manager) Stats() Stats {
 		return true
 	})
 	if m.spool != nil {
-		s.SpoolBytes, s.Pending, s.Uploaded = m.spool.stats()
+		s.SpoolBytes, s.OpenRecords, s.Pending, s.Uploaded = m.spool.stats()
 		s.CleanupFailures = m.spool.cleanupFailures.Load()
 	}
 	if m.uploadError.Load() {
@@ -224,6 +227,14 @@ func (m *Manager) Batches() []Batch {
 	return m.spool.list()
 }
 
+// Batch 按 ID 查询本地未过期的批次元数据。
+func (m *Manager) Batch(id string) (Batch, bool) {
+	if m == nil || m.spool == nil {
+		return Batch{}, false
+	}
+	return m.spool.get(id)
+}
+
 func (m *Manager) OpenBatch(id string) (*os.File, error) {
 	if m.spool == nil {
 		return nil, os.ErrNotExist
@@ -236,6 +247,29 @@ func (m *Manager) DeleteBatch(id string) error {
 		return os.ErrNotExist
 	}
 	return m.spool.remove(id)
+}
+
+// Flush 手动将当前正在攒包且非空的批次立即封存，供下载或上传。
+func (m *Manager) Flush(ctx context.Context) bool {
+	if m == nil || m.spool == nil || m.closed.Load() {
+		return false
+	}
+	reply := make(chan bool, 1)
+	select {
+	case m.flushCh <- reply:
+	case <-m.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case ok := <-reply:
+		return ok
+	case <-m.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (m *Manager) Close() {
@@ -280,7 +314,12 @@ func (m *Manager) run() {
 	var current *batchWriter
 	defer func() {
 		if current != nil {
-			current.abort()
+			// 优雅停机时将已通过凭据扫描的在攒批次封存落盘，避免丢失已积累的多条样本。
+			if current.Records > 0 {
+				m.finishBatch(current, true)
+			} else {
+				current.abort()
+			}
 		}
 		for {
 			select {
@@ -298,12 +337,20 @@ func (m *Manager) run() {
 			return
 		case <-m.wake:
 			if current != nil && !m.accepts(current.Version) {
-				m.finishBatch(current)
+				m.finishBatch(current, false)
 				current = nil
 			}
+		case reply := <-m.flushCh:
+			flushed := false
+			if current != nil && current.Records > 0 {
+				flushed = m.finishBatch(current, false)
+				current = nil
+			}
+			reply <- flushed
 		case <-ticker.C:
-			if current != nil && (!m.accepts(current.Version) || time.Since(current.CreatedAt) >= time.Minute) {
-				m.finishBatch(current)
+			// 不再按 1 分钟强制切包，只在凑满 records_per_file、达到单文件字节上限、配置变化或手动封存时封存。
+			if current != nil && !m.accepts(current.Version) {
+				m.finishBatch(current, false)
 				current = nil
 			}
 			m.spool.expire(time.Now())
@@ -324,7 +371,7 @@ func (m *Manager) consume(writer *batchWriter, item *queuedRecord) *batchWriter 
 		return writer
 	}
 	if writer != nil && writer.Version != item.config.Version {
-		m.finishBatch(writer)
+		m.finishBatch(writer, false)
 		writer = nil
 	}
 	encodedSize, err := measureRecord(&item.record)
@@ -333,7 +380,7 @@ func (m *Manager) consume(writer *batchWriter, item *queuedRecord) *batchWriter 
 		return writer
 	}
 	if writer != nil && writer.size+encodedSize+3 > maxBatchBytes {
-		m.finishBatch(writer)
+		m.finishBatch(writer, false)
 		writer = nil
 	}
 	if !m.spool.capacity(encodedSize + 3) {
@@ -353,24 +400,31 @@ func (m *Manager) consume(writer *batchWriter, item *queuedRecord) *batchWriter 
 		return nil
 	}
 	if writer.Records >= item.config.RecordsPerFile {
-		m.finishBatch(writer)
+		m.finishBatch(writer, false)
 		return nil
 	}
 	return writer
 }
 
-func (m *Manager) finishBatch(writer *batchWriter) {
+func (m *Manager) finishBatch(writer *batchWriter, closing bool) bool {
 	if err := writer.prepare(); err != nil {
 		writer.abort()
 		m.drop("spool_write")
-		return
+		return false
 	}
 	m.controlMu.Lock()
-	allowed := m.accepts(writer.Version)
-	if !allowed {
-		next := m.config.Load()
-		allowed = !m.suspended.Load() && !m.closed.Load() && next != nil && next.Version > writer.Version &&
-			(next.until.IsZero() || time.Now().Before(next.until)) && writer.sameScope(next)
+	var allowed bool
+	if closing {
+		cur := m.config.Load()
+		allowed = !m.suspended.Load() && cur != nil && cur.valid() &&
+			(cur.Version == writer.Version || (cur.Version > writer.Version && writer.sameScope(cur)))
+	} else {
+		allowed = m.accepts(writer.Version)
+		if !allowed {
+			next := m.config.Load()
+			allowed = !m.suspended.Load() && !m.closed.Load() && next != nil && next.Version > writer.Version &&
+				(next.until.IsZero() || time.Now().Before(next.until)) && writer.sameScope(next)
+		}
 	}
 	var err error
 	if allowed {
@@ -384,10 +438,11 @@ func (m *Manager) finishBatch(writer *batchWriter) {
 		} else {
 			m.drop("config_changed")
 		}
-		return
+		return false
 	}
 	m.saved.Add(uint64(writer.Records))
 	signal(m.uploadWake)
+	return true
 }
 
 func (m *Manager) runUpload() {
@@ -460,7 +515,8 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 		m.uploadMu.Unlock()
 		return errUploadPaused
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+	// 允许 256 MiB 大包最长上传 600 秒，失败由外层指数退避队列持续重试
+	ctx, cancel := context.WithTimeout(m.ctx, 600*time.Second)
 	m.uploadCancel = cancel
 	m.uploadMu.Unlock()
 	defer func() {

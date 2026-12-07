@@ -1,6 +1,8 @@
 package rawdata
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,7 +28,7 @@ func testManager(t *testing.T, dir string, upload Uploader) *Manager {
 func testConfig() Config {
 	return Config{Version: 1, Enabled: true, GroupIDs: []int64{12, 15},
 		UserScope: "selected", UserIDs: []int64{9}, ModelAllowlist: []string{"openai:gpt-6-astra", "gemini-4-carbon"},
-		RecordsPerFile: 2}
+		RecordsPerFile: 2, ArchiveFormat: "json"}
 }
 
 func waitUntil(t *testing.T, condition func() bool) {
@@ -337,5 +339,138 @@ func TestUnlistedModelsDoNotOccupyActiveCaptureSlots(t *testing.T) {
 	Finish(call)
 	if manager.Stats().Active != 0 {
 		t.Fatal("finished call retained its slot")
+	}
+}
+
+func TestManagerFlushAndGracefulCloseSavesOpenBatch(t *testing.T) {
+	dir := t.TempDir()
+	manager := New(filepath.Join(dir, "spool"), nil)
+	if !manager.Ready() {
+		t.Fatal("collector spool is unavailable")
+	}
+	cfg := testConfig()
+	cfg.RecordsPerFile = 100
+	manager.Configure(cfg)
+
+	recordOne := func() {
+		call := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+		attempt := Start(call, "openai", "gpt-6-astra", "http", "upstream")
+		if attempt == nil {
+			t.Fatal("expected attempt")
+		}
+		attempt.Request([]byte(`{"model":"gpt-6-astra","input":"hi"}`))
+		attempt.RequestEnd()
+		attempt.Response([]byte(`{"id":"resp_1","output":[]}`))
+		attempt.End(200, "eof")
+		Finish(call)
+	}
+
+	recordOne()
+	recordOne()
+	// 等待后台 worker 消费完 2 条记录进入在攒批次
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if manager.Stats().OpenRecords == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := manager.Stats().OpenRecords; got != 2 {
+		t.Fatalf("expected 2 open records before reaching 100, got %d", got)
+	}
+	if len(manager.Batches()) != 0 {
+		t.Fatalf("expected 0 published batches before flush, got %d", len(manager.Batches()))
+	}
+
+	if !manager.Flush(context.Background()) {
+		t.Fatal("expected Flush to publish open batch")
+	}
+	if got := manager.Stats().OpenRecords; got != 0 {
+		t.Fatalf("expected 0 open records after flush, got %d", got)
+	}
+	batches := manager.Batches()
+	if len(batches) != 1 || batches[0].Records != 2 {
+		t.Fatalf("expected 1 batch with 2 records after flush, got %+v", batches)
+	}
+
+	// 再写入 1 条后直接优雅关闭，确认未满 100 条的在攒批次不会丢失
+	recordOne()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if manager.Stats().OpenRecords == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	manager.Close()
+
+	reopened := testManager(t, dir, nil)
+	afterClose := reopened.Batches()
+	if len(afterClose) != 2 {
+		t.Fatalf("expected 2 batches persisted across graceful close, got %+v", afterClose)
+	}
+}
+
+func TestManagerZipArchiveWritesIndividualJSONFiles(t *testing.T) {
+	dir := t.TempDir()
+	manager := testManager(t, dir, nil)
+	cfg := testConfig()
+	cfg.RecordsPerFile = 2
+	cfg.ArchiveFormat = "zip"
+	manager.Configure(cfg)
+
+	for i := range 2 {
+		call := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+		attempt := Start(call, "openai", "gpt-6-astra", "http", "upstream_http_entity")
+		if attempt == nil {
+			t.Fatalf("attempt %d unexpectedly nil", i)
+		}
+		attempt.Request([]byte(`{"model":"gpt-6-astra","input":"hello"}`))
+		attempt.RequestEnd()
+		attempt.Response([]byte(`{"id":"resp_zip","output":[]}`))
+		attempt.End(200, "eof")
+		Finish(call)
+	}
+
+	waitUntil(t, func() bool { return len(manager.Batches()) == 1 })
+	batches := manager.Batches()
+	if batches[0].Filename != batches[0].ID+".zip" || batches[0].Records != 2 {
+		t.Fatalf("unexpected zip batch metadata: %+v", batches[0])
+	}
+
+	file, err := manager.OpenBatch(batches[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBytes, err := io.ReadAll(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(rawBytes), int64(len(rawBytes)))
+	if err != nil {
+		t.Fatalf("open zip failed: %v", err)
+	}
+	if len(zr.File) != 2 {
+		t.Fatalf("expected 2 standalone json files in zip, got %d", len(zr.File))
+	}
+	for idx, entry := range zr.File {
+		rc, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(content, &obj); err != nil {
+			t.Fatalf("zip entry %d (%s) is not a standalone JSON object: %v", idx, entry.Name, err)
+		}
+		if obj["capture_id"] == "" {
+			t.Fatalf("zip entry %d missing capture_id", idx)
+		}
 	}
 }

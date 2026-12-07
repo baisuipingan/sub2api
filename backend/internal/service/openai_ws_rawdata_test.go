@@ -20,7 +20,7 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	t.Cleanup(func() { rawdata.SetDefault(previous) })
 	manager.Configure(rawdata.Config{
 		Version: 1, Enabled: true, GroupIDs: []int64{42},
-		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2,
+		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
 	})
 
 	scope := rawdata.SocketScope(context.Background(), 42, 1, "client-correlation", "fake-sensitive-key")

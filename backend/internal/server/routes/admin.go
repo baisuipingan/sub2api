@@ -651,8 +651,12 @@ func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.Rawd
 	group.POST("/storage/test", gin.HandlerFunc(stepUpAuth), handler.TestS3)
 	group.GET("/status", handler.Status)
 	group.GET("/batches", handler.Batches)
+	group.POST("/batches/flush", gin.HandlerFunc(stepUpAuth), handler.FlushBatch)
+	group.POST("/batches/delete", gin.HandlerFunc(stepUpAuth), handler.BatchDeleteBatches)
 	group.GET("/batches/:id/download", gin.HandlerFunc(stepUpAuth), handler.Download)
 	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
+	group.GET("/s3/objects", handler.ListS3Objects)
+	group.POST("/s3/objects/delete", gin.HandlerFunc(stepUpAuth), handler.DeleteS3Objects)
 }
 
 func registerDataManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {

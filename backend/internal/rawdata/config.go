@@ -15,6 +15,7 @@ type Config struct {
 	UserScope      string
 	ModelAllowlist []string
 	RecordsPerFile int
+	ArchiveFormat  string
 	RetentionHours int
 	Destination    string
 	PauseUpload    bool
@@ -25,13 +26,19 @@ var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,191}$`)
 
 func NormalizeConfig(cfg Config) (Config, error) {
 	if cfg.RecordsPerFile == 0 {
-		cfg.RecordsPerFile = 1
+		cfg.RecordsPerFile = 100
 	}
 	if cfg.RetentionHours == 0 {
 		cfg.RetentionHours = 24
 	}
 	if cfg.RecordsPerFile < 1 || cfg.RecordsPerFile > 1000 || cfg.RetentionHours < 1 || cfg.RetentionHours > 720 {
 		return Config{}, errors.New("invalid Rawdata batch size or retention")
+	}
+	if cfg.ArchiveFormat == "" {
+		cfg.ArchiveFormat = "zip"
+	}
+	if cfg.ArchiveFormat != "json" && cfg.ArchiveFormat != "zip" {
+		return Config{}, errors.New("invalid Rawdata archive format")
 	}
 	if cfg.UserScope == "" {
 		cfg.UserScope = "all"

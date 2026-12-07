@@ -20,7 +20,7 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 	t.Cleanup(manager.Close)
 	manager.Configure(rawdata.Config{
 		Version: 1, Enabled: true, GroupIDs: []int64{42},
-		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2,
+		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
 	})
 	const requestJSON = "{ \"model\" : \"gpt-6.2-sol\", \"input\": \"测试\" }\n"
 	const responseJSON = "{\n  \"id\": \"call_123\", \"value\": 2.70\n}"

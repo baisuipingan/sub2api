@@ -70,7 +70,7 @@ func TestSpoolDeletionIsRecoveredWithoutReopeningBatch(t *testing.T) {
 	if _, err := os.Stat(tombstone); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("startup did not reap tombstone: %v", err)
 	}
-	if bytes, _, _ := resumed.stats(); bytes != 0 {
+	if bytes, _, _, _ := resumed.stats(); bytes != 0 {
 		t.Fatalf("reaped tombstone still consumes the spool budget: %d", bytes)
 	}
 }
@@ -93,7 +93,7 @@ func TestSpoolExpirationHidesRetainedBatchUntilCleanup(t *testing.T) {
 	if _, err := s.open(batch.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired batch could be downloaded: %v", err)
 	}
-	bytes, pending, uploaded := s.stats()
+	bytes, _, pending, uploaded := s.stats()
 	if bytes != batch.Bytes || pending != 0 || uploaded != 0 {
 		t.Fatalf("physical usage or visible counts incorrect: %d %d %d", bytes, pending, uploaded)
 	}

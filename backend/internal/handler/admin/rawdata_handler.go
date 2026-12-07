@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
@@ -72,16 +74,21 @@ func (h *RawdataHandler) TestS3(c *gin.Context) {
 		response.Error(c, http.StatusConflict, "已有 S3 测试在运行")
 		return
 	}
-	if err := h.control.TestS3(c.Request.Context(), req); err != nil {
+	caps, err := h.control.TestS3(c.Request.Context(), req)
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	middleware.SetAuditExtra(c, map[string]any{"config_version": req.ExpectedVersion})
-	response.Success(c, gin.H{"ok": true})
+	middleware.SetAuditExtra(c, map[string]any{
+		"config_version": req.ExpectedVersion,
+		"s3_can_list":    caps.CanList,
+		"s3_can_delete":  caps.CanDelete,
+	})
+	response.Success(c, gin.H{"ok": true, "s3_capabilities": caps})
 }
 
 func (h *RawdataHandler) Status(c *gin.Context) {
-	response.Success(c, h.control.Status())
+	response.Success(c, h.control.Status(c.Request.Context()))
 }
 
 func (h *RawdataHandler) Batches(c *gin.Context) {
@@ -113,8 +120,12 @@ func (h *RawdataHandler) Download(c *gin.Context) {
 	}
 	middleware.SetAuditExtra(c, map[string]any{"batch_id": id})
 	filename := filepath.Base(file.Name())
+	contentType := "application/json"
+	if strings.HasSuffix(filename, ".zip") {
+		contentType = "application/zip"
+	}
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
-	c.Header("Content-Type", "application/json")
+	c.Header("Content-Type", contentType)
 	c.Header("X-Content-Type-Options", "nosniff")
 	http.ServeContent(c.Writer, c.Request, filename, info.ModTime(), file)
 }
@@ -132,6 +143,84 @@ func (h *RawdataHandler) DeleteBatch(c *gin.Context) {
 	}
 	middleware.SetAuditExtra(c, map[string]any{"batch_id": id})
 	response.Success(c, gin.H{"ok": true})
+}
+
+func (h *RawdataHandler) FlushBatch(c *gin.Context) {
+	manager := h.control.Manager()
+	if manager == nil {
+		response.Success(c, gin.H{"flushed": false})
+		return
+	}
+	flushed := manager.Flush(c.Request.Context())
+	middleware.SetAuditExtra(c, map[string]any{"flushed": flushed})
+	response.Success(c, gin.H{"flushed": flushed})
+}
+
+type rawdataBatchDeleteRequest struct {
+	IDs      []string `json:"ids"`
+	DeleteS3 bool     `json:"delete_s3"`
+}
+
+// BatchDeleteBatches 批量删除本机批次，可选联动删除已上传的 S3 远端对象。
+func (h *RawdataHandler) BatchDeleteBatches(c *gin.Context) {
+	var req rawdataBatchDeleteRequest
+	if !bindRawdataJSON(c, &req) {
+		return
+	}
+	if len(req.IDs) == 0 || len(req.IDs) > 500 {
+		response.BadRequest(c, "请选择 1 到 500 个批次进行删除")
+		return
+	}
+	res := h.control.BatchDeleteLocal(c.Request.Context(), req.IDs, req.DeleteS3)
+	middleware.SetAuditExtra(c, map[string]any{
+		"requested":  len(req.IDs),
+		"deleted":    len(res.DeletedIDs),
+		"delete_s3":  req.DeleteS3,
+		"s3_deleted": len(res.S3Deleted),
+	})
+	response.Success(c, res)
+}
+
+// ListS3Objects 列举当前 S3 前缀下可管理的 Rawdata 对象，并返回探测权限。
+func (h *RawdataHandler) ListS3Objects(c *gin.Context) {
+	limit := 200
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed <= 500 {
+			limit = parsed
+		}
+	}
+	objects, caps, err := h.control.ListS3Objects(c.Request.Context(), limit)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"objects": objects, "s3_capabilities": caps})
+}
+
+type rawdataS3DeleteRequest struct {
+	Filenames []string `json:"filenames"`
+}
+
+// DeleteS3Objects 批量删除当前 S3 前缀下的 Rawdata 远端对象。
+func (h *RawdataHandler) DeleteS3Objects(c *gin.Context) {
+	var req rawdataS3DeleteRequest
+	if !bindRawdataJSON(c, &req) {
+		return
+	}
+	if len(req.Filenames) == 0 || len(req.Filenames) > 500 {
+		response.BadRequest(c, "请选择 1 到 500 个 S3 文件进行删除")
+		return
+	}
+	res, err := h.control.DeleteS3Objects(c.Request.Context(), req.Filenames)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	middleware.SetAuditExtra(c, map[string]any{
+		"requested": len(req.Filenames),
+		"deleted":   len(res.Deleted),
+	})
+	response.Success(c, res)
 }
 
 func bindRawdataJSON(c *gin.Context, req any) bool {
