@@ -37,61 +37,86 @@ func credentialKey(key string) bool {
 	}
 }
 
-// validateRecord 仅校验协议与正文完整性（完整 JSON / 合法 SSE 终结事件 / 合法 WebSocket 帧），
-// 不在网关侧对正文做任何敏感词/凭据/图片过滤（脱敏交由下游专门服务统一处理；HTTP 请求头本身不落盘）。
+// validateRecord 仅保留完整且成功的大模型请求与响应（HTTP 2xx / 正常结束的 SSE 与 WebSocket），
+// 自动跳过故障切换前的失败尝试，丢弃 4xx/5xx、transport_error 及失败终结流；不对正文做任何敏感词/图片过滤。
 func validateRecord(item *record) string {
+	succeeded := make([]*Attempt, 0, len(item.Attempts))
+	lastReason := "incomplete"
 	for _, a := range item.Attempts {
 		if a.Boundary == "plugin_boundary" {
 			return "plugin_boundary_unverified"
 		}
-		if !a.requestDone || a.Completion == "" {
-			return "incomplete"
-		}
-		if a.Protocol == "websocket" {
-			if reason := validateFrames(a.request); reason != "" {
-				return reason
-			}
-			if a.Completion == "transport_error" && len(a.response.bytes) == 0 {
-				continue
-			}
-			if a.Completion != "websocket_terminal" {
-				return "incomplete"
-			}
-			if reason := validateFrames(a.response); reason != "" {
-				return reason
+		reason := validateSuccessfulAttempt(a)
+		if reason != "" {
+			// 优先保留明确的错误/解析失败原因，避免被泛化的 incomplete 覆盖
+			if lastReason == "incomplete" || reason == "unscannable" {
+				lastReason = reason
 			}
 			continue
 		}
-		if reason := validateJSON(a.request.bytes); reason != "" {
+		succeeded = append(succeeded, a)
+	}
+	if len(succeeded) == 0 {
+		return lastReason
+	}
+	item.Omitted += len(item.Attempts) - len(succeeded)
+	item.Attempts = succeeded
+	return ""
+}
+
+func validateSuccessfulAttempt(a *Attempt) string {
+	if !a.requestDone || a.Completion == "" {
+		return "incomplete"
+	}
+	if a.Completion == "transport_error" {
+		return "upstream_error"
+	}
+	if a.Protocol == "websocket" {
+		if reason := validateFrames(a.request); reason != "" {
 			return reason
 		}
-		if a.Completion == "transport_error" {
-			if len(a.response.bytes) != 0 || a.Status != 0 {
-				return "incomplete"
-			}
-			continue
-		}
-		if a.Protocol == "http_sse" || a.Protocol == "sse" {
-			terminal, reason := validateSSE(a.response.bytes, a.Provider)
-			if reason != "" {
-				return reason
-			}
-			if !terminal {
-				return "incomplete"
-			}
-			if a.Completion == "closed" {
-				a.Completion = "protocol_terminal"
-			}
-			continue
-		}
-		if a.Completion != "eof" && a.Completion != "plugin_end" {
+		if a.Completion != "websocket_terminal" {
 			return "incomplete"
 		}
-		if len(a.response.bytes) != 0 {
-			if reason := validateJSON(a.response.bytes); reason != "" {
-				return reason
-			}
+		if reason := validateFrames(a.response); reason != "" {
+			return reason
 		}
+		if wsResponseFailed(a.response) {
+			return "upstream_error"
+		}
+		return ""
+	}
+	// 非 2xx HTTP 状态码（如 400/401/403/429/5xx）属于上游报错，不作为有效样本保存
+	if a.Status < 200 || a.Status >= 300 {
+		return "upstream_error"
+	}
+	if reason := validateJSON(a.request.bytes); reason != "" {
+		return reason
+	}
+	if len(a.response.bytes) == 0 {
+		return "incomplete"
+	}
+	if a.Protocol == "http_sse" || a.Protocol == "sse" {
+		terminal, failed, reason := validateSSE(a.response.bytes, a.Provider)
+		if reason != "" {
+			return reason
+		}
+		if failed {
+			return "upstream_error"
+		}
+		if !terminal {
+			return "incomplete"
+		}
+		if a.Completion == "closed" {
+			a.Completion = "protocol_terminal"
+		}
+		return ""
+	}
+	if a.Completion != "eof" && a.Completion != "plugin_end" {
+		return "incomplete"
+	}
+	if reason := validateJSON(a.response.bytes); reason != "" {
+		return reason
 	}
 	return ""
 }
@@ -118,16 +143,29 @@ func validateFrames(value payload) string {
 	return ""
 }
 
-func validateSSE(body []byte, provider string) (bool, string) {
+func wsResponseFailed(value payload) bool {
+	start := 0
+	for _, end := range value.ends {
+		part := value.bytes[start:end]
+		if isFailedStreamEvent(part) {
+			return true
+		}
+		start = end
+	}
+	return false
+}
+
+func validateSSE(body []byte, provider string) (bool, bool, string) {
 	if !utf8.Valid(body) {
-		return false, "unscannable"
+		return false, false, "unscannable"
 	}
 	var event []byte
 	terminal := false
+	failed := false
 	for len(body) > 0 {
 		line, rest, ok := bytes.Cut(body, []byte{'\n'})
 		if !ok {
-			return false, "incomplete"
+			return false, false, "incomplete"
 		}
 		body = rest
 		line = bytes.TrimSuffix(line, []byte{'\r'})
@@ -139,7 +177,10 @@ func validateSSE(body []byte, provider string) (bool, string) {
 				terminal = true
 			} else {
 				if reason := validateJSON(event); reason != "" {
-					return false, reason
+					return false, false, reason
+				}
+				if isFailedStreamEvent(event) {
+					failed = true
 				}
 				terminal = terminal || terminalEvent(event, provider)
 			}
@@ -155,14 +196,22 @@ func validateSSE(body []byte, provider string) (bool, string) {
 		}
 	}
 	if len(event) != 0 {
-		return false, "incomplete"
+		return false, false, "incomplete"
 	}
-	return terminal, ""
+	return terminal, failed, ""
+}
+
+func isFailedStreamEvent(event []byte) bool {
+	switch gjson.GetBytes(event, "type").String() {
+	case "error", "response.failed", "response.cancelled", "response.canceled":
+		return true
+	}
+	return false
 }
 
 func terminalEvent(event []byte, provider string) bool {
 	switch gjson.GetBytes(event, "type").String() {
-	case "message_stop", "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+	case "message_stop", "response.completed", "response.done", "response.incomplete":
 		return true
 	}
 	if provider == "gemini" || provider == "antigravity" {

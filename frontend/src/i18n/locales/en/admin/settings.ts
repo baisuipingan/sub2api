@@ -128,6 +128,7 @@ export default {
           memory_limit: 'Memory limit',
           payload_limit: 'Payload size limit',
           incomplete: 'Incomplete payload',
+          upstream_error: 'Upstream error skipped',
           credential_detected: 'Credential check',
           credential_limit: 'Credential check limit',
           config_changed: 'Configuration changed',

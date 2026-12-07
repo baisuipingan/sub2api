@@ -136,6 +136,76 @@ func TestCaptureRejectsIncompleteStreamsAndPreservesCompleteBodies(t *testing.T)
 	})
 }
 
+func TestCaptureDropsUpstreamErrorsAndKeepsFailoverSuccess(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	cfg.RecordsPerFile = 1
+	manager.Configure(cfg)
+
+	// 1. 纯 429 报错 -> 按 upstream_error 丢弃
+	ctx1 := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	a1 := Start(ctx1, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
+	a1.Request([]byte(`{"model":"gpt-6-astra"}`))
+	a1.RequestEnd()
+	a1.Response([]byte(`{"error":{"message":"rate limit"}}`))
+	a1.End(429, "eof")
+	Finish(ctx1)
+
+	// 2. 传输层失败（Response 为空）-> 按 upstream_error 丢弃
+	ctx2 := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	a2 := Start(ctx2, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
+	a2.Request([]byte(`{"model":"gpt-6-astra"}`))
+	a2.RequestEnd()
+	a2.Fail("transport_error")
+	Finish(ctx2)
+
+	// 3. SSE 返回 response.failed -> 按 upstream_error 丢弃
+	ctx3 := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	a3 := Start(ctx3, "openai", "gpt-6-astra", "sse", "upstream_http_entity")
+	a3.Request([]byte(`{"model":"gpt-6-astra","stream":true}`))
+	a3.RequestEnd()
+	a3.Response([]byte("data: {\"type\":\"response.failed\",\"error\":{\"message\":\"upstream boom\"}}\n\n"))
+	a3.End(200, "closed")
+	Finish(ctx3)
+
+	// 4. 故障切换（第 1 次 502，第 2 次 200 成功）-> 仅保存成功的第 2 次
+	ctx4 := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	failAttempt := Start(ctx4, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
+	failAttempt.Request([]byte(`{"model":"gpt-6-astra"}`))
+	failAttempt.RequestEnd()
+	failAttempt.Response([]byte(`{"error":"bad gateway"}`))
+	failAttempt.End(502, "eof")
+	okAttempt := Start(ctx4, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
+	okAttempt.Request([]byte(`{"model":"gpt-6-astra","ok":true}`))
+	okAttempt.RequestEnd()
+	okAttempt.Response([]byte(`{"id":"resp_ok"}`))
+	okAttempt.End(200, "eof")
+	Finish(ctx4)
+
+	waitUntil(t, func() bool {
+		return manager.Stats().Dropped["upstream_error"] == 3 && manager.Stats().Saved == 1 && len(manager.Batches()) == 1
+	})
+
+	file, err := manager.OpenBatch(manager.Batches()[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	var output []struct {
+		Omitted  int `json:"omitted_attempts"`
+		Attempts []struct {
+			Status   int    `json:"status_code"`
+			Response string `json:"Response"`
+		} `json:"attempts"`
+	}
+	if err := json.NewDecoder(file).Decode(&output); err != nil {
+		t.Fatal(err)
+	}
+	if len(output) != 1 || output[0].Omitted != 1 || len(output[0].Attempts) != 1 || output[0].Attempts[0].Status != 200 {
+		t.Fatalf("expected only successful failover attempt to be saved, got %+v", output)
+	}
+}
+
 func TestCaptureConfigChangeInvalidatesOldSamples(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()

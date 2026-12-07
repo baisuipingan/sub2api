@@ -128,6 +128,7 @@ export default {
           memory_limit: '内存用量超限',
           payload_limit: '正文大小超限',
           incomplete: '正文不完整',
+          upstream_error: '上游报错跳过',
           credential_detected: '正文包含凭据',
           credential_limit: '凭据检查超限',
           config_changed: '配置已变化',
