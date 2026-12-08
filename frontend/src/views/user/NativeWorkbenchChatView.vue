@@ -277,7 +277,7 @@
                 :commands="composerCommands"
                 :command-menu-placement="landing ? 'below' : 'above'"
                 :context-usage="landing ? undefined : contextUsage"
-                :placeholder-override="draftGoal ? t('workbench.chat.goalModePlaceholder') : undefined"
+                :placeholder-override="draftMode && t(draftMode.kind === 'goal' ? 'workbench.chat.goalModePlaceholder' : 'workbench.chat.imageModePlaceholder')"
                 :search-enabled="searchEnabled"
                 :search-unavailable-reason="searchUnavailableReason"
                 :search-price-per1000-usd="status?.search_price_per_1000_usd"
@@ -299,10 +299,12 @@
                 @remove-attachment="removeAttachment"
                 @compact-context="compactIntoNewConversation"
               >
-                <template v-if="draftGoal" #mode>
-                  <button type="button" class="bs-chat-text-button native-goal-mode" :aria-label="t('workbench.chat.exitGoalMode')" :title="t('workbench.chat.exitGoalMode')"
-                    :disabled="pending || active" @click="leaveGoalMode">
-                    <Icon name="target" size="sm" aria-hidden="true" />{{ t('workbench.chat.goalBadge') }}<Icon name="x" size="xs" aria-hidden="true" />
+                <template v-if="draftMode" #mode>
+                  <button type="button" class="bs-chat-text-button native-composer-mode" :aria-label="t(draftMode.kind === 'goal' ? 'workbench.chat.exitGoalMode' : 'workbench.chat.exitImageMode')"
+                    :title="t(draftMode.kind === 'goal' ? 'workbench.chat.exitGoalMode' : 'workbench.chat.exitImageMode')"
+                    :disabled="pending || active" @click="leaveComposerMode">
+                    <Icon :name="draftMode.kind === 'goal' ? 'target' : 'sparkles'" size="sm" aria-hidden="true" />
+                    {{ t(draftMode.kind === 'goal' ? 'workbench.chat.goalBadge' : 'workbench.chat.imageBadge') }}<Icon name="x" size="xs" aria-hidden="true" />
                   </button>
                 </template>
               </ChatComposer>
@@ -484,7 +486,7 @@ const startupError = ref('')
 const actionError = ref('')
 const composer = ref<InstanceType<typeof ChatComposer>>()
 const goalControls = ref<InstanceType<typeof NativeGoalControls>>()
-const draftGoal = shallowRef<{ current?: NativeGoalRef }>()
+const draftMode = shallowRef<{ kind: 'goal'; current?: NativeGoalRef } | { kind: 'image' }>()
 const extensionPolicy = shallowRef<NativeExtensionPolicy>()
 const extensionCatalogRevision = ref(0)
 const draft = ref('')
@@ -747,10 +749,13 @@ const composerCommands = computed<ComposerCommand[]>(() => {
     description: goal.value && goal.value.status !== 'completed' ? '查看或管理当前目标' : '设置要持续推进的目标',
   }]
   const account = auth.user?.id
+  void extensionCatalogRevision.value
+  if (model.value?.supports_tools && resolveEffectiveImageGenPolicy(account, status.value)?.enabled) {
+    commands.push({ id: 'image', label: '/image', icon: 'sparkles', aliases: ['生图', 'imagegen'],
+      description: t('workbench.chat.imageCommand') })
+  }
   const policy = extensionPolicy.value
   if (!account || !policy) return commands
-  // A catalog edit in another tab can change which skills apply to this project.
-  void extensionCatalogRevision.value
   try {
     const selection = selectNativeExtensions(account, sessionId.value || 'new-conversation', activeProjectId.value)
     for (const { packageId, skills, grant } of selection?.skills ?? []) {
@@ -1003,7 +1008,7 @@ async function initialize() {
   models.value = []
   staged.value = new Map()
   draft.value = ''
-  draftGoal.value = undefined
+  draftMode.value = undefined
   extensionPolicy.value = undefined
   clearPreview()
   startupError.value = ''
@@ -1235,7 +1240,7 @@ watch(sessionId, (nextId) => {
   if (newlyCreated && nextDraftKey) sessionDrafts.delete(nextDraftKey)
 
   autoGoalSession = ''
-  draftGoal.value = undefined
+  draftMode.value = undefined
   actionError.value = ''
   renameOpen.value = false
   chatExportOpen.value = false
@@ -1271,7 +1276,7 @@ watch(draftProjectId, (current, previous) => {
     else sessionDrafts.delete(activeDraftKey)
   }
   activeDraftKey = sessionDraftKey(auth.user?.id, '', current)
-  draftGoal.value = undefined
+  draftMode.value = undefined
   draft.value = activeDraftKey ? (sessionDrafts.get(activeDraftKey) ?? '') : ''
   staged.value = new Map()
 })
@@ -1646,21 +1651,33 @@ async function loadEarlier() {
 function enterGoalMode() {
   if (pending.value || active.value || Boolean(runBlockedReason.value) || resumable.value || checkingSession.value) return false
   const existing = goal.value
-  if (existing && existing.status !== 'completed' && !draftGoal.value) {
+  if (existing && existing.status !== 'completed' && draftMode.value?.kind !== 'goal') {
     goalControls.value?.open()
     return false
   }
-  draftGoal.value ??= existing ? { current: { id: existing.id, revision: existing.revision } } : {}
+  draftMode.value = existing ? { kind: 'goal', current: { id: existing.id, revision: existing.revision } } : { kind: 'goal' }
   return true
 }
 
-function leaveGoalMode() {
-  draftGoal.value = undefined
+function leaveComposerMode() {
+  draftMode.value = undefined
   composer.value?.focus()
+}
+
+function enterImageMode() {
+  if (pending.value || active.value || runBlockedReason.value || resumable.value || checkingSession.value) return false
+  if (!model.value?.supports_tools || !resolveEffectiveImageGenPolicy(auth.user?.id, status.value)?.enabled) {
+    report(new Error(t('workbench.chat.imageUnavailable')))
+    return false
+  }
+  actionError.value = ''
+  draftMode.value = { kind: 'image' }
+  return true
 }
 
 function selectComposerCommand(id: string) {
   if (id === 'goal') enterGoalMode()
+  else if (id === 'image') enterImageMode()
 }
 
 async function resendFailedTurn(userMessage: Extract<NativeCheckPoint['messages'][number], { role: 'user' }>) {
@@ -1692,17 +1709,23 @@ async function submit() {
   const selected = policy()
   let prompt = draft.value.trim()
   const files = [...staged.value.values()]
-  const goalCommand = prompt.match(/^[/\\]goal(?:\s+|$)/i)
-  if (goalCommand) {
-    if (!enterGoalMode()) return
-    prompt = prompt.slice(goalCommand[0].length).trim()
+  const command = prompt.match(/^[/\\](goal|image|imagegen|生图)(?:\s+|$)/i)
+  if (command) {
+    const entered = command[1].toLowerCase() === 'goal' ? enterGoalMode() : enterImageMode()
+    if (!entered) return
+    prompt = prompt.slice(command[0].length).trim()
     draft.value = prompt
   }
-  const goalMode = draftGoal.value
+  const mode = draftMode.value
+  if (mode?.kind === 'image' && (!selected?.model.supports_tools || !selected.imageGen?.enabled)) {
+    report(new Error(t('workbench.chat.imageUnavailable')))
+    return
+  }
   if (!current || !selected || !prompt || pending.value || active.value || resumable.value || Boolean(runBlockedReason.value) || checkingSession.value || draftProjectUnavailable.value) return
-  if (new TextEncoder().encode(prompt).length > 32 * 1024) { report(new Error('消息过长，请分段发送或添加为文件。')); return }
+  const runPrompt = mode?.kind === 'image' ? `/image ${prompt}` : prompt
+  if (new TextEncoder().encode(runPrompt).length > 32 * 1024) { report(new Error('消息过长，请分段发送或添加为文件。')); return }
   let goalChange: Extract<NativeGoalChange, { kind: 'set' }> | undefined
-  if (goalMode) {
+  if (mode?.kind === 'goal') {
     const heading = /\n\s*验收条件\s*[：:]/.exec(prompt)
     const objective = heading ? prompt.slice(0, heading.index).trim() : prompt
     const acceptance = heading ? prompt.slice(heading.index + heading[0].length).trim() : '完成目标中明确的要求，并提供可核对的结果。'
@@ -1710,7 +1733,7 @@ async function submit() {
       report(new Error(`目标和验收条件各须填写 1–${goalTextLimit} 字。`))
       return
     }
-    goalChange = { kind: 'set', current: goalMode.current, objective, acceptance, autoContinue: true }
+    goalChange = { kind: 'set', current: mode.current, objective, acceptance, autoContinue: true }
   }
   if (files.length && !selected.model.supports_tools) { report(new Error('当前模型不支持附件，请切换支持工具的模型。')); return }
   const incompatible = files.find(item => attachmentUnavailableReason(item.resource))
@@ -1784,16 +1807,16 @@ async function submit() {
       autoGoalSession = id
       await startRun(id, { policy: selected, goal: { id: savedGoal.id, revision: savedGoal.revision }, files: versions })
     } else {
-      await startRun(id, { policy: selected, prompt, files: versions })
+      await startRun(id, { policy: selected, prompt: runPrompt, files: versions })
     }
     draft.value = ''
     if (activeDraftKey) sessionDrafts.delete(activeDraftKey)
-    draftGoal.value = undefined
+    draftMode.value = undefined
     staged.value = new Map()
   } catch (error) {
     if (current === workspace.value && (!id || id === sessionId.value)) {
       draft.value = prompt
-      if (goalMode) draftGoal.value = savedGoal ? { current: { id: savedGoal.id, revision: savedGoal.revision } } : goalMode
+      draftMode.value = savedGoal ? { kind: 'goal', current: { id: savedGoal.id, revision: savedGoal.revision } } : mode
       staged.value = new Map(files.map(item => [item.resource.version_id, item]))
       report(error)
     }
@@ -1832,7 +1855,7 @@ function newConversation() {
   void router.push(sessionRoute())
   actionError.value = ''
   if (wasLanding) draft.value = ''
-  draftGoal.value = undefined
+  draftMode.value = undefined
   staged.value = new Map()
 }
 async function compactIntoNewConversation() {
@@ -1844,7 +1867,7 @@ async function compactIntoNewConversation() {
     fileNames: sessionFiles.value.map(file => file.name),
   })
   actionError.value = ''
-  draftGoal.value = undefined
+  draftMode.value = undefined
   staged.value = new Map()
   const targetProject = activeProjectId.value
   const destination = targetProject ? { path: '/workbench/native', query: { project: targetProject } } : sessionRoute()
@@ -1862,7 +1885,7 @@ function applyQuickPrompt(promptText: string) {
   void nextTick(() => composer.value?.focus())
 }
 function startQuickGoal() {
-  draftGoal.value = {}
+  draftMode.value = { kind: 'goal' }
   void nextTick(() => composer.value?.focus())
 }
 async function loadDeletePreview() {
@@ -2480,7 +2503,7 @@ function userText(message: Extract<NativeCheckPoint['messages'][number], { role:
   border: 1px solid var(--bc-border);
   background: var(--bc-fill);
 }
-.native-goal-mode {
+.native-composer-mode {
   display: inline-flex;
   align-items: center;
   gap: 5px;

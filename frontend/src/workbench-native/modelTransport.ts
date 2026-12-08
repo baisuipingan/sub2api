@@ -165,7 +165,7 @@ function unknownOperationMessage(code?: string, replayExpired?: boolean): string
     case 'MODEL_STREAM_FINISH_MISSING':
       return '上游流式响应提前断开，本步未完成，可点击「重试当前步骤」继续。'
     case 'MODEL_OPERATION_UPSTREAM_UNCONFIRMED':
-      return '上游模型异常中断，结果未确认，可点击「重试当前步骤」继续。'
+      return '网关未能确认这一步的模型结果。可点击「重试当前步骤」继续。'
     case 'MODEL_RESPONSE_TOO_LARGE':
       return '单步输出体积超出上限，未能完整保存。'
     case 'MODEL_OPERATION_SETTLEMENT_UNCONFIRMED':

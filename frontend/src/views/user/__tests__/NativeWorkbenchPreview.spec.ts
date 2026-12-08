@@ -5,6 +5,8 @@ import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import zhWorkbench from '@/i18n/locales/zh/workbench'
 import ChatComposer from '@/components/workbench/chat/ChatComposer.vue'
+import { workbenchChatApi } from '@/api/workbenchChat'
+import { writeUserImageGenSettings } from '@/workbench-native/imageGenConfig'
 import type { NativeCheckPoint, NativeRunPhase } from '@/workbench-native/protocol'
 import type { NativeFileVersion } from '@/workbench-native/workspace'
 import { resetSharedNativeWorkspacesForTesting } from '@/workbench-native/workspace/shared'
@@ -144,7 +146,7 @@ const runtime = reactive({
   stopForeignAccountRuns: vi.fn(async () => {}),
 })
 
-async function setup() {
+async function setup({ realComposer = false } = {}) {
   pinia = createPinia()
   const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: zhWorkbench } })
   const view = mount(NativeWorkbenchChatView, {
@@ -152,7 +154,7 @@ async function setup() {
     global: {
       plugins: [pinia, i18n],
       stubs: {
-        BaseDialog: true, ChatComposer: true, ChatExportDialog: true, Icon: true,
+        BaseDialog: true, ChatComposer: !realComposer, ChatExportDialog: true, Icon: true,
         RouterLink: { name: 'RouterLink', props: ['to'], template: '<a><slot /></a>' },
         WorkbenchSessionMenu: true,
         ProjectFilesDrawer: true,
@@ -310,6 +312,77 @@ it('saves the composer goal and starts its persisted revision', async () => {
   expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ goal: { id: goal.id, revision: goal.revision }, files: [] }))
   expect(runtime.start.mock.calls[0]?.[0]).not.toHaveProperty('prompt')
   expect(composer.props('placeholderOverride')).toBeUndefined()
+})
+
+describe('composer image command', () => {
+  function configureImageGeneration(imageEnabled = true, supportsTools = true) {
+    vi.spyOn(workbenchChatApi, 'status').mockResolvedValueOnce({
+      browser_native_enabled: true, agent_group_id: 1, image_enabled: imageEnabled,
+      image_models: [{
+        id: 'test-image', display_name: 'Test image', protocol: 'openai_images',
+        supports_edit: false, supports_transparent: false, supports_streaming_partial: false,
+        supports_input_fidelity: false, supports_complexity: false, supports_gif: false,
+        max_reference_images: 0, max_partial_images: 0,
+        sizes: ['auto'], qualities: ['medium'], output_formats: ['png'],
+        default_size: 'auto', default_quality: 'medium', default_output_format: 'png',
+      }],
+    })
+    vi.spyOn(workbenchChatApi, 'models').mockResolvedValueOnce({
+      default_model: 'gpt', models: [{ id: 'gpt', protocol: 'responses', supports_tools: supportsTools }],
+    })
+  }
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('selects image mode from the command menu and applies it only to the next send', async () => {
+    configureImageGeneration()
+    const view = await setup({ realComposer: true })
+    const composer = view.getComponent(ChatComposer)
+    await composer.get('button[aria-label="快捷指令与技能"]').trigger('click')
+    await flushPromises()
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="输入命令"] [role="option"]')]
+    const imageOption = options.find(option => option.querySelector('.bs-composer-command-name')?.textContent === '/image')
+    expect(imageOption?.querySelector('.bs-composer-command-description')?.textContent).toMatch(/图/)
+    imageOption!.click()
+    await flushPromises()
+    expect(composer.props('placeholderOverride')).toMatch(/图/)
+    expect(composer.text()).toContain('生图')
+    expect(runtime.start).not.toHaveBeenCalled()
+
+    const editor = composer.get<HTMLElement>('[contenteditable]')
+    editor.element.textContent = '海上的帆船'
+    await editor.trigger('input')
+    await composer.get('button[aria-label="发送消息"]').trigger('click')
+    await flushPromises()
+    expect(runtime.start).toHaveBeenCalledTimes(1)
+    expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/image 海上的帆船' }))
+    expect(composer.props('placeholderOverride')).toBeUndefined()
+  })
+
+  it('normalizes a directly entered Chinese image command when sending', async () => {
+    configureImageGeneration()
+    const composer = (await setup()).getComponent(ChatComposer)
+    composer.vm.$emit('update:modelValue', '/生图 海上的帆船')
+    composer.vm.$emit('send')
+    await flushPromises()
+    expect(runtime.start).toHaveBeenCalledTimes(1)
+    expect(runtime.start).toHaveBeenCalledWith(expect.objectContaining({ prompt: '/image 海上的帆船' }))
+  })
+
+  it.each([
+    ['admin setting', false, true, true],
+    ['model capabilities', true, false, true],
+    ['user preference', true, true, false],
+  ] as const)('blocks a directly entered image command when unavailable due to %s', async (_, imageEnabled, supportsTools, userEnabled) => {
+    configureImageGeneration(imageEnabled, supportsTools)
+    writeUserImageGenSettings(42, { enabled: userEnabled })
+    const composer = (await setup()).getComponent(ChatComposer)
+    composer.vm.$emit('update:modelValue', '/image 海上的帆船')
+    composer.vm.$emit('send')
+    await flushPromises()
+    expect(runtime.start).not.toHaveBeenCalled()
+    expect(composer.props('error')).toBeTruthy()
+  })
 })
 
 it('distinguishes the first wait, model reasoning, streamed text and file preparation', async () => {
