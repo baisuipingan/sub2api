@@ -474,7 +474,8 @@ func (s *spool) create(cfg Config, model string, day ...string) (*batchWriter, e
 		b.abort()
 		return nil, err
 	}
-	if cfg.ArchiveFormat == "jsonl" {
+	switch cfg.ArchiveFormat {
+	case "jsonl":
 		body, err := json.Marshal(b.manifest)
 		if err != nil {
 			b.abort()
@@ -492,15 +493,18 @@ func (s *spool) create(cfg Config, model string, day ...string) (*batchWriter, e
 			b.abort()
 			return nil, err
 		}
-	} else if cfg.ArchiveFormat == "zip" {
+	case "zip":
 		b.zipWriter = zip.NewWriter(b.file)
 		b.zipWriter.RegisterCompressor(zip.Deflate, b.newZipEntry)
-	} else {
+	case "json":
 		if _, err := io.WriteString(b.file, "["); err != nil {
 			b.abort()
 			return nil, err
 		}
 		b.size = 1
+	default:
+		b.abort()
+		return nil, errors.New("unsupported Rawdata archive format")
 	}
 	b.updateOpenUsage()
 	return b, nil

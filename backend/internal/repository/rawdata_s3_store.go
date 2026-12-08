@@ -310,7 +310,13 @@ func (s *rawdataS3Store) objectKey(filename string) (string, bool) {
 }
 
 func validRawdataS3Filename(name string) bool {
-	if !utf8.ValidString(name) || strings.Contains(name, "\\") || strings.ContainsFunc(name, unicode.IsControl) {
+	if !utf8.ValidString(name) {
+		return false
+	}
+	if strings.Contains(name, "\\") {
+		return false
+	}
+	if strings.ContainsFunc(name, unicode.IsControl) {
 		return false
 	}
 	date, remainder, nested := strings.Cut(name, "/")
