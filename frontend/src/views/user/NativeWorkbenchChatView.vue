@@ -311,6 +311,8 @@
               <NativeWelcomeHero
                 v-if="landing"
                 section="suggestions"
+                :image-available="imageModeAvailable"
+                @start-image="startQuickImage"
                 :draft-project-unavailable="draftProjectUnavailable"
                 :new-chat-route="sessionRoute()"
                 :disabled="pending || Boolean(runBlockedReason) || checkingSession"
@@ -743,6 +745,10 @@ function sessionMenuOptions(id: string) {
   }
 }
 const model = computed(() => models.value.find(m => m.id === modelId.value))
+const imageModeAvailable = computed(() => {
+  void extensionCatalogRevision.value
+  return Boolean(model.value?.supports_tools && resolveEffectiveImageGenPolicy(auth.user?.id, status.value)?.enabled)
+})
 const composerCommands = computed<ComposerCommand[]>(() => {
   const commands: ComposerCommand[] = [{
     id: 'goal', label: '/goal', icon: 'target', aliases: ['目标', '目标模式'],
@@ -750,7 +756,7 @@ const composerCommands = computed<ComposerCommand[]>(() => {
   }]
   const account = auth.user?.id
   void extensionCatalogRevision.value
-  if (model.value?.supports_tools && resolveEffectiveImageGenPolicy(account, status.value)?.enabled) {
+  if (imageModeAvailable.value) {
     commands.push({ id: 'image', label: '/image', icon: 'sparkles', aliases: ['生图', 'imagegen'],
       description: t('workbench.chat.imageCommand') })
   }
@@ -1887,6 +1893,9 @@ function applyQuickPrompt(promptText: string) {
 function startQuickGoal() {
   draftMode.value = { kind: 'goal' }
   void nextTick(() => composer.value?.focus())
+}
+function startQuickImage() {
+  if (enterImageMode()) void nextTick(() => composer.value?.focus())
 }
 async function loadDeletePreview() {
   keepFiles.value = false

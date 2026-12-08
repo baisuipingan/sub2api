@@ -13,7 +13,7 @@
   <!-- 输入栏下方的单色极简建议列表（无彩色卡片噪点，悬停微浮浅灰底） -->
   <div v-if="section !== 'header' && !draftProjectUnavailable" class="wb-suggestion-list" role="list">
     <button
-      v-for="item in suggestions"
+      v-for="item in visibleSuggestions"
       :key="item.id"
       type="button"
       class="wb-suggestion-row"
@@ -35,11 +35,10 @@ import Icon from '@/components/icons/Icon.vue'
 
 interface SuggestionItem {
   id: string
-  icon: 'globe' | 'sparkles' | 'document' | 'search' | 'target'
+  icon: 'sparkles' | 'search' | 'target'
   titleKey: string
   descKey: string
   promptKey?: string
-  isGoal?: boolean
 }
 
 const props = defineProps<{
@@ -48,23 +47,18 @@ const props = defineProps<{
   draftProjectUnavailable?: boolean
   newChatRoute: RouteLocationRaw
   disabled?: boolean
+  imageAvailable?: boolean
 }>()
 
 const emit = defineEmits<{
   pickPrompt: [prompt: string]
   startGoal: []
+  startImage: []
 }>()
 
 const { t } = useI18n()
 
-const suggestions = computed<SuggestionItem[]>(() => [
-  {
-    id: 'web',
-    icon: 'globe',
-    titleKey: 'workbench.chat.quickPrompts.webTitle',
-    descKey: 'workbench.chat.quickPrompts.webDesc',
-    promptKey: 'workbench.chat.quickPrompts.webPrompt',
-  },
+const suggestions: SuggestionItem[] = [
   {
     id: 'pelican',
     icon: 'sparkles',
@@ -73,11 +67,10 @@ const suggestions = computed<SuggestionItem[]>(() => [
     promptKey: 'workbench.chat.quickPrompts.pelicanPrompt',
   },
   {
-    id: 'doc',
-    icon: 'document',
-    titleKey: 'workbench.chat.quickPrompts.docTitle',
-    descKey: 'workbench.chat.quickPrompts.docDesc',
-    promptKey: 'workbench.chat.quickPrompts.docPrompt',
+    id: 'image',
+    icon: 'sparkles',
+    titleKey: 'workbench.chat.imageBadge',
+    descKey: 'workbench.chat.imageCommand',
   },
   {
     id: 'research',
@@ -91,19 +84,15 @@ const suggestions = computed<SuggestionItem[]>(() => [
     icon: 'target',
     titleKey: 'workbench.chat.quickPrompts.goalTitle',
     descKey: 'workbench.chat.quickPrompts.goalDesc',
-    isGoal: true,
   },
-])
+]
+const visibleSuggestions = computed(() => suggestions.filter(item => item.id !== 'image' || props.imageAvailable))
 
 function handleSelect(item: SuggestionItem) {
   if (props.disabled) return
-  if (item.isGoal) {
-    emit('startGoal')
-    return
-  }
-  if (item.promptKey) {
-    emit('pickPrompt', t(item.promptKey))
-  }
+  if (item.id === 'goal') emit('startGoal')
+  else if (item.id === 'image') emit('startImage')
+  else if (item.promptKey) emit('pickPrompt', t(item.promptKey))
 }
 </script>
 

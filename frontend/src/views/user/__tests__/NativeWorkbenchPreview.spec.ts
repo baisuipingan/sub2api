@@ -334,6 +334,25 @@ describe('composer image command', () => {
 
   afterEach(() => vi.restoreAllMocks())
 
+  it('opens image mode from the landing suggestions and focuses the unsent draft', async () => {
+    route.params.conversationId = ''
+    configureImageGeneration()
+    const view = await setup({ realComposer: true })
+    const suggestions = view.findAll<HTMLButtonElement>('button.wb-suggestion-row')
+    expect(suggestions.map(button => button.get('.wb-suggestion-label').text())).toEqual([
+      '模型智商测试', '生图', '联网深度调研', '开启目标模式',
+    ])
+    const image = suggestions[1]!
+    image.element.focus()
+    await image.trigger('click')
+    await flushPromises()
+
+    const composer = view.getComponent(ChatComposer)
+    expect(composer.get('button[aria-label="退出生图模式"]').exists()).toBe(true)
+    expect(document.activeElement).toBe(composer.get('[contenteditable]').element)
+    expect(runtime.start).not.toHaveBeenCalled()
+  })
+
   it('selects image mode from the command menu and applies it only to the next send', async () => {
     configureImageGeneration()
     const view = await setup({ realComposer: true })
