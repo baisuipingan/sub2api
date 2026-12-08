@@ -830,6 +830,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				writeClientMessage,
 			)
 			if bridgeErr == nil {
+				if result != nil {
+					rawdata.SetTurnResponseID(turnCaptureCtx, result.RequestID)
+				}
 				rawdata.FinishSocketTurn(turnCaptureCtx)
 			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
@@ -1353,6 +1356,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
 			if isTerminalEvent {
+				rawdata.SetTurnResponseID(turnCaptureCtx, responseID)
 				captureAttempt.End(http.StatusSwitchingProtocols, "websocket_terminal")
 			}
 			if isTerminalEvent {

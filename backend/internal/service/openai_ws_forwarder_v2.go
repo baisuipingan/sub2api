@@ -651,6 +651,7 @@ readLoop:
 		}
 		isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
 		if isTerminalEvent {
+			rawdata.SetTurnResponseID(ctx, responseID)
 			captureAttempt.End(http.StatusSwitchingProtocols, "websocket_terminal")
 		}
 		if isTerminalEvent {

@@ -12,20 +12,21 @@ import (
 type Uploader func(ctx context.Context, destination, filename, filePath, checksum string) error
 
 type Stats struct {
-	Ready           bool              `json:"ready"`
-	Enabled         bool              `json:"enabled"`
-	ConfigVersion   int64             `json:"config_version"`
-	Active          int64             `json:"active"`
-	MemoryBytes     int64             `json:"memory_bytes"`
-	QueueDepth      int               `json:"queue_depth"`
-	Saved           uint64            `json:"saved"`
-	OpenRecords     int               `json:"open_records"`
-	Dropped         map[string]uint64 `json:"dropped"`
-	SpoolBytes      int64             `json:"spool_bytes"`
-	CleanupFailures uint64            `json:"cleanup_failures"`
-	Pending         int               `json:"pending"`
-	Uploaded        int               `json:"uploaded"`
-	LastUploadError string            `json:"last_upload_error,omitempty"`
+	Ready              bool              `json:"ready"`
+	Enabled            bool              `json:"enabled"`
+	ConfigVersion      int64             `json:"config_version"`
+	Active             int64             `json:"active"`
+	MemoryBytes        int64             `json:"memory_bytes"`
+	QueueDepth         int               `json:"queue_depth"`
+	Saved              uint64            `json:"saved"`
+	OpenRecords        int               `json:"open_records"`
+	OpenRecordsByModel map[string]int    `json:"open_records_by_model,omitempty"`
+	Dropped            map[string]uint64 `json:"dropped"`
+	SpoolBytes         int64             `json:"spool_bytes"`
+	CleanupFailures    uint64            `json:"cleanup_failures"`
+	Pending            int               `json:"pending"`
+	Uploaded           int               `json:"uploaded"`
+	LastUploadError    string            `json:"last_upload_error,omitempty"`
 }
 
 type queuedRecord struct {
@@ -34,28 +35,30 @@ type queuedRecord struct {
 }
 
 type Manager struct {
-	config     atomic.Pointer[snapshot]
-	suspended  atomic.Bool
-	closed     atomic.Bool
-	active     atomic.Int64
-	memory     atomic.Int64
-	saved      atomic.Uint64
-	drops      sync.Map
-	queue      chan queuedRecord
-	cancel     context.CancelFunc
-	ctx        context.Context
-	done       chan struct{}
-	wake       chan struct{}
-	flushCh    chan chan bool
-	uploadWake chan struct{}
+	config      atomic.Pointer[snapshot]
+	suspended   atomic.Bool
+	closed      atomic.Bool
+	active      atomic.Int64
+	memory      atomic.Int64
+	saved       atomic.Uint64
+	drops       sync.Map
+	queue       chan queuedRecord
+	cancel      context.CancelFunc
+	ctx         context.Context
+	done        chan struct{}
+	captureDone chan struct{}
+	wake        chan struct{}
+	flushCh     chan chan bool
+	uploadWake  chan struct{}
 
-	controlMu    sync.Mutex // serializes configuration installation and the batch commit
-	submitMu     sync.RWMutex
-	uploadMu     sync.Mutex
-	uploadCancel context.CancelFunc
-	spool        *spool
-	upload       Uploader
-	uploadError  atomic.Bool
+	controlMu       sync.Mutex // serializes configuration installation and the batch commit
+	drainAuthorized bool       // the capture lease was valid when admission closed
+	submitMu        sync.RWMutex
+	uploadMu        sync.Mutex
+	uploadCancel    context.CancelFunc
+	spool           *spool
+	upload          Uploader
+	uploadError     atomic.Bool
 }
 
 var defaultManager atomic.Pointer[Manager]
@@ -67,17 +70,21 @@ func New(dir string, sink Uploader) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
 		ctx: ctx, cancel: cancel, queue: make(chan queuedRecord, 64),
-		done: make(chan struct{}), wake: make(chan struct{}, 1),
+		done: make(chan struct{}), captureDone: make(chan struct{}), wake: make(chan struct{}, 1),
 		flushCh:    make(chan chan bool, 1),
 		uploadWake: make(chan struct{}, 1), upload: sink,
 	}
 	m.spool, _ = openSpool(dir)
 	if m.spool == nil {
+		close(m.captureDone)
 		close(m.done)
 		return m
 	}
 	var workers sync.WaitGroup
-	workers.Go(m.run)
+	workers.Go(func() {
+		defer close(m.captureDone)
+		m.run()
+	})
 	if sink != nil {
 		workers.Go(m.runUpload)
 	}
@@ -122,7 +129,7 @@ func (m *Manager) Configure(cfg Config) {
 	}
 	m.controlMu.Lock()
 	current := m.config.Load()
-	if current != nil && version.Version < current.Version {
+	if m.closed.Load() || current != nil && version.Version < current.Version {
 		m.controlMu.Unlock()
 		return
 	}
@@ -211,7 +218,7 @@ func (m *Manager) Stats() Stats {
 		return true
 	})
 	if m.spool != nil {
-		s.SpoolBytes, s.OpenRecords, s.Pending, s.Uploaded = m.spool.stats()
+		s.SpoolBytes, s.OpenRecords, s.Pending, s.Uploaded, s.OpenRecordsByModel = m.spool.stats()
 		s.CleanupFailures = m.spool.cleanupFailures.Load()
 	}
 	if m.uploadError.Load() {
@@ -273,12 +280,23 @@ func (m *Manager) Flush(ctx context.Context) bool {
 }
 
 func (m *Manager) Close() {
-	if m == nil || m.closed.Swap(true) {
+	if m == nil {
 		return
 	}
-	m.submitMu.Lock()
-	m.cancel()
-	m.submitMu.Unlock()
+	m.controlMu.Lock()
+	first := !m.closed.Swap(true)
+	if first {
+		m.drainAuthorized = !m.suspended.Load() && m.config.Load().valid()
+	}
+	m.controlMu.Unlock()
+	if first {
+		m.submitMu.Lock()
+		m.cancel()
+		m.submitMu.Unlock()
+	}
+	// Multiple open files may take time to hash and sync. The upload worker
+	// has an independent grace period after all local batches are durable.
+	<-m.captureDone
 	select {
 	case <-m.done:
 	case <-time.After(2 * time.Second):
@@ -311,15 +329,18 @@ func signal(channel chan struct{}) {
 func (m *Manager) run() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var current *batchWriter
-	defer func() {
-		if current != nil {
-			// 优雅停机时将已通过凭据扫描的在攒批次封存落盘，避免丢失已积累的多条样本。
-			if current.Records > 0 {
-				m.finishBatch(current, true)
-			} else {
-				current.abort()
+	open := make(map[string]*batchWriter)
+	sealStale := func() {
+		for model, writer := range open {
+			if !m.accepts(writer.Version) || (writer.DataDate != "" && writer.DataDate != captureDate(time.Now())) {
+				m.finishBatch(writer)
+				delete(open, model)
 			}
+		}
+	}
+	defer func() {
+		for _, writer := range open {
+			m.finishBatch(writer)
 		}
 		for {
 			select {
@@ -336,91 +357,125 @@ func (m *Manager) run() {
 		case <-m.ctx.Done():
 			return
 		case <-m.wake:
-			if current != nil && !m.accepts(current.Version) {
-				m.finishBatch(current, false)
-				current = nil
-			}
+			sealStale()
 		case reply := <-m.flushCh:
-			flushed := false
-			if current != nil && current.Records > 0 {
-				flushed = m.finishBatch(current, false)
-				current = nil
+			ok := len(open) > 0
+			for model, writer := range open {
+				if !m.finishBatch(writer) {
+					ok = false
+				}
+				delete(open, model)
 			}
-			reply <- flushed
+			reply <- ok
 		case <-ticker.C:
-			if current != nil && !m.accepts(current.Version) {
-				m.finishBatch(current, false)
-				current = nil
-			}
+			sealStale()
 			m.spool.expire(time.Now())
 		case item := <-m.queue:
-			current = m.consume(current, &item)
+			m.consume(open, &item)
 		}
 	}
 }
 
-func (m *Manager) consume(writer *batchWriter, item *queuedRecord) *batchWriter {
+func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 	defer m.release(&item.record)
 	if !m.accepts(item.config.Version) {
 		m.drop("config_changed")
-		return writer
+		return
 	}
-	if reason := validateRecord(&item.record); reason != "" {
+	entry := item.record
+	if reason := validateRecord(&entry); reason != "" {
 		m.drop(reason)
-		return writer
+		return
 	}
-	if writer != nil && writer.Version != item.config.Version {
-		m.finishBatch(writer, false)
-		writer = nil
-	}
-	encodedSize, err := measureRecord(&item.record)
-	if err != nil || encodedSize+3 > maxBatchBytes {
-		m.drop("file_item_limit")
-		return writer
-	}
-	if writer != nil && writer.size+encodedSize+3 > maxBatchBytes {
-		m.finishBatch(writer, false)
-		writer = nil
-	}
-	if !m.spool.capacity(encodedSize+3, item.config.LocalQuotaGiB) {
-		m.drop("spool_full")
-		// Seal what already fits so the uploader can release staging space.
-		if writer != nil && writer.Destination != "" {
-			m.finishBatch(writer, false)
-			return nil
-		}
-		return writer
-	}
-	if writer == nil {
-		writer, err = m.spool.create(item.config)
-		if err != nil {
-			m.drop("spool_write")
-			return nil
+	model := entry.Attempts[0].batchModel
+	for _, attempt := range entry.Attempts[1:] {
+		if attempt.batchModel != model {
+			// A single gateway request may have successful attempts for multiple
+			// allowed models. Keep each model's raw bodies in its own archive.
+			groups := make(map[string][]*Attempt)
+			for _, a := range entry.Attempts {
+				groups[a.batchModel] = append(groups[a.batchModel], a)
+			}
+			for key, group := range groups {
+				part := entry
+				part.Attempts = group
+				part.Omitted += len(entry.Attempts) - len(group)
+				m.appendRecord(open, item.config, key, &part)
+			}
+			return
 		}
 	}
-	if err := writer.append(&item.record, encodedSize); err != nil {
-		m.drop("spool_write")
-		writer.abort()
-		return nil
-	}
-	if writer.Records >= item.config.RecordsPerFile {
-		m.finishBatch(writer, false)
-		return nil
-	}
-	return writer
+	m.appendRecord(open, item.config, model, &entry)
 }
 
-func (m *Manager) finishBatch(writer *batchWriter, closing bool) bool {
+func (m *Manager) appendRecord(open map[string]*batchWriter, cfg Config, model string, entry *record) {
+	encodedSize, err := measureRecord(entry)
+	limit := int64(maxBatchBytes)
+	day := ""
+	overhead := int64(3)
+	if cfg.ArchiveFormat == "jsonl" {
+		limit, day, overhead = maxJSONLBytes, captureDate(entry.Started), 1
+	}
+	if err != nil || encodedSize+overhead > limit {
+		m.drop("file_item_limit")
+		return
+	}
+	writer := open[model]
+	if writer != nil && (writer.Version != cfg.Version || writer.DataDate != day || !writer.fits(encodedSize+overhead, limit)) {
+		m.finishBatch(writer)
+		delete(open, model)
+		writer = nil
+	}
+	if !m.spool.capacity(encodedSize+overhead, cfg.LocalQuotaGiB, writer == nil) {
+		m.drop("spool_full")
+		// Other models can also occupy the staging space needed by this one.
+		for key, partial := range open {
+			if partial.Destination != "" {
+				m.finishBatch(partial)
+				delete(open, key)
+			}
+		}
+		return
+	}
+	if writer == nil {
+		writer, err = m.spool.create(cfg, model, day)
+		if err != nil {
+			m.drop("spool_write")
+			return
+		}
+		open[model] = writer
+	}
+	if err := writer.append(entry, encodedSize); err != nil {
+		m.drop("spool_write")
+		if cfg.ArchiveFormat == "jsonl" {
+			writer.preservePartial()
+		} else {
+			writer.abort()
+		}
+		delete(open, model)
+		return
+	}
+	if writer.size >= limit || (day != "" && day != captureDate(time.Now())) || (day == "" && writer.Records >= cfg.RecordsPerFile) {
+		m.finishBatch(writer)
+		delete(open, model)
+	}
+}
+
+func (m *Manager) finishBatch(writer *batchWriter) bool {
 	if err := writer.prepare(); err != nil {
-		writer.abort()
+		if writer.config.ArchiveFormat == "jsonl" {
+			writer.preservePartial()
+		} else {
+			writer.abort()
+		}
 		m.drop("spool_write")
 		return false
 	}
 	m.controlMu.Lock()
 	var allowed bool
-	if closing {
+	if m.closed.Load() {
 		cur := m.config.Load()
-		allowed = !m.suspended.Load() && cur != nil && cur.valid() &&
+		allowed = m.drainAuthorized && !m.suspended.Load() && cur != nil &&
 			(cur.Version == writer.Version || (cur.Version > writer.Version && writer.sameScope(cur)))
 	} else {
 		allowed = m.accepts(writer.Version)
@@ -519,8 +574,8 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 		m.uploadMu.Unlock()
 		return errUploadPaused
 	}
-	// 允许 100 MiB 大包最长上传 600 秒，失败由外层指数退避队列持续重试
-	ctx, cancel := context.WithTimeout(m.ctx, 600*time.Second)
+	// Large multipart uploads need enough time on slower uplinks.
+	ctx, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
 	m.uploadCancel = cancel
 	m.uploadMu.Unlock()
 	defer func() {
@@ -529,7 +584,7 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 		m.uploadCancel = nil
 		m.uploadMu.Unlock()
 	}()
-	if err := m.upload(ctx, batch.Destination, batch.Filename, dataPath, batch.Checksum); err != nil {
+	if err := m.upload(ctx, batch.Destination, batch.RemoteName(), dataPath, batch.Checksum); err != nil {
 		return err
 	}
 	return m.spool.markUploaded(id)

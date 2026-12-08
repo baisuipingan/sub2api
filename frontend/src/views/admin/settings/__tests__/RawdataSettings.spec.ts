@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import type { RawdataConfig } from '@/api/admin/rawdata'
 import Select from '@/components/common/Select.vue'
+import OpenAIFastPolicyUserSelector from '../OpenAIFastPolicyUserSelector.vue'
 import adminSettings from '@/i18n/locales/en/admin/settings'
 import common from '@/i18n/locales/en/common'
 import RawdataSettings from '../RawdataSettings.vue'
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
   listBatches: vi.fn(),
   flushBatch: vi.fn(),
+  downloadBatch: vi.fn(),
+  downloadBatchStream: vi.fn(),
   deleteBatch: vi.fn(),
   batchDeleteBatches: vi.fn(),
   listS3Objects: vi.fn(),
@@ -35,7 +38,7 @@ const initial: RawdataConfig = {
   user_ids: [],
   model_allowlist: [],
   records_per_file: 100,
-  archive_format: 'zip',
+  archive_format: 'jsonl',
   retention_hours: 24,
   pause_upload: false,
   storage_mode: 'local',
@@ -104,12 +107,15 @@ describe('RawdataSettings', () => {
 
     expect(wrapper.find('select').exists()).toBe(false)
     expect(wrapper.find('fieldset input[type="checkbox"]').exists()).toBe(false)
-    expect(wrapper.findAllComponents(Select)).toHaveLength(3)
+    expect(wrapper.findAllComponents(Select)).toHaveLength(1)
+    expect(wrapper.text()).toContain('Excluded users')
 
     const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
     // 未修改时保存按钮禁用
     expect(save.attributes('disabled')).toBeDefined()
-    expect(wrapper.get<HTMLInputElement>('#rawdata-local-quota').element.value).toBe('4')
+    expect(wrapper.get<HTMLInputElement>('#rawdata-local-quota').element.value).toBe('20')
+    expect(wrapper.find('#rawdata-records').exists()).toBe(false)
+    expect(wrapper.text()).toContain('10 GB')
     expect(wrapper.get<HTMLInputElement>('#rawdata-retention').element.value).toBe('24')
 
     await wrapper.get('[role="switch"]').trigger('click')
@@ -133,14 +139,71 @@ describe('RawdataSettings', () => {
       user_ids: [],
       model_allowlist: ['gpt-6-astra', 'gemini-4-carbon'],
       records_per_file: 100,
-      archive_format: 'zip',
+      archive_format: 'jsonl',
       retention_hours: 24,
-      local_quota_gib: 4,
+      local_quota_gib: 20,
       storage_mode: 'local',
       pause_upload: false,
       clear_secret_access_key: undefined,
       s3: undefined,
     })
+    wrapper.unmount()
+  })
+
+  it('saves only the excluded users and includes everyone again when the list is cleared', async () => {
+    const wrapper = mountSettings({ section: 'config' })
+    await flushPromises()
+    const picker = wrapper.getComponent(OpenAIFastPolicyUserSelector)
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
+    expect(picker.props('modelValue')).toEqual([])
+
+    const excluded = { ...initial, version: 4, user_scope: 'excluded', user_ids: [19] } satisfies RawdataConfig
+    mocks.updateConfig.mockResolvedValueOnce(excluded)
+    picker.vm.$emit('update:modelValue', [19])
+    await flushPromises()
+    await save.trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      expected_version: 3, user_scope: 'excluded', user_ids: [19],
+    }))
+    expect(picker.props('modelValue')).toEqual([19])
+
+    mocks.updateConfig.mockResolvedValueOnce({ ...initial, version: 5 })
+    picker.vm.$emit('update:modelValue', [])
+    await flushPromises()
+    await save.trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      expected_version: 4, user_scope: 'all', user_ids: [],
+    }))
+    wrapper.unmount()
+  })
+
+  it('preserves a legacy inclusion list on unrelated saves and starts an empty exclusion list on explicit switch', async () => {
+    const legacy = { ...initial, user_scope: 'selected', user_ids: [7, 11] } satisfies RawdataConfig
+    mocks.getConfig.mockResolvedValue(legacy)
+    mocks.updateConfig.mockResolvedValueOnce({ ...legacy, version: 4, retention_hours: 20 })
+    const wrapper = mountSettings({ section: 'config' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Only capture these users (legacy rule)')
+    expect(wrapper.getComponent(OpenAIFastPolicyUserSelector).props('modelValue')).toEqual([7, 11])
+    await wrapper.get('#rawdata-retention').setValue('20')
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
+    await save.trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({ user_scope: 'selected', user_ids: [7, 11] }))
+
+    await wrapper.findAll('button').find(button => button.text() === 'Switch to an exclusion list')!.trigger('click')
+    const picker = wrapper.getComponent(OpenAIFastPolicyUserSelector)
+    expect(picker.props('modelValue')).toEqual([])
+    expect(wrapper.text()).toContain('Excluded users')
+    expect(mocks.updateConfig).toHaveBeenCalledTimes(1)
+    picker.vm.$emit('update:modelValue', [22])
+    await flushPromises()
+    mocks.updateConfig.mockResolvedValueOnce({ ...initial, version: 5, user_scope: 'excluded', user_ids: [22] })
+    await save.trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({ user_scope: 'excluded', user_ids: [22] }))
     wrapper.unmount()
   })
 
@@ -244,7 +307,7 @@ describe('RawdataSettings', () => {
       node: 'gateway-1',
       active_version: 3,
       ready: true,
-      stats: { saved: 100, open_records: 34, pending: 0, uploaded: 1, dropped: {} },
+      stats: { saved: 100, open_records: 34, open_records_by_model: { alpha: 30, beta: 4 }, pending: 0, uploaded: 1, dropped: {} },
     })
     mocks.listBatches.mockResolvedValue({
       node: 'gateway-1',
@@ -280,11 +343,14 @@ describe('RawdataSettings', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('34')
+    expect(wrapper.text()).toContain('Buffered records by model')
+    expect(wrapper.text()).toMatch(/alpha\s*30/)
+    expect(wrapper.text()).toMatch(/beta\s*4/)
     expect(wrapper.text()).toContain('gpt-6.2-sol')
     expect(wrapper.text()).toContain('160')
     expect(wrapper.text()).toContain('claude-opus-5-5')
 
-    const flushBtn = wrapper.findAll('button').find(button => button.text() === 'Seal current batch')!
+    const flushBtn = wrapper.findAll('button').find(button => button.text() === 'Seal open batches for all models')!
     expect(flushBtn.attributes('disabled')).toBeUndefined()
     await flushBtn.trigger('click')
     await flushPromises()
@@ -302,6 +368,76 @@ describe('RawdataSettings', () => {
     wrapper.unmount()
   })
 
+  it('streams a large local file to the browser save picker and verifies the expected length', async () => {
+    const size = 101 * 1024 * 1024
+    mocks.listBatches.mockResolvedValue({ node: 'gateway-1', batches: [{
+      id: 'large-batch',
+      filename: 'large.jsonl',
+      created_at: '2026-12-07T03:00:00Z',
+      records: 100,
+      bytes: size,
+      models: { 'gpt-6.2-sol': 100 },
+      status: 'local',
+      checksum: 'def',
+    }] })
+    const chunk = new Uint8Array(1024 * 1024)
+    let chunksLeft = 101
+    let written = 0
+    const close = vi.fn()
+    const savePicker = vi.fn(async () => ({
+      createWritable: async () => new WritableStream<Uint8Array>({
+        write(data) { written += data.byteLength },
+        close,
+      }),
+    }))
+    vi.stubGlobal('showSaveFilePicker', savePicker)
+    try {
+      mocks.downloadBatchStream.mockResolvedValue(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (chunksLeft-- > 0) controller.enqueue(chunk)
+          else controller.close()
+        },
+      }))
+      const wrapper = mountSettings({ section: 'batches' })
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === 'Download')!.trigger('click')
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+      expect(savePicker).toHaveBeenCalledWith({ suggestedName: 'large.jsonl' })
+      expect(mocks.downloadBatchStream).toHaveBeenCalledWith('large-batch')
+      expect(mocks.downloadBatch).not.toHaveBeenCalled()
+      expect(written).toBe(size)
+      expect(mocks.showError).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('avoids an in-memory download when the browser cannot save a large file directly', async () => {
+    mocks.listBatches.mockResolvedValue({ node: 'gateway-1', batches: [{
+      id: 'large-batch',
+      filename: 'large.jsonl',
+      created_at: '2026-12-07T03:00:00Z',
+      records: 100,
+      bytes: 10_000_000_000,
+      models: { 'gpt-6.2-sol': 100 },
+      status: 'local',
+      checksum: 'def',
+    }] })
+    vi.stubGlobal('showSaveFilePicker', undefined)
+    try {
+      const wrapper = mountSettings({ section: 'batches' })
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === 'Download')!.trigger('click')
+      expect(mocks.showError).toHaveBeenCalledWith(expect.stringContaining('Chrome or Edge'))
+      expect(mocks.downloadBatchStream).not.toHaveBeenCalled()
+      expect(mocks.downloadBatch).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('S3 无删除权限时自动置灰远端删除按钮与联动删除开关，有权限时允许批量删除 S3 文件', async () => {
     mocks.getConfig.mockResolvedValue({ ...initial, storage_mode: 's3', s3: savedS3 })
     mocks.getStatus.mockResolvedValue({
@@ -313,7 +449,8 @@ describe('RawdataSettings', () => {
     })
     mocks.listS3Objects.mockResolvedValue({
       objects: [
-        { key: 'rawdata/b-1.zip', filename: 'b-1.zip', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
+        { key: 'rawdata/2026-12-07/gpt-6.2-sol/b-1.jsonl', filename: '2026-12-07/gpt-6.2-sol/b-1.jsonl', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
+        { key: 'rawdata/b-2.zip', filename: 'b-2.zip', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
       ],
       s3_capabilities: { checked: true, can_list: true, can_delete: false },
     })
@@ -324,7 +461,7 @@ describe('RawdataSettings', () => {
     // 无删除权限：S3 批量删除按钮、行删除按钮、行复选框全部置灰禁用
     const s3BatchBtn = noDeleteWrapper.findAll('button').find(b => b.text().includes('Delete selected S3'))!
     expect(s3BatchBtn.attributes('disabled')).toBeDefined()
-    const s3RowCheckbox = noDeleteWrapper.get('input[aria-label="b-1.zip"]')
+    const s3RowCheckbox = noDeleteWrapper.get('input[aria-label="2026-12-07/gpt-6.2-sol/b-1.jsonl"]')
     expect(s3RowCheckbox.attributes('disabled')).toBeDefined()
     expect(noDeleteWrapper.text()).toContain('Current S3 credential lacks delete permission')
     noDeleteWrapper.unmount()
@@ -339,19 +476,20 @@ describe('RawdataSettings', () => {
     })
     mocks.listS3Objects.mockResolvedValue({
       objects: [
-        { key: 'rawdata/b-1.zip', filename: 'b-1.zip', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
+        { key: 'rawdata/2026-12-07/gpt-6.2-sol/b-1.jsonl', filename: '2026-12-07/gpt-6.2-sol/b-1.jsonl', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
+        { key: 'rawdata/b-2.zip', filename: 'b-2.zip', bytes: 4096, last_modified: '2026-12-07T02:00:00Z' },
       ],
       s3_capabilities: { checked: true, can_list: true, can_delete: true },
     })
     mocks.deleteS3Objects.mockResolvedValue({
-      deleted: ['b-1.zip'],
+      deleted: ['2026-12-07/gpt-6.2-sol/b-1.jsonl'],
       s3_capabilities: { checked: true, can_list: true, can_delete: true },
     })
 
     const fullWrapper = mountSettings({ section: 'batches' })
     await flushPromises()
 
-    const checkbox = fullWrapper.get('input[aria-label="b-1.zip"]')
+    const checkbox = fullWrapper.get('input[aria-label="2026-12-07/gpt-6.2-sol/b-1.jsonl"]')
     expect(checkbox.attributes('disabled')).toBeUndefined()
     await checkbox.trigger('change')
     const deleteS3Btn = fullWrapper.findAll('button').find(b => b.text().includes('Delete selected S3 (1)'))!
@@ -360,7 +498,8 @@ describe('RawdataSettings', () => {
     await fullWrapper.get('.confirm-ok').trigger('click')
     await flushPromises()
 
-    expect(mocks.deleteS3Objects).toHaveBeenCalledWith(['b-1.zip'])
+    expect(mocks.deleteS3Objects).toHaveBeenCalledWith(['2026-12-07/gpt-6.2-sol/b-1.jsonl'])
+    expect(fullWrapper.find('input[aria-label="b-2.zip"]').exists()).toBe(true)
     fullWrapper.unmount()
   })
 })

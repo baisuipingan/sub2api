@@ -61,18 +61,27 @@
             </div>
           </div>
 
-          <!-- 用户范围（统一使用站内 Select 组件） -->
           <div class="space-y-2">
-            <label id="rawdata-users-label" class="input-label">{{ t('admin.settings.rawdata.users') }}</label>
-            <div class="w-full md:max-w-xs">
-              <Select
-                v-model="config.user_scope"
-                :options="userScopeOptions"
-                :disabled="busy || conflict"
-                :aria-label="t('admin.settings.rawdata.users')"
-              />
-            </div>
-            <OpenAIFastPolicyUserSelector v-if="config.user_scope === 'selected'" v-model="config.user_ids" class="mt-2" />
+            <label for="rawdata-users" class="input-label">
+              {{ t(config.user_scope === 'selected' ? 'admin.settings.rawdata.legacyUsers' : 'admin.settings.rawdata.excludedUsers') }}
+            </label>
+            <p class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t(config.user_scope === 'selected' ? 'admin.settings.rawdata.legacyUsersHint' : 'admin.settings.rawdata.excludedUsersHint') }}
+            </p>
+            <OpenAIFastPolicyUserSelector
+              :key="config.user_scope === 'selected' ? 'included' : 'excluded'"
+              input-id="rawdata-users"
+              :model-value="config.user_ids"
+              @update:model-value="updateUserList"
+            />
+            <button
+              v-if="config.user_scope === 'selected'"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              @click="startExclusionList"
+            >
+              {{ t('admin.settings.rawdata.switchToExclusions') }}
+            </button>
           </div>
 
           <!-- 上游模型白名单 -->
@@ -100,31 +109,9 @@
             </p>
           </div>
 
-          <!-- 批次和本地存储参数 -->
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.recordsHint') }}</p>
+
           <div class="grid gap-4 md:grid-cols-2">
-            <div>
-              <label for="rawdata-records" class="input-label">{{ t('admin.settings.rawdata.recordsPerFile') }}</label>
-              <input
-                id="rawdata-records"
-                v-model.number="config.records_per_file"
-                class="input w-full tabular-nums"
-                type="number"
-                min="1"
-                max="1000"
-                step="1"
-              />
-              <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.recordsHint') }}</p>
-            </div>
-            <div>
-              <label id="rawdata-format-label" class="input-label">{{ t('admin.settings.rawdata.archiveFormat') }}</label>
-              <Select
-                v-model="config.archive_format"
-                :options="archiveFormatOptions"
-                :disabled="busy || conflict"
-                :aria-label="t('admin.settings.rawdata.archiveFormat')"
-              />
-              <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.archiveFormatHint') }}</p>
-            </div>
             <div>
               <label id="rawdata-mode-label" class="input-label">{{ t('admin.settings.rawdata.storage') }}</label>
               <Select
@@ -327,7 +314,7 @@
             <div class="rounded-xl border border-gray-200/70 bg-gray-50/60 px-3.5 py-2.5 dark:border-dark-700 dark:bg-dark-900/40">
               <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.statOpen') }}</div>
               <div class="mt-1 font-mono text-base font-semibold tabular-nums text-gray-900 dark:text-white">
-                {{ openRecords }} <span class="text-xs font-normal text-gray-400">/ {{ config.records_per_file }}</span>
+                {{ openRecords }}
               </div>
             </div>
             <div class="rounded-xl border border-gray-200/70 bg-gray-50/60 px-3.5 py-2.5 dark:border-dark-700 dark:bg-dark-900/40">
@@ -357,6 +344,18 @@
                 {{ status.stats.uploaded }}
               </div>
             </div>
+          </div>
+
+          <div v-if="openRecords && status.stats.open_records_by_model" class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.openByModel') }}</span>
+            <span
+              v-for="(count, model) in status.stats.open_records_by_model"
+              :key="model"
+              class="inline-flex items-center gap-2 rounded-md bg-gray-50 px-2 py-1 text-gray-700 dark:bg-dark-900 dark:text-gray-200"
+            >
+              <span class="break-all">{{ model }}</span>
+              <span class="font-mono font-semibold tabular-nums">{{ count }}</span>
+            </span>
           </div>
 
           <!-- 丢弃原因明细 -->
@@ -715,7 +714,7 @@ const showBatchesSection = computed(() => props.section === 'all' || props.secti
 const { t, te, locale } = useI18n()
 const appStore = useAppStore()
 const stepUp = useStepUp()
-const defaultLocalQuotaGiB = 4
+const defaultLocalQuotaGiB = 20
 const minLocalQuotaGiB = 1
 const maxLocalQuotaGiB = 1024
 const config = ref<(RawdataConfig & { local_quota_gib: number }) | null>(null)
@@ -775,23 +774,13 @@ const s3TextFields: {
   { key: 'endpoint', label: 'admin.backup.s3.endpoint', placeholder: 'https://' },
   { key: 'region', label: 'admin.backup.s3.region' },
   { key: 'bucket', label: 'admin.backup.s3.bucket' },
-  { key: 'prefix', label: 'admin.backup.s3.prefix', placeholder: 'rawdata' },
+  { key: 'prefix', label: 'admin.backup.s3.prefix', placeholder: t('admin.settings.rawdata.rootPrefix') },
   { key: 'access_key_id', label: 'admin.backup.s3.accessKeyId' },
 ]
-
-const userScopeOptions = computed(() => [
-  { value: 'all', label: t('admin.settings.rawdata.allUsers') },
-  { value: 'selected', label: t('admin.settings.rawdata.selectedUsers') },
-])
 
 const storageModeOptions = computed(() => [
   { value: 'local', label: t('admin.settings.rawdata.local') },
   { value: 's3', label: t('admin.settings.rawdata.s3') },
-])
-
-const archiveFormatOptions = computed(() => [
-  { value: 'zip', label: t('admin.settings.rawdata.archiveFormatZip') },
-  { value: 'json', label: t('admin.settings.rawdata.archiveFormatJson') },
 ])
 
 const busy = computed(() => saving.value || flushing.value || testingStorage.value || workingOnBatch.value)
@@ -872,8 +861,6 @@ function buildDraftSnapshot(): string {
     user_scope: draft.user_scope,
     user_ids: draft.user_scope === 'all' ? [] : [...draft.user_ids],
     model_allowlist: [...modelAllowlist.value],
-    records_per_file: draft.records_per_file,
-    archive_format: draft.archive_format || 'zip',
     retention_hours: retentionHoursForSave.value,
     local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
@@ -905,7 +892,6 @@ const validationError = computed(() => {
     return t('admin.settings.rawdata.invalidModelIdDetails', { models: invalidModelEntries.value.slice(0, 5).join(', ') })
   }
   if (modelAllowlist.value.length > 500) return t('admin.settings.rawdata.invalidModelIds')
-  if (!Number.isInteger(draft.records_per_file) || draft.records_per_file < 1 || draft.records_per_file > 1000) return t('admin.settings.rawdata.invalidRecords')
   if (draft.storage_mode === 'local' && (!Number.isInteger(draft.retention_hours) || draft.retention_hours < 1 || draft.retention_hours > 720)) {
     return t('admin.settings.rawdata.invalidRetention')
   }
@@ -920,10 +906,9 @@ function applyConfig(value: RawdataConfig) {
   savedRetentionHours.value = value.retention_hours
   config.value = {
     ...value,
-    archive_format: value.archive_format === 'json' ? 'json' : 'zip',
     local_quota_gib: value.local_quota_gib ?? defaultLocalQuotaGiB,
     group_ids: value.group_ids ?? [],
-    user_ids: value.user_ids ?? [],
+    user_ids: value.user_scope === 'all' ? [] : value.user_ids ?? [],
   }
   modelText.value = (value.model_allowlist ?? []).join('\n')
   for (const { key } of s3TextFields) s3Form[key] = value.s3?.[key] ?? ''
@@ -938,7 +923,7 @@ function storageInput(): RawdataS3Input {
     endpoint: s3Form.endpoint.trim().replace(/\/+$/, ''),
     region: s3Form.region.trim() || defaultS3Region.value,
     bucket: s3Form.bucket.trim(),
-    prefix: s3Form.prefix.trim().replace(/^\/+|\/+$/g, '') || 'rawdata',
+    prefix: s3Form.prefix.trim().replace(/^\/+|\/+$/g, ''),
     access_key_id: s3Form.access_key_id.trim(),
     secret_access_key: s3Form.secret_access_key || undefined,
     force_path_style: s3Form.force_path_style,
@@ -951,6 +936,20 @@ function preventParentSubmit(event: KeyboardEvent) {
 
 function removeGroup(id: number) {
   if (config.value) config.value.group_ids = config.value.group_ids.filter(groupId => groupId !== id)
+}
+
+function updateUserList(ids: number[]) {
+  const draft = config.value
+  if (!draft) return
+  draft.user_ids = ids
+  if (draft.user_scope !== 'selected') draft.user_scope = ids.length ? 'excluded' : 'all'
+}
+
+function startExclusionList() {
+  const draft = config.value
+  if (!draft || draft.user_scope !== 'selected') return
+  draft.user_scope = 'all'
+  draft.user_ids = []
 }
 
 function dropReason(reason: string) {
@@ -1101,7 +1100,7 @@ async function save() {
     user_ids: draft.user_scope === 'all' ? [] : [...draft.user_ids],
     model_allowlist: [...modelAllowlist.value],
     records_per_file: draft.records_per_file,
-    archive_format: draft.archive_format || 'zip',
+    archive_format: 'jsonl' as const,
     retention_hours: retentionHoursForSave.value,
     local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
@@ -1169,7 +1168,47 @@ async function download(batch: RawdataBatch) {
   if (busy.value) return
   workingOnBatch.value = true
   try {
-    saveAs(await stepUp.run(() => rawdataAPI.downloadBatch(batch.id, batch.filename)), batch.filename)
+    if (batch.bytes <= 100 * 1024 * 1024) {
+      saveAs(await stepUp.run(() => rawdataAPI.downloadBatch(batch.id, batch.filename)), batch.filename)
+      return
+    }
+
+    type SaveFileHandle = { createWritable(): Promise<WritableStream<Uint8Array>> }
+    const browser = window as Window & {
+      showSaveFilePicker?: (options: { suggestedName: string }) => Promise<SaveFileHandle>
+    }
+    if (!browser.showSaveFilePicker) {
+      appStore.showError(t('admin.settings.rawdata.largeDownloadBrowser'))
+      return
+    }
+    let handle: SaveFileHandle
+    try {
+      // The picker must be called while this click still grants user activation.
+      handle = await browser.showSaveFilePicker({ suggestedName: batch.filename })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      throw error
+    }
+
+    const stream = await stepUp.run(() => rawdataAPI.downloadBatchStream(batch.id))
+    try {
+      let received = 0
+      const lengthCheck = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          received += chunk.byteLength
+          if (received > batch.bytes) throw new Error(t('admin.settings.rawdata.downloadFailed'))
+          controller.enqueue(chunk)
+        },
+        flush() {
+          if (received !== batch.bytes) throw new Error(t('admin.settings.rawdata.downloadFailed'))
+        },
+      })
+      const writable = await handle.createWritable()
+      await stream.pipeThrough(lengthCheck).pipeTo(writable)
+    } catch (error) {
+      if (!stream.locked) await stream.cancel().catch(() => undefined)
+      throw error
+    }
   } catch (error) {
     reportActionError(error, 'admin.settings.rawdata.downloadFailed')
   } finally {

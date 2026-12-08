@@ -8,25 +8,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// credentialKey 仅供 session.go 解析认证类请求头名称时使用，不再用于丢弃请求/响应正文。
+// credentialKey recognizes auth headers and URL parameters for in-memory matching.
 func credentialKey(key string) bool {
-	var normalized [64]byte
-	size := 0
-	for i := 0; i < len(key); i++ {
-		ch := key[i]
-		switch {
-		case ch >= 'A' && ch <= 'Z':
-			ch += 'a' - 'A'
-		case ch == '-' || ch == '_' || ch == ' ':
-			continue
-		}
-		if size == len(normalized) {
-			return false
-		}
-		normalized[size] = ch
-		size++
-	}
-	switch string(normalized[:size]) {
+	switch normalizeCredentialKey(key) {
 	case "authorization", "proxyauthorization", "cookie", "setcookie", "apikey", "xapikey",
 		"xgoogapikey", "accesstoken", "refreshtoken", "idtoken", "authtoken", "bearertoken",
 		"secretaccesskey", "accesskeyid", "clientsecret", "password", "privatekey", "proxycredentials",
@@ -38,15 +22,22 @@ func credentialKey(key string) bool {
 }
 
 // validateRecord 仅保留完整且成功的大模型请求与响应（HTTP 2xx / 正常结束的 SSE 与 WebSocket），
-// 自动跳过故障切换前的失败尝试，丢弃 4xx/5xx、transport_error 及失败终结流；不对正文做任何敏感词/图片过滤。
+// 自动跳过故障切换前的失败尝试，丢弃 4xx/5xx、transport_error 及失败终结流。
 func validateRecord(item *record) string {
+	scanner := credentialScanner{known: item.secrets}
+	if scanner.metadata(item.RequestID, item.ClientRequestID, item.RequestedModel) {
+		return "credential_detected"
+	}
 	succeeded := make([]*Attempt, 0, len(item.Attempts))
 	lastReason := "incomplete"
 	for _, a := range item.Attempts {
 		if a.Boundary == "plugin_boundary" {
 			return "plugin_boundary_unverified"
 		}
-		reason := validateSuccessfulAttempt(a)
+		reason := validateSuccessfulAttempt(a, scanner)
+		if reason == "credential_detected" {
+			return reason
+		}
 		if reason != "" {
 			// 优先保留明确的错误/解析失败原因，避免被泛化的 incomplete 覆盖
 			if lastReason == "incomplete" || reason == "unscannable" {
@@ -64,21 +55,24 @@ func validateRecord(item *record) string {
 	return ""
 }
 
-func validateSuccessfulAttempt(a *Attempt) string {
+func validateSuccessfulAttempt(a *Attempt, scanner credentialScanner) string {
 	if !a.requestDone || a.Completion == "" {
 		return "incomplete"
 	}
 	if a.Completion == "transport_error" {
 		return "upstream_error"
 	}
+	if scanner.metadata(a.Provider, a.Model, a.batchModel, a.ResponseID, a.Protocol, a.Boundary, a.Completion) {
+		return "credential_detected"
+	}
 	if a.Protocol == "websocket" {
-		if reason := validateFrames(a.request); reason != "" {
+		if reason := scanner.validateFrames(a.request); reason != "" {
 			return reason
 		}
 		if a.Completion != "websocket_terminal" {
 			return "incomplete"
 		}
-		if reason := validateFrames(a.response); reason != "" {
+		if reason := scanner.validateFrames(a.response); reason != "" {
 			return reason
 		}
 		if wsResponseFailed(a.response) {
@@ -90,14 +84,14 @@ func validateSuccessfulAttempt(a *Attempt) string {
 	if a.Status < 200 || a.Status >= 300 {
 		return "upstream_error"
 	}
-	if reason := validateJSON(a.request.bytes); reason != "" {
+	if reason := scanner.validateJSON(a.request.bytes); reason != "" {
 		return reason
 	}
 	if len(a.response.bytes) == 0 {
 		return "incomplete"
 	}
 	if a.Protocol == "http_sse" || a.Protocol == "sse" {
-		terminal, failed, reason := validateSSE(a.response.bytes, a.Provider)
+		terminal, failed, reason := scanner.validateSSE(a.response.bytes, a.Provider)
 		if reason != "" {
 			return reason
 		}
@@ -115,28 +109,35 @@ func validateSuccessfulAttempt(a *Attempt) string {
 	if a.Completion != "eof" && a.Completion != "plugin_end" {
 		return "incomplete"
 	}
-	if reason := validateJSON(a.response.bytes); reason != "" {
+	if reason := scanner.validateJSON(a.response.bytes); reason != "" {
 		return reason
 	}
 	return ""
 }
 
-func validateJSON(data []byte) string {
+func (s credentialScanner) validateJSON(data []byte) string {
 	if !utf8.Valid(data) || !json.Valid(data) {
 		return "unscannable"
+	}
+	if s.json(data) {
+		return "credential_detected"
 	}
 	return ""
 }
 
-func validateFrames(value payload) string {
+func (s credentialScanner) validateFrames(value payload) string {
 	if len(value.ends) == 0 {
 		return "incomplete"
 	}
 	start := 0
+	stream := s.stream()
 	for _, end := range value.ends {
 		part := value.bytes[start:end]
-		if reason := validateJSON(part); reason != "" {
+		if reason := s.validateJSON(part); reason != "" {
 			return reason
+		}
+		if stream.inspectEvent(part) {
+			return "credential_detected"
 		}
 		start = end
 	}
@@ -155,11 +156,15 @@ func wsResponseFailed(value payload) bool {
 	return false
 }
 
-func validateSSE(body []byte, provider string) (bool, bool, string) {
+func (s credentialScanner) validateSSE(body []byte, provider string) (bool, bool, string) {
 	if !utf8.Valid(body) {
 		return false, false, "unscannable"
 	}
+	if s.inspect(body) {
+		return false, false, "credential_detected"
+	}
 	var event []byte
+	stream := s.stream()
 	terminal := false
 	failed := false
 	for len(body) > 0 {
@@ -176,8 +181,11 @@ func validateSSE(body []byte, provider string) (bool, bool, string) {
 			if bytes.Equal(event, []byte("[DONE]")) {
 				terminal = true
 			} else {
-				if reason := validateJSON(event); reason != "" {
+				if reason := s.validateJSON(event); reason != "" {
 					return false, false, reason
+				}
+				if stream.inspectEvent(event) {
+					return false, false, "credential_detected"
 				}
 				if isFailedStreamEvent(event) {
 					failed = true

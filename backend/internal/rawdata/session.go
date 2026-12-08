@@ -5,9 +5,14 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
 
 const (
@@ -36,17 +41,19 @@ type capture struct {
 }
 
 type record struct {
-	ID             string     `json:"capture_id"`
-	Schema         int        `json:"schema_version"`
-	Started        time.Time  `json:"started_at"`
-	Version        int64      `json:"config_version"`
-	GroupID        int64      `json:"group_id"`
-	RequestedModel string     `json:"requested_model,omitempty"`
-	Omitted        int        `json:"omitted_attempts"`
-	Attempts       []*Attempt `json:"-"`
-	secrets        []string
-	reserved       int64
-	size           int
+	ID              string     `json:"capture_id"`
+	RequestID       string     `json:"request_id,omitempty"`
+	ClientRequestID string     `json:"client_request_id,omitempty"`
+	Schema          int        `json:"schema_version"`
+	Started         time.Time  `json:"started_at"`
+	Version         int64      `json:"config_version"`
+	GroupID         int64      `json:"group_id"`
+	RequestedModel  string     `json:"requested_model,omitempty"`
+	Omitted         int        `json:"omitted_attempts"`
+	Attempts        []*Attempt `json:"-"`
+	secrets         []string
+	reserved        int64
+	size            int
 }
 
 type payload struct {
@@ -56,19 +63,21 @@ type payload struct {
 
 type Attempt struct {
 	capture     *capture
+	batchModel  string
 	Ordinal     int    `json:"ordinal"`
 	Provider    string `json:"provider"`
 	Model       string `json:"upstream_model"`
 	Protocol    string `json:"protocol"`
 	Boundary    string `json:"capture_boundary"`
 	Status      int    `json:"status_code,omitempty"`
+	ResponseID  string `json:"response_id,omitempty"`
 	Completion  string `json:"completion"`
 	request     payload
 	response    payload
 	requestDone bool
 }
 
-func (m *Manager) Begin(ctx context.Context, groupID, userID int64, _ string, requestedModel, credential string) context.Context {
+func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID, requestedModel, credential string) context.Context {
 	if m == nil || !m.Ready() || userID < 1 {
 		return ctx
 	}
@@ -79,17 +88,41 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64, _ string, re
 	if _, ok := snap.groups[groupID]; !ok {
 		return ctx
 	}
-	if snap.UserScope == "selected" {
-		if _, ok := snap.users[userID]; !ok {
-			return ctx
-		}
+	_, listed := snap.users[userID]
+	if (snap.UserScope == UserScopeExcluded && listed) || (snap.UserScope == UserScopeSelected && !listed) {
+		return ctx
 	}
+	clientID, _ := ctx.Value(ctxkey.ClientRequestID).(string)
 	c := &capture{manager: m, snap: snap, record: record{
 		Schema: 1, Version: snap.Version, GroupID: groupID, Started: time.Now().UTC(),
+		RequestID: correlationID(requestID, 64), ClientRequestID: correlationID(clientID, 64),
 	}}
 	c.setModel(requestedModel)
 	c.addSecrets(credential)
 	return context.WithValue(ctx, contextKey{}, c)
+}
+
+// Omit malformed identifiers rather than truncating them into a different correlation key.
+func correlationID(value string, maxBytes int) string {
+	value = strings.TrimSpace(value)
+	if len(value) > maxBytes || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
+		return ""
+	}
+	return value
+}
+
+// SetTurnResponseID links the current generation to its observed upstream
+// response ID. Turns on one WebSocket connection share handshake request IDs.
+func SetTurnResponseID(ctx context.Context, id string) {
+	c := session(ctx)
+	if c == nil || id == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done && c.final && len(c.record.Attempts) > 0 {
+		c.record.Attempts[len(c.record.Attempts)-1].ResponseID = correlationID(id, 192)
+	}
 }
 
 func session(ctx context.Context) *capture {
@@ -115,8 +148,20 @@ func (c *capture) setModel(model string) {
 	}
 }
 
-// addSecrets 保留方法签名以兼容上游调用方；网关不采集 HTTP 认证头，且正文脱敏交由下游专门服务处理，不再因请求头长度触发 credential_limit 丢弃。
-func (c *capture) addSecrets(_ ...string) {}
+// addSecrets keeps observed credentials in memory only, so captured bodies can
+// be checked before archiving. Repeated headers do not consume additional slots.
+func (c *capture) addSecrets(values ...string) {
+	for _, value := range values {
+		if value == "" || slices.Contains(c.record.secrets, value) {
+			continue
+		}
+		if len(value) > maxCredentialBytes || len(c.record.secrets) >= maxCredentials {
+			c.breakLocked("credential_limit")
+			return
+		}
+		c.record.secrets = append(c.record.secrets, value)
+	}
+}
 
 func Start(ctx context.Context, provider, model, protocol, boundary string, credentials ...string) *Attempt {
 	c := session(ctx)
@@ -133,7 +178,8 @@ func Start(ctx context.Context, provider, model, protocol, boundary string, cred
 		return nil
 	}
 	ordinal := len(c.record.Attempts) + c.record.Omitted + 1
-	c.final = c.snap.matchModel(provider, model)
+	batchModel := c.snap.matchModel(provider, model)
+	c.final = batchModel != ""
 	if !c.final {
 		c.record.Omitted++
 		return nil
@@ -154,7 +200,7 @@ func Start(ctx context.Context, provider, model, protocol, boundary string, cred
 	if c.broken != "" {
 		return nil
 	}
-	a := &Attempt{capture: c, Ordinal: ordinal, Provider: provider, Model: model, Protocol: protocol, Boundary: boundary}
+	a := &Attempt{capture: c, batchModel: batchModel, Ordinal: ordinal, Provider: provider, Model: model, Protocol: protocol, Boundary: boundary}
 	c.record.Attempts = append(c.record.Attempts, a)
 	return a
 }

@@ -48,9 +48,6 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 		}
 		ctx := request.Context()
 		requestID, _ := ctx.Value(ctxkey.RequestID).(string)
-		if requestID == "" {
-			requestID, _ = ctx.Value(ctxkey.ClientRequestID).(string)
-		}
 		if request.Method == http.MethodGet {
 			ctx = rawdata.SocketScope(ctx, *apiKey.GroupID, subject.UserID, requestID, apiKey.Key)
 			defer rawdata.FinishSocketTurn(ctx)

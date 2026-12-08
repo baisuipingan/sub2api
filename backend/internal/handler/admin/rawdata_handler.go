@@ -123,6 +123,8 @@ func (h *RawdataHandler) Download(c *gin.Context) {
 	contentType := "application/json"
 	if strings.HasSuffix(filename, ".zip") {
 		contentType = "application/zip"
+	} else if strings.HasSuffix(filename, ".jsonl") {
+		contentType = "application/x-ndjson"
 	}
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	c.Header("Content-Type", contentType)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,14 +13,24 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/google/uuid"
+)
+
+const (
+	rawdataS3MultipartThreshold = 64 << 20
+	rawdataS3PartSize           = 16 << 20
+	rawdataS3MaxParts           = 10_000
+	rawdataS3MaxKeyBytes        = 1024
 )
 
 type rawdataS3Store struct {
@@ -37,7 +48,7 @@ func NewRawdataS3Store(ctx context.Context, cfg service.RawdataS3Config) (servic
 		MaxIdleConnsPerHost: 2,
 		IdleConnTimeout:     45 * time.Second,
 		TLSHandshakeTimeout: 5 * time.Second,
-		// 适配 256 MiB 大文件单次上传后对象存储落盘校验的响应头等待时长
+		// Allow the object store to verify uploaded bytes before responding.
 		ResponseHeaderTimeout: 120 * time.Second,
 	}
 	httpClient := &http.Client{
@@ -60,31 +71,90 @@ func (s *rawdataS3Store) Close() {
 }
 
 func (s *rawdataS3Store) Upload(ctx context.Context, filename, filePath, checksum string) error {
+	key, ok := s.objectKey(filename)
+	if !ok {
+		return rawdata.ErrUploadRejected
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return errors.New("spool_file_unavailable")
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		return errors.New("spool_file_unavailable")
 	}
 	contentType := "application/json"
-	if strings.HasSuffix(filename, ".zip") {
+	switch path.Ext(filename) {
+	case ".zip":
 		contentType = "application/zip"
+	case ".jsonl":
+		contentType = "application/x-ndjson"
 	}
-	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(s.bucket), Key: aws.String(path.Join(s.prefix, filename)),
-		Body: file, ContentLength: aws.Int64(info.Size()), ContentType: aws.String(contentType),
-		Metadata: map[string]string{"sha256": checksum},
-	})
+	bucket := aws.String(s.bucket)
+	metadata := map[string]string{"sha256": checksum}
+	if info.Size() >= rawdataS3MultipartThreshold {
+		err = s.uploadMultipart(ctx, file, info.Size(), bucket, aws.String(key), aws.String(contentType), metadata)
+	} else {
+		_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: bucket, Key: aws.String(key), Body: file, ContentLength: aws.Int64(info.Size()),
+			ContentType: aws.String(contentType), Metadata: metadata,
+		})
+	}
 	if err != nil {
 		if rawdataS3UploadRejected(err) {
 			return rawdata.ErrUploadRejected
 		}
-		return errors.New("s3_put_object_failed")
+		return errors.New("s3_upload_failed")
 	}
 	return nil
+}
+
+func (s *rawdataS3Store) uploadMultipart(ctx context.Context, file *os.File, size int64, bucket, key, contentType *string, metadata map[string]string) error {
+	start, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: bucket, Key: key, ContentType: contentType, Metadata: metadata,
+	})
+	if err != nil {
+		return err
+	}
+	if aws.ToString(start.UploadId) == "" {
+		return errors.New("s3 multipart response missing upload id")
+	}
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = s.client.AbortMultipartUpload(abortCtx, &s3.AbortMultipartUploadInput{
+			Bucket: bucket, Key: key, UploadId: start.UploadId,
+		})
+	}()
+
+	partSize := max(rawdataS3PartSize, (size-1)/rawdataS3MaxParts+1)
+	parts := make([]types.CompletedPart, 0, (size-1)/partSize+1)
+	for offset := int64(0); offset < size; offset += partSize {
+		partNumber := aws.Int32(int32(len(parts) + 1))
+		length := min(partSize, size-offset)
+		out, err := s.client.UploadPart(ctx, &s3.UploadPartInput{
+			Bucket: bucket, Key: key, UploadId: start.UploadId, PartNumber: partNumber,
+			Body: io.NewSectionReader(file, offset, length), ContentLength: aws.Int64(length),
+		})
+		if err != nil {
+			return err
+		}
+		if aws.ToString(out.ETag) == "" {
+			return errors.New("s3 multipart response missing part etag")
+		}
+		parts = append(parts, types.CompletedPart{PartNumber: partNumber, ETag: out.ETag})
+	}
+	_, err = s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: bucket, Key: key, UploadId: start.UploadId,
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	})
+	completed = err == nil
+	return err
 }
 
 func rawdataS3UploadRejected(err error) bool {
@@ -167,24 +237,18 @@ func (s *rawdataS3Store) listPrefix() string {
 	return trimmed + "/"
 }
 
-// List 列举当前前缀下所有 .json / .zip 批次对象（自动跳过 .probe/ 与子目录），按修改时间倒序返回。
+// List 返回当前前缀下最近修改的原始数据文件，包含旧批次和按日期与模型归档的 JSONL。
 func (s *rawdataS3Store) List(ctx context.Context, limit int) ([]service.RawdataS3Object, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
 	prefix := s.listPrefix()
-	objects := make([]service.RawdataS3Object, 0)
-	var token *string
-	for len(objects) < limit {
-		input := &s3.ListObjectsV2Input{
-			Bucket:            aws.String(s.bucket),
-			MaxKeys:           aws.Int32(int32(min(1000, max(100, limit)))),
-			ContinuationToken: token,
-		}
-		if prefix != "" {
-			input.Prefix = aws.String(prefix)
-		}
-		out, err := s.client.ListObjectsV2(ctx, input)
+	objects := make([]service.RawdataS3Object, 0, limit)
+	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1000),
+	}, func(options *s3.ListObjectsV2PaginatorOptions) { options.StopOnDuplicateToken = true })
+	for pages.HasMorePages() {
+		out, err := pages.NextPage(ctx)
 		if err != nil {
 			if rawdataS3IsForbidden(err) {
 				return nil, service.ErrRawdataS3Forbidden
@@ -193,8 +257,8 @@ func (s *rawdataS3Store) List(ctx context.Context, limit int) ([]service.Rawdata
 		}
 		for _, item := range out.Contents {
 			key := aws.ToString(item.Key)
-			rel := strings.TrimPrefix(key, prefix)
-			if !validRawdataS3Filename(rel) {
+			rel, matches := strings.CutPrefix(key, prefix)
+			if !matches || len(key) > rawdataS3MaxKeyBytes || !validRawdataS3Filename(rel) {
 				continue
 			}
 			var modified time.Time
@@ -207,27 +271,26 @@ func (s *rawdataS3Store) List(ctx context.Context, limit int) ([]service.Rawdata
 				Bytes:        aws.ToInt64(item.Size),
 				LastModified: modified,
 			})
-			if len(objects) >= limit {
-				break
+		}
+		// S3 lists by key. Keep the newest objects across every page with
+		// bounded memory, including when date folders sort oldest first.
+		slices.SortFunc(objects, func(a, b service.RawdataS3Object) int {
+			if latest := b.LastModified.Compare(a.LastModified); latest != 0 {
+				return latest
 			}
-		}
-		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
-			break
-		}
-		token = out.NextContinuationToken
+			return strings.Compare(a.Key, b.Key)
+		})
+		objects = objects[:min(limit, len(objects))]
 	}
-	slices.SortFunc(objects, func(a, b service.RawdataS3Object) int {
-		return b.LastModified.Compare(a.LastModified)
-	})
 	return objects, nil
 }
 
-// Delete 删除当前前缀下指定的 .json / .zip 批次对象。
+// Delete 删除当前前缀下的指定原始数据文件，参数为前缀相对路径。
 func (s *rawdataS3Store) Delete(ctx context.Context, filename string) error {
-	if !validRawdataS3Filename(filename) {
+	key, ok := s.objectKey(filename)
+	if !ok {
 		return errors.New("invalid rawdata s3 filename")
 	}
-	key := path.Join(s.prefix, filename)
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
@@ -241,11 +304,39 @@ func (s *rawdataS3Store) Delete(ctx context.Context, filename string) error {
 	return err
 }
 
+func (s *rawdataS3Store) objectKey(filename string) (string, bool) {
+	key := s.listPrefix() + filename
+	return key, len(key) <= rawdataS3MaxKeyBytes && validRawdataS3Filename(filename)
+}
+
 func validRawdataS3Filename(name string) bool {
-	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || name == "." || name == ".." {
+	if !utf8.ValidString(name) || strings.Contains(name, "\\") || strings.ContainsFunc(name, unicode.IsControl) {
 		return false
 	}
-	return strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".zip")
+	date, remainder, nested := strings.Cut(name, "/")
+	if !nested {
+		return strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".zip")
+	}
+	model, filename, ok := strings.Cut(remainder, "/")
+	if !ok || len(date) != len(time.DateOnly) || !strings.HasSuffix(filename, ".jsonl") {
+		return false
+	}
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return false
+	}
+	return validRawdataS3Segment(model) && validRawdataS3Segment(strings.TrimSuffix(filename, ".jsonl"))
+}
+
+func validRawdataS3Segment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." {
+		return false
+	}
+	for _, ch := range segment {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("._-~", ch)) {
+			return false
+		}
+	}
+	return true
 }
 
 func rawdataS3IsForbidden(err error) bool {

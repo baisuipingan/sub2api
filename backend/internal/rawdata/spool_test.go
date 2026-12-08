@@ -1,16 +1,105 @@
 package rawdata
 
 import (
+	"archive/zip"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
+func TestConcurrentModelArchivesShareSpoolLimits(t *testing.T) {
+	s, err := openSpool(filepath.Join(t.TempDir(), "spool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.lock.Close() }()
+	create := func(model string) *batchWriter {
+		t.Helper()
+		w, err := s.create(Config{ArchiveFormat: "zip", RetentionHours: 24}, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(w.abort)
+		return w
+	}
+	appendRecord := func(w *batchWriter) {
+		t.Helper()
+		entry := record{Started: time.Now(), Attempts: []*Attempt{{Model: w.model}}}
+		bytes, err := measureRecord(&entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.append(&entry, bytes); err != nil {
+			t.Fatal(err)
+		}
+		if w.zipEntry.Writer != nil {
+			t.Fatal("idle archive retained a deflate encoder")
+		}
+	}
+	a, b := create("a"), create("b")
+	appendRecord(a)
+	appendRecord(b)
+	appendRecord(a)
+	size, count, _, _, progress := s.stats()
+	if size != a.size+b.size || count != 3 || !maps.Equal(progress, map[string]int{"a": 2, "b": 1}) {
+		t.Fatalf("bad aggregate open usage: bytes=%d count=%d models=%v", size, count, progress)
+	}
+	s.bytes = (1 << 30) - size - 100
+	if !s.capacity(100, 1, false) || s.capacity(101, 1, false) {
+		t.Fatal("the disk quota did not include both open archives")
+	}
+	s.bytes = 0
+	for i := 0; i < maxSpoolFiles-2; i++ {
+		s.tombstones[fmt.Sprint(i)] = 0
+	}
+	if !s.capacity(1, 1, false) || s.capacity(1, 1, true) {
+		t.Fatal("adding to an existing archive and opening a new file must account for different file slots")
+	}
+	clear(s.tombstones)
+	if err := a.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.publish(); err != nil {
+		t.Fatal(err)
+	}
+	size, count, _, _, progress = s.stats()
+	if size != a.Bytes+b.size || count != 1 || !maps.Equal(progress, map[string]int{"b": 1}) {
+		t.Fatalf("publishing one archive changed the other's usage: bytes=%d count=%d models=%v", size, count, progress)
+	}
+	b.abort()
+	if size, count, _, _, progress := s.stats(); size != a.Bytes || count != 0 || len(progress) != 0 {
+		t.Fatalf("aborting another writer affected sealed data: bytes=%d count=%d models=%v", size, count, progress)
+	}
+	archive, err := zip.OpenReader(filepath.Join(s.dir, a.ID, a.Filename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = archive.Close() }()
+	if len(archive.File) != 2 {
+		t.Fatalf("unexpected number of entries: %d", len(archive.File))
+	}
+	for _, file := range archive.File {
+		r, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil || !json.Valid(body) {
+			t.Fatalf("unreadable ZIP entry %s: %v", file.Name, err)
+		}
+	}
+}
+
 func writeSpoolTestBatch(t *testing.T, s *spool, destination string) Batch {
 	t.Helper()
-	b, err := s.create(Config{Version: 1, RetentionHours: 24, Destination: destination})
+	b, err := s.create(Config{Version: 1, RetentionHours: 24, Destination: destination}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +159,7 @@ func TestSpoolDeletionIsRecoveredWithoutReopeningBatch(t *testing.T) {
 	if _, err := os.Stat(tombstone); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("startup did not reap tombstone: %v", err)
 	}
-	if bytes, _, _, _ := resumed.stats(); bytes != 0 {
+	if bytes, _, _, _, _ := resumed.stats(); bytes != 0 {
 		t.Fatalf("reaped tombstone still consumes the spool budget: %d", bytes)
 	}
 }
@@ -93,7 +182,7 @@ func TestSpoolExpirationHidesRetainedBatchUntilCleanup(t *testing.T) {
 	if _, err := s.open(batch.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired batch could be downloaded: %v", err)
 	}
-	bytes, _, pending, uploaded := s.stats()
+	bytes, _, pending, uploaded, _ := s.stats()
 	if bytes != batch.Bytes || pending != 0 || uploaded != 0 {
 		t.Fatalf("physical usage or visible counts incorrect: %d %d %d", bytes, pending, uploaded)
 	}

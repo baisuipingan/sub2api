@@ -35,6 +35,7 @@
         class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
       />
       <input
+        :id="inputId"
         v-model="searchQuery"
         type="text"
         autocomplete="off"
@@ -88,6 +89,7 @@ import Icon from "@/components/icons/Icon.vue";
 
 const props = defineProps<{
   modelValue: number[];
+  inputId?: string;
 }>();
 
 const emit = defineEmits<{

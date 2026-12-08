@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { apiClient } from '../client'
 import type { BackupS3Config } from './backup'
 
@@ -9,11 +10,11 @@ export type RawdataS3Config = Omit<RawdataS3Input, 'secret_access_key'> & {
 interface RawdataSettings {
   enabled: boolean
   group_ids: number[]
-  user_scope: 'all' | 'selected'
+  user_scope: 'all' | 'excluded' | 'selected'
   user_ids: number[]
   model_allowlist: string[]
   records_per_file: number
-  archive_format?: 'json' | 'zip'
+  archive_format?: 'json' | 'zip' | 'jsonl'
   retention_hours: number
   pause_upload: boolean
   storage_mode: 'local' | 's3'
@@ -70,6 +71,7 @@ export interface RawdataStatus {
     queue_depth: number
     saved: number
     open_records?: number
+    open_records_by_model?: Record<string, number>
     dropped: Record<string, number> | null
     spool_bytes: number
     cleanup_failures?: number
@@ -131,7 +133,7 @@ export async function listBatches(): Promise<RawdataBatchList> {
 
 export async function downloadBatch(id: string, filename = ''): Promise<Blob> {
   const { data } = await apiClient.get<ArrayBuffer>(`${resource}/batches/${encodeURIComponent(id)}/download`, {
-    // 适配最大 100 MiB 的大包下载，取消默认 30 秒 Axios 超时限制
+    // Legacy and small archives can use the browser's normal download flow.
     timeout: 0,
     responseType: 'arraybuffer',
     transformResponse: [(data: unknown, _headers, status) => {
@@ -148,8 +150,50 @@ export async function downloadBatch(id: string, filename = ''): Promise<Blob> {
       }
     }],
   })
-  const mimeType = filename.endsWith('.zip') ? 'application/zip' : 'application/json'
+  const mimeType = filename.endsWith('.zip') ? 'application/zip' : filename.endsWith('.jsonl') ? 'application/x-ndjson' : 'application/json'
   return new Blob([data], { type: mimeType })
+}
+
+// Decode only bounded error bodies so the common response interceptor can
+// process 401 refresh and step-up 2FA normally, even on streamed downloads.
+async function readStreamError(stream: ReadableStream<Uint8Array>): Promise<unknown> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let bytes = 0
+  let body = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) return JSON.parse(body + decoder.decode())
+      bytes += value.byteLength
+      if (bytes > 64 * 1024) return undefined
+      body += decoder.decode(value, { stream: true })
+    }
+  } catch {
+    return undefined
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
+export async function downloadBatchStream(id: string): Promise<ReadableStream<Uint8Array>> {
+  const fetchAdapter = axios.getAdapter('fetch')
+  const { data } = await apiClient.get<ReadableStream<Uint8Array>>(`${resource}/batches/${encodeURIComponent(id)}/download`, {
+    timeout: 0,
+    responseType: 'stream',
+    adapter: async config => {
+      try {
+        return await fetchAdapter(config)
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.data?.getReader) {
+          error.response.data = await readStreamError(error.response.data)
+        }
+        throw error
+      }
+    },
+  })
+  return data
 }
 
 export async function deleteBatch(id: string): Promise<void> {

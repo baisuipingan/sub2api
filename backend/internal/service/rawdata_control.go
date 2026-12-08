@@ -186,10 +186,7 @@ func (s *RawdataControl) Close() {
 		return
 	}
 	s.cancel()
-	select {
-	case <-s.done:
-	case <-time.After(3 * time.Second):
-	}
+	<-s.done
 }
 
 func (s *RawdataControl) run(ctx context.Context) {
@@ -332,7 +329,7 @@ func (s *RawdataControl) BatchDeleteLocal(ctx context.Context, ids []string, del
 				continue
 			}
 			delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := store.Delete(delCtx, batch.Filename)
+			err := store.Delete(delCtx, batch.RemoteName())
 			cancel()
 			if err != nil {
 				if res.S3Failed == nil {
@@ -514,9 +511,16 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	next := current
 	next.Version++
 	next.Enabled = req.Enabled
-	next.GroupIDs, next.UserScope, next.UserIDs = req.GroupIDs, req.UserScope, req.UserIDs
+	next.GroupIDs = req.GroupIDs
+	if req.UserScope != "" && req.UserScope != current.UserScope {
+		next.UserScope = req.UserScope
+		next.UserIDs = nil
+	}
+	if req.UserIDs != nil {
+		next.UserIDs = req.UserIDs
+	}
 	next.ModelAllowlist = req.ModelAllowlist
-	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = req.RecordsPerFile, req.ArchiveFormat, req.RetentionHours
+	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = req.RecordsPerFile, "jsonl", req.RetentionHours
 	if req.LocalQuotaGiB != nil {
 		next.LocalQuotaGiB = *req.LocalQuotaGiB
 	}
@@ -637,7 +641,7 @@ type rawdataConfigQuerier interface {
 
 func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataStoredConfig, error) {
 	cfg := rawdataStoredConfig{RawdataConfigView: RawdataConfigView{
-		Version: 1, UserScope: "all", RecordsPerFile: 100, ArchiveFormat: "zip", RetentionHours: 24, StorageMode: "local",
+		Version: 1, UserScope: rawdata.UserScopeAll, RecordsPerFile: 100, ArchiveFormat: "jsonl", RetentionHours: 24, StorageMode: "local",
 		LocalQuotaGiB: rawdata.DefaultLocalQuotaGiB,
 	}}
 	var body string
@@ -651,9 +655,7 @@ func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataSto
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		return cfg, err
 	}
-	if cfg.ArchiveFormat == "" {
-		cfg.ArchiveFormat = "zip"
-	}
+	cfg.ArchiveFormat = "jsonl"
 	cfg.S3.SecretAccessKey = ""
 	cfg.S3.SecretAccessKeyConfigured = false
 	return cfg, nil
@@ -676,7 +678,7 @@ func uniqueRawdataIDs(ids []int64) []int64 {
 
 func validateRawdataScope(ctx context.Context, tx *sql.Tx, cfg rawdata.Config) error {
 	userIDs := []int64{}
-	if cfg.UserScope == "selected" {
+	if cfg.UserScope == rawdata.UserScopeSelected || cfg.UserScope == rawdata.UserScopeExcluded {
 		userIDs = cfg.UserIDs
 	}
 	var groupCount, userCount int
@@ -696,9 +698,7 @@ func validateRawdataScope(ctx context.Context, tx *sql.Tx, cfg rawdata.Config) e
 
 func (cfg rawdataStoredConfig) public() RawdataConfigView {
 	view := cfg.RawdataConfigView
-	if view.ArchiveFormat == "" {
-		view.ArchiveFormat = "zip"
-	}
+	view.ArchiveFormat = "jsonl"
 	view.GroupIDs = append([]int64{}, view.GroupIDs...)
 	view.UserIDs = append([]int64{}, view.UserIDs...)
 	view.ModelAllowlist = append([]string{}, view.ModelAllowlist...)
@@ -711,7 +711,7 @@ func (cfg rawdataStoredConfig) runtime() rawdata.Config {
 	runtime := rawdata.Config{
 		Version: cfg.Version, Enabled: cfg.Enabled, GroupIDs: cfg.GroupIDs, UserScope: cfg.UserScope,
 		UserIDs: cfg.UserIDs, ModelAllowlist: cfg.ModelAllowlist, RecordsPerFile: cfg.RecordsPerFile,
-		ArchiveFormat: cfg.ArchiveFormat, RetentionHours: cfg.RetentionHours, LocalQuotaGiB: cfg.LocalQuotaGiB,
+		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours, LocalQuotaGiB: cfg.LocalQuotaGiB,
 		PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
 	}
 	if cfg.StorageMode == "s3" {

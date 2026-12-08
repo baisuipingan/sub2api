@@ -3,16 +3,61 @@ package rawdata
 import (
 	"archive/zip"
 	"bufio"
+	"compress/flate"
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
 
+// archive/zip closes the preceding entry when the next one begins. Close
+// its compressor on append so idle models do not each hold a deflate buffer.
+var zipEntryPool sync.Pool
+
+type zipEntryDeflater struct{ *flate.Writer }
+
+func (b *batchWriter) newZipEntry(out io.Writer) (io.WriteCloser, error) {
+	encoder, ok := zipEntryPool.Get().(*flate.Writer)
+	if ok {
+		encoder.Reset(out)
+	} else {
+		var err error
+		encoder, err = flate.NewWriter(out, 5) // archive/zip's default level
+		if err != nil {
+			return nil, err
+		}
+	}
+	b.zipEntry = &zipEntryDeflater{encoder}
+	return b.zipEntry, nil
+}
+
+func (entry *zipEntryDeflater) Close() error {
+	if entry.Writer == nil {
+		return nil
+	}
+	err := entry.Writer.Close()
+	zipEntryPool.Put(entry.Writer)
+	entry.Writer = nil
+	return err
+}
+
 func (b *batchWriter) append(entry *record, expected int64) error {
-	if b.zipWriter != nil {
+	if b.config.ArchiveFormat == "jsonl" {
+		out := bufio.NewWriterSize(io.MultiWriter(b.file, b.digest), 16<<10)
+		if err := writeRecord(out, entry); err != nil {
+			return err
+		}
+		if err := out.WriteByte('\n'); err != nil {
+			return err
+		}
+		if err := out.Flush(); err != nil {
+			return err
+		}
+		b.size += expected + 1
+	} else if b.zipWriter != nil {
 		// ZIP 模式：每次调用作为压缩包内一个独立的 .json 文件（纯 JSON 对象而非数组）
 		header := &zip.FileHeader{
 			Name:     fmt.Sprintf("%04d_%s.json", b.Records+1, entry.ID),
@@ -31,6 +76,9 @@ func (b *batchWriter) append(entry *record, expected int64) error {
 			return err
 		}
 		if err := out.Flush(); err != nil {
+			return err
+		}
+		if err := b.zipEntry.Close(); err != nil {
 			return err
 		}
 		if err := b.zipWriter.Flush(); err != nil {
@@ -59,11 +107,8 @@ func (b *batchWriter) append(entry *record, expected int64) error {
 		b.size += expected
 	}
 	b.Records++
-	b.Models[entry.Attempts[len(entry.Attempts)-1].Model]++
-	b.spool.mu.Lock()
-	b.spool.openSize = b.size
-	b.spool.openRecords = b.Records
-	b.spool.mu.Unlock()
+	b.Models[b.model]++
+	b.updateOpenUsage()
 	return nil
 }
 

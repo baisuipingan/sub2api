@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
@@ -23,7 +24,8 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
 	})
 
-	scope := rawdata.SocketScope(context.Background(), 42, 1, "client-correlation", "fake-sensitive-key")
+	base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "client-correlation")
+	scope := rawdata.SocketScope(base, 42, 1, "gateway-correlation", "fake-sensitive-key")
 	socket := &rawdataTestSocket{}
 	conn := &openAIWSRawdataFrameConn{
 		FrameConn: socket, scope: scope, provider: "openai",
@@ -75,15 +77,24 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 	var batch []struct {
-		Attempts []struct {
-			Request  []string
-			Response []string
+		RequestID       string `json:"request_id"`
+		ClientRequestID string `json:"client_request_id"`
+		Attempts        []struct {
+			Request    []string
+			Response   []string
+			ResponseID string `json:"response_id"`
 		}
 	}
 	require.NoError(t, json.NewDecoder(file).Decode(&batch))
 	require.Len(t, batch, 2)
 	require.Len(t, batch[0].Attempts, 1)
 	require.Len(t, batch[1].Attempts, 1)
+	for _, entry := range batch {
+		require.Equal(t, "gateway-correlation", entry.RequestID)
+		require.Equal(t, "client-correlation", entry.ClientRequestID)
+	}
+	require.Equal(t, "resp_1", batch[0].Attempts[0].ResponseID)
+	require.Equal(t, "resp_2", batch[1].Attempts[0].ResponseID)
 	require.Equal(t, []string{firstRequest}, batch[0].Attempts[0].Request)
 	require.Equal(t, []string{firstResponse}, batch[0].Attempts[0].Response)
 	require.Equal(t, []string{secondRequest}, batch[1].Attempts[0].Request)
