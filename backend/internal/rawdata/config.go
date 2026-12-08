@@ -45,7 +45,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		cfg.LocalQuotaGiB = DefaultLocalQuotaGiB
 	}
 	if cfg.LocalQuotaGiB < 1 || cfg.LocalQuotaGiB > MaxLocalQuotaGiB {
-		return Config{}, fmt.Errorf("Rawdata local quota must be between 1 and %d GiB", MaxLocalQuotaGiB)
+		return Config{}, fmt.Errorf("rawdata local quota must be between 1 and %d GiB", MaxLocalQuotaGiB)
 	}
 	if cfg.ArchiveFormat == "" {
 		cfg.ArchiveFormat = "zip"
