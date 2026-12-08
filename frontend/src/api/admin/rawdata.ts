@@ -21,11 +21,13 @@ interface RawdataSettings {
 
 export interface RawdataConfig extends RawdataSettings {
   version: number
+  local_quota_gib?: number
   s3?: RawdataS3Config | null
 }
 
 export interface RawdataConfigUpdate extends RawdataSettings {
   expected_version: number
+  local_quota_gib: number
   clear_secret_access_key?: boolean
   s3?: RawdataS3Input
 }
@@ -81,7 +83,7 @@ export interface RawdataBatch {
   id: string
   filename: string
   created_at: string
-  expires_at: string
+  expires_at?: string
   records: number
   bytes: number
   models: Record<string, number>
@@ -129,7 +131,7 @@ export async function listBatches(): Promise<RawdataBatchList> {
 
 export async function downloadBatch(id: string, filename = ''): Promise<Blob> {
   const { data } = await apiClient.get<ArrayBuffer>(`${resource}/batches/${encodeURIComponent(id)}/download`, {
-    // 适配最大 256 MiB 的大包下载，取消默认 30 秒 Axios 超时限制
+    // 适配最大 100 MiB 的大包下载，取消默认 30 秒 Axios 超时限制
     timeout: 0,
     responseType: 'arraybuffer',
     transformResponse: [(data: unknown, _headers, status) => {

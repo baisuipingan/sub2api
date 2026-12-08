@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,6 +107,47 @@ func TestCaptureScopeBatchAndPreservesOriginalBody(t *testing.T) {
 	if first.Requested != "test-alias" || first.Omitted != 1 || len(first.Attempts) != 1 ||
 		first.Attempts[0].Ordinal != 2 || first.Attempts[0].Request != request || first.Attempts[0].Response != response {
 		t.Fatalf("upstream text was rewritten or correlated incorrectly %+v", first)
+	}
+}
+
+func TestCaptureAcceptsPayloadAboveFormerEightMiBLimit(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	cfg.RecordsPerFile = 1
+	manager.Configure(cfg)
+
+	payload := strings.Repeat("a", 9<<20)
+	request := []byte(`{"input":"` + payload + `"}`)
+	ctx := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
+	attempt.Request(request)
+	attempt.RequestEnd()
+	attempt.Response([]byte(`{"ok":true}`))
+	attempt.End(200, "eof")
+	Finish(ctx)
+
+	waitUntil(t, func() bool { return manager.Stats().Saved == 1 })
+	batch := manager.Batches()[0]
+	if batch.Bytes <= 8<<20 || batch.Bytes > maxBatchBytes {
+		t.Fatalf("unexpected file size for 9 MiB capture: %d", batch.Bytes)
+	}
+}
+
+func TestCaptureEnforcesConfiguredPayloadCeiling(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	manager.Configure(cfg)
+	ctx := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
+	c := attempt.capture
+	c.mu.Lock()
+	c.record.size = maxCall
+	c.mu.Unlock()
+	attempt.Request([]byte("x"))
+	Finish(ctx)
+	waitUntil(t, func() bool { return manager.Stats().Dropped["payload_limit"] == 1 })
+	if manager.Stats().Saved != 0 {
+		t.Fatal("an over-limit capture was saved")
 	}
 }
 
@@ -233,6 +275,42 @@ func TestCaptureConfigChangeInvalidatesOldSamples(t *testing.T) {
 	Finish(resumed)
 }
 
+func TestChangingLocalQuotaPreservesExistingBatches(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	cfg.RecordsPerFile = 1
+	manager.Configure(cfg)
+	captureCall := func() {
+		ctx := manager.Begin(t.Context(), 12, 9, "", "", "")
+		sendAttempt(ctx, "openai", "gpt-6-astra", "{}", "{}")
+		Finish(ctx)
+	}
+	captureCall()
+	waitUntil(t, func() bool { return manager.Stats().Saved == 1 })
+	batch := manager.Batches()[0]
+
+	// Simulate existing disk usage without writing GiBs of test data.
+	manager.spool.mu.Lock()
+	manager.spool.bytes = 2 << 30
+	manager.spool.mu.Unlock()
+	cfg.Version++
+	cfg.LocalQuotaGiB = 1
+	manager.Configure(cfg)
+	captureCall()
+	waitUntil(t, func() bool { return manager.Stats().Dropped["spool_full"] == 1 })
+	file, err := manager.OpenBatch(batch.ID)
+	if err != nil {
+		t.Fatalf("lowering the quota removed an existing batch: %v", err)
+	}
+	_ = file.Close()
+
+	cfg.Version++
+	cfg.LocalQuotaGiB = 3
+	manager.Configure(cfg)
+	captureCall()
+	waitUntil(t, func() bool { return manager.Stats().Saved == 2 })
+}
+
 func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	dir := t.TempDir()
 	manager := testManager(t, dir, nil)
@@ -276,6 +354,40 @@ func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	if got := <-calls; got != "original" {
 		t.Fatalf("upload used %s", got)
 	}
+	waitUntil(t, func() bool { return resumed.Stats().SpoolBytes == 0 })
+	if _, err := os.Stat(filepath.Join(dir, "spool", batch.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("successful upload left a local archive: %v", err)
+	}
+}
+
+func TestS3StagingPressureUploadsPartialBatch(t *testing.T) {
+	manager := testManager(t, t.TempDir(), func(context.Context, string, string, string, string) error {
+		return nil
+	})
+	cfg := testConfig()
+	cfg.Destination = "s3"
+	cfg.RecordsPerFile = 100
+	cfg.LocalQuotaGiB = 1
+	manager.Configure(cfg)
+	collect := func() {
+		ctx := manager.Begin(t.Context(), 12, 9, "", "", "")
+		sendAttempt(ctx, "openai", "gpt-6-astra", "{}", "{}")
+		Finish(ctx)
+	}
+	collect()
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
+	// Simulate space for one small record and its JSON delimiters, but not two.
+	manager.spool.mu.Lock()
+	occupied := (int64(1) << 30) - manager.spool.openSize - 32
+	manager.spool.bytes = occupied
+	manager.spool.mu.Unlock()
+	collect()
+	waitUntil(t, func() bool {
+		s := manager.Stats()
+		return s.Uploaded == 1 && s.Saved == 1 && s.Dropped["spool_full"] == 1 && s.SpoolBytes == occupied
+	})
+	collect()
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
 }
 
 func TestCollectorDoesNotAllocateWhenDisabledOrOutOfScope(t *testing.T) {

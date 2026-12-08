@@ -348,7 +348,6 @@ func (m *Manager) run() {
 			}
 			reply <- flushed
 		case <-ticker.C:
-			// 不再按 1 分钟强制切包，只在凑满 records_per_file、达到单文件字节上限、配置变化或手动封存时封存。
 			if current != nil && !m.accepts(current.Version) {
 				m.finishBatch(current, false)
 				current = nil
@@ -383,8 +382,13 @@ func (m *Manager) consume(writer *batchWriter, item *queuedRecord) *batchWriter 
 		m.finishBatch(writer, false)
 		writer = nil
 	}
-	if !m.spool.capacity(encodedSize + 3) {
+	if !m.spool.capacity(encodedSize+3, item.config.LocalQuotaGiB) {
 		m.drop("spool_full")
+		// Seal what already fits so the uploader can release staging space.
+		if writer != nil && writer.Destination != "" {
+			m.finishBatch(writer, false)
+			return nil
+		}
 		return writer
 	}
 	if writer == nil {
@@ -515,7 +519,7 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 		m.uploadMu.Unlock()
 		return errUploadPaused
 	}
-	// 允许 256 MiB 大包最长上传 600 秒，失败由外层指数退避队列持续重试
+	// 允许 100 MiB 大包最长上传 600 秒，失败由外层指数退避队列持续重试
 	ctx, cancel := context.WithTimeout(m.ctx, 600*time.Second)
 	m.uploadCancel = cancel
 	m.uploadMu.Unlock()

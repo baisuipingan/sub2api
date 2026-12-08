@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-func writeSpoolTestBatch(t *testing.T, s *spool) Batch {
+func writeSpoolTestBatch(t *testing.T, s *spool, destination string) Batch {
 	t.Helper()
-	b, err := s.create(Config{Version: 1, RetentionHours: 24, Destination: "test"})
+	b, err := s.create(Config{Version: 1, RetentionHours: 24, Destination: destination})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestSpoolDeletionIsRecoveredWithoutReopeningBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.lock.Close() })
-	batch := writeSpoolTestBatch(t, s)
+	batch := writeSpoolTestBatch(t, s, "")
 	if err := s.remove(batch.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestSpoolExpirationHidesRetainedBatchUntilCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.lock.Close() }()
-	batch := writeSpoolTestBatch(t, s)
+	batch := writeSpoolTestBatch(t, s, "")
 	if _, _, err := s.retain(batch.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestSpoolRetainsExpiredBatchForCleanupRetryOnRenameFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.lock.Close() }()
-	batch := writeSpoolTestBatch(t, s)
+	batch := writeSpoolTestBatch(t, s, "")
 	batch.ExpiresAt = time.Now().Add(-time.Minute)
 	s.items[batch.ID] = batch
 	blocking := filepath.Join(s.dir, batch.ID+deletedSuffix)
@@ -134,5 +134,60 @@ func TestSpoolRetainsExpiredBatchForCleanupRetryOnRenameFailure(t *testing.T) {
 	s.expire(time.Now())
 	if s.exists(batch.ID) || len(s.tombstones) != 0 {
 		t.Fatal("expired batch did not recover on the next cleanup tick")
+	}
+}
+
+func TestSpoolKeepsPendingUploadsBeyondLocalRetention(t *testing.T) {
+	s, err := openSpool(filepath.Join(t.TempDir(), "spool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.lock.Close() }()
+	batch := writeSpoolTestBatch(t, s, "s3")
+	s.expire(batch.ExpiresAt.Add(time.Hour))
+	if items := s.list(); len(items) != 1 || !items[0].ExpiresAt.IsZero() {
+		t.Fatalf("pending upload lost or displayed a local expiry: %+v", items)
+	}
+	if ids := s.uploadable("s3"); len(ids) != 1 || ids[0] != batch.ID {
+		t.Fatalf("pending batch unavailable for upload: %v", ids)
+	}
+}
+
+func TestSpoolRecoversCleanupAfterConfirmedUpload(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.lock.Close() })
+	legacy := writeSpoolTestBatch(t, s, "s3")
+	if err := writeSynced(filepath.Join(dir, legacy.ID, uploadedMarker), nil); err != nil {
+		t.Fatal(err)
+	}
+	batch := writeSpoolTestBatch(t, s, "s3")
+	if _, _, err := s.retain(batch.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.markUploaded(batch.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.expire(time.Now())
+	if !s.exists(batch.ID) {
+		t.Fatal("removed an archive still held by the upload worker")
+	}
+	if err := s.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resumed.lock.Close() }()
+	if items := resumed.list(); len(items) != 1 || items[0].ID != legacy.ID || items[0].Status != "uploaded" {
+		t.Fatalf("unexpected archives after restart: %+v", items)
+	}
+	if _, err := os.Stat(filepath.Join(dir, batch.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("confirmed upload did not free disk on restart: %v", err)
 	}
 }

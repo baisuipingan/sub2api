@@ -23,12 +23,14 @@ import (
 )
 
 const (
-	// 单批次最大 256 MiB，本地缓存总配额 4 GiB，兼顾 100 条大上下文样本与磁盘保护
-	maxBatchBytes = 256 << 20
-	maxSpoolBytes = 4 << 30
-	maxSpoolFiles = 4096
-	minFreeSpace  = 128 << 20
-	deletedSuffix = ".deleted"
+	// New batches are kept below 100 MiB. The legacy ceiling is retained for
+	// reading batches created before the limit was lowered.
+	maxBatchBytes    = 100 << 20
+	legacyBatchBytes = 256 << 20
+	maxSpoolFiles    = 4096
+	minFreeSpace     = 128 << 20
+	deletedSuffix    = ".deleted"
+	uploadedMarker   = "uploaded"
 )
 
 var ErrBatchInUse = errors.New("rawdata batch in use")
@@ -37,13 +39,27 @@ type Batch struct {
 	ID          string         `json:"id"`
 	Filename    string         `json:"filename"`
 	CreatedAt   time.Time      `json:"created_at"`
-	ExpiresAt   time.Time      `json:"expires_at"`
+	ExpiresAt   time.Time      `json:"expires_at,omitzero"`
 	Records     int            `json:"records"`
 	Bytes       int64          `json:"bytes"`
 	Models      map[string]int `json:"models"`
 	Status      string         `json:"status"`
 	Checksum    string         `json:"checksum"`
 	Destination string         `json:"-"`
+
+	cleanupUploaded bool
+}
+
+func (b Batch) expired(now time.Time) bool {
+	return b.Status != "pending" && !now.Before(b.ExpiresAt)
+}
+
+func (b Batch) public() Batch {
+	if b.Status == "pending" {
+		b.ExpiresAt = time.Time{}
+	}
+	b.Models = maps.Clone(b.Models)
+	return b
 }
 
 type manifest struct {
@@ -63,6 +79,7 @@ type spool struct {
 	bytes              int64
 	openSize           int64
 	openRecords        int
+	uploaded           int
 	fault              atomic.Bool
 	cleanupFailures    atomic.Uint64
 }
@@ -104,9 +121,10 @@ func openSpool(dir string) (*spool, error) {
 		if deletedID, deleted := strings.CutSuffix(name, deletedSuffix); deleted && validBatchID(deletedID) {
 			// Cleanup may have been interrupted midway. Reserve capacity until
 			// the remaining files are gone because their size is uncertain.
-			s.tombstones[deletedID] = maxSpoolBytes
+			reserved := int64(legacyBatchBytes)
+			s.tombstones[deletedID] = reserved
 			s.tombstonesNeedSync = true
-			s.bytes += maxSpoolBytes
+			s.bytes += reserved
 			continue
 		}
 		if !validBatchID(id) {
@@ -152,7 +170,7 @@ func (s *spool) load(id string) (Batch, error) {
 	batch := entry.Batch
 	hash, err := hex.DecodeString(batch.Checksum)
 	validName := batch.Filename == id+".json" || batch.Filename == id+".zip"
-	if batch.ID != id || !validName || batch.Bytes <= 0 || batch.Bytes > maxBatchBytes ||
+	if batch.ID != id || !validName || batch.Bytes <= 0 || batch.Bytes > legacyBatchBytes ||
 		batch.Records <= 0 || batch.Records > 1000 || err != nil || len(hash) != sha256.Size {
 		return Batch{}, errors.New("invalid Rawdata batch manifest")
 	}
@@ -166,13 +184,15 @@ func (s *spool) load(id string) (Batch, error) {
 	}
 	defer func() { _ = data.Close() }()
 	digest := sha256.New()
-	if length, err := io.Copy(digest, io.LimitReader(data, maxBatchBytes+1)); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
+	if length, err := io.Copy(digest, io.LimitReader(data, legacyBatchBytes+1)); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
 		return Batch{}, errors.New("rawdata batch checksum mismatch")
 	}
 	batch.Destination = entry.Target
 	batch.Status = statusFor(batch.Destination)
-	if _, err := os.Lstat(filepath.Join(path, "uploaded")); err == nil && batch.Destination != "" {
+	if marker, err := os.Lstat(filepath.Join(path, uploadedMarker)); err == nil && marker.Mode().IsRegular() && batch.Destination != "" {
 		batch.Status = "uploaded"
+		// The previous version wrote an empty marker and kept the local copy.
+		batch.cleanupUploaded = marker.Size() > 0
 	}
 	return batch, nil
 }
@@ -184,30 +204,23 @@ func statusFor(destination string) string {
 	return "local"
 }
 
-func (s *spool) capacity(bytes int64) bool {
+func (s *spool) capacity(bytes int64, quotaGiB int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.fault.Load() && s.bytes+s.openSize+bytes <= maxSpoolBytes && len(s.items)+len(s.tombstones) < maxSpoolFiles &&
+	return !s.fault.Load() && s.bytes+s.openSize+bytes <= int64(quotaGiB)<<30 && len(s.items)+len(s.tombstones) < maxSpoolFiles &&
 		diskAvailable(s.dir, minFreeSpace+bytes)
 }
 
 func (s *spool) stats() (int64, int, int, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var pending, uploaded int
-	now := time.Now()
+	var pending int
 	for _, batch := range s.items {
-		if !now.Before(batch.ExpiresAt) {
-			continue
-		}
-		switch batch.Status {
-		case "pending":
+		if batch.Status == "pending" {
 			pending++
-		case "uploaded":
-			uploaded++
 		}
 	}
-	return s.bytes + s.openSize, s.openRecords, pending, uploaded
+	return s.bytes + s.openSize, s.openRecords, pending, s.uploaded
 }
 
 func (s *spool) list() []Batch {
@@ -216,11 +229,10 @@ func (s *spool) list() []Batch {
 	out := make([]Batch, 0, len(s.items))
 	now := time.Now()
 	for _, item := range s.items {
-		if !now.Before(item.ExpiresAt) {
+		if item.expired(now) {
 			continue
 		}
-		item.Models = maps.Clone(item.Models)
-		out = append(out, item)
+		out = append(out, item.public())
 	}
 	slices.SortFunc(out, func(a, b Batch) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return out
@@ -230,18 +242,17 @@ func (s *spool) get(id string) (Batch, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, ok := s.items[id]
-	if !ok || !time.Now().Before(item.ExpiresAt) {
+	if !ok || item.expired(time.Now()) {
 		return Batch{}, false
 	}
-	item.Models = maps.Clone(item.Models)
-	return item, true
+	return item.public(), true
 }
 
 func (s *spool) open(id string) (*os.File, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	batch, ok := s.items[id]
-	if !ok || !time.Now().Before(batch.ExpiresAt) {
+	if !ok || batch.expired(time.Now()) {
 		return nil, os.ErrNotExist
 	}
 	return os.Open(filepath.Join(s.dir, batch.ID, batch.Filename))
@@ -251,7 +262,7 @@ func (s *spool) retain(id string) (Batch, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	batch, ok := s.items[id]
-	if !ok || !time.Now().Before(batch.ExpiresAt) {
+	if !ok || batch.expired(time.Now()) {
 		return Batch{}, "", os.ErrNotExist
 	}
 	s.refs[id]++
@@ -320,7 +331,7 @@ func (s *spool) expire(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, batch := range s.items {
-		if !now.Before(batch.ExpiresAt) {
+		if batch.cleanupUploaded || batch.expired(now) {
 			_ = s.tombstoneLocked(id)
 		}
 	}
@@ -341,9 +352,8 @@ func (s *spool) uploadable(destination string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ids := make([]string, 0)
-	now := time.Now()
 	for id, batch := range s.items {
-		if batch.Destination == destination && batch.Status == "pending" && now.Before(batch.ExpiresAt) {
+		if batch.Destination == destination && batch.Status == "pending" {
 			ids = append(ids, id)
 		}
 	}
@@ -358,15 +368,22 @@ func (s *spool) markUploaded(id string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
+	if batch.Status == "uploaded" {
+		return nil
+	}
 	dir := filepath.Join(s.dir, id)
-	if err := writeSynced(filepath.Join(dir, "uploaded"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+	// Keep the marker name compatible with older versions so a rollback
+	// also recognizes confirmed uploads.
+	if err := writeSynced(filepath.Join(dir, uploadedMarker), []byte("cleanup\n")); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	if err := syncFolder(dir); err != nil {
 		return err
 	}
 	batch.Status = "uploaded"
+	batch.cleanupUploaded = true
 	s.items[id] = batch
+	s.uploaded++
 	return nil
 }
 
@@ -388,6 +405,8 @@ func (s *spool) create(cfg Config) (*batchWriter, error) {
 		ext = ".zip"
 	}
 	b := &batchWriter{spool: s, config: cfg, dir: filepath.Join(s.dir, id+".partial")}
+	// Older versions still need an expiry in the manifest if rolled back.
+	// The current spool only enforces it for files outside the upload queue.
 	b.manifest = manifest{Batch: Batch{ID: id, Filename: id + ext, CreatedAt: now,
 		ExpiresAt: now.Add(time.Duration(cfg.RetentionHours) * time.Hour), Models: make(map[string]int),
 		Destination: cfg.Destination, Status: statusFor(cfg.Destination)}, Version: cfg.Version, Target: cfg.Destination}

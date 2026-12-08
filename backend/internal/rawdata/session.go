@@ -12,10 +12,13 @@ import (
 
 const (
 	maxAttempts = 8
-	maxCall     = 8 << 20
+	// A captured call may be large enough to contain multimodal inputs and
+	// long streamed responses. The manager-wide memory budget remains the
+	// backstop when several calls are captured concurrently.
+	maxCall     = 100 << 20
 	maxFrames   = 4096
 	maxActive   = 16
-	maxMemory   = 48 << 20 // The single worker's separately bounded scratch uses up to 16 MiB.
+	maxMemory   = 1 << 30 // Shared in-memory capture budget across active calls.
 	maxLifetime = 10 * time.Minute
 )
 

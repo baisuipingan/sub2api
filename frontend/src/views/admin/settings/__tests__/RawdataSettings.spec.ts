@@ -109,6 +109,8 @@ describe('RawdataSettings', () => {
     const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
     // 未修改时保存按钮禁用
     expect(save.attributes('disabled')).toBeDefined()
+    expect(wrapper.get<HTMLInputElement>('#rawdata-local-quota').element.value).toBe('4')
+    expect(wrapper.get<HTMLInputElement>('#rawdata-retention').element.value).toBe('24')
 
     await wrapper.get('[role="switch"]').trigger('click')
     expect(save.attributes('disabled')).toBeDefined()
@@ -133,11 +135,56 @@ describe('RawdataSettings', () => {
       records_per_file: 100,
       archive_format: 'zip',
       retention_hours: 24,
+      local_quota_gib: 4,
       storage_mode: 'local',
       pause_upload: false,
       clear_secret_access_key: undefined,
       s3: undefined,
     })
+    wrapper.unmount()
+  })
+
+  it('validates and saves the local staging quota in S3 mode', async () => {
+    const s3Config = { ...initial, retention_hours: 48, local_quota_gib: 8, storage_mode: 's3', s3: savedS3 } satisfies RawdataConfig
+    mocks.getConfig.mockResolvedValue(s3Config)
+    mocks.updateConfig.mockResolvedValue({ ...s3Config, version: 4, local_quota_gib: 12 })
+    const wrapper = mountSettings({ section: 'config' })
+    await flushPromises()
+
+    const quota = wrapper.get<HTMLInputElement>('#rawdata-local-quota')
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
+    expect(quota.element.value).toBe('8')
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('#rawdata-retention').exists()).toBe(false)
+
+    // An unfinished edit to local retention should not block saving S3 settings.
+    const storage = wrapper.findAllComponents(Select).find(select => select.props('ariaLabel') === 'Storage')!
+    storage.vm.$emit('update:modelValue', 'local')
+    await flushPromises()
+    await wrapper.get('#rawdata-retention').setValue('')
+    storage.vm.$emit('update:modelValue', 's3')
+    await flushPromises()
+    expect(wrapper.find('#rawdata-retention').exists()).toBe(false)
+
+    for (const value of ['', '0', '1.5', '1025']) {
+      await quota.setValue(value)
+      expect(wrapper.get('[role="alert"]').text()).toContain('local staging quota')
+      expect(save.attributes('disabled')).toBeDefined()
+    }
+
+    await quota.setValue('12')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      expected_version: 3,
+      storage_mode: 's3',
+      retention_hours: 48,
+      local_quota_gib: 12,
+    }))
+    expect(quota.element.value).toBe('12')
+    expect(save.attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 

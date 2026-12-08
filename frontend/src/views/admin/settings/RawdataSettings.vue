@@ -100,7 +100,7 @@
             </p>
           </div>
 
-          <!-- 2×2 参数格：每批记录数 / 打包格式 / 保留时长 / 存储方式 -->
+          <!-- 批次和本地存储参数 -->
           <div class="grid gap-4 md:grid-cols-2">
             <div>
               <label for="rawdata-records" class="input-label">{{ t('admin.settings.rawdata.recordsPerFile') }}</label>
@@ -126,6 +126,31 @@
               <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.archiveFormatHint') }}</p>
             </div>
             <div>
+              <label id="rawdata-mode-label" class="input-label">{{ t('admin.settings.rawdata.storage') }}</label>
+              <Select
+                v-model="config.storage_mode"
+                :options="storageModeOptions"
+                :disabled="busy || conflict"
+                :aria-label="t('admin.settings.rawdata.storage')"
+              />
+            </div>
+            <div>
+              <label for="rawdata-local-quota" class="input-label">{{ t('admin.settings.rawdata.localQuota') }}</label>
+              <input
+                id="rawdata-local-quota"
+                v-model.number="config.local_quota_gib"
+                class="input w-full tabular-nums"
+                type="number"
+                :min="minLocalQuotaGiB"
+                :max="maxLocalQuotaGiB"
+                step="1"
+                aria-describedby="rawdata-local-quota-hint"
+              />
+              <p id="rawdata-local-quota-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.rawdata.localQuotaHint') }}
+              </p>
+            </div>
+            <div v-if="config.storage_mode === 'local'">
               <label for="rawdata-retention" class="input-label">{{ t('admin.settings.rawdata.retentionHours') }}</label>
               <input
                 id="rawdata-retention"
@@ -135,16 +160,11 @@
                 min="1"
                 max="720"
                 step="1"
+                aria-describedby="rawdata-retention-hint"
               />
-            </div>
-            <div>
-              <label id="rawdata-mode-label" class="input-label">{{ t('admin.settings.rawdata.storage') }}</label>
-              <Select
-                v-model="config.storage_mode"
-                :options="storageModeOptions"
-                :disabled="busy || conflict"
-                :aria-label="t('admin.settings.rawdata.storage')"
-              />
+              <p id="rawdata-retention-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.rawdata.retentionHint') }}
+              </p>
             </div>
           </div>
 
@@ -695,7 +715,10 @@ const showBatchesSection = computed(() => props.section === 'all' || props.secti
 const { t, te, locale } = useI18n()
 const appStore = useAppStore()
 const stepUp = useStepUp()
-const config = ref<RawdataConfig | null>(null)
+const defaultLocalQuotaGiB = 4
+const minLocalQuotaGiB = 1
+const maxLocalQuotaGiB = 1024
+const config = ref<(RawdataConfig & { local_quota_gib: number }) | null>(null)
 const groups = ref<AdminGroup[]>([])
 const status = ref<RawdataStatus | null>(null)
 const batches = ref<RawdataBatch[]>([])
@@ -710,6 +733,7 @@ const s3DeleteTargets = ref<string[]>([])
 const loadingS3Objects = ref(false)
 const s3ObjectsError = ref('')
 const modelText = ref('')
+const savedRetentionHours = ref(24)
 const initialSnapshot = ref('')
 const loading = ref(false)
 const loadingBatches = ref(false)
@@ -835,6 +859,9 @@ const canReuseSecret = computed(() => {
 const storageValid = computed(() => Boolean(
   s3Form.bucket.trim() && s3Form.access_key_id.trim() && (s3Form.secret_access_key || canReuseSecret.value),
 ))
+const retentionHoursForSave = computed(() =>
+  config.value?.storage_mode === 'local' ? config.value.retention_hours : savedRetentionHours.value,
+)
 
 function buildDraftSnapshot(): string {
   const draft = config.value
@@ -847,7 +874,8 @@ function buildDraftSnapshot(): string {
     model_allowlist: [...modelAllowlist.value],
     records_per_file: draft.records_per_file,
     archive_format: draft.archive_format || 'zip',
-    retention_hours: draft.retention_hours,
+    retention_hours: retentionHoursForSave.value,
+    local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' ? clearStoredSecret.value : false,
@@ -878,15 +906,22 @@ const validationError = computed(() => {
   }
   if (modelAllowlist.value.length > 500) return t('admin.settings.rawdata.invalidModelIds')
   if (!Number.isInteger(draft.records_per_file) || draft.records_per_file < 1 || draft.records_per_file > 1000) return t('admin.settings.rawdata.invalidRecords')
-  if (!Number.isInteger(draft.retention_hours) || draft.retention_hours < 1 || draft.retention_hours > 720) return t('admin.settings.rawdata.invalidRetention')
+  if (draft.storage_mode === 'local' && (!Number.isInteger(draft.retention_hours) || draft.retention_hours < 1 || draft.retention_hours > 720)) {
+    return t('admin.settings.rawdata.invalidRetention')
+  }
+  if (!Number.isInteger(draft.local_quota_gib) || draft.local_quota_gib < minLocalQuotaGiB || draft.local_quota_gib > maxLocalQuotaGiB) {
+    return t('admin.settings.rawdata.invalidLocalQuota', { min: minLocalQuotaGiB, max: maxLocalQuotaGiB })
+  }
   if (draft.storage_mode === 's3' && !storageValid.value) return t('admin.settings.rawdata.invalidStorage')
   return ''
 })
 
 function applyConfig(value: RawdataConfig) {
+  savedRetentionHours.value = value.retention_hours
   config.value = {
     ...value,
     archive_format: value.archive_format === 'json' ? 'json' : 'zip',
+    local_quota_gib: value.local_quota_gib ?? defaultLocalQuotaGiB,
     group_ids: value.group_ids ?? [],
     user_ids: value.user_ids ?? [],
   }
@@ -1067,7 +1102,8 @@ async function save() {
     model_allowlist: [...modelAllowlist.value],
     records_per_file: draft.records_per_file,
     archive_format: draft.archive_format || 'zip',
-    retention_hours: draft.retention_hours,
+    retention_hours: retentionHoursForSave.value,
+    local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' && clearStoredSecret.value ? true : undefined,
