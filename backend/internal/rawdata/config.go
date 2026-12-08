@@ -2,9 +2,19 @@ package rawdata
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
+)
+
+const (
+	DefaultLocalQuotaGiB = 20
+	MaxLocalQuotaGiB     = (legacyBatchBytes * maxSpoolFiles) >> 30
+
+	UserScopeAll      = "all"
+	UserScopeSelected = "selected" // Existing include-only configurations.
+	UserScopeExcluded = "excluded"
 )
 
 type Config struct {
@@ -17,6 +27,7 @@ type Config struct {
 	RecordsPerFile int
 	ArchiveFormat  string
 	RetentionHours int
+	LocalQuotaGiB  int
 	Destination    string
 	PauseUpload    bool
 	StaleAfter     time.Duration
@@ -34,16 +45,22 @@ func NormalizeConfig(cfg Config) (Config, error) {
 	if cfg.RecordsPerFile < 1 || cfg.RecordsPerFile > 1000 || cfg.RetentionHours < 1 || cfg.RetentionHours > 720 {
 		return Config{}, errors.New("invalid Rawdata batch size or retention")
 	}
-	if cfg.ArchiveFormat == "" {
-		cfg.ArchiveFormat = "zip"
+	if cfg.LocalQuotaGiB == 0 {
+		cfg.LocalQuotaGiB = DefaultLocalQuotaGiB
 	}
-	if cfg.ArchiveFormat != "json" && cfg.ArchiveFormat != "zip" {
+	if cfg.LocalQuotaGiB < 1 || cfg.LocalQuotaGiB > MaxLocalQuotaGiB {
+		return Config{}, fmt.Errorf("rawdata local quota must be between 1 and %d GiB", MaxLocalQuotaGiB)
+	}
+	if cfg.ArchiveFormat == "" {
+		cfg.ArchiveFormat = "jsonl"
+	}
+	if cfg.ArchiveFormat != "json" && cfg.ArchiveFormat != "zip" && cfg.ArchiveFormat != "jsonl" {
 		return Config{}, errors.New("invalid Rawdata archive format")
 	}
 	if cfg.UserScope == "" {
-		cfg.UserScope = "all"
+		cfg.UserScope = UserScopeAll
 	}
-	if cfg.UserScope != "all" && cfg.UserScope != "selected" {
+	if cfg.UserScope != UserScopeAll && cfg.UserScope != UserScopeSelected && cfg.UserScope != UserScopeExcluded {
 		return Config{}, errors.New("invalid Rawdata user scope")
 	}
 	if len(cfg.GroupIDs) > 1000 || len(cfg.UserIDs) > 5000 || len(cfg.ModelAllowlist) > 500 {
@@ -72,7 +89,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		}
 	}
 	cfg.ModelAllowlist = models
-	if cfg.Enabled && (len(cfg.GroupIDs) == 0 || len(models) == 0 || cfg.UserScope == "selected" && len(cfg.UserIDs) == 0) {
+	if cfg.Enabled && (len(cfg.GroupIDs) == 0 || len(models) == 0 || cfg.UserScope == UserScopeSelected && len(cfg.UserIDs) == 0) {
 		return Config{}, errors.New("enabled Rawdata requires groups, models and users when restricted")
 	}
 	return cfg, nil
@@ -90,10 +107,13 @@ func (s *snapshot) valid() bool {
 	return s != nil && s.Enabled && (s.until.IsZero() || time.Now().Before(s.until))
 }
 
-func (s *snapshot) matchModel(provider, model string) bool {
-	if _, ok := s.models[model]; ok {
-		return true
+func (s *snapshot) matchModel(provider, model string) string {
+	qualified := provider + ":" + model
+	if _, ok := s.models[qualified]; ok {
+		return qualified
 	}
-	_, ok := s.models[provider+":"+model]
-	return ok
+	if _, ok := s.models[model]; ok {
+		return model
+	}
+	return ""
 }

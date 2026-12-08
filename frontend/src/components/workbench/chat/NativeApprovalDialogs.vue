@@ -62,26 +62,6 @@
       </button>
     </div>
   </BaseDialog>
-
-  <!-- 本机目录写回授权弹窗 -->
-  <BaseDialog
-    v-if="active && activeDirectoryApproval"
-    :show="true"
-    :title="t('workbench.chat.approvalDirectoryTitle')"
-    width="reading"
-    @close="runtime.decideDirectoryApproval(activeDirectoryApproval.id, false, props.sessionId)"
-  >
-    <p class="break-all text-sm">{{ activeDirectoryApproval.directory }}/{{ activeDirectoryApproval.path }}</p>
-    <pre class="my-3 max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800">{{ activeDirectoryApproval.patch }}</pre>
-    <div class="flex justify-end gap-2">
-      <button type="button" class="btn btn-secondary" @click="runtime.decideDirectoryApproval(activeDirectoryApproval.id, false, props.sessionId)">
-        {{ t('workbench.chat.approvalReject') }}
-      </button>
-      <button type="button" class="btn btn-primary" @click="runtime.decideDirectoryApproval(activeDirectoryApproval.id, true, props.sessionId)">
-        写回文件
-      </button>
-    </div>
-  </BaseDialog>
 </template>
 
 <script setup lang="ts">
@@ -103,9 +83,6 @@ const activeMCPApproval = computed(() =>
 )
 const activeDelegatedEdit = computed(() =>
   props.active ? (scopedRun.value?.approvals ?? []).find(item => item.delegatedEdit) : undefined,
-)
-const activeDirectoryApproval = computed(() =>
-  props.active ? scopedRun.value?.directoryApproval : undefined,
 )
 </script>
 

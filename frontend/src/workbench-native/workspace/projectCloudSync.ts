@@ -2,7 +2,7 @@ import { createWorkbenchAccountRequest, isRetryableWorkbenchRequest } from './cl
 import {
   assertProjectFileTree, nativeProjectID, nativeProjectName, normalizeNativeProjectPath,
   projectChangeMaximumBytes, projectChangeMaximumFiles, projectFileMaximumBytes,
-  type NativeProjectCloudFile, type NativeProjectCloudManifest, type NativeProjectCloudMembership, type NativeWorkspaceProject,
+  type NativeProjectCloudFile, type NativeProjectCloudManifest, type NativeProjectCloudMembership, type NativeProjectDeletion, type NativeWorkspaceProject,
 } from './project'
 import type { NativeWorkspace } from './index'
 import { NativeProjectFilesBusyError, NativeWorkspaceConflictError, type NativeProjectFileVersion } from './types'
@@ -13,6 +13,7 @@ type WireProject = {
   id: string; name: string; revision: number; files_enabled: boolean; created_at: string; updated_at: string
 }
 type WireCatalog = { projects: WireProject[]; memberships: NativeProjectCloudMembership[] }
+type WireDeletion = { deleted: boolean; conversation_ids: string[]; kept_files: boolean }
 type APIError = Error & { status?: number; reason?: string; data?: unknown; retryAfterSeconds?: number }
 export type NativeProjectFileSyncStatus = {
   state: 'local' | 'ready' | 'pending' | 'conflict' | 'offline'
@@ -41,6 +42,14 @@ function readMembership(value: NativeProjectCloudMembership): NativeProjectCloud
       (value.project_id !== null && !nativeProjectID.test(value.project_id)) ||
       !Number.isSafeInteger(value.revision) || value.revision < 1) throw new Error('云端项目归属记录格式有误。')
   return value
+}
+
+function readDeletion(value: WireDeletion): NativeProjectDeletion {
+  if (value?.deleted !== true || typeof value.kept_files !== 'boolean' || !Array.isArray(value.conversation_ids) ||
+      value.conversation_ids.some(id => typeof id !== 'string' || !nativeProjectID.test(id))) {
+    throw new Error('云端未确认项目删除。')
+  }
+  return { conversationIds: value.conversation_ids, keepFiles: value.kept_files }
 }
 
 function readManifest(value: NativeProjectCloudManifest): NativeProjectCloudManifest {
@@ -145,8 +154,8 @@ export function createNativeProjectCloudSync(userId: number | string, workspace:
     })
   }
 
-  function json(body: unknown): RequestInit {
-    return { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
+  function json(body: unknown, method = 'PUT'): RequestInit {
+    return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
   }
 
   const projectPath = (id: string) => `${endpoint}/${encodeURIComponent(id)}`
@@ -187,15 +196,38 @@ export function createNativeProjectCloudSync(userId: number | string, workspace:
     }
   }
 
+  function forgetProject(id: string) {
+    knownFilesEnabled.delete(id)
+    scheduledFiles.delete(id)
+    states.delete(id)
+  }
+
   async function refreshCatalog(flush = true) {
     const incoming = await auth.request<WireCatalog>(endpoint, { signal })
     if (!Array.isArray(incoming?.projects) || !Array.isArray(incoming.memberships)) throw new Error('云端项目清单格式有误。')
     const projects = incoming.projects.map(readProject)
+    const memberships = incoming.memberships.map(readMembership)
+    const remoteIds = new Set(projects.map(project => project.id))
+    for (const local of await workspace.listProjects()) {
+      if (!local.cloudRevision || remoteIds.has(local.id)) continue
+      try {
+        await workspace.deleteProject(local.id, signal, async () => {
+          const deletion = readDeletion(await auth.request<WireDeletion>(`${projectPath(local.id)}/deletion`, { signal }))
+          forgetProject(local.id)
+          return deletion
+        })
+      } catch (err) {
+        if ((err as APIError)?.status === 404) continue
+        if (!(err instanceof NativeProjectFilesBusyError)) throw err
+        catalogPending = true
+        schedule()
+      }
+    }
     await workspace.applyCloudProjects(projects)
-    await workspace.applyCloudProjectMemberships(incoming.memberships.map(readMembership))
+    await workspace.applyCloudProjectMemberships(memberships)
     const localProjects = await workspace.listProjects()
     for (const project of localProjects) {
-      if (!project.cloudRevision) continue
+      if (!project.cloudRevision || !remoteIds.has(project.id)) continue
       const wasEnabled = knownFilesEnabled.has(project.id)
       rememberFiles(project)
       if (project.filesEnabled && !wasEnabled && await workspace.projectFilesNeedSync(project.id)) scheduledFiles.add(project.id)
@@ -331,7 +363,7 @@ export function createNativeProjectCloudSync(userId: number | string, workspace:
           }
         }
       })
-      if (!scheduledFiles.size) retryDelay = 400
+      if (!catalogPending && !scheduledFiles.size) retryDelay = 400
     } catch (error) {
       if (!signal.aborted && isRetryableWorkbenchRequest(error)) {
         catalogPending ||= refresh
@@ -419,6 +451,35 @@ export function createNativeProjectCloudSync(userId: number | string, workspace:
         const project = await workspace.getProject(projectId)
         if (!project) throw new Error('项目不存在。')
         return putProject(projectId, name, expectedRevision ?? project.cloudRevision ?? 0, project.filesEnabled === true)
+      })
+    },
+    deleteProject(projectId: string, expectedRevision: number | undefined, keepFiles: boolean) {
+      return locked(async () => {
+        if (!nativeProjectID.test(projectId)) throw new Error('项目标识有误。')
+        // A legacy local project may have been registered by another browser.
+        if (expectedRevision === undefined) await refreshCatalog(false)
+        const project = await workspace.getProject(projectId)
+        if (!project) return
+        if (project.cloudRevision !== expectedRevision) {
+          throw Object.assign(new Error('项目已在另一设备更新，请重新打开确认。'), { reason: 'NATIVE_PROJECT_CONFLICT' })
+        }
+        try {
+          await workspace.deleteProject(projectId, signal, async () => {
+            if (expectedRevision === undefined) return { conversationIds: [], keepFiles }
+            const deletion = readDeletion(await auth.request<WireDeletion>(projectPath(projectId), json({
+              expected_revision: expectedRevision,
+              keep_files: keepFiles,
+            }, 'DELETE')))
+            forgetProject(projectId)
+            return deletion
+          })
+        } catch (cause) {
+          if ((cause as APIError)?.reason === 'NATIVE_PROJECT_CONFLICT') await refreshCatalog(false)
+          throw cause
+        }
+        forgetProject(projectId)
+        catalogPending = true
+        schedule()
       })
     },
     moveConversation(conversationId: string, projectId?: string) {

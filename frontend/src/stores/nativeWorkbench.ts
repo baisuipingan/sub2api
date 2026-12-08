@@ -10,8 +10,6 @@ import { isNativeExtensionGrantActive, selectNativeExtensions } from '@/workbenc
 import { callNativeExtensionTool, closeNativeMCPConnection, nativeMCPAuthorizationLive, nativeMCPConnectionAllowed, readNativeExtensionResource } from '@/workbench-native/extensions/mcp'
 import { getNativeExtensionPolicy, nativeGrantAllowed } from '@/workbench-native/extensions/policy'
 import type { NativeExtensionEvent } from '@/workbench-native/extensions/definitions'
-import { currentNativeDirectory, disconnectNativeDirectory, runNativeDirectoryAction } from '@/workbench-native/workspace/directory'
-import type { NativeDirectoryApproval } from '@/workbench-native/workspace/directoryProtocol'
 import { canRunIsolatedHTML } from '@/workbench-native/htmlPreviewProtocol'
 import { isWorkbenchHTML, maxWorkbenchHTMLPreviewBytes } from '@/utils/workbenchHTML'
 import { withSharedNativeWorkspace } from '@/workbench-native/workspace/shared'
@@ -29,7 +27,6 @@ interface RunController {
   extensionScope?: AbortController
   subscribeToRun?: () => void
   confirmedMCP: Map<string, NonNullable<NativeApproval['connector']>>
-  resolveDirectoryApproval?: (allowed: boolean) => void
   idleWaiters: Set<() => void>
   queuedSteeringDurable: boolean
   pendingText: TextDelta[]
@@ -55,7 +52,6 @@ export interface NativeSessionRun {
   startedAt: number | undefined
   phase: NativeRunPhase | undefined
   approvals: NativeApproval[]
-  directoryApproval: NativeDirectoryApproval | undefined
   extensionEvents: NativeExtensionEvent[]
   queuedSteering: QueuedSteering | undefined
   readonly steeringPending: boolean
@@ -77,7 +73,6 @@ function createRunSlot(initial: { sessionId: string; accountId: number; projectI
   const startedAt = ref<number | undefined>(undefined)
   const phase = shallowRef<NativeRunPhase | undefined>(undefined)
   const approvals = shallowRef<NativeApproval[]>([])
-  const directoryApproval = shallowRef<NativeDirectoryApproval | undefined>(undefined)
   const extensionEvents = shallowRef<NativeExtensionEvent[]>([])
   const queuedSteering = shallowRef<QueuedSteering | undefined>(undefined)
   const steeringPending = computed(() => Boolean(queuedSteering.value))
@@ -105,7 +100,6 @@ function createRunSlot(initial: { sessionId: string; accountId: number; projectI
     startedAt,
     phase,
     approvals,
-    directoryApproval,
     extensionEvents,
     queuedSteering,
     steeringPending,
@@ -162,7 +156,7 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   )
   const waitingApprovalSessionIds = computed(() =>
     currentAccountRuns()
-      .filter(run => run.busy && (run.approvals.length > 0 || Boolean(run.directoryApproval)))
+      .filter(run => run.busy && run.approvals.length > 0)
       .map(run => run.sessionId),
   )
   const activeRunCount = computed(() => {
@@ -182,7 +176,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
   const startedAt = computed(() => fallbackRun.value?.startedAt)
   const phase = computed(() => fallbackRun.value?.phase)
   const approvals = computed(() => fallbackRun.value?.approvals ?? [])
-  const directoryApproval = computed(() => fallbackRun.value?.directoryApproval)
   const extensionEvents = computed(() => fallbackRun.value?.extensionEvents ?? [])
   const steeringPending = computed(() => fallbackRun.value?.steeringPending ?? false)
   const checkpoint = computed(() => fallbackRun.value?.checkpoint)
@@ -355,7 +348,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     void outbox?.flush()
     if (previousUserId !== undefined && userId !== previousUserId) {
       closeNativeMCPConnection(previousUserId)
-      disconnectNativeDirectory(previousUserId)
       recoverableSteering.value = new Map()
       unreadCompletedSessionIds.value = new Set()
       void stopAllAndWait().then(() => {
@@ -373,28 +365,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
       })
     }
   }, { flush: 'sync', immediate: true })
-
-  function askDirectoryApproval(
-    run: NativeSessionRun,
-    controller: RunController,
-    approval: NativeDirectoryApproval,
-    signal: AbortSignal,
-  ): Promise<boolean> {
-    signal.throwIfAborted()
-    if (run.directoryApproval) throw new Error('已有一项本机文件修改正在等待确认。')
-    return new Promise(resolve => {
-      const settle = (allowed: boolean) => {
-        signal.removeEventListener('abort', abort)
-        controller.resolveDirectoryApproval = undefined
-        run.directoryApproval = undefined
-        resolve(allowed)
-      }
-      const abort = () => settle(false)
-      controller.resolveDirectoryApproval = settle
-      signal.addEventListener('abort', abort, { once: true })
-      run.directoryApproval = approval
-    })
-  }
 
   function resolveSlotForSession(targetSessionId?: string): { run: NativeSessionRun; controller: RunController } | undefined {
     const id = targetSessionId || lastActiveSessionId.value
@@ -420,7 +390,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     if (extensions?.connector && !nativeMCPAuthorizationLive(input.userId, extensions.connector.grant.revision)) {
       delete extensions.connector
     }
-    const directoryGrant = project ? undefined : currentNativeDirectory(input.userId, input.sessionId)
 
     let run = runs.value.get(input.sessionId)
     if (!run || run.accountId !== input.userId) {
@@ -435,7 +404,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     controllers.set(input.sessionId, controller)
     controller.suppressUnread = false
     controller.confirmedMCP.clear()
-    controller.resolveDirectoryApproval = undefined
     controller.idleWaiters.clear()
     controller.queuedSteeringDurable = false
     controller.sequence = 0
@@ -561,28 +529,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
           break
         case 'approval-settled':
           run.approvals = run.approvals.filter(item => item.turnId !== data.turnId || item.itemId !== data.itemId)
-          break
-        case 'directory-request':
-          void (async () => {
-            const reply: Extract<NativeWorkerCommand, { type: 'directory-result' }> = { type: 'directory-result', id: data.id }
-            try {
-              if (directoryGrant?.id !== data.grantId || run.checkpoint?.runId !== data.turnId) throw new Error('本机目录授权已失效。')
-              const assertAccount = () => {
-                if (controller.worker !== current || auth.user?.id !== input.userId) throw new Error('登录账号已改变，请重新打开工作台。')
-                assertWorkbenchAccountToken(input.userId)
-              }
-              reply.value = await runNativeDirectoryAction(input.userId, input.sessionId, data.grantId,
-                `${data.turnId}:${data.itemId}`, data.action, {
-                  signal: scope.signal,
-                  assertAccount,
-                  approve: (approval, signal) => askDirectoryApproval(run, controller, approval, signal),
-                })
-            } catch (cause) {
-              reply.error = cause instanceof Error ? cause.message : '本机目录操作未完成。'
-            } finally {
-              sendToSlot(reply)
-            }
-          })()
           break
         case 'extension-request':
           void (async () => {
@@ -714,7 +660,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     run.startedAt = Date.now()
     run.busy = true
     run.approvals = []
-    run.directoryApproval = undefined
     run.queuedSteering = undefined
     controller.timingStarted = performance.now()
     controller.phaseElapsed = new Map()
@@ -733,22 +678,9 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
         workspaceProjectId: project?.id ?? null,
         commandId: input.commandId ?? crypto.randomUUID(),
         extensions,
-        directoryGrant,
         htmlInteraction: canRunIsolatedHTML() ? true : undefined,
       },
     })
-  }
-
-  function decideDirectoryApproval(id: string, allowed: boolean, targetSessionId?: string) {
-    const candidates = targetSessionId
-      ? [resolveSlotForSession(targetSessionId)].filter((v): v is { run: NativeSessionRun; controller: RunController } => Boolean(v))
-      : [...runs.value.keys()].map(sid => resolveSlotForSession(sid)).filter((v): v is { run: NativeSessionRun; controller: RunController } => Boolean(v))
-    for (const { run, controller } of candidates) {
-      if (run.directoryApproval?.id === id) {
-        controller.resolveDirectoryApproval?.(allowed)
-        return
-      }
-    }
   }
 
   function stop(targetSessionId?: string) {
@@ -907,8 +839,6 @@ export const useNativeWorkbenchStore = defineStore('nativeWorkbench', () => {
     phase,
     approvals,
     decideApproval,
-    directoryApproval,
-    decideDirectoryApproval,
     extensionEvents,
     steeringPending,
     recoverableSteering,

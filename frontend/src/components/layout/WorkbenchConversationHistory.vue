@@ -74,6 +74,7 @@
             <Icon :name="collapsedSections.projects ? 'chevronRight' : 'chevronDown'" size="xs" class="workbench-section-arrow" aria-hidden="true" />
           </button>
           <button
+            ref="createProjectButton"
             type="button"
             class="bs-chat-icon"
             :aria-label="t('workbench.project.createTitle')"
@@ -109,8 +110,8 @@
               <WorkbenchActionMenu
                 :label="t('workbench.project.actionsFor', { name: project.name })"
                 trigger-class="bs-chat-icon workbench-project-settings"
-                :items="[{ id: 'settings', label: t('workbench.project.settingsTitle'), icon: 'cog' }]"
-                @select="openProjectSettings(project)"
+                :items="projectMenu"
+                @select="selectProjectAction(project, $event)"
               />
               <RouterLink
                 class="bs-chat-icon workbench-project-new"
@@ -237,19 +238,64 @@
       @close="settingsOpen = false"
       @saved="projectSaved"
     />
+    <BaseDialog
+      :show="!!projectToDelete"
+      :title="t('workbench.project.deleteTitle')"
+      width="narrow"
+      :show-close-button="!deletingProject"
+      :close-on-escape="!deletingProject"
+      @close="cancelProjectDeletion"
+    >
+      <div v-if="projectToDelete" class="space-y-3 text-sm">
+        <p>{{ t('workbench.project.deleteDescription', { name: projectToDelete.project.name }) }}</p>
+        <p v-if="projectPreviewLoading" class="text-gray-500 dark:text-gray-400" role="status">{{ t('workbench.project.deletePreviewLoading') }}</p>
+        <p v-else-if="projectDeletePreview" class="text-gray-500 dark:text-gray-400">
+          {{ t('workbench.project.deletePreview', {
+            conversations: projectDeletePreview.conversations,
+            projectFiles: projectDeletePreview.project_files,
+            exclusiveFiles: projectDeletePreview.exclusive_files,
+          }) }}
+        </p>
+        <p v-else-if="projectPreviewFailed" class="text-gray-500 dark:text-gray-400" role="status">{{ t('workbench.project.deletePreviewFailed') }}</p>
+        <label class="flex items-start gap-2">
+          <input v-model="keepProjectFiles" type="checkbox" class="mt-0.5" :disabled="deletingProject || projectDeleteConflict" />
+          {{ t('workbench.project.keepFiles') }}
+        </label>
+        <p class="text-gray-500 dark:text-gray-400">{{ t('workbench.project.deleteRetained') }}</p>
+        <p v-if="projectDeleteActive" class="text-red-600 dark:text-red-400" role="alert">{{ t('workbench.project.deleteBusy') }}</p>
+        <p v-else-if="projectDeleteError" class="text-red-600 dark:text-red-400" role="alert">{{ projectDeleteError }}</p>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary" :disabled="deletingProject" @click="cancelProjectDeletion">
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-danger"
+            :disabled="deletingProject || projectDeleteActive || projectDeleteConflict || projectPreviewLoading"
+            @click="deleteProject"
+          >
+            {{ deletingProject ? t('workbench.chat.deleting') : t('workbench.project.deleteTitle') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
-import WorkbenchActionMenu from '@/components/workbench/chat/WorkbenchActionMenu.vue'
+import WorkbenchActionMenu, { type WorkbenchAction } from '@/components/workbench/chat/WorkbenchActionMenu.vue'
 import WorkbenchProjectDialog from './WorkbenchProjectDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useWorkbenchStore } from '@/stores/workbench'
-import { compareTimestampDesc } from '@/workbench-native/workspace/types'
+import { createWorkbenchAccountRequest } from '@/workbench-native/workspace/cloud'
+import { compareTimestampDesc, NativeProjectFilesBusyError, NativeWorkspaceBusyError } from '@/workbench-native/workspace/types'
 import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import { workbenchConversationRoute, workbenchProjectRoute } from '@/router/workbenchConversation'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
@@ -260,6 +306,11 @@ interface CollapsedSectionState {
   pinned: boolean
   projects: boolean
   conversations: boolean
+}
+interface ProjectDeletePreview {
+  conversations: number
+  project_files: number
+  exclusive_files: number
 }
 
 const DEFAULT_COLLAPSED: CollapsedSectionState = {
@@ -322,6 +373,25 @@ const projects = computed(() => props.projects ?? workbenchStore.projects)
 const projectError = computed(() => props.projectError ?? workbenchStore.projectError)
 const settingsOpen = ref(false)
 const editingProject = shallowRef<NativeWorkspaceProject>()
+const createProjectButton = ref<HTMLButtonElement>()
+const projectToDelete = shallowRef<{ userId: number; project: NativeWorkspaceProject }>()
+const deletingProject = ref(false)
+const keepProjectFiles = ref(false)
+const projectDeleteError = ref('')
+const projectDeleteConflict = ref(false)
+const projectDeletePreview = shallowRef<ProjectDeletePreview>()
+const projectPreviewLoading = ref(false)
+const projectPreviewFailed = ref(false)
+const projectMenu = computed<WorkbenchAction[]>(() => [
+  { id: 'settings', label: t('workbench.project.settingsTitle'), icon: 'cog' },
+  { id: 'delete', label: t('workbench.project.deleteTitle'), icon: 'trash', danger: true },
+])
+const projectDeleteActive = computed(() => {
+  const selection = projectToDelete.value
+  return !!selection && props.sessions.some(session =>
+    session.projectId === selection.project.id && (runningSet.value.has(session.id) || approvalSet.value.has(session.id)),
+  )
+})
 const expanded = ref(new Set<string>())
 const scrollEl = ref<HTMLElement>()
 const sentinelEl = ref<HTMLElement>()
@@ -437,9 +507,32 @@ const archive = ref<HTMLDetailsElement>()
 watch(ownerId, id => {
   expanded.value = new Set()
   settingsOpen.value = false
+  projectToDelete.value = undefined
+  deletingProject.value = false
   collapsedSections.value = readCollapsedSections(id)
 })
 watch(currentProjectId, id => { if (id) expanded.value.add(id) }, { immediate: true })
+watch(projectToDelete, async (selection, _, onCleanup) => {
+  projectDeletePreview.value = undefined
+  projectPreviewLoading.value = false
+  projectPreviewFailed.value = false
+  if (!selection?.project.cloudRevision) return
+  const controller = new AbortController()
+  const { signal } = controller
+  onCleanup(() => controller.abort())
+  const isCurrent = () => !signal.aborted && projectToDelete.value === selection && ownerId.value === selection.userId
+  projectPreviewLoading.value = true
+  try {
+    const preview = await createWorkbenchAccountRequest(selection.userId).request<ProjectDeletePreview>(
+      `/workbench/native-projects/${encodeURIComponent(selection.project.id)}/delete-preview`, { signal },
+    )
+    if (isCurrent()) projectDeletePreview.value = preview
+  } catch {
+    if (isCurrent()) projectPreviewFailed.value = true
+  } finally {
+    if (isCurrent()) projectPreviewLoading.value = false
+  }
+})
 
 // 滚动翻页防重入保护：若单次自动拉取结束后条数未增加，暂停自动触发并等待用户手动点击
 let autoLoadPaused = false
@@ -481,7 +574,10 @@ watch([scrollEl, sentinelEl, () => props.more, () => collapsedSections.value.con
   observer.observe(sentinel)
 }, { flush: 'post' })
 
-onBeforeUnmount(teardownObserver)
+onBeforeUnmount(() => {
+  teardownObserver()
+  projectToDelete.value = undefined
+})
 
 function toggleProject(id: string) {
   if (expanded.value.has(id)) expanded.value.delete(id)
@@ -495,6 +591,57 @@ function openProjectSettings(project?: NativeWorkspaceProject) {
   editingProject.value = project
   settingsOpen.value = true
 }
+
+function selectProjectAction(project: NativeWorkspaceProject, action: string) {
+  if (action === 'settings') {
+    openProjectSettings(project)
+    return
+  }
+  const userId = ownerId.value
+  if (action !== 'delete' || !userId || deletingProject.value) return
+  projectDeleteError.value = ''
+  projectDeleteConflict.value = false
+  keepProjectFiles.value = false
+  projectToDelete.value = { userId, project }
+}
+
+function cancelProjectDeletion() {
+  if (!deletingProject.value) projectToDelete.value = undefined
+}
+
+async function deleteProject() {
+  const selection = projectToDelete.value
+  if (!selection || selection.userId !== ownerId.value || deletingProject.value || projectDeleteActive.value || projectDeleteConflict.value || projectPreviewLoading.value) return
+
+  const isCurrent = () => projectToDelete.value === selection && ownerId.value === selection.userId
+  const projectRoute = currentProjectId.value === selection.project.id ? route.fullPath : undefined
+  deletingProject.value = true
+  projectDeleteError.value = ''
+  try {
+    await workbenchStore.deleteProject(selection.userId, selection.project, keepProjectFiles.value)
+  } catch (cause) {
+    if (!isCurrent()) return
+    deletingProject.value = false
+    const reason = (cause as { reason?: string } | null)?.reason
+    const conflict = reason === 'NATIVE_PROJECT_CONFLICT'
+    projectDeleteConflict.value = conflict
+    const busy = cause instanceof NativeProjectFilesBusyError || cause instanceof NativeWorkspaceBusyError || reason === 'NATIVE_PROJECT_BUSY'
+    projectDeleteError.value = t(conflict ? 'workbench.project.deleteConflict'
+      : busy ? 'workbench.project.deleteBusy' : 'workbench.project.deleteFailed')
+    return
+  }
+  if (!isCurrent()) return
+  const deletedId = selection.project.id
+  expanded.value.delete(deletedId)
+  deletingProject.value = false
+  projectToDelete.value = undefined
+  if (draftProjectId.value === deletedId || (projectRoute !== undefined && route.fullPath === projectRoute)) {
+    await router.replace(workbenchConversationRoute())
+  }
+  await nextTick()
+  if (ownerId.value === selection.userId) createProjectButton.value?.focus({ preventScroll: true })
+}
+
 function projectSaved(project: NativeWorkspaceProject) {
   const editing = editingProject.value !== undefined
   settingsOpen.value = false

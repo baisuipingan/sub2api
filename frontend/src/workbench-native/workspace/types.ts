@@ -95,8 +95,9 @@ export interface NativeCompletedTurn {
 }
 
 export type NativeWorkspaceChange =
-  | { type: 'session' | 'checkpoint' | 'deleted' | 'conversation-outbox' | 'conversation-sync' | 'goal'; sessionId: string }
-  | { type: 'project'; projectId: string }
+  | { type: 'session' | 'checkpoint' | 'conversation-outbox' | 'conversation-sync' | 'goal'; sessionId: string }
+  | { type: 'deleted'; sessionId: string; projectId?: string }
+  | { type: 'project'; projectId: string; deleted?: boolean }
   | { type: 'files'; sessionId?: string; projectId?: string; fromCloud?: true }
 
 export interface NativeCloudFile {

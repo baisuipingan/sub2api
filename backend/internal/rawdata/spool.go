@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -23,12 +24,16 @@ import (
 )
 
 const (
-	// 单批次最大 256 MiB，本地缓存总配额 4 GiB，兼顾 100 条大上下文样本与磁盘保护
-	maxBatchBytes = 256 << 20
-	maxSpoolBytes = 4 << 30
-	maxSpoolFiles = 4096
-	minFreeSpace  = 128 << 20
-	deletedSuffix = ".deleted"
+	// Legacy archive limits are retained for compatibility with existing files.
+	maxBatchBytes          = 100 << 20
+	maxJSONLBytes    int64 = 10_000_000_000
+	legacyBatchBytes       = 256 << 20
+	maxSpoolFiles          = 4096
+	// Reserve room for the database and container runtime while allowing a
+	// 10 GB JSONL object plus upload/backpressure headroom.
+	minFreeSpace   = 2 << 30
+	deletedSuffix  = ".deleted"
+	uploadedMarker = "uploaded"
 )
 
 var ErrBatchInUse = errors.New("rawdata batch in use")
@@ -36,20 +41,49 @@ var ErrBatchInUse = errors.New("rawdata batch in use")
 type Batch struct {
 	ID          string         `json:"id"`
 	Filename    string         `json:"filename"`
+	DataDate    string         `json:"data_date,omitempty"`
+	ObjectKey   string         `json:"object_key,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
-	ExpiresAt   time.Time      `json:"expires_at"`
+	ExpiresAt   time.Time      `json:"expires_at,omitzero"`
 	Records     int            `json:"records"`
 	Bytes       int64          `json:"bytes"`
 	Models      map[string]int `json:"models"`
 	Status      string         `json:"status"`
 	Checksum    string         `json:"checksum"`
 	Destination string         `json:"-"`
+
+	cleanupUploaded bool
+}
+
+func (b Batch) RemoteName() string {
+	if b.ObjectKey != "" {
+		return b.ObjectKey
+	}
+	return b.Filename
+}
+
+func (b Batch) expired(now time.Time) bool {
+	return b.Status != "pending" && !now.Before(b.ExpiresAt)
+}
+
+func (b Batch) public() Batch {
+	if b.Status == "pending" {
+		b.ExpiresAt = time.Time{}
+	}
+	b.Models = maps.Clone(b.Models)
+	return b
 }
 
 type manifest struct {
 	Batch
 	Target  string `json:"destination,omitempty"`
 	Version int64  `json:"config_version"`
+}
+
+type openBatchUsage struct {
+	model   string
+	bytes   int64
+	records int
 }
 
 type spool struct {
@@ -62,7 +96,8 @@ type spool struct {
 	tombstonesNeedSync bool
 	bytes              int64
 	openSize           int64
-	openRecords        int
+	activeBatches      map[string]openBatchUsage
+	uploaded           int
 	fault              atomic.Bool
 	cleanupFailures    atomic.Uint64
 }
@@ -89,6 +124,7 @@ func openSpool(dir string) (*spool, error) {
 	s := &spool{
 		dir: dir, lock: lock, items: make(map[string]Batch),
 		refs: make(map[string]int), tombstones: make(map[string]int64),
+		activeBatches: make(map[string]openBatchUsage),
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
@@ -104,20 +140,26 @@ func openSpool(dir string) (*spool, error) {
 		if deletedID, deleted := strings.CutSuffix(name, deletedSuffix); deleted && validBatchID(deletedID) {
 			// Cleanup may have been interrupted midway. Reserve capacity until
 			// the remaining files are gone because their size is uncertain.
-			s.tombstones[deletedID] = maxSpoolBytes
+			reserved := maxJSONLBytes
+			s.tombstones[deletedID] = reserved
 			s.tombstonesNeedSync = true
-			s.bytes += maxSpoolBytes
+			s.bytes += reserved
 			continue
 		}
 		if !validBatchID(id) {
 			continue
 		}
 		if partial {
-			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
-				_ = lock.Close()
-				return nil, err
+			if err := s.recoverJSONL(id); err != nil {
+				s.fault.Store(true)
+				continue
 			}
-			continue
+			if _, alreadyLoaded := s.items[id]; alreadyLoaded {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(dir, id)); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 		}
 		entry, err := s.load(id)
 		if err != nil {
@@ -152,8 +194,13 @@ func (s *spool) load(id string) (Batch, error) {
 	batch := entry.Batch
 	hash, err := hex.DecodeString(batch.Checksum)
 	validName := batch.Filename == id+".json" || batch.Filename == id+".zip"
-	if batch.ID != id || !validName || batch.Bytes <= 0 || batch.Bytes > maxBatchBytes ||
-		batch.Records <= 0 || batch.Records > 1000 || err != nil || len(hash) != sha256.Size {
+	limit := int64(legacyBatchBytes)
+	if validJSONLBatch(batch, id) {
+		validName = true
+		limit = maxJSONLBytes
+	}
+	if batch.ID != id || !validName || batch.Bytes <= 0 || batch.Bytes > limit ||
+		batch.Records <= 0 || (limit == legacyBatchBytes && batch.Records > 1000) || err != nil || len(hash) != sha256.Size {
 		return Batch{}, errors.New("invalid Rawdata batch manifest")
 	}
 	info, err := os.Lstat(filepath.Join(path, batch.Filename))
@@ -166,13 +213,15 @@ func (s *spool) load(id string) (Batch, error) {
 	}
 	defer func() { _ = data.Close() }()
 	digest := sha256.New()
-	if length, err := io.Copy(digest, io.LimitReader(data, maxBatchBytes+1)); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
+	if length, err := io.Copy(digest, io.LimitReader(data, limit+1)); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
 		return Batch{}, errors.New("rawdata batch checksum mismatch")
 	}
 	batch.Destination = entry.Target
 	batch.Status = statusFor(batch.Destination)
-	if _, err := os.Lstat(filepath.Join(path, "uploaded")); err == nil && batch.Destination != "" {
+	if marker, err := os.Lstat(filepath.Join(path, uploadedMarker)); err == nil && marker.Mode().IsRegular() && batch.Destination != "" {
 		batch.Status = "uploaded"
+		// The previous version wrote an empty marker and kept the local copy.
+		batch.cleanupUploaded = marker.Size() > 0
 	}
 	return batch, nil
 }
@@ -184,30 +233,32 @@ func statusFor(destination string) string {
 	return "local"
 }
 
-func (s *spool) capacity(bytes int64) bool {
+func (s *spool) capacity(bytes int64, quotaGiB int, newFiles int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.fault.Load() && s.bytes+s.openSize+bytes <= maxSpoolBytes && len(s.items)+len(s.tombstones) < maxSpoolFiles &&
+	files := len(s.items) + len(s.tombstones) + len(s.activeBatches) + newFiles
+	return !s.fault.Load() && s.bytes+s.openSize+bytes <= int64(quotaGiB)<<30 && files <= maxSpoolFiles &&
 		diskAvailable(s.dir, minFreeSpace+bytes)
 }
 
-func (s *spool) stats() (int64, int, int, int) {
+func (s *spool) stats() (int64, int, int, int, map[string]int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var pending, uploaded int
-	now := time.Now()
+	var pending int
 	for _, batch := range s.items {
-		if !now.Before(batch.ExpiresAt) {
-			continue
-		}
-		switch batch.Status {
-		case "pending":
+		if batch.Status == "pending" {
 			pending++
-		case "uploaded":
-			uploaded++
 		}
 	}
-	return s.bytes + s.openSize, s.openRecords, pending, uploaded
+	openRecords := 0
+	byModel := make(map[string]int, len(s.activeBatches))
+	for _, usage := range s.activeBatches {
+		if usage.records > 0 {
+			byModel[usage.model] += usage.records
+			openRecords += usage.records
+		}
+	}
+	return s.bytes + s.openSize, openRecords, pending, s.uploaded, byModel
 }
 
 func (s *spool) list() []Batch {
@@ -216,11 +267,10 @@ func (s *spool) list() []Batch {
 	out := make([]Batch, 0, len(s.items))
 	now := time.Now()
 	for _, item := range s.items {
-		if !now.Before(item.ExpiresAt) {
+		if item.expired(now) {
 			continue
 		}
-		item.Models = maps.Clone(item.Models)
-		out = append(out, item)
+		out = append(out, item.public())
 	}
 	slices.SortFunc(out, func(a, b Batch) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	return out
@@ -230,18 +280,17 @@ func (s *spool) get(id string) (Batch, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item, ok := s.items[id]
-	if !ok || !time.Now().Before(item.ExpiresAt) {
+	if !ok || item.expired(time.Now()) {
 		return Batch{}, false
 	}
-	item.Models = maps.Clone(item.Models)
-	return item, true
+	return item.public(), true
 }
 
 func (s *spool) open(id string) (*os.File, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	batch, ok := s.items[id]
-	if !ok || !time.Now().Before(batch.ExpiresAt) {
+	if !ok || batch.expired(time.Now()) {
 		return nil, os.ErrNotExist
 	}
 	return os.Open(filepath.Join(s.dir, batch.ID, batch.Filename))
@@ -251,7 +300,7 @@ func (s *spool) retain(id string) (Batch, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	batch, ok := s.items[id]
-	if !ok || !time.Now().Before(batch.ExpiresAt) {
+	if !ok || batch.expired(time.Now()) {
 		return Batch{}, "", os.ErrNotExist
 	}
 	s.refs[id]++
@@ -320,7 +369,7 @@ func (s *spool) expire(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, batch := range s.items {
-		if !now.Before(batch.ExpiresAt) {
+		if batch.cleanupUploaded || batch.expired(now) {
 			_ = s.tombstoneLocked(id)
 		}
 	}
@@ -341,9 +390,8 @@ func (s *spool) uploadable(destination string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ids := make([]string, 0)
-	now := time.Now()
 	for id, batch := range s.items {
-		if batch.Destination == destination && batch.Status == "pending" && now.Before(batch.ExpiresAt) {
+		if batch.Destination == destination && batch.Status == "pending" {
 			ids = append(ids, id)
 		}
 	}
@@ -358,15 +406,22 @@ func (s *spool) markUploaded(id string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
+	if batch.Status == "uploaded" {
+		return nil
+	}
 	dir := filepath.Join(s.dir, id)
-	if err := writeSynced(filepath.Join(dir, "uploaded"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+	// Keep the marker name compatible with older versions so a rollback
+	// also recognizes confirmed uploads.
+	if err := writeSynced(filepath.Join(dir, uploadedMarker), []byte("cleanup\n")); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	if err := syncFolder(dir); err != nil {
 		return err
 	}
 	batch.Status = "uploaded"
+	batch.cleanupUploaded = true
 	s.items[id] = batch
+	s.uploaded++
 	return nil
 }
 
@@ -374,23 +429,41 @@ type batchWriter struct {
 	manifest
 	spool     *spool
 	config    Config
+	model     string
 	dir       string
 	file      *os.File
 	zipWriter *zip.Writer
+	zipEntry  *zipEntryDeflater
 	size      int64
+	digest    hash.Hash
 }
 
-func (s *spool) create(cfg Config) (*batchWriter, error) {
+func (b *batchWriter) fits(size, limit int64) bool {
+	return size <= limit-b.size
+}
+
+func (s *spool) create(cfg Config, model string, day ...string) (*batchWriter, error) {
 	id := uuid.NewString()
 	now := time.Now().UTC()
 	ext := ".json"
 	if cfg.ArchiveFormat == "zip" {
 		ext = ".zip"
 	}
-	b := &batchWriter{spool: s, config: cfg, dir: filepath.Join(s.dir, id+".partial")}
+	b := &batchWriter{spool: s, config: cfg, model: model, dir: filepath.Join(s.dir, id+".partial")}
+	// Older versions still need an expiry in the manifest if rolled back.
+	// The current spool only enforces it for files outside the upload queue.
 	b.manifest = manifest{Batch: Batch{ID: id, Filename: id + ext, CreatedAt: now,
 		ExpiresAt: now.Add(time.Duration(cfg.RetentionHours) * time.Hour), Models: make(map[string]int),
 		Destination: cfg.Destination, Status: statusFor(cfg.Destination)}, Version: cfg.Version, Target: cfg.Destination}
+	if cfg.ArchiveFormat == "jsonl" {
+		b.digest = sha256.New()
+		b.DataDate = captureDate(now)
+		if len(day) > 0 {
+			b.DataDate = day[0]
+		}
+		b.Models[model] = 0
+		b.Filename, b.ObjectKey = jsonlNames(model, b.DataDate, now, id)
+	}
 	if err := os.Mkdir(b.dir, 0700); err != nil {
 		return nil, err
 	}
@@ -400,20 +473,53 @@ func (s *spool) create(cfg Config) (*batchWriter, error) {
 		b.abort()
 		return nil, err
 	}
-	if cfg.ArchiveFormat == "zip" {
+	switch cfg.ArchiveFormat {
+	case "jsonl":
+		body, err := json.Marshal(b.manifest)
+		if err != nil {
+			b.abort()
+			return nil, err
+		}
+		if err := writeSynced(filepath.Join(b.dir, "partial.json"), body); err != nil {
+			b.abort()
+			return nil, err
+		}
+		if err := syncFolder(b.dir); err != nil {
+			b.abort()
+			return nil, err
+		}
+		if err := syncFolder(s.dir); err != nil {
+			b.abort()
+			return nil, err
+		}
+	case "zip":
 		b.zipWriter = zip.NewWriter(b.file)
-		b.size = 0
-	} else {
+		b.zipWriter.RegisterCompressor(zip.Deflate, b.newZipEntry)
+	case "json":
 		if _, err := io.WriteString(b.file, "["); err != nil {
 			b.abort()
 			return nil, err
 		}
 		b.size = 1
+	default:
+		b.abort()
+		return nil, errors.New("unsupported Rawdata archive format")
 	}
-	s.mu.Lock()
-	s.openSize = b.size
-	s.mu.Unlock()
+	b.updateOpenUsage()
 	return b, nil
+}
+
+func (b *batchWriter) updateOpenUsage() {
+	s := b.spool
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.openSize += b.size - s.activeBatches[b.ID].bytes
+	s.activeBatches[b.ID] = openBatchUsage{model: b.model, bytes: b.size, records: b.Records}
+}
+
+func (s *spool) forgetOpenLocked(id string) {
+	s.openSize -= s.activeBatches[id].bytes
+	delete(s.activeBatches, id)
 }
 
 func (b *batchWriter) sameScope(next *snapshot) bool {
@@ -424,7 +530,12 @@ func (b *batchWriter) sameScope(next *snapshot) bool {
 }
 
 func (b *batchWriter) prepare() error {
-	if b.zipWriter != nil {
+	if b.config.ArchiveFormat == "jsonl" {
+		b.Bytes = b.size
+		if b.Bytes <= 0 || b.Bytes > maxJSONLBytes {
+			return errors.New("rawdata JSONL batch size out of range")
+		}
+	} else if b.zipWriter != nil {
 		if err := b.zipWriter.Close(); err != nil {
 			return err
 		}
@@ -443,15 +554,23 @@ func (b *batchWriter) prepare() error {
 		}
 		b.Bytes = b.size + 2
 	}
-	if _, err := b.file.Seek(0, io.SeekStart); err != nil {
-		return err
+	if b.digest == nil {
+		if _, err := b.file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		digest := sha256.New()
+		size, err := io.Copy(digest, b.file)
+		if err != nil || size != b.Bytes {
+			return errors.New("rawdata batch checksum failed")
+		}
+		b.Checksum = hex.EncodeToString(digest.Sum(nil))
+	} else {
+		info, err := b.file.Stat()
+		if err != nil || info.Size() != b.Bytes {
+			return errors.New("rawdata JSONL size mismatch")
+		}
+		b.Checksum = hex.EncodeToString(b.digest.Sum(nil))
 	}
-	hash := sha256.New()
-	size, err := io.Copy(hash, b.file)
-	if err != nil || size != b.Bytes {
-		return errors.New("rawdata batch checksum failed")
-	}
-	b.Checksum = hex.EncodeToString(hash.Sum(nil))
 	if err := b.file.Sync(); err != nil {
 		return err
 	}
@@ -485,9 +604,17 @@ func (b *batchWriter) publish() error {
 	}
 	s.items[b.ID] = b.Batch
 	s.bytes += b.Bytes
-	s.openSize = 0
-	s.openRecords = 0
+	s.forgetOpenLocked(b.ID)
 	return nil
+}
+
+// Keep complete JSONL records recoverable if a disk write or final sync fails.
+func (b *batchWriter) preservePartial() {
+	if b.file != nil {
+		_ = b.file.Close()
+		b.file = nil
+	}
+	b.spool.fault.Store(true)
 }
 
 func (b *batchWriter) abort() {
@@ -501,10 +628,10 @@ func (b *batchWriter) abort() {
 	}
 	if err := os.RemoveAll(b.dir); err != nil {
 		b.spool.fault.Store(true)
+		return
 	}
 	b.spool.mu.Lock()
-	b.spool.openSize = 0
-	b.spool.openRecords = 0
+	b.spool.forgetOpenLocked(b.ID)
 	b.spool.mu.Unlock()
 }
 

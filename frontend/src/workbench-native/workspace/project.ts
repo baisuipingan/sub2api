@@ -1,5 +1,4 @@
 import { readRecord, readRecords, type FileVersionRecord } from './database'
-import type { NativeDirectoryGrant } from './directoryProtocol'
 import { publicVersion, safeFileName } from './files'
 import type { NativeProjectFileChange, NativeProjectFileVersion } from './types'
 
@@ -10,9 +9,6 @@ export interface NativeWorkspaceProject {
   updatedAt: string
   cloudRevision?: number
   filesEnabled?: boolean
-  directory?: FileSystemDirectoryHandle
-  directoryMode?: NativeDirectoryGrant['mode']
-  directoryRevision?: string
 }
 
 export interface NativeProjectCloudFile {
@@ -34,6 +30,11 @@ export interface NativeProjectCloudMembership {
   revision: number
 }
 
+export interface NativeProjectDeletion {
+  conversationIds: readonly string[]
+  keepFiles: boolean
+}
+
 export interface ProjectMembershipRecord {
   sessionId: typeof projectCatalogScope
   kind: 'project-membership'
@@ -45,12 +46,8 @@ export interface ProjectMembershipRecord {
 export const projectMembershipKey = (id: string) => [projectCatalogScope, 'project-membership', id]
 export const projectCloudManifestKey = (id: string) => [projectCatalogScope, 'project-cloud-manifest', id]
 
-export type NativeProjectDirectory = NonNullable<NativeWorkspaceProject['directory']>
-
 export interface NativeProjectUpdate {
   name?: string
-  directory?: FileSystemDirectoryHandle | null
-  directoryMode?: NativeDirectoryGrant['mode']
 }
 
 export interface NativeProjectRecord {

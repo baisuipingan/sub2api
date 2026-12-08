@@ -57,6 +57,7 @@ type RawdataConfigView struct {
 	RecordsPerFile int             `json:"records_per_file"`
 	ArchiveFormat  string          `json:"archive_format"`
 	RetentionHours int             `json:"retention_hours"`
+	LocalQuotaGiB  int             `json:"local_quota_gib"`
 	PauseUpload    bool            `json:"pause_upload"`
 	StorageMode    string          `json:"storage_mode"`
 	S3             RawdataS3Config `json:"s3"`
@@ -72,6 +73,7 @@ type RawdataUpdateRequest struct {
 	RecordsPerFile       int              `json:"records_per_file"`
 	ArchiveFormat        string           `json:"archive_format"`
 	RetentionHours       int              `json:"retention_hours"`
+	LocalQuotaGiB        *int             `json:"local_quota_gib"`
 	PauseUpload          bool             `json:"pause_upload"`
 	StorageMode          string           `json:"storage_mode"`
 	S3                   *RawdataS3Config `json:"s3"`
@@ -184,10 +186,7 @@ func (s *RawdataControl) Close() {
 		return
 	}
 	s.cancel()
-	select {
-	case <-s.done:
-	case <-time.After(3 * time.Second):
-	}
+	<-s.done
 }
 
 func (s *RawdataControl) run(ctx context.Context) {
@@ -330,7 +329,7 @@ func (s *RawdataControl) BatchDeleteLocal(ctx context.Context, ids []string, del
 				continue
 			}
 			delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := store.Delete(delCtx, batch.Filename)
+			err := store.Delete(delCtx, batch.RemoteName())
 			cancel()
 			if err != nil {
 				if res.S3Failed == nil {
@@ -480,6 +479,9 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	if req.StorageMode != "local" && req.StorageMode != "s3" {
 		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "请选择本地存储或 S3")
 	}
+	if req.LocalQuotaGiB != nil && (*req.LocalQuotaGiB < 1 || *req.LocalQuotaGiB > rawdata.MaxLocalQuotaGiB) {
+		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "本地暂存配额须为 1 至 "+strconv.Itoa(rawdata.MaxLocalQuotaGiB)+" GiB")
+	}
 	if req.ClearSecretAccessKey && (req.StorageMode != "local" || (req.S3 != nil && req.S3.SecretAccessKey != "")) {
 		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_S3_CLEAR_REQUIRES_LOCAL", "切换到本地存储后才能清除 S3 密钥")
 	}
@@ -509,9 +511,19 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	next := current
 	next.Version++
 	next.Enabled = req.Enabled
-	next.GroupIDs, next.UserScope, next.UserIDs = req.GroupIDs, req.UserScope, req.UserIDs
+	next.GroupIDs = req.GroupIDs
+	if req.UserScope != "" && req.UserScope != current.UserScope {
+		next.UserScope = req.UserScope
+		next.UserIDs = nil
+	}
+	if req.UserIDs != nil {
+		next.UserIDs = req.UserIDs
+	}
 	next.ModelAllowlist = req.ModelAllowlist
-	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = req.RecordsPerFile, req.ArchiveFormat, req.RetentionHours
+	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = req.RecordsPerFile, "jsonl", req.RetentionHours
+	if req.LocalQuotaGiB != nil {
+		next.LocalQuotaGiB = *req.LocalQuotaGiB
+	}
 	next.PauseUpload, next.StorageMode = req.PauseUpload, req.StorageMode
 	if req.ClearSecretAccessKey {
 		next.SecretCiphertext = ""
@@ -537,6 +549,7 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	next.GroupIDs, next.UserIDs, next.UserScope = runtime.GroupIDs, runtime.UserIDs, runtime.UserScope
 	next.ModelAllowlist = runtime.ModelAllowlist
 	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = runtime.RecordsPerFile, runtime.ArchiveFormat, runtime.RetentionHours
+	next.LocalQuotaGiB = runtime.LocalQuotaGiB
 	body, err := json.Marshal(next)
 	if err != nil {
 		return RawdataConfigView{}, errRawdataUnavailable
@@ -628,7 +641,8 @@ type rawdataConfigQuerier interface {
 
 func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataStoredConfig, error) {
 	cfg := rawdataStoredConfig{RawdataConfigView: RawdataConfigView{
-		Version: 1, UserScope: "all", RecordsPerFile: 100, ArchiveFormat: "zip", RetentionHours: 24, StorageMode: "local",
+		Version: 1, UserScope: rawdata.UserScopeAll, RecordsPerFile: 100, ArchiveFormat: "jsonl", RetentionHours: 24, StorageMode: "local",
+		LocalQuotaGiB: rawdata.DefaultLocalQuotaGiB,
 	}}
 	var body string
 	err := db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = $1", rawdataSettingKey).Scan(&body)
@@ -641,8 +655,9 @@ func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataSto
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		return cfg, err
 	}
-	if cfg.ArchiveFormat == "" {
-		cfg.ArchiveFormat = "zip"
+	cfg.ArchiveFormat = "jsonl"
+	if cfg.LocalQuotaGiB == 0 {
+		cfg.LocalQuotaGiB = rawdata.DefaultLocalQuotaGiB
 	}
 	cfg.S3.SecretAccessKey = ""
 	cfg.S3.SecretAccessKeyConfigured = false
@@ -666,7 +681,7 @@ func uniqueRawdataIDs(ids []int64) []int64 {
 
 func validateRawdataScope(ctx context.Context, tx *sql.Tx, cfg rawdata.Config) error {
 	userIDs := []int64{}
-	if cfg.UserScope == "selected" {
+	if cfg.UserScope == rawdata.UserScopeSelected || cfg.UserScope == rawdata.UserScopeExcluded {
 		userIDs = cfg.UserIDs
 	}
 	var groupCount, userCount int
@@ -686,9 +701,7 @@ func validateRawdataScope(ctx context.Context, tx *sql.Tx, cfg rawdata.Config) e
 
 func (cfg rawdataStoredConfig) public() RawdataConfigView {
 	view := cfg.RawdataConfigView
-	if view.ArchiveFormat == "" {
-		view.ArchiveFormat = "zip"
-	}
+	view.ArchiveFormat = "jsonl"
 	view.GroupIDs = append([]int64{}, view.GroupIDs...)
 	view.UserIDs = append([]int64{}, view.UserIDs...)
 	view.ModelAllowlist = append([]string{}, view.ModelAllowlist...)
@@ -701,7 +714,8 @@ func (cfg rawdataStoredConfig) runtime() rawdata.Config {
 	runtime := rawdata.Config{
 		Version: cfg.Version, Enabled: cfg.Enabled, GroupIDs: cfg.GroupIDs, UserScope: cfg.UserScope,
 		UserIDs: cfg.UserIDs, ModelAllowlist: cfg.ModelAllowlist, RecordsPerFile: cfg.RecordsPerFile,
-		ArchiveFormat: cfg.ArchiveFormat, RetentionHours: cfg.RetentionHours, PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
+		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours, LocalQuotaGiB: cfg.LocalQuotaGiB,
+		PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
 	}
 	if cfg.StorageMode == "s3" {
 		runtime.Destination = cfg.S3.destination()

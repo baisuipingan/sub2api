@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,12 +73,22 @@ func TestCaptureScopeBatchAndPreservesOriginalBody(t *testing.T) {
 	ctx = manager.Begin(base, 12, 9, "", "", "")
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
-	waitUntil(t, func() bool { return manager.Stats().Saved == 2 })
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 2 })
+	if manager.Stats().Saved != 0 || !manager.Flush(t.Context()) {
+		t.Fatal("two different models should wait in separate batches until flushed")
+	}
 	batches := manager.Batches()
-	if len(batches) != 1 || batches[0].Records != 2 || batches[0].Models["gemini-4-carbon"] != 1 {
+	if len(batches) != 2 || batches[0].Records != 1 || batches[1].Records != 1 {
 		t.Fatalf("unexpected batches %+v", batches)
 	}
-	file, err := manager.OpenBatch(batches[0].ID)
+	batch := batches[0]
+	if batch.Models["gemini-4-carbon"] == 1 {
+		batch = batches[1]
+	}
+	if batch.Models["openai:gpt-6-astra"] != 1 || len(batch.Models) != 1 {
+		t.Fatalf("unexpected model counts: %v", batch.Models)
+	}
+	file, err := manager.OpenBatch(batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +98,7 @@ func TestCaptureScopeBatchAndPreservesOriginalBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); batches[0].Checksum != got || batches[0].Bytes != int64(len(data)) {
+	if got := hex.EncodeToString(sum[:]); batch.Checksum != got || batch.Bytes != int64(len(data)) {
 		t.Fatal("manifest does not match data")
 	}
 	var output []struct {
@@ -106,6 +117,98 @@ func TestCaptureScopeBatchAndPreservesOriginalBody(t *testing.T) {
 	if first.Requested != "test-alias" || first.Omitted != 1 || len(first.Attempts) != 1 ||
 		first.Attempts[0].Ordinal != 2 || first.Attempts[0].Request != request || first.Attempts[0].Response != response {
 		t.Fatalf("upstream text was rewritten or correlated incorrectly %+v", first)
+	}
+}
+
+func TestBatchRoutingKeepsSuccessfulModelAttemptsSeparate(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	manager.Configure(testConfig())
+	call := manager.Begin(t.Context(), 12, 9, "gw-multi-model", "one-alias", "")
+	sendAttempt(call, "openai", "gpt-6-astra", "{}", `{"only":"gpt"}`)
+	sendAttempt(call, "gemini", "gemini-4-carbon", "{}", `{"only":"gemini"}`)
+	Finish(call)
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 2 })
+	call = manager.Begin(t.Context(), 12, 9, "gw-single-model", "another-alias", "")
+	sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
+	Finish(call)
+	waitUntil(t, func() bool { return manager.Stats().Saved == 2 })
+	stats := manager.Stats()
+	if stats.OpenRecords != 1 || stats.OpenRecordsByModel["gemini-4-carbon"] != 1 {
+		t.Fatalf("sealing GPT affected Gemini progress: %+v", stats.OpenRecordsByModel)
+	}
+	if !manager.Flush(t.Context()) {
+		t.Fatal("expected an unfinished Gemini batch")
+	}
+	for _, b := range manager.Batches() {
+		file, err := manager.OpenBatch(b.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []struct {
+			RequestID string `json:"request_id"`
+			Omitted   int    `json:"omitted_attempts"`
+			Attempts  []struct {
+				Model string `json:"upstream_model"`
+			} `json:"attempts"`
+		}
+		err = json.NewDecoder(file).Decode(&records)
+		_ = file.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != b.Records || records[0].RequestID != "gw-multi-model" || records[0].Omitted != 1 || len(b.Models) != 1 {
+			t.Fatalf("unexpected partition in %s", b.Filename)
+		}
+		model := "gemini-4-carbon"
+		if b.Models["openai:gpt-6-astra"] == 2 {
+			model = "gpt-6-astra"
+		}
+		for _, record := range records {
+			if len(record.Attempts) != 1 || record.Attempts[0].Model != model {
+				t.Fatalf("batch for %s contains other model attempts: %v", model, record)
+			}
+		}
+	}
+}
+
+func TestCaptureAcceptsPayloadAboveFormerEightMiBLimit(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	cfg.RecordsPerFile = 1
+	manager.Configure(cfg)
+
+	payload := strings.Repeat("a", 9<<20)
+	request := []byte(`{"input":"` + payload + `"}`)
+	ctx := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
+	attempt.Request(request)
+	attempt.RequestEnd()
+	attempt.Response([]byte(`{"ok":true}`))
+	attempt.End(200, "eof")
+	Finish(ctx)
+
+	waitUntil(t, func() bool { return manager.Stats().Saved == 1 })
+	batch := manager.Batches()[0]
+	if batch.Bytes <= 8<<20 || batch.Bytes > maxBatchBytes {
+		t.Fatalf("unexpected file size for 9 MiB capture: %d", batch.Bytes)
+	}
+}
+
+func TestCaptureEnforcesConfiguredPayloadCeiling(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	manager.Configure(cfg)
+	ctx := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "")
+	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
+	c := attempt.capture
+	c.mu.Lock()
+	c.record.size = maxCall
+	c.mu.Unlock()
+	attempt.Request([]byte("x"))
+	Finish(ctx)
+	waitUntil(t, func() bool { return manager.Stats().Dropped["payload_limit"] == 1 })
+	if manager.Stats().Saved != 0 {
+		t.Fatal("an over-limit capture was saved")
 	}
 }
 
@@ -233,6 +336,44 @@ func TestCaptureConfigChangeInvalidatesOldSamples(t *testing.T) {
 	Finish(resumed)
 }
 
+func TestChangingLocalQuotaPreservesExistingBatches(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	cfg.RecordsPerFile = 1
+	manager.Configure(cfg)
+	captureCall := func() {
+		ctx := manager.Begin(t.Context(), 12, 9, "", "", "")
+		sendAttempt(ctx, "openai", "gpt-6-astra", "{}", "{}")
+		Finish(ctx)
+	}
+	captureCall()
+	waitUntil(t, func() bool { return manager.Stats().Saved == 1 })
+	batch := manager.Batches()[0]
+
+	// Simulate existing disk usage without writing GiBs of test data.
+	manager.spool.mu.Lock()
+	manager.spool.bytes = 2 << 30
+	manager.spool.mu.Unlock()
+	cfg.Version++
+	cfg.LocalQuotaGiB = 1
+	manager.Configure(cfg)
+	captureCall()
+	waitUntil(t, func() bool { return manager.Stats().MemoryBytes > 0 })
+	file, err := manager.OpenBatch(batch.ID)
+	if err != nil {
+		t.Fatalf("lowering the quota removed an existing batch: %v", err)
+	}
+	_ = file.Close()
+
+	cfg.Version++
+	cfg.LocalQuotaGiB = 3
+	manager.Configure(cfg)
+	waitUntil(t, func() bool { return manager.Stats().Dropped["config_changed"] == 1 })
+	if !manager.Ready() {
+		t.Fatalf("raising the staging quota failed cleanly: %+v", manager.Stats())
+	}
+}
+
 func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	dir := t.TempDir()
 	manager := testManager(t, dir, nil)
@@ -276,6 +417,40 @@ func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	if got := <-calls; got != "original" {
 		t.Fatalf("upload used %s", got)
 	}
+	waitUntil(t, func() bool { return resumed.Stats().SpoolBytes == 0 })
+	if _, err := os.Stat(filepath.Join(dir, "spool", batch.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("successful upload left a local archive: %v", err)
+	}
+}
+
+func TestS3StagingPressureUploadsPartialBatch(t *testing.T) {
+	manager := testManager(t, t.TempDir(), func(context.Context, string, string, string, string) error {
+		return nil
+	})
+	cfg := testConfig()
+	cfg.Destination = "s3"
+	cfg.RecordsPerFile = 100
+	cfg.LocalQuotaGiB = 1
+	manager.Configure(cfg)
+	collect := func() {
+		ctx := manager.Begin(t.Context(), 12, 9, "", "", "")
+		sendAttempt(ctx, "openai", "gpt-6-astra", "{}", "{}")
+		Finish(ctx)
+	}
+	collect()
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
+	// Leave room for one capture, but not its next one. After the current
+	// batch uploads, the queued record should fit without being dropped.
+	manager.spool.mu.Lock()
+	occupied := (int64(1) << 30) - manager.spool.openSize - manager.spool.openSize/2
+	manager.spool.bytes = occupied
+	manager.spool.mu.Unlock()
+	collect()
+	waitUntil(t, func() bool {
+		s := manager.Stats()
+		return s.Uploaded == 1 && s.Saved == 1 && s.Dropped["spool_full"] == 0
+	})
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
 }
 
 func TestCollectorDoesNotAllocateWhenDisabledOrOutOfScope(t *testing.T) {
@@ -477,6 +652,47 @@ func TestManagerFlushAndGracefulCloseSavesOpenBatch(t *testing.T) {
 	afterClose := reopened.Batches()
 	if len(afterClose) != 2 {
 		t.Fatalf("expected 2 batches persisted across graceful close, got %+v", afterClose)
+	}
+}
+
+func TestGracefulCloseWaitsForEachAuthorizedModelBatch(t *testing.T) {
+	dir := t.TempDir()
+	manager := testManager(t, dir, nil)
+	cfg := testConfig()
+	manager.Configure(cfg)
+	for _, model := range []struct{ provider, name string }{
+		{"openai", "gpt-6-astra"}, {"gemini", "gemini-4-carbon"},
+	} {
+		ctx := manager.Begin(t.Context(), 12, 9, "", "", "")
+		sendAttempt(ctx, model.provider, model.name, "{}", "{}")
+		Finish(ctx)
+	}
+	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 2 })
+	// Keep publication waiting past the former shutdown timeout and the
+	// refresh lease. Both batches were authorized when shutdown began.
+	manager.spool.mu.Lock()
+	cfg.StaleAfter = 500 * time.Millisecond
+	manager.Configure(cfg)
+	closed := make(chan struct{})
+	go func() {
+		manager.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		manager.spool.mu.Unlock()
+		t.Fatal("shutdown returned ahead of pending batch publication")
+	case <-time.After(2100 * time.Millisecond):
+		manager.spool.mu.Unlock()
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not finish after the spool became available")
+	}
+	resumed := testManager(t, dir, nil)
+	if got := len(resumed.Batches()); got != 2 {
+		t.Fatalf("recovered %d sealed model batches, want 2", got)
 	}
 }
 

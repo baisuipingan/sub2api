@@ -33,7 +33,7 @@ func lockNativeProjectFileAccess(ctx context.Context, tx *sql.Tx, userID int64, 
 	}
 	var projectEnabled bool
 	err := tx.QueryRowContext(ctx, `SELECT p.files_enabled FROM hahacode_browser_projects p JOIN users u ON u.id=p.user_id
-		WHERE p.user_id=$1 AND p.id=$2::uuid AND u.deleted_at IS NULL AND u.status='active'`+lock,
+		WHERE p.user_id=$1 AND p.id=$2::uuid AND p.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status='active'`+lock,
 		userID, projectID).Scan(&projectEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrNativeProjectNotFound

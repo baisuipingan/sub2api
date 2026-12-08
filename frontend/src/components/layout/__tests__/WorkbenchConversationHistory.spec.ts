@@ -5,13 +5,16 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import zhWorkbench from '@/i18n/locales/zh/workbench'
+import { useWorkbenchStore } from '@/stores/workbench'
 import { compareTimestampDesc, type NativeSession } from '@/workbench-native/workspace/types'
+import WorkbenchConversationHistory from '../WorkbenchConversationHistory.vue'
 import WorkbenchSidebarSection from '../WorkbenchSidebarSection.vue'
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { id: 9 } },
   acquire: vi.fn(),
   pin: vi.fn(),
+  preview: vi.fn(),
 }))
 
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
@@ -29,6 +32,7 @@ vi.mock('@/stores/nativeWorkbench', () => ({
 vi.mock('@/workbench-native/workspace/shared', () => ({ acquireSharedNativeWorkspace: mocks.acquire }))
 vi.mock('@/workbench-native/workspace/cloud', () => ({
   assertWorkbenchAccountToken: vi.fn(),
+  createWorkbenchAccountRequest: () => ({ request: mocks.preview }),
 }))
 vi.mock('@/workbench-native/workspace/conversationSync', () => ({
   createNativeConversationSync: () => ({ list: vi.fn().mockResolvedValue({ more: false }), pin: mocks.pin, close: vi.fn() }),
@@ -51,7 +55,7 @@ function makeRouterAndI18n() {
   const i18n = createI18n({
     legacy: false,
     locale: 'zh',
-    messages: { zh: { ...zhWorkbench, nav: { workbenchFiles: '我的文件', workbenchExtensions: '扩展' } } },
+    messages: { zh: { ...zhWorkbench, common: { cancel: '取消' }, nav: { workbenchFiles: '我的文件', workbenchExtensions: '扩展' } } },
   })
   return { router, i18n }
 }
@@ -60,6 +64,7 @@ beforeEach(() => {
   localStorage.clear()
   setActivePinia(createPinia())
   mocks.pin.mockReset()
+  mocks.preview.mockReset().mockResolvedValue({ conversations: 3, project_files: 2, exclusive_files: 1 })
   mocks.acquire.mockResolvedValue({
     workspace: { listSessions: async () => [], listProjects: async () => [], observe: () => vi.fn() },
     release: vi.fn(),
@@ -72,6 +77,7 @@ afterEach(() => {
   localStorage.clear()
   document.body.replaceChildren()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('WorkbenchConversationHistory sorting, pinning and context menu', () => {
@@ -175,7 +181,6 @@ describe('WorkbenchConversationHistory sorting, pinning and context menu', () =>
     }
     vi.stubGlobal('IntersectionObserver', IntersectionObserverStub)
 
-    const WorkbenchConversationHistory = (await import('../WorkbenchConversationHistory.vue')).default
     wrapper = mount(WorkbenchConversationHistory, {
       attachTo: document.body,
       props: {
@@ -191,5 +196,97 @@ describe('WorkbenchConversationHistory sorting, pinning and context menu', () =>
     observedCallback?.([{ isIntersecting: true }])
     await nextTick()
     expect(wrapper.emitted('loadMore')).toHaveLength(1)
+  })
+})
+
+async function openProjectDeleteConfirmation(inProjectConversation = false) {
+  const { router, i18n } = makeRouterAndI18n()
+  const pinia = createPinia()
+  const project = {
+    id: '908a53de-a694-46a5-a001-d56a35a0b80e', name: '待删除项目', cloudRevision: 2,
+    createdAt: '2026-12-06T00:00:00Z', updatedAt: '2026-12-06T00:00:00Z',
+  }
+  await router.push(inProjectConversation
+    ? { name: 'NativeWorkbenchChat', params: { conversationId: 'member' } }
+    : { name: 'NativeWorkbenchChat', query: { project: project.id } })
+  const history = mount(WorkbenchConversationHistory, {
+    attachTo: document.body,
+    props: {
+      projects: [project],
+      currentId: inProjectConversation ? 'member' : undefined,
+      sessions: [{
+        id: 'member', title: '待删除的项目对话', projectId: project.id,
+        createdAt: project.createdAt, updatedAt: project.updatedAt,
+      }],
+    },
+    global: { plugins: [pinia, router, i18n] },
+  })
+  wrapper = history
+  await history.get('.workbench-project-settings').trigger('click')
+  const item = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    .find(element => element.textContent?.trim() === '删除项目')
+  expect(item).toBeDefined()
+  item!.click()
+  await flushPromises()
+  return { history, project, router, store: useWorkbenchStore(pinia) }
+}
+
+describe('Workbench project deletion', () => {
+  it('requires confirmation and deletes the project and its conversations with file retention off by default', async () => {
+    const { history, project, router, store } = await openProjectDeleteConfirmation()
+    const remove = vi.spyOn(store, 'deleteProject').mockImplementation(async () => {
+      await history.setProps({ projects: [], sessions: [] })
+    })
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const confirm = dialog.querySelector<HTMLButtonElement>('.btn-danger')!
+    expect(dialog.textContent).toContain('待删除项目')
+    expect(dialog.textContent).toContain('其中的全部对话及项目文件')
+    expect(dialog.textContent).toContain('云端有 3 条对话、2 个项目文件')
+    expect(dialog.textContent).toContain('对话已上传的文件')
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+
+    confirm.click()
+    await flushPromises()
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith(9, project, false)
+    expect(router.currentRoute.value.query.project).toBeUndefined()
+    expect(history.find('.workbench-project-row').exists()).toBe(false)
+    expect(history.text()).not.toContain('待删除的项目对话')
+  })
+
+  it('forwards the file-retention choice and leaves a deleted project conversation', async () => {
+    const { history, project, router, store } = await openProjectDeleteConfirmation(true)
+    const remove = vi.spyOn(store, 'deleteProject').mockImplementation(async () => {
+      await history.setProps({ projects: [], sessions: [] })
+    })
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await nextTick()
+    dialog.querySelector<HTMLButtonElement>('.btn-danger')!.click()
+    await flushPromises()
+
+    expect(remove).toHaveBeenCalledWith(9, project, true)
+    expect(router.currentRoute.value.params.conversationId).toBeFalsy()
+  })
+
+  it('disables confirmation while pending and prevents retrying a stale project revision', async () => {
+    const { history, store } = await openProjectDeleteConfirmation()
+    let complete!: () => void
+    const remove = vi.spyOn(store, 'deleteProject').mockImplementation(() => new Promise((_, reject) => {
+      complete = () => reject({ reason: 'NATIVE_PROJECT_CONFLICT' })
+    }))
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const confirm = dialog.querySelector<HTMLButtonElement>('.btn-danger')!
+    confirm.click()
+    await nextTick()
+    expect(confirm.disabled).toBe(true)
+    complete()
+    await flushPromises()
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('项目已在另一设备上更新')
+    expect(confirm.disabled).toBe(true)
+    expect(dialog.querySelector<HTMLButtonElement>('.btn-secondary')?.disabled).toBe(false)
+    expect(history.find('.workbench-project-row').exists()).toBe(true)
+    expect(remove).toHaveBeenCalledTimes(1)
   })
 })

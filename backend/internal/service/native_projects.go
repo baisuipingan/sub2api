@@ -53,9 +53,29 @@ type NativeProjectMembershipPut struct {
 	ExpectedRevision int64
 }
 
+type NativeProjectDelete struct {
+	ExpectedRevision int64
+	KeepFiles        bool
+}
+
+type NativeProjectDeletion struct {
+	Deleted         bool     `json:"deleted"`
+	ConversationIDs []string `json:"conversation_ids"`
+	KeptFiles       bool     `json:"kept_files"`
+}
+
+type NativeProjectDeletePreview struct {
+	Conversations  int `json:"conversations"`
+	ProjectFiles   int `json:"project_files"`
+	ExclusiveFiles int `json:"exclusive_files"`
+}
+
 type NativeProjectsRepository interface {
 	ListNativeProjects(ctx context.Context, userID int64) (NativeProjects, error)
 	PutNativeProject(ctx context.Context, userID int64, id string, input NativeProjectPut) (NativeProject, bool, error)
+	DeleteNativeProject(ctx context.Context, userID int64, id string, input NativeProjectDelete) (NativeProjectDeletion, *NativeProject, error)
+	GetNativeProjectDeletion(ctx context.Context, userID int64, id string) (NativeProjectDeletion, error)
+	PreviewNativeProjectDeletion(ctx context.Context, userID int64, id string) (NativeProjectDeletePreview, error)
 	PutNativeProjectMembership(ctx context.Context, userID int64, conversationID string, input NativeProjectMembershipPut) (NativeProjectMembership, bool, error)
 }
 
@@ -92,6 +112,27 @@ func (s *NativeProjectsService) PutMembership(ctx context.Context, userID int64,
 		return NativeProjectMembership{}, false, ErrNativeProjectInvalid
 	}
 	return s.repo.PutNativeProjectMembership(ctx, userID, conversationID, input)
+}
+
+func (s *NativeProjectsService) Delete(ctx context.Context, userID int64, id string, input NativeProjectDelete) (NativeProjectDeletion, *NativeProject, error) {
+	if userID <= 0 || !validNativeConversationUUID(id) || !validNativeProjectRevision(input.ExpectedRevision) {
+		return NativeProjectDeletion{}, nil, ErrNativeProjectInvalid
+	}
+	return s.repo.DeleteNativeProject(ctx, userID, id, input)
+}
+
+func (s *NativeProjectsService) GetDeletion(ctx context.Context, userID int64, id string) (NativeProjectDeletion, error) {
+	if userID <= 0 || !validNativeConversationUUID(id) {
+		return NativeProjectDeletion{}, ErrNativeProjectInvalid
+	}
+	return s.repo.GetNativeProjectDeletion(ctx, userID, id)
+}
+
+func (s *NativeProjectsService) DeletePreview(ctx context.Context, userID int64, id string) (NativeProjectDeletePreview, error) {
+	if userID <= 0 || !validNativeConversationUUID(id) {
+		return NativeProjectDeletePreview{}, ErrNativeProjectInvalid
+	}
+	return s.repo.PreviewNativeProjectDeletion(ctx, userID, id)
 }
 
 func validNativeProjectRevision(revision int64) bool {

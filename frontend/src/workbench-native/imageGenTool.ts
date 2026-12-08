@@ -143,6 +143,7 @@ export function buildImageGenToolDescription(policy: NativeImageGenPolicy): stri
     `Generate or edit raster bitmap images using the configured workbench image model (current default: ${policy.defaultModel}, quality: ${policy.defaultQuality}, size: ${policy.defaultSize}).`,
     `Available models enabled by the platform:\n${modelSpecs}`,
     'When to use:',
+    '- A user message starting with /image explicitly requests this tool. Use the text after the command as the image brief, and use attached reference images for edits.',
     '- Use for photos, illustrations, posters, covers, product visuals, sprites, memes, transparent cutouts, animated GIFs (only on [gif]-capable models), or editing existing conversation/attached images.',
     '- When the user asks for an animated image / loop / GIF, you MUST explicitly select a [gif]-capable model (such as gpt-image-2.6-sunburst or gpt-image-2.6-flare) in `model`, pass `output_format: "gif"` and a `.gif` filename, and optionally set `frame_count` (2-16) / `frame_duration_ms` (20-2000). Native GIF generation only supports text-to-image (no reference_version_ids).',
     '- When editing or refining an existing uploaded or previously generated image, pass its workspace version IDs in reference_version_ids (max 5).',

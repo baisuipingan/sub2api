@@ -1,5 +1,5 @@
 {
-  "upstream_version": "0.2.27",
-  "schema_epoch": 6,
+  "upstream_version": "0.2.28",
+  "schema_epoch": 8,
   "database_rollback": "backup-required"
 }

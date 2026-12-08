@@ -27,6 +27,7 @@ type openAIWSRawdataFrameConn struct {
 
 type openAIWSRawdataTurn struct {
 	attempt    *rawdata.Attempt
+	ctx        context.Context
 	responseID string // owned by the relay's upstream reader
 }
 
@@ -47,7 +48,7 @@ func (c *openAIWSRawdataFrameConn) WriteFrame(ctx context.Context, messageType c
 	attempt := rawdata.Start(turnCtx, c.provider, upstream, "websocket", "upstream", c.credentials...)
 	attempt.Request(payload)
 	attempt.RequestEnd()
-	turn := &openAIWSRawdataTurn{attempt: attempt}
+	turn := &openAIWSRawdataTurn{attempt: attempt, ctx: turnCtx}
 	c.turn.Store(turn)
 	err := c.FrameConn.WriteFrame(ctx, messageType, payload)
 	if err != nil && c.turn.CompareAndSwap(turn, nil) {
@@ -98,6 +99,7 @@ func (c *openAIWSRawdataFrameConn) ReadFrame(ctx context.Context) (coderws.Messa
 	turn.attempt.Response(payload)
 	if terminal && c.turn.CompareAndSwap(turn, nil) {
 		c.rememberResponse(turn.responseID)
+		rawdata.SetTurnResponseID(turn.ctx, turn.responseID)
 		turn.attempt.End(http.StatusSwitchingProtocols, "websocket_terminal")
 		rawdata.FinishSocketTurn(c.scope)
 	}

@@ -22,8 +22,6 @@ import { loadConversationImageInputs } from './workspace/historyImages'
 import type { NativeApproval, NativeExecutionItem, NativeRunBoundary, NativeRunJournal, NativeRunUpdate } from './protocol'
 import type { NativeCompletedTurn, NativeProgressCommit } from './workspace'
 import { readRunUpdates } from './runJournal'
-import { nativeDirectoryTools } from './workspace/directoryTools'
-import type { NativeDirectoryAction } from './workspace/directoryProtocol'
 import { goalAutomaticModelBudget, nativeGoalPrompt, requireCurrentGoal } from './workspace/goal'
 import { codeModeToolName, createCodeModeTool } from './codeMode'
 import { createDelegatedModels } from './delegatedModels'
@@ -37,7 +35,6 @@ import { workspaceReadErrorCode, workspaceReadErrorLabels } from './workspaceRea
 const post = (event: NativeWorkerEvent) => self.postMessage(event)
 const fileWritingTools = new Set(['write_text', ...Object.entries(officeActions).flatMap(([name, action]) => 'output' in action ? [name] : [])])
 const workspaceReadTools = new Set(['list_workspace_files', 'read_text', 'search_text', 'parallel_read_files'])
-const localDirectoryReadTools = new Set(['list_local_files', 'read_local_text', 'search_local_text', 'read_local_guidance'])
 const maxFailedFileReadBatches = 3
 const maxConsecutiveFailedBatches = 4
 const maxRepeatedFailedBatches = 3
@@ -95,8 +92,6 @@ let lastRunState: { conversationId: string; subscribe: (after: number) => void }
 const pendingRefresh = new Map<string, (token?: string) => void>()
 type ExtensionReply = Extract<NativeWorkerCommand, { type: 'extension-result' }>
 const extensionReplies = new Map<string, (reply: ExtensionReply) => void>()
-type DirectoryReply = Extract<NativeWorkerCommand, { type: 'directory-result' }>
-const directoryReplies = new Map<string, (reply: DirectoryReply) => void>()
 type HtmlTestReply = Extract<NativeWorkerCommand, { type: 'html-test-result' }>
 const htmlTestReplies = new Map<string, (reply: HtmlTestReply) => void>()
 const pendingApprovals = new Map<string, (allowed: boolean) => void>()
@@ -107,8 +102,6 @@ self.addEventListener('message', ({ data }: MessageEvent<NativeWorkerCommand>) =
     pendingRefresh.delete(data.requestId)
   } else if (data.type === 'extension-result') {
     extensionReplies.get(data.id)?.(data)
-  } else if (data.type === 'directory-result') {
-    directoryReplies.get(data.id)?.(data)
   } else if (data.type === 'html-test-result') {
     htmlTestReplies.get(data.id)?.(data)
   } else if (data.type === 'approval-decision') {
@@ -198,25 +191,6 @@ function extensionRequest(
     extensionReplies.set(id, reply => { cleanup(); resolve(reply) })
     signal.addEventListener('abort', abort, { once: true })
     post({ type: 'extension-request', id, grant, ...request })
-  })
-}
-
-function directoryRequest(turnId: string, itemId: string, grantId: string, action: NativeDirectoryAction, signal: AbortSignal) {
-  return new Promise<object>((resolve, reject) => {
-    signal.throwIfAborted()
-    const id = crypto.randomUUID()
-    const cleanup = () => {
-      directoryReplies.delete(id)
-      signal.removeEventListener('abort', abort)
-    }
-    const abort = () => { cleanup(); reject(signal.reason) }
-    directoryReplies.set(id, reply => {
-      cleanup()
-      if (reply.value) resolve(reply.value)
-      else reject(new Error(reply.error || '本机目录操作未完成。'))
-    })
-    signal.addEventListener('abort', abort, { once: true })
-    post({ type: 'directory-request', id, turnId, itemId, grantId, action })
   })
 }
 
@@ -510,12 +484,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     await save({ quiet: true, localLibraryVersionIds: input.localOnly ? versionIds : undefined })
   }, () => [...historicalLocalVersions, ...(promptMetadata().deliveryVersionIds ?? []), ...(promptMetadata().attachments ?? []).map(file => file.versionId)],
   message => { searchReceiptPending = message }, progress => { post({ type: 'image-progress', progress }) }) : []
-  const directory = !resuming || input.directoryGrant?.id === checkpoint.directoryGrantId ? input.directoryGrant : undefined
-  if (policy.model.supports_tools && directory) {
-    checkpoint.directoryGrantId = directory.id
-    builtins.push(...nativeDirectoryTools(directory, (itemId, action, toolSignal) =>
-      directoryRequest(checkpoint.runId, itemId, directory.id, action, toolSignal ?? signal)))
-  }
   if (policy.model.supports_tools) {
     if (input.htmlInteraction) {
       builtins.push(createHtmlInteractionTool(lease, (versionId, steps, signal) =>
@@ -1331,7 +1299,6 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
     if (checkpoint.status !== 'running' && checkpoint.status !== 'interrupted') {
       delete checkpoint.extensions
       delete checkpoint.privateOutputUnavailable
-      delete checkpoint.directoryGrantId
       if (promptIndex >= 0) {
         const metadata = promptMetadata()
         metadata.completedAt = Date.now()
@@ -1373,12 +1340,11 @@ async function runSession(lease: NativeSessionLease, input: NativeRunInput, task
 }
 
 function failedFileRead(result: ToolResultMessage): boolean {
-  return result.isError && (workspaceReadTools.has(result.toolName) || localDirectoryReadTools.has(result.toolName))
+  return result.isError && workspaceReadTools.has(result.toolName)
 }
 
 function stalledFileReadReason(messages: readonly Message[], results: readonly ToolResultMessage[]): string | undefined {
   if (!results.length || !results.every(failedFileRead)) return
-  let localOnly = results.every(result => localDirectoryReadTools.has(result.toolName))
   let failedBatches = 1
   let failedBatch = false
   // The last assistant has been saved, but its results are committed at turn_end.
@@ -1387,14 +1353,11 @@ function stalledFileReadReason(messages: readonly Message[], results: readonly T
     if (message.role === 'user') return
     if (message.role === 'toolResult') {
       if (!failedFileRead(message)) return
-      localOnly &&= localDirectoryReadTools.has(message.toolName)
       failedBatch = true
     } else if (message.role === 'assistant') {
       if (!failedBatch) return
       if (++failedBatches >= maxFailedFileReadBatches) {
-        return localOnly
-          ? '连续三次未能读取本机目录，本轮已结束。检查目录授权，或导入需要的文件后继续。'
-          : '连续三次未能读取工作区文件，本轮已结束。请确认文件已导入工作区，再指定文件继续。'
+        return '连续三次未能读取工作区文件，本轮已结束。请确认文件已导入工作区，再指定文件继续。'
       }
       failedBatch = false
     }

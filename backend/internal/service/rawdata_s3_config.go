@@ -17,9 +17,6 @@ func normalizeRawdataS3(cfg RawdataS3Config) RawdataS3Config {
 	}
 	cfg.Bucket = strings.TrimSpace(cfg.Bucket)
 	cfg.Prefix = strings.Trim(strings.TrimSpace(cfg.Prefix), "/")
-	if cfg.Prefix == "" {
-		cfg.Prefix = "rawdata"
-	}
 	cfg.AccessKeyID = strings.TrimSpace(cfg.AccessKeyID)
 	return cfg
 }
@@ -35,7 +32,10 @@ func validRawdataS3(cfg RawdataS3Config) bool {
 		strings.ContainsAny(cfg.AccessKeyID+cfg.SecretAccessKey, "\r\n") || len(cfg.Prefix) > 256 {
 		return false
 	}
-	for _, part := range strings.Split(cfg.Prefix, "/") {
+	for part := range strings.SplitSeq(cfg.Prefix, "/") {
+		if cfg.Prefix == "" {
+			break
+		}
 		if part == "" || part == "." || part == ".." || !rawdataS3Identifier(part, "._-") {
 			return false
 		}

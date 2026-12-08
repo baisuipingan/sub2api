@@ -2,6 +2,7 @@ package repository
 
 import (
 	"crypto/sha256"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,14 +10,201 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRawdataS3NestedJSONLKeys(t *testing.T) {
+	const filename = "2026-12-08/gpt-6.2~3Asol/082251-uuid.jsonl"
+	const legacy = "6ca5a9f5-7596-4dba-a02a-2f0f21564d08.zip"
+	for _, invalid := range []string{
+		"", "../escape.zip", "/fake.zip", "2026-02-30/model/file.jsonl",
+		"2026-12-08/../file.jsonl", "2026-12-08/model/../file.jsonl",
+		"2026-12-08//file.jsonl", "2026-12-08/model/.jsonl",
+		"2026-12-08/model/file.zip", "2026-12-08/model/file%2f.jsonl",
+		"2026-12-08/model/file\\.jsonl", "2026-12-08/model/file\n.jsonl",
+		".probe/ignore.json", "file.jsonl",
+	} {
+		require.False(t, validRawdataS3Filename(invalid), invalid)
+	}
+	require.True(t, validRawdataS3Filename(filename))
+	require.True(t, validRawdataS3Filename(legacy))
+	require.True(t, validRawdataS3Filename("sample.json"))
+
+	const basePath = "/bucket/raw/capture/"
+	var mu sync.Mutex
+	var putKey, putType, deleteKey, putBody string
+	const listing = `<?xml version="1.0"?><ListBucketResult>%s%s</ListBucketResult>`
+	const entry = `<Contents><Key>%s</Key><Size>123</Size><LastModified>%s</LastModified></Contents>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			require.Equal(t, "raw/capture/", r.URL.Query().Get("prefix"))
+			w.Header().Set("Content-Type", "application/xml")
+			if r.URL.Query().Get("continuation-token") == "" {
+				_, _ = fmt.Fprintf(w, listing, "<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>",
+					fmt.Sprintf(entry, "raw/capture/"+legacy, "2026-12-07T02:00:00Z")+
+						fmt.Sprintf(entry, "raw/capture/old.json", "2026-12-07T01:00:00Z"))
+			} else {
+				_, _ = fmt.Fprintf(w, listing, "<IsTruncated>false</IsTruncated>",
+					fmt.Sprintf(entry, "raw/capture/"+filename, "2026-12-08T02:00:00Z")+
+						fmt.Sprintf(entry, "other.zip", "2026-12-10T01:00:00Z")+
+						fmt.Sprintf(entry, "raw/capture/.probe/internal.json", "2026-12-10T01:00:00Z")+
+						fmt.Sprintf(entry, "raw/capture/2026-12-08/model/../file.jsonl", "2026-12-10T01:00:00Z"))
+			}
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			putKey, putType, putBody = r.URL.Path, r.Header.Get("Content-Type"), string(payload)
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			deleteKey = r.URL.Path
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	client, err := newS3Client(t.Context(), s3ClientParams{
+		Endpoint: server.URL, Region: "auto", AccessKeyID: "test", SecretAccessKey: "test",
+		ForcePathStyle: true, HTTPClient: server.Client(),
+	})
+	require.NoError(t, err)
+	store := &rawdataS3Store{client: client, bucket: "bucket", prefix: "raw/capture"}
+	file := filepath.Join(t.TempDir(), "sample.jsonl")
+	payload := []byte("{\"Request\":{},\"Response\":{}}\n")
+	require.NoError(t, os.WriteFile(file, payload, 0600))
+	checksum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	require.NoError(t, store.Upload(t.Context(), filename, file, checksum))
+	require.ErrorIs(t, store.Upload(t.Context(), "../escape.zip", file, checksum), rawdata.ErrUploadRejected)
+	items, err := store.List(t.Context(), 2)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	require.Equal(t, filename, items[0].Filename)
+	require.Equal(t, "raw/capture/"+filename, items[0].Key)
+	require.Equal(t, legacy, items[1].Filename)
+	require.NoError(t, store.Delete(t.Context(), filename))
+	require.Error(t, store.Delete(t.Context(), "2026-12-08/model/../file.jsonl"))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, basePath+filename, putKey)
+	require.Equal(t, "application/x-ndjson", putType)
+	require.Equal(t, string(payload), putBody)
+	require.Equal(t, basePath+filename, deleteKey)
+}
+
+func TestRawdataS3MultipartJSONL(t *testing.T) {
+	const filename = "2026-12-08/gpt-6.2-sol/082251-uuid.jsonl"
+	filePath := filepath.Join(t.TempDir(), "large.jsonl")
+	file, err := os.Create(filePath)
+	require.NoError(t, err)
+	const size = int64(rawdataS3MultipartThreshold) + 31
+	require.NoError(t, file.Truncate(size))
+	// Use a sparse fixture with distinct markers in every part, including
+	// the final short part, to catch incorrect section offsets.
+	for offset := int64(0); offset < size; offset += rawdataS3PartSize {
+		_, err := file.WriteAt([]byte{byte(offset/rawdataS3PartSize + 1)}, offset)
+		require.NoError(t, err)
+	}
+	expectedHash := sha256.New()
+	_, err = io.Copy(expectedHash, file)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	checksum := fmt.Sprintf("%x", expectedHash.Sum(nil))
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail=%v", fail), func(t *testing.T) {
+			type completedPart struct {
+				Number int    `xml:"PartNumber"`
+				ETag   string `xml:"ETag"`
+			}
+			var mu sync.Mutex
+			var parts []int
+			uploadedHash := sha256.New()
+			var started, completed, aborted bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				require.Equal(t, "/bucket/raw/"+filename, r.URL.Path)
+				q := r.URL.Query()
+				if r.Method == http.MethodPost && q.Has("uploads") {
+					started = true
+					require.Equal(t, checksum, r.Header.Get("X-Amz-Meta-Sha256"))
+					require.Equal(t, "application/x-ndjson", r.Header.Get("Content-Type"))
+					w.Header().Set("Content-Type", "application/xml")
+					_, _ = fmt.Fprint(w, "<InitiateMultipartUploadResult><UploadId>upload-id</UploadId></InitiateMultipartUploadResult>")
+					return
+				}
+				require.Equal(t, "upload-id", q.Get("uploadId"))
+				switch r.Method {
+				case http.MethodPut:
+					part, err := strconv.Atoi(q.Get("partNumber"))
+					require.NoError(t, err)
+					parts = append(parts, part)
+					if fail && part == 2 {
+						_, _ = io.Copy(io.Discard, r.Body)
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = fmt.Fprint(w, "<Error><Code>AccessDenied</Code></Error>")
+						return
+					}
+					offset := int64(part-1) * rawdataS3PartSize
+					n, err := io.Copy(uploadedHash, r.Body)
+					require.NoError(t, err)
+					require.Equal(t, min(int64(rawdataS3PartSize), size-offset), n)
+					w.Header().Set("ETag", fmt.Sprintf("\"etag-%d\"", part))
+					w.WriteHeader(http.StatusOK)
+				case http.MethodPost:
+					var result struct {
+						Parts []completedPart `xml:"Part"`
+					}
+					require.NoError(t, xml.NewDecoder(r.Body).Decode(&result))
+					require.Equal(t, len(parts), len(result.Parts))
+					for i, part := range result.Parts {
+						require.Equal(t, i+1, part.Number)
+						require.Equal(t, fmt.Sprintf("\"etag-%d\"", i+1), part.ETag)
+					}
+					completed = true
+					w.Header().Set("Content-Type", "application/xml")
+					_, _ = fmt.Fprint(w, "<CompleteMultipartUploadResult><ETag>full-etag</ETag></CompleteMultipartUploadResult>")
+				case http.MethodDelete:
+					aborted = true
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			client, err := newS3Client(t.Context(), s3ClientParams{
+				Endpoint: server.URL, Region: "auto", AccessKeyID: "test", SecretAccessKey: "test",
+				ForcePathStyle: true, HTTPClient: server.Client(),
+			})
+			require.NoError(t, err)
+			store := &rawdataS3Store{client: client, bucket: "bucket", prefix: "raw"}
+			err = store.Upload(t.Context(), filename, filePath, checksum)
+			mu.Lock()
+			defer mu.Unlock()
+			require.True(t, started)
+			if fail {
+				require.ErrorIs(t, err, rawdata.ErrUploadRejected)
+				require.Equal(t, []int{1, 2}, parts)
+				require.False(t, completed)
+				require.True(t, aborted)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, []int{1, 2, 3, 4, 5}, parts)
+				require.Equal(t, checksum, fmt.Sprintf("%x", uploadedHash.Sum(nil)))
+				require.True(t, completed)
+				require.False(t, aborted)
+			}
+		})
+	}
+}
 
 func TestRawdataS3AddressPolicy(t *testing.T) {
 	for _, tc := range []struct {

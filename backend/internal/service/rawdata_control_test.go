@@ -57,26 +57,32 @@ func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 	require.False(t, defaults.Enabled)
 	require.Equal(t, "all", defaults.UserScope)
 	require.Equal(t, 100, defaults.RecordsPerFile)
-	require.Equal(t, "zip", defaults.ArchiveFormat)
+	require.Equal(t, "jsonl", defaults.ArchiveFormat)
+	require.Equal(t, rawdata.DefaultLocalQuotaGiB, defaults.LocalQuotaGiB)
 
 	s3 := RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", SecretAccessKey: "canary"}
+	quotaGiB := 12
 	req := RawdataUpdateRequest{
-		ExpectedVersion: defaults.Version, Enabled: true, UserScope: "all", GroupIDs: []int64{9, 9},
-		ModelAllowlist: []string{"gpt-6-astra", " gpt-6-astra "}, StorageMode: "s3", S3: &s3,
+		ExpectedVersion: defaults.Version, Enabled: true, UserScope: rawdata.UserScopeExcluded, UserIDs: []int64{8, 8}, GroupIDs: []int64{9, 9},
+		ModelAllowlist: []string{"gpt-6-astra", " gpt-6-astra "}, StorageMode: "s3", S3: &s3, LocalQuotaGiB: &quotaGiB,
 	}
 	mock.ExpectBegin()
 	mock.ExpectExec(lock).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(selectConfig).WithArgs(rawdataSettingKey).WillReturnRows(sqlmock.NewRows([]string{"value"}))
-	mock.ExpectQuery("SELECT.*COUNT.*FROM groups").WithArgs("{9}", "{}").WillReturnRows(sqlmock.NewRows([]string{"groups", "users"}).AddRow(1, 0))
+	mock.ExpectQuery("SELECT.*COUNT.*FROM groups").WithArgs("{9}", "{8}").WillReturnRows(sqlmock.NewRows([]string{"groups", "users"}).AddRow(1, 1))
 	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, rawdataPayloadArgument(func(stored rawdataStoredConfig) bool {
 		return stored.Version == 2 && stored.Enabled && stored.SecretCiphertext == "encrypted:canary" &&
 			stored.S3.Bucket == "rawdata-archive" && len(stored.GroupIDs) == 1 &&
-			len(stored.ModelAllowlist) == 1 && stored.ModelAllowlist[0] == "gpt-6-astra"
+			len(stored.ModelAllowlist) == 1 && stored.ModelAllowlist[0] == "gpt-6-astra" &&
+			stored.LocalQuotaGiB == quotaGiB && stored.runtime().LocalQuotaGiB == quotaGiB
 	})).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	saved, err := control.Save(context.Background(), req)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), saved.Version)
+	require.Equal(t, rawdata.UserScopeExcluded, saved.UserScope)
+	require.Equal(t, []int64{8}, saved.UserIDs)
+	require.Equal(t, quotaGiB, saved.LocalQuotaGiB)
 	require.True(t, saved.S3.SecretAccessKeyConfigured)
 	require.Empty(t, saved.S3.SecretAccessKey)
 	view, err := json.Marshal(saved)
@@ -102,6 +108,34 @@ func TestRawdataEnableRequiresReadyLocalSpool(t *testing.T) {
 	require.Equal(t, "RAWDATA_DISABLED_BY_OPERATOR", infraerrors.Reason(err))
 }
 
+func TestRawdataSavePreservesLegacyUserScope(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	control := NewRawdataControl(db, nil, nil, false, t.TempDir, "test", nil)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT value FROM settings").WithArgs(rawdataSettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":2,"user_scope":"selected","user_ids":[8]}`))
+	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, rawdataPayloadArgument(func(stored rawdataStoredConfig) bool {
+		return stored.UserScope == rawdata.UserScopeSelected && len(stored.UserIDs) == 1 && stored.UserIDs[0] == 8
+	})).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	_, err = control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 2, StorageMode: "local"})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRawdataRejectsInvalidLocalQuota(t *testing.T) {
+	control := &RawdataControl{}
+	for _, quota := range []int{-1, 0, rawdata.MaxLocalQuotaGiB + 1} {
+		_, err := control.Save(t.Context(), RawdataUpdateRequest{
+			ExpectedVersion: 1, StorageMode: "local", LocalQuotaGiB: &quota,
+		})
+		require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
+	}
+}
+
 func TestRawdataClearS3SecretOnlyInLocalMode(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -115,15 +149,17 @@ func TestRawdataClearS3SecretOnlyInLocalMode(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT value FROM settings WHERE key = $1")).WithArgs(rawdataSettingKey).
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":10,"secret_ciphertext":"encrypted:old","s3":{"bucket":"rawdata-archive"}}`))
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":10,"local_quota_gib":12,"secret_ciphertext":"encrypted:old","s3":{"bucket":"rawdata-archive"}}`))
 	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, rawdataPayloadArgument(func(stored rawdataStoredConfig) bool {
-		return stored.Version == 11 && stored.StorageMode == "local" && stored.SecretCiphertext == "" && stored.S3.Bucket == "rawdata-archive"
+		return stored.Version == 11 && stored.StorageMode == "local" && stored.SecretCiphertext == "" &&
+			stored.S3.Bucket == "rawdata-archive" && stored.LocalQuotaGiB == 12
 	})).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	saved, err := control.Save(context.Background(), req)
 	require.NoError(t, err)
 	require.False(t, saved.S3.SecretAccessKeyConfigured)
 	require.Equal(t, "rawdata-archive", saved.S3.Bucket)
+	require.Equal(t, 12, saved.LocalQuotaGiB)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -164,6 +200,7 @@ func TestRawdataS3ValidatesEndpointAndPrefix(t *testing.T) {
 		valid    bool
 	}{
 		{"https://archive.example", "gateway/rawdata", true},
+		{"https://archive.example", "", true},
 		{"http://private.minio:9000", "gateway/rawdata", true},
 		{"http://second.private:9000", "gateway/rawdata", true},
 		{"http://private.minio.example:9000", "gateway/rawdata", false},
@@ -176,6 +213,9 @@ func TestRawdataS3ValidatesEndpointAndPrefix(t *testing.T) {
 			Endpoint: tc.endpoint, Prefix: tc.prefix, Bucket: "rawdata-archive", AccessKeyID: "writer",
 		})
 		require.Equal(t, tc.valid, validRawdataS3(cfg), tc.endpoint, tc.prefix)
+		if tc.prefix == "" {
+			require.Empty(t, cfg.Prefix)
+		}
 	}
 }
 
