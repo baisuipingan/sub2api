@@ -656,6 +656,9 @@ func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataSto
 		return cfg, err
 	}
 	cfg.ArchiveFormat = "jsonl"
+	if cfg.LocalQuotaGiB == 0 {
+		cfg.LocalQuotaGiB = rawdata.DefaultLocalQuotaGiB
+	}
 	cfg.S3.SecretAccessKey = ""
 	cfg.S3.SecretAccessKeyConfigured = false
 	return cfg, nil

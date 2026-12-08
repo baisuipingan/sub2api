@@ -24,7 +24,7 @@ func modelSegment(model string) string {
 	for i := 0; i < len(model); i++ {
 		ch := model[i]
 		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("._-", rune(ch)) {
-			_, _ = out.Write([]byte{ch})
+			out = append(out, ch)
 		} else {
 			out = append(out, '~', "0123456789ABCDEF"[ch>>4], "0123456789ABCDEF"[ch&0x0F])
 		}

@@ -51,14 +51,14 @@ func TestConcurrentModelArchivesShareSpoolLimits(t *testing.T) {
 		t.Fatalf("bad aggregate open usage: bytes=%d count=%d models=%v", size, count, progress)
 	}
 	s.bytes = (1 << 30) - size - 100
-	if !s.capacity(100, 1, false) || s.capacity(101, 1, false) {
+	if !s.capacity(100, 1, 0) || s.capacity(101, 1, 0) {
 		t.Fatal("the disk quota did not include both open archives")
 	}
 	s.bytes = 0
 	for i := 0; i < maxSpoolFiles-2; i++ {
 		s.tombstones[fmt.Sprint(i)] = 0
 	}
-	if !s.capacity(1, 1, false) || s.capacity(1, 1, true) {
+	if !s.capacity(1, 1, 0) || s.capacity(1, 1, 1) {
 		t.Fatal("adding to an existing archive and opening a new file must account for different file slots")
 	}
 	clear(s.tombstones)
@@ -99,7 +99,7 @@ func TestConcurrentModelArchivesShareSpoolLimits(t *testing.T) {
 
 func writeSpoolTestBatch(t *testing.T, s *spool, destination string) Batch {
 	t.Helper()
-	b, err := s.create(Config{Version: 1, RetentionHours: 24, Destination: destination}, "test")
+	b, err := s.create(Config{Version: 1, RetentionHours: 24, ArchiveFormat: "json", Destination: destination}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

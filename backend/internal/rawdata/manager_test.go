@@ -358,7 +358,7 @@ func TestChangingLocalQuotaPreservesExistingBatches(t *testing.T) {
 	cfg.LocalQuotaGiB = 1
 	manager.Configure(cfg)
 	captureCall()
-	waitUntil(t, func() bool { return manager.Stats().Dropped["spool_full"] == 1 })
+	waitUntil(t, func() bool { return manager.Stats().MemoryBytes > 0 })
 	file, err := manager.OpenBatch(batch.ID)
 	if err != nil {
 		t.Fatalf("lowering the quota removed an existing batch: %v", err)
@@ -368,8 +368,10 @@ func TestChangingLocalQuotaPreservesExistingBatches(t *testing.T) {
 	cfg.Version++
 	cfg.LocalQuotaGiB = 3
 	manager.Configure(cfg)
-	captureCall()
-	waitUntil(t, func() bool { return manager.Stats().Saved == 2 })
+	waitUntil(t, func() bool { return manager.Stats().Dropped["config_changed"] == 1 })
+	if !manager.Ready() {
+		t.Fatalf("raising the staging quota failed cleanly: %+v", manager.Stats())
+	}
 }
 
 func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
@@ -437,17 +439,17 @@ func TestS3StagingPressureUploadsPartialBatch(t *testing.T) {
 	}
 	collect()
 	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
-	// Simulate space for one small record and its JSON delimiters, but not two.
+	// Leave room for one capture, but not its next one. After the current
+	// batch uploads, the queued record should fit without being dropped.
 	manager.spool.mu.Lock()
-	occupied := (int64(1) << 30) - manager.spool.openSize - 32
+	occupied := (int64(1) << 30) - manager.spool.openSize - manager.spool.openSize/2
 	manager.spool.bytes = occupied
 	manager.spool.mu.Unlock()
 	collect()
 	waitUntil(t, func() bool {
 		s := manager.Stats()
-		return s.Uploaded == 1 && s.Saved == 1 && s.Dropped["spool_full"] == 1 && s.SpoolBytes == occupied
+		return s.Uploaded == 1 && s.Saved == 1 && s.Dropped["spool_full"] == 0
 	})
-	collect()
 	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
 }
 

@@ -28,7 +28,7 @@ func TestJSONLByModelAndDay(t *testing.T) {
 		{"gemini", "gemini-4-carbon", time.Now()},
 		{"openai", "gpt-6-astra", time.Now()},
 	} {
-		ctx := manager.Begin(t.Context(), 12, 9, "gateway-request", "", "")
+		ctx := manager.Begin(t.Context(), 12, 9, "gateway-request", tc.model, "")
 		c := session(ctx)
 		c.mu.Lock()
 		c.record.Started = tc.started
@@ -36,7 +36,10 @@ func TestJSONLByModelAndDay(t *testing.T) {
 		sendAttempt(ctx, tc.provider, tc.model, "{ \"input\": \"中文\" }", "{\n \"id\": \"test\"\n}")
 		Finish(ctx)
 	}
-	waitUntil(t, func() bool { st := manager.Stats(); return st.Saved == 1 && st.OpenRecords == 3 })
+	waitUntil(t, func() bool {
+		s := manager.Stats()
+		return s.Saved == 1 && s.OpenRecords == 3
+	})
 	if !manager.Flush(t.Context()) {
 		t.Fatal("failed to seal daily model files")
 	}

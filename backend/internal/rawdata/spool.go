@@ -29,9 +29,11 @@ const (
 	maxJSONLBytes    int64 = 10_000_000_000
 	legacyBatchBytes       = 256 << 20
 	maxSpoolFiles          = 4096
-	minFreeSpace           = 128 << 20
-	deletedSuffix          = ".deleted"
-	uploadedMarker         = "uploaded"
+	// Reserve room for the database and container runtime while allowing a
+	// 10 GB JSONL object plus upload/backpressure headroom.
+	minFreeSpace   = 2 << 30
+	deletedSuffix  = ".deleted"
+	uploadedMarker = "uploaded"
 )
 
 var ErrBatchInUse = errors.New("rawdata batch in use")
@@ -231,13 +233,10 @@ func statusFor(destination string) string {
 	return "local"
 }
 
-func (s *spool) capacity(bytes int64, quotaGiB int, newFile bool) bool {
+func (s *spool) capacity(bytes int64, quotaGiB int, newFiles int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	files := len(s.items) + len(s.tombstones) + len(s.activeBatches)
-	if newFile {
-		files++
-	}
+	files := len(s.items) + len(s.tombstones) + len(s.activeBatches) + newFiles
 	return !s.fault.Load() && s.bytes+s.openSize+bytes <= int64(quotaGiB)<<30 && files <= maxSpoolFiles &&
 		diskAvailable(s.dir, minFreeSpace+bytes)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,7 @@ type Manager struct {
 	suspended   atomic.Bool
 	closed      atomic.Bool
 	active      atomic.Int64
+	stagedWait  atomic.Int32
 	memory      atomic.Int64
 	saved       atomic.Uint64
 	drops       sync.Map
@@ -204,7 +206,7 @@ func (m *Manager) drop(reason string) {
 
 func (m *Manager) Stats() Stats {
 	s := Stats{Ready: m.Ready(), Active: m.active.Load(), MemoryBytes: m.memory.Load(),
-		QueueDepth: len(m.queue), Saved: m.saved.Load(), Dropped: make(map[string]uint64)}
+		QueueDepth: len(m.queue) + int(m.stagedWait.Load()), Saved: m.saved.Load(), Dropped: make(map[string]uint64)}
 	if cfg := m.config.Load(); cfg != nil {
 		s.ConfigVersion = cfg.Version
 		s.Enabled = s.Ready && m.accepts(cfg.Version)
@@ -330,6 +332,8 @@ func (m *Manager) run() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	open := make(map[string]*batchWriter)
+	var pending *queuedRecord
+	queue := m.queue
 	sealStale := func() {
 		for model, writer := range open {
 			if !m.accepts(writer.Version) || (writer.DataDate != "" && writer.DataDate != captureDate(time.Now())) {
@@ -338,9 +342,21 @@ func (m *Manager) run() {
 			}
 		}
 	}
+	retryPending := func() {
+		if pending != nil && m.consume(open, pending) {
+			pending = nil
+			m.stagedWait.Store(0)
+			queue = m.queue
+		}
+	}
 	defer func() {
 		for _, writer := range open {
 			m.finishBatch(writer)
+		}
+		if pending != nil {
+			m.drop("spool_full")
+			m.release(&pending.record)
+			m.stagedWait.Store(0)
 		}
 		for {
 			select {
@@ -358,6 +374,8 @@ func (m *Manager) run() {
 			return
 		case <-m.wake:
 			sealStale()
+			m.spool.expire(time.Now())
+			retryPending()
 		case reply := <-m.flushCh:
 			ok := len(open) > 0
 			for model, writer := range open {
@@ -370,95 +388,120 @@ func (m *Manager) run() {
 		case <-ticker.C:
 			sealStale()
 			m.spool.expire(time.Now())
-		case item := <-m.queue:
-			m.consume(open, &item)
+			retryPending()
+		case item := <-queue:
+			if !m.consume(open, &item) {
+				pending = &item
+				m.stagedWait.Store(1)
+				queue = nil
+			}
 		}
 	}
 }
 
-func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
-	defer m.release(&item.record)
+// consume returns false when the record is intact but temporarily cannot fit
+// in local staging. The worker retains it for retry after a sealed upload or
+// retention cleanup releases disk space. Shared capture memory bounds backlog.
+func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) bool {
 	if !m.accepts(item.config.Version) {
 		m.drop("config_changed")
-		return
+		m.release(&item.record)
+		return true
 	}
 	entry := item.record
 	if reason := validateRecord(&entry); reason != "" {
 		m.drop(reason)
-		return
+		m.release(&item.record)
+		return true
 	}
-	model := entry.Attempts[0].batchModel
-	for _, attempt := range entry.Attempts[1:] {
-		if attempt.batchModel != model {
-			// A single gateway request may have successful attempts for multiple
-			// allowed models. Keep each model's raw bodies in its own archive.
-			groups := make(map[string][]*Attempt)
-			for _, a := range entry.Attempts {
-				groups[a.batchModel] = append(groups[a.batchModel], a)
-			}
-			for key, group := range groups {
-				part := entry
-				part.Attempts = group
-				part.Omitted += len(entry.Attempts) - len(group)
-				m.appendRecord(open, item.config, key, &part)
-			}
-			return
+	groups := make(map[string][]*Attempt)
+	for _, attempt := range entry.Attempts {
+		groups[attempt.batchModel] = append(groups[attempt.batchModel], attempt)
+	}
+	type modelRecord struct {
+		model    string
+		entry    *record
+		size     int64
+		limit    int64
+		day      string
+		overhead int64
+	}
+	prepared := make([]modelRecord, 0, len(groups))
+	keys := make([]string, 0, len(groups))
+	for model := range groups {
+		keys = append(keys, model)
+	}
+	slices.Sort(keys)
+	var totalBytes int64
+	newFiles := 0
+	for _, model := range keys {
+		part := entry
+		part.Attempts = groups[model]
+		part.Omitted += len(entry.Attempts) - len(groups[model])
+		size, err := measureRecord(&part)
+		limit, day, overhead := int64(maxBatchBytes), "", int64(3)
+		if item.config.ArchiveFormat == "jsonl" {
+			limit, day, overhead = maxJSONLBytes, captureDate(part.Started), 1
 		}
+		if err != nil || size+overhead > limit {
+			m.drop("file_item_limit")
+			m.release(&item.record)
+			return true
+		}
+		writer := open[model]
+		if writer == nil || writer.Version != item.config.Version || writer.DataDate != day ||
+			!writer.fits(size+overhead, limit) {
+			newFiles++
+		}
+		totalBytes += size + overhead
+		prepared = append(prepared, modelRecord{model: model, entry: &part, size: size, limit: limit, day: day, overhead: overhead})
 	}
-	m.appendRecord(open, item.config, model, &entry)
-}
-
-func (m *Manager) appendRecord(open map[string]*batchWriter, cfg Config, model string, entry *record) {
-	encodedSize, err := measureRecord(entry)
-	limit := int64(maxBatchBytes)
-	day := ""
-	overhead := int64(3)
-	if cfg.ArchiveFormat == "jsonl" {
-		limit, day, overhead = maxJSONLBytes, captureDate(entry.Started), 1
-	}
-	if err != nil || encodedSize+overhead > limit {
-		m.drop("file_item_limit")
-		return
-	}
-	writer := open[model]
-	if writer != nil && (writer.Version != cfg.Version || writer.DataDate != day || !writer.fits(encodedSize+overhead, limit)) {
-		m.finishBatch(writer)
-		delete(open, model)
-		writer = nil
-	}
-	if !m.spool.capacity(encodedSize+overhead, cfg.LocalQuotaGiB, writer == nil) {
-		m.drop("spool_full")
-		// Other models can also occupy the staging space needed by this one.
-		for key, partial := range open {
-			if partial.Destination != "" {
-				m.finishBatch(partial)
+	if !m.spool.capacity(totalBytes, item.config.LocalQuotaGiB, newFiles) {
+		for key, writer := range open {
+			if writer.Destination != "" {
+				m.finishBatch(writer)
 				delete(open, key)
 			}
 		}
-		return
+		return false
 	}
-	if writer == nil {
-		writer, err = m.spool.create(cfg, model, day)
-		if err != nil {
+	for _, record := range prepared {
+		writer := open[record.model]
+		if writer != nil && (writer.Version != item.config.Version || writer.DataDate != record.day ||
+			!writer.fits(record.size+record.overhead, record.limit)) {
+			m.finishBatch(writer)
+			delete(open, record.model)
+			writer = nil
+		}
+		if writer == nil {
+			var err error
+			writer, err = m.spool.create(item.config, record.model, record.day)
+			if err != nil {
+				m.drop("spool_write")
+				m.release(&item.record)
+				return true
+			}
+			open[record.model] = writer
+		}
+		if err := writer.append(record.entry, record.size); err != nil {
 			m.drop("spool_write")
-			return
+			if item.config.ArchiveFormat == "jsonl" {
+				writer.preservePartial()
+			} else {
+				writer.abort()
+			}
+			delete(open, record.model)
+			m.release(&item.record)
+			return true
 		}
-		open[model] = writer
-	}
-	if err := writer.append(entry, encodedSize); err != nil {
-		m.drop("spool_write")
-		if cfg.ArchiveFormat == "jsonl" {
-			writer.preservePartial()
-		} else {
-			writer.abort()
+		if writer.size >= record.limit || (record.day != "" && record.day != captureDate(time.Now())) ||
+			(record.day == "" && writer.Records >= item.config.RecordsPerFile) {
+			m.finishBatch(writer)
+			delete(open, record.model)
 		}
-		delete(open, model)
-		return
 	}
-	if writer.size >= limit || (day != "" && day != captureDate(time.Now())) || (day == "" && writer.Records >= cfg.RecordsPerFile) {
-		m.finishBatch(writer)
-		delete(open, model)
-	}
+	m.release(&item.record)
+	return true
 }
 
 func (m *Manager) finishBatch(writer *batchWriter) bool {
@@ -531,6 +574,8 @@ func (m *Manager) runUpload() {
 			}
 			if err == nil || errors.Is(err, os.ErrNotExist) {
 				delete(retries, id)
+				m.spool.expire(time.Now())
+				signal(m.wake)
 				continue
 			}
 			m.uploadError.Store(true)
