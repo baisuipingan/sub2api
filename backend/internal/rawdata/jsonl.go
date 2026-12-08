@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,16 +20,16 @@ func captureDate(t time.Time) string {
 }
 
 func modelSegment(model string) string {
-	var out strings.Builder
+	out := make([]byte, 0, len(model))
 	for i := 0; i < len(model); i++ {
 		ch := model[i]
 		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.ContainsRune("._-", rune(ch)) {
 			_, _ = out.Write([]byte{ch})
 		} else {
-			fmt.Fprintf(&out, "~%02X", ch)
+			out = append(out, '~', "0123456789ABCDEF"[ch>>4], "0123456789ABCDEF"[ch&0x0F])
 		}
 	}
-	name := out.String()
+	name := string(out)
 	if len(name) > 140 {
 		hash := sha256.Sum256([]byte(model))
 		name = name[:100] + "~H" + hex.EncodeToString(hash[:16])
