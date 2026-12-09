@@ -85,6 +85,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if account == nil {
 		return errors.New("account is nil")
 	}
+	var captureSessionHeader string
+	if c.Request != nil {
+		captureSessionHeader = extractClientSessionID(c.Request.Header)
+	}
 	// A handler may reuse the same gin context across account failover attempts.
 	// Never let an OAuth attempt's response aliases leak into the next account.
 	setCodexToolNameReverse(c, nil)
@@ -813,6 +817,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				disabled: !cacheTurn,
 			}
 			turnCaptureCtx := rawdata.BeginSocketTurn(ctx)
+			rawdata.ObserveClientSession(turnCaptureCtx, currentBridgePayload.rawForHash, captureSessionHeader)
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				turnCaptureCtx,
 				c,
@@ -1127,7 +1132,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
-	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
+	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload, clientPayload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -1148,6 +1153,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		turnCaptureCtx := rawdata.BeginSocketTurn(ctx)
+		rawdata.ObserveClientSession(turnCaptureCtx, clientPayload, captureSessionHeader)
 		var captureAttempt *rawdata.Attempt
 		if rawdata.Active(turnCaptureCtx) {
 			model := openAIWSPayloadStringFromRaw(upstreamPayload, "model")
@@ -2087,7 +2093,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			currentPreviousResponseID != "" &&
 			currentTurnReplayInputComplete &&
 			!hasCurrentOrReplayFunctionCallOutput(currentPayload)
-		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, allowPrevResponseRecovery)
+		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentClientPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, allowPrevResponseRecovery)
 		if relayErr != nil {
 			lastTurnClean = false
 			if isOpenAIWSSessionPreempted(ctx) {

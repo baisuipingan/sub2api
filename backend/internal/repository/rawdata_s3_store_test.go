@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
@@ -8,11 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -100,6 +104,47 @@ func TestRawdataS3NestedJSONLKeys(t *testing.T) {
 	require.Equal(t, basePath+filename, deleteKey)
 }
 
+func TestRawdataS3DownloadSignsOnlyReadableArchive(t *testing.T) {
+	const filename = "2026-12-09/gpt-6.2-sol/archive.jsonl"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			t.Errorf("unexpected storage request %s", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case "/bucket/raw/" + filename:
+			w.WriteHeader(http.StatusOK)
+		case "/bucket/raw/no-access.json":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client, err := newS3Client(t.Context(), s3ClientParams{
+		Endpoint: server.URL, Region: "auto", AccessKeyID: "test", SecretAccessKey: "test",
+		ForcePathStyle: true, HTTPClient: server.Client(),
+	})
+	require.NoError(t, err)
+	store := &rawdataS3Store{client: client, bucket: "bucket", prefix: "raw"}
+	link, err := store.DownloadURL(t.Context(), filename)
+	require.NoError(t, err)
+	parsed, err := url.Parse(link)
+	require.NoError(t, err)
+	require.Equal(t, "/bucket/raw/"+filename, parsed.Path)
+	require.Equal(t, "attachment; filename=archive.jsonl", parsed.Query().Get("response-content-disposition"))
+	require.Equal(t, "private, no-store", parsed.Query().Get("response-cache-control"))
+	require.Equal(t, "300", parsed.Query().Get("X-Amz-Expires"))
+	require.NotEmpty(t, parsed.Query().Get("X-Amz-Signature"))
+	_, err = store.DownloadURL(t.Context(), "no-access.json")
+	require.ErrorIs(t, err, service.ErrRawdataS3Forbidden)
+	for _, name := range []string{"missing.json", "../outside.zip"} {
+		_, err = store.DownloadURL(t.Context(), name)
+		require.ErrorIs(t, err, service.ErrRawdataS3ObjectNotFound)
+	}
+}
+
 func TestRawdataS3MultipartJSONL(t *testing.T) {
 	const filename = "2026-12-08/gpt-6.2-sol/082251-uuid.jsonl"
 	filePath := filepath.Join(t.TempDir(), "large.jsonl")
@@ -126,7 +171,9 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var parts []int
-			uploadedHash := sha256.New()
+			partHashes := make(map[int][32]byte)
+			allowFirstParts := make(chan struct{})
+			firstPartsStarted := 0
 			var started, completed, aborted bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
@@ -147,6 +194,20 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 					part, err := strconv.Atoi(q.Get("partNumber"))
 					require.NoError(t, err)
 					parts = append(parts, part)
+					if !fail && part <= rawdataS3PartConcurrency {
+						firstPartsStarted++
+						if firstPartsStarted == rawdataS3PartConcurrency {
+							close(allowFirstParts)
+						}
+						mu.Unlock()
+						select {
+						case <-allowFirstParts:
+						case <-r.Context().Done():
+							mu.Lock()
+							return
+						}
+						mu.Lock()
+					}
 					if fail && part == 2 {
 						_, _ = io.Copy(io.Discard, r.Body)
 						w.WriteHeader(http.StatusForbidden)
@@ -154,9 +215,15 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 						return
 					}
 					offset := int64(part-1) * rawdataS3PartSize
-					n, err := io.Copy(uploadedHash, r.Body)
+					hash := sha256.New()
+					n, err := io.Copy(hash, r.Body)
+					if fail && err != nil {
+						// The rejected part cancels the other in-flight requests.
+						return
+					}
 					require.NoError(t, err)
 					require.Equal(t, min(int64(rawdataS3PartSize), size-offset), n)
+					partHashes[part] = [32]byte(hash.Sum(nil))
 					w.Header().Set("ETag", fmt.Sprintf("\"etag-%d\"", part))
 					w.WriteHeader(http.StatusOK)
 				case http.MethodPost:
@@ -186,19 +253,27 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 			})
 			require.NoError(t, err)
 			store := &rawdataS3Store{client: client, bucket: "bucket", prefix: "raw"}
-			err = store.Upload(t.Context(), filename, filePath, checksum)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err = store.Upload(ctx, filename, filePath, checksum)
 			mu.Lock()
 			defer mu.Unlock()
 			require.True(t, started)
 			if fail {
 				require.ErrorIs(t, err, rawdata.ErrUploadRejected)
-				require.Equal(t, []int{1, 2}, parts)
+				require.Contains(t, parts, 2)
 				require.False(t, completed)
 				require.True(t, aborted)
 			} else {
 				require.NoError(t, err)
+				slices.Sort(parts)
 				require.Equal(t, []int{1, 2, 3, 4, 5}, parts)
-				require.Equal(t, checksum, fmt.Sprintf("%x", uploadedHash.Sum(nil)))
+				for _, part := range parts {
+					offset := int64(part-1) * rawdataS3PartSize
+					expected := make([]byte, min(int64(rawdataS3PartSize), size-offset))
+					expected[0] = byte(part)
+					require.Equal(t, sha256.Sum256(expected), partHashes[part])
+				}
 				require.True(t, completed)
 				require.False(t, aborted)
 			}

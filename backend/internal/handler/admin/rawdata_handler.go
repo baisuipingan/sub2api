@@ -207,6 +207,26 @@ func (h *RawdataHandler) ListS3Objects(c *gin.Context) {
 	response.Success(c, gin.H{"objects": objects, "s3_capabilities": caps})
 }
 
+func (h *RawdataHandler) PrepareS3Download(c *gin.Context) {
+	var req struct {
+		Filename string `json:"filename"`
+	}
+	if !bindRawdataJSON(c, &req) {
+		return
+	}
+	if req.Filename == "" {
+		response.BadRequest(c, "请选择一个 S3 采集文件")
+		return
+	}
+	url, err := h.control.S3DownloadURL(c.Request.Context(), req.Filename)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	middleware.SetAuditExtra(c, map[string]any{"object_key": req.Filename})
+	response.Success(c, gin.H{"url": url})
+}
+
 type rawdataS3DeleteRequest struct {
 	Filenames []string `json:"filenames"`
 }

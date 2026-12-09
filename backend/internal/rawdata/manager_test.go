@@ -339,12 +339,18 @@ func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := make(chan string, 3)
-	resumed := testManager(t, dir, func(_ context.Context, destination, filename, path, checksum string) error {
+	uploadDone := make(chan struct{})
+	resumed := testManager(t, dir, func(ctx context.Context, destination, filename, path, checksum string) error {
 		if filename != batch.Filename || checksum != batch.Checksum || filepath.Base(path) != filename {
 			return errors.New("batch identity changed")
 		}
 		calls <- destination
-		return nil
+		select {
+		case <-uploadDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	cfg.Version++
 	cfg.Destination = "replacement"
@@ -360,11 +366,22 @@ func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	cfg.Version++
 	cfg.Destination = "original"
 	resumed.Configure(cfg)
-	waitUntil(t, func() bool { return resumed.Stats().Uploaded == 1 })
-	if got := <-calls; got != "original" {
-		t.Fatalf("upload used %s", got)
+	select {
+	case got := <-calls:
+		if got != "original" {
+			t.Fatalf("upload used %s", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("batch did not resume upload")
 	}
-	waitUntil(t, func() bool { return resumed.Stats().SpoolBytes == 0 })
+	if stats := resumed.Stats(); stats.UploadingBatchID != batch.ID || stats.Pending != 1 || stats.Uploaded != 0 {
+		t.Fatalf("unexpected upload-in-progress statistics: %+v", stats)
+	}
+	close(uploadDone)
+	waitUntil(t, func() bool {
+		stats := resumed.Stats()
+		return stats.Uploaded == 1 && stats.SpoolBytes == 0 && stats.UploadingBatchID == ""
+	})
 	if _, err := os.Stat(filepath.Join(dir, "spool", batch.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("successful upload left a local archive: %v", err)
 	}

@@ -34,7 +34,7 @@ func TestConcurrentModelArchivesTrackOpenUsage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := w.append(&entry, bytes); err != nil {
+		if err := w.append(&entry, bytes, nil); err != nil {
 			t.Fatal(err)
 		}
 		if w.zipEntry.Writer != nil {

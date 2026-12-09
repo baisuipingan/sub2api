@@ -39,6 +39,7 @@ type Batch struct {
 	DataDate    string         `json:"data_date,omitempty"`
 	ObjectKey   string         `json:"object_key,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
+	SealedAt    time.Time      `json:"sealed_at,omitzero"`
 	ExpiresAt   time.Time      `json:"expires_at,omitzero"`
 	Records     int            `json:"records"`
 	Bytes       int64          `json:"bytes"`
@@ -187,6 +188,11 @@ func (s *spool) load(id string) (Batch, error) {
 		return Batch{}, err
 	}
 	batch := entry.Batch
+	if batch.SealedAt.IsZero() {
+		if info, err := file.Stat(); err == nil {
+			batch.SealedAt = info.ModTime()
+		}
+	}
 	hash, err := hex.DecodeString(batch.Checksum)
 	validName := batch.Filename == id+".json" || batch.Filename == id+".zip"
 	if batch.ID != id || (!validName && !validJSONLBatch(batch, id)) ||
@@ -560,6 +566,7 @@ func (b *batchWriter) prepare() error {
 		return err
 	}
 	b.file = nil
+	b.SealedAt = time.Now().UTC()
 	data, err := json.Marshal(b.manifest)
 	if err != nil {
 		return err

@@ -237,6 +237,9 @@ func (f *fakeRawdataStore) List(context.Context, int) ([]RawdataS3Object, error)
 	}
 	return f.objects, nil
 }
+func (f *fakeRawdataStore) DownloadURL(context.Context, string) (string, error) {
+	return "", ErrRawdataS3Forbidden
+}
 func (f *fakeRawdataStore) Delete(_ context.Context, filename string) error {
 	if f.deleteErr != nil {
 		return f.deleteErr

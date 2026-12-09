@@ -74,6 +74,7 @@ export interface RawdataStatus {
     spool_bytes: number
     cleanup_failures?: number
     pending: number
+    uploading_batch_id?: string
     uploaded: number
     last_upload_error?: string
   }
@@ -132,6 +133,11 @@ export async function listBatches(): Promise<RawdataBatchList> {
 export async function prepareBatchDownload(id: string): Promise<string> {
   const { data } = await apiClient.post<{ grant_id: string }>(`${resource}/batches/${encodeURIComponent(id)}/download-grant`)
   return buildApiUrl(`/rawdata-download/${encodeURIComponent(data.grant_id)}`)
+}
+
+export async function prepareS3Download(filename: string): Promise<string> {
+  const { data } = await apiClient.post<{ url: string }>(`${resource}/s3/objects/download`, { filename })
+  return data.url
 }
 
 export async function deleteBatch(id: string): Promise<void> {

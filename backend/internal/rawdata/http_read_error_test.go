@@ -14,19 +14,18 @@ func TestCaptureHTTPReadErrorKeepsOnlyCompleteAttempts(t *testing.T) {
 	const model = "gpt-6-astra"
 	const request = `{"model":"gpt-6-astra","input":"hello"}`
 	const partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
-	const terminal = "data: {\"type\":\"response.completed\"}\n\n"
+	const terminal = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
 	const retryResponse = `{"output":[]}`
 	for _, tc := range []struct {
 		name, contentType, body string
 		retry                   bool
 		wantResponse            string
-		wantOmitted             int
 	}{
 		{name: "interrupted SSE", contentType: "text/event-stream", body: partial},
-		{name: "complete SSE", contentType: "text/event-stream", body: partial + terminal, wantResponse: partial + terminal},
+		{name: "complete SSE", contentType: "text/event-stream", body: partial + terminal, wantResponse: `{"status":"completed"}`},
 		{name: "trailing partial SSE", contentType: "text/event-stream", body: terminal + "data: {"},
 		{name: "interrupted JSON", contentType: "application/json", body: retryResponse},
-		{name: "successful retry", contentType: "text/event-stream", body: partial, retry: true, wantResponse: retryResponse, wantOmitted: 1},
+		{name: "successful retry", contentType: "text/event-stream", body: partial, retry: true, wantResponse: retryResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := testManager(t, t.TempDir(), nil)
@@ -69,20 +68,12 @@ func TestCaptureHTTPReadErrorKeepsOnlyCompleteAttempts(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = file.Close() }()
-			var entry struct {
-				Model    string `json:"requested_model"`
-				Omitted  int    `json:"omitted_attempts"`
-				Attempts []struct {
-					Request  string
-					Response string
-				}
-			}
+			var entry deliveryRecord
 			if err := json.NewDecoder(file).Decode(&entry); err != nil {
 				t.Fatal(err)
 			}
-			if entry.Model != model || entry.Omitted != tc.wantOmitted || len(entry.Attempts) != 1 ||
-				entry.Attempts[0].Request != request || entry.Attempts[0].Response != tc.wantResponse {
-				t.Fatalf("unexpected archived record: %+v", entry)
+			if string(entry.Request) != request || string(entry.Response.Data) != tc.wantResponse {
+				t.Fatal("archived call does not match the successful response")
 			}
 		})
 	}

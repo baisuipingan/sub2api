@@ -3,6 +3,7 @@ package rawdata
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"sync"
@@ -26,6 +27,7 @@ type Stats struct {
 	SpoolBytes         int64             `json:"spool_bytes"`
 	CleanupFailures    uint64            `json:"cleanup_failures"`
 	Pending            int               `json:"pending"`
+	UploadingBatchID   string            `json:"uploading_batch_id,omitempty"`
 	Uploaded           int               `json:"uploaded"`
 	LastUploadError    string            `json:"last_upload_error,omitempty"`
 }
@@ -58,6 +60,7 @@ type Manager struct {
 	submitMu        sync.Mutex
 	uploadMu        sync.Mutex
 	uploadCancel    context.CancelFunc
+	uploadingBatch  string
 	spool           *spool
 	upload          Uploader
 	uploadError     atomic.Bool
@@ -216,6 +219,9 @@ func (m *Manager) Stats() Stats {
 	if m.uploadError.Load() {
 		s.LastUploadError = "upload_failed"
 	}
+	m.uploadMu.Lock()
+	s.UploadingBatchID = m.uploadingBatch
+	m.uploadMu.Unlock()
 	return s
 }
 
@@ -403,6 +409,10 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 		m.drop(reason)
 		return
 	}
+	if item.config.ArchiveFormat == "jsonl" {
+		// Each gateway call contributes its last complete successful attempt.
+		entry.Attempts = entry.Attempts[len(entry.Attempts)-1:]
+	}
 	groups := make(map[string][]*Attempt)
 	for _, attempt := range entry.Attempts {
 		groups[attempt.batchModel] = append(groups[attempt.batchModel], attempt)
@@ -417,10 +427,20 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 		part.Attempts = groups[model]
 		part.Model = part.Attempts[0].Model
 		part.Omitted += len(entry.Attempts) - len(groups[model])
-		size, err := measureRecord(&part)
+		var delivery []byte
+		var size int64
+		var err error
 		limit, day, overhead := int64(maxBatchBytes), "", int64(3)
 		if item.config.ArchiveFormat == "jsonl" {
 			limit, day, overhead = maxJSONLBytes, captureDate(part.Started), 1
+			delivery, err = encodeDelivery(&part, part.Attempts[0])
+			if err != nil {
+				m.drop("response_assembly")
+				return
+			}
+			size = int64(len(delivery))
+		} else {
+			size, err = measureRecord(&part)
 		}
 		if err != nil {
 			m.drop("spool_write")
@@ -442,7 +462,7 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 			}
 			open[model] = writer
 		}
-		if err := writer.append(&part, size); err != nil {
+		if err := writer.append(&part, size, delivery); err != nil {
 			m.drop("spool_write")
 			if item.config.ArchiveFormat == "jsonl" {
 				writer.preservePartial()
@@ -588,15 +608,36 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 	// Large multipart uploads need enough time on slower uplinks.
 	ctx, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
 	m.uploadCancel = cancel
+	m.uploadingBatch = id
 	m.uploadMu.Unlock()
 	defer func() {
 		cancel()
 		m.uploadMu.Lock()
 		m.uploadCancel = nil
+		m.uploadingBatch = ""
 		m.uploadMu.Unlock()
 	}()
+	started := time.Now()
+	queueAge := max(time.Duration(0), started.Sub(batch.SealedAt))
+	slog.Info("rawdata.upload_started", "batch_id", id, "bytes", batch.Bytes, "sealed_age_ms", queueAge.Milliseconds())
 	if err := m.upload(ctx, batch.Destination, batch.RemoteName(), dataPath, batch.Checksum); err != nil {
+		reason := "upload_failed"
+		switch {
+		case m.ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled):
+			reason = "cancelled"
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			reason = "deadline"
+		case errors.Is(err, ErrUploadRejected):
+			reason = "store_rejected"
+		}
+		slog.Warn("rawdata.upload_failed", "batch_id", id, "bytes", batch.Bytes,
+			"duration_ms", time.Since(started).Milliseconds(), "reason", reason)
 		return err
 	}
-	return m.spool.markUploaded(id)
+	if err := m.spool.markUploaded(id); err != nil {
+		slog.Warn("rawdata.upload_confirmation_failed", "batch_id", id)
+		return err
+	}
+	slog.Info("rawdata.upload_completed", "batch_id", id, "bytes", batch.Bytes, "duration_ms", time.Since(started).Milliseconds())
+	return nil
 }

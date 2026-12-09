@@ -660,6 +660,7 @@ func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.Rawd
 	group.POST("/batches/:id/download-grant", gin.HandlerFunc(stepUpAuth), handler.PrepareBrowserDownload)
 	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
 	group.GET("/s3/objects", handler.ListS3Objects)
+	group.POST("/s3/objects/download", gin.HandlerFunc(stepUpAuth), handler.PrepareS3Download)
 	group.POST("/s3/objects/delete", gin.HandlerFunc(stepUpAuth), handler.DeleteS3Objects)
 }
 

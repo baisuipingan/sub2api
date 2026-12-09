@@ -142,33 +142,53 @@ func validateSSE(body []byte, provider string) (bool, bool, string) {
 	if !utf8.Valid(body) {
 		return false, false, "unscannable"
 	}
-	var event []byte
 	terminal := false
 	failed := false
+	reason := visitSSE(body, func(name string, event []byte) bool {
+		if bytes.Equal(event, []byte("[DONE]")) {
+			terminal = true
+		} else {
+			kind := gjson.GetBytes(event, "type").String()
+			if kind == "" {
+				kind = name
+			}
+			failed = failed || failedEventKind(kind)
+			terminal = terminal || terminalEvent(event, kind, provider)
+		}
+		return true
+	})
+	return terminal, failed, reason
+}
+
+func visitSSE(body []byte, visit func(string, []byte) bool) string {
+	var event []byte
+	var name string
 	for len(body) > 0 {
 		line, rest, ok := bytes.Cut(body, []byte{'\n'})
 		if !ok {
-			return false, false, "incomplete"
+			return "incomplete"
 		}
 		body = rest
 		line = bytes.TrimSuffix(line, []byte{'\r'})
 		if len(line) == 0 {
 			if len(event) == 0 {
+				name = ""
 				continue
 			}
-			if bytes.Equal(event, []byte("[DONE]")) {
-				terminal = true
-			} else {
+			if !bytes.Equal(event, []byte("[DONE]")) {
 				if reason := validateJSON(event); reason != "" {
-					return false, false, reason
+					return reason
 				}
-				if isFailedStreamEvent(event) {
-					failed = true
-				}
-				terminal = terminal || terminalEvent(event, provider)
+			}
+			if !visit(name, event) {
+				return ""
 			}
 			event = event[:0]
+			name = ""
 			continue
+		}
+		if field, ok := bytes.CutPrefix(line, []byte("event:")); ok {
+			name = string(bytes.TrimPrefix(field, []byte(" ")))
 		}
 		if after, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 			after = bytes.TrimPrefix(after, []byte{' '})
@@ -179,21 +199,25 @@ func validateSSE(body []byte, provider string) (bool, bool, string) {
 		}
 	}
 	if len(event) != 0 {
-		return false, false, "incomplete"
+		return "incomplete"
 	}
-	return terminal, failed, ""
+	return ""
 }
 
 func isFailedStreamEvent(event []byte) bool {
-	switch gjson.GetBytes(event, "type").String() {
+	return failedEventKind(gjson.GetBytes(event, "type").String())
+}
+
+func failedEventKind(kind string) bool {
+	switch kind {
 	case "error", "response.failed", "response.cancelled", "response.canceled":
 		return true
 	}
 	return false
 }
 
-func terminalEvent(event []byte, provider string) bool {
-	switch gjson.GetBytes(event, "type").String() {
+func terminalEvent(event []byte, kind, provider string) bool {
+	switch kind {
 	case "message_stop", "response.completed", "response.done", "response.incomplete":
 		return true
 	}

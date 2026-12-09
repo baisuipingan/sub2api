@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   listBatches: vi.fn(),
   flushBatch: vi.fn(),
   prepareBatchDownload: vi.fn(),
+  prepareS3Download: vi.fn(),
   deleteBatch: vi.fn(),
   batchDeleteBatches: vi.fn(),
   listS3Objects: vi.fn(),
@@ -414,6 +415,22 @@ describe('RawdataSettings', () => {
     const s3RowCheckbox = noDeleteWrapper.get('input[aria-label="2026-12-07/gpt-6.2-sol/b-1.jsonl"]')
     expect(s3RowCheckbox.attributes('disabled')).toBeDefined()
     expect(noDeleteWrapper.text()).toContain('Current S3 credential lacks delete permission')
+    const downloadURL = 'https://objects.example.invalid/archive.jsonl?X-Amz-Signature=test'
+    mocks.prepareS3Download.mockResolvedValue(downloadURL)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.href).toBe(downloadURL)
+      expect(this.download).toBe('b-1.jsonl')
+    })
+    try {
+      const download = noDeleteWrapper.findAll('button').find(button => button.text() === 'Download')!
+      expect(download.attributes('disabled')).toBeUndefined()
+      await download.trigger('click')
+      await flushPromises()
+      expect(mocks.prepareS3Download).toHaveBeenCalledWith('2026-12-07/gpt-6.2-sol/b-1.jsonl')
+      expect(click).toHaveBeenCalledOnce()
+    } finally {
+      click.mockRestore()
+    }
     noDeleteWrapper.unmount()
 
     // 有删除权限：勾选并批量删除 S3 对象成功

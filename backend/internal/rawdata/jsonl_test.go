@@ -57,12 +57,10 @@ func TestJSONLByModelAndDay(t *testing.T) {
 		scanner := bufio.NewScanner(file)
 		n := 0
 		for scanner.Scan() {
-			var row struct {
-				RequestID string                               `json:"request_id"`
-				Attempts  []struct{ Request, Response string } `json:"attempts"`
-			}
+			var row deliveryRecord
 			err := json.Unmarshal(scanner.Bytes(), &row)
-			if err != nil || row.RequestID != "gateway-request" || len(row.Attempts) != 1 || row.Attempts[0].Response != "{\n \"id\": \"test\"\n}" {
+			if err != nil || row.RequestID != "gateway-request" || string(row.Request) != `{"input":"中文"}` ||
+				string(row.Response.Data) != `{"id":"test"}` || row.SessionID != "" {
 				t.Fatalf("invalid JSONL row: %v", err)
 			}
 			n++

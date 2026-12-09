@@ -122,6 +122,7 @@ func (s *spool) recoverJSONL(id string) error {
 		return err
 	}
 	record.Bytes, record.Records, record.Checksum = complete, lines, hex.EncodeToString(digest.Sum(nil))
+	record.SealedAt = time.Now().UTC()
 	for model := range record.Models {
 		record.Models[model] = lines
 	}

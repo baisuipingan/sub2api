@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/tidwall/gjson"
 )
 
 type contextKey struct{}
@@ -33,10 +34,13 @@ type record struct {
 	Version         int64     `json:"config_version"`
 	GroupID         int64     `json:"group_id"`
 	// Model uses the historical JSON key for archive consumers. Its value is the upstream model.
-	Model    string     `json:"requested_model,omitempty"`
-	Omitted  int        `json:"omitted_attempts"`
-	Attempts []*Attempt `json:"-"`
-	reserved int64
+	Model          string     `json:"requested_model,omitempty"`
+	Omitted        int        `json:"omitted_attempts"`
+	Attempts       []*Attempt `json:"-"`
+	reserved       int64
+	turnID         string
+	clientSession  string
+	sessionChecked bool
 }
 
 type payload struct {
@@ -112,6 +116,25 @@ func session(ctx context.Context) *capture {
 }
 
 func Active(ctx context.Context) bool { return session(ctx) != nil }
+
+// ObserveClientSession reads existing request identifiers before the gateway
+// applies provider fingerprinting. It also records an observed absence.
+func ObserveClientSession(ctx context.Context, body []byte, headerSession string) {
+	c := session(ctx)
+	if c == nil {
+		return
+	}
+	id := deliverySessionID(gjson.ParseBytes(body))
+	if id == "" && strings.TrimSpace(headerSession) != "" {
+		id = headerSession
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done && !c.record.sessionChecked {
+		c.record.sessionChecked = true
+		c.record.clientSession = id
+	}
+}
 
 func Start(ctx context.Context, provider, model, protocol, boundary string) *Attempt {
 	c := session(ctx)

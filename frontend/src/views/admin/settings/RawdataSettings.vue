@@ -321,6 +321,9 @@
               <div class="mt-1 font-mono text-base font-semibold tabular-nums text-gray-900 dark:text-white">
                 {{ status.stats.pending }}
               </div>
+              <p v-if="status.stats.uploading_batch_id" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.rawdata.oneBatchUploading') }}
+              </p>
             </div>
             <div class="rounded-xl border border-gray-200/70 bg-gray-50/60 px-3.5 py-2.5 dark:border-dark-700 dark:bg-dark-900/40">
               <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.statUploaded') }}</div>
@@ -457,13 +460,13 @@
                   </div>
                 </td>
                 <td class="px-4 py-3">
-                  <span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium" :class="batchStatusBadgeClass(batch.status)">
-                    {{ batchStatus(batch.status) }}
+                  <span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium" :class="batchStatusBadgeClass(localBatchStatus(batch))">
+                    {{ batchStatus(localBatchStatus(batch)) }}
                   </span>
                 </td>
                 <td class="px-4 py-3">
                   <div class="flex justify-end gap-2">
-                    <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || preparingDownload" @click="download(batch)">
+                    <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || preparingDownload" @click="downloadLocalBatch(batch)">
                       {{ t('admin.settings.rawdata.download') }}
                     </button>
                     <button type="button" class="btn btn-danger-outline btn-sm" :disabled="busy" @click="openSingleDeleteDialog(batch)">
@@ -586,6 +589,14 @@
                     {{ obj.last_modified ? formatDateTime(obj.last_modified, undefined, locale) : '-' }}
                   </td>
                   <td class="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm mr-2"
+                      :disabled="busy || preparingDownload"
+                      @click="downloadS3Object(obj)"
+                    >
+                      {{ t('admin.settings.rawdata.download') }}
+                    </button>
                     <button
                       type="button"
                       class="btn btn-danger-outline btn-sm"
@@ -933,6 +944,10 @@ function dropReason(reason: string) {
   return te(key) ? t(key) : reason
 }
 
+function localBatchStatus(batch: RawdataBatch) {
+  return batch.status === 'pending' && status.value?.stats.uploading_batch_id === batch.id ? 'uploading' : batch.status
+}
+
 function batchStatus(value: string) {
   const key = `admin.settings.rawdata.batchStatuses.${value}`
   return te(key) ? t(key) : value
@@ -941,6 +956,9 @@ function batchStatus(value: string) {
 function batchStatusBadgeClass(value: string) {
   if (value === 'uploaded') {
     return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+  }
+  if (value === 'uploading') {
+    return 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
   }
   if (value === 'pending') {
     return 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
@@ -1139,14 +1157,23 @@ async function testStorage() {
   }
 }
 
-async function download(batch: RawdataBatch) {
+function downloadLocalBatch(batch: RawdataBatch) {
+  return download(batch.filename, () => rawdataAPI.prepareBatchDownload(batch.id))
+}
+
+function downloadS3Object(object: RawdataS3Object) {
+  const filename = object.filename.split('/').pop() || object.filename
+  return download(filename, () => rawdataAPI.prepareS3Download(object.filename))
+}
+
+async function download(filename: string, prepare: () => Promise<string>) {
   if (busy.value || preparingDownload.value) return
   preparingDownload.value = true
   try {
-    const url = await stepUp.run(() => rawdataAPI.prepareBatchDownload(batch.id))
+    const url = await stepUp.run(prepare)
     const link = document.createElement('a')
     link.href = url
-    link.download = batch.filename
+    link.download = filename
     link.referrerPolicy = 'no-referrer'
     document.body.appendChild(link)
     try {

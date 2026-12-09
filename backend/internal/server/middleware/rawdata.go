@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -54,6 +55,15 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 			if !rawdata.Active(ctx) {
 				c.Next()
 				return
+			}
+			sessionID := request.Header.Get("session-id")
+			if strings.TrimSpace(sessionID) == "" {
+				sessionID = request.Header.Get("session_id")
+			}
+			if body, ok := request.Body.(*httputil.PrereadBody); ok {
+				rawdata.ObserveClientSession(ctx, body.Bytes(), sessionID)
+			} else {
+				rawdata.ObserveClientSession(ctx, nil, sessionID)
 			}
 			defer rawdata.Finish(ctx)
 		}
