@@ -139,6 +139,27 @@
             </div>
           </div>
 
+          <!-- 采集熔断与自动封存：保护网关不被采集自身的异常占用拖垮 -->
+          <div class="grid gap-4 md:grid-cols-3">
+            <div v-for="field in captureLimitFields" :key="field.key">
+              <label :for="`rawdata-${field.id}`" class="input-label">{{ t(field.label) }}</label>
+              <input
+                :id="`rawdata-${field.id}`"
+                v-model.number="config[field.key]"
+                class="input w-full tabular-nums"
+                type="number"
+                min="1"
+                :max="field.max"
+                step="1"
+                :disabled="busy || conflict"
+                :aria-describedby="`rawdata-${field.id}-hint`"
+              />
+              <p :id="`rawdata-${field.id}-hint`" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t(field.hint) }}
+              </p>
+            </div>
+          </div>
+
           <!-- S3 独立配置区 -->
           <div
             v-if="config.storage_mode === 's3'"
@@ -770,6 +791,32 @@ const s3TextFields: {
   { key: 'access_key_id', label: 'admin.backup.s3.accessKeyId' },
 ]
 
+// 与后端 rawdata 包的 DefaultXxxGB / MaxXxxGB 常量保持一致
+const captureLimitDefaults = { memory_limit_gb: 5, disk_limit_gb: 30, seal_size_gb: 10 } as const
+const captureLimitFields = [
+  {
+    key: 'memory_limit_gb',
+    id: 'memory-limit',
+    label: 'admin.settings.rawdata.memoryLimit',
+    hint: 'admin.settings.rawdata.memoryLimitHint',
+    max: 1024,
+  },
+  {
+    key: 'disk_limit_gb',
+    id: 'disk-limit',
+    label: 'admin.settings.rawdata.diskLimit',
+    hint: 'admin.settings.rawdata.diskLimitHint',
+    max: 100_000,
+  },
+  {
+    key: 'seal_size_gb',
+    id: 'seal-size',
+    label: 'admin.settings.rawdata.sealSize',
+    hint: 'admin.settings.rawdata.sealSizeHint',
+    max: 10,
+  },
+] as const
+
 const storageModeOptions = computed(() => [
   { value: 'local', label: t('admin.settings.rawdata.local') },
   { value: 's3', label: t('admin.settings.rawdata.s3') },
@@ -854,6 +901,9 @@ function buildDraftSnapshot(): string {
     user_ids: draft.user_scope === 'all' ? [] : [...draft.user_ids],
     model_allowlist: [...modelAllowlist.value],
     retention_hours: retentionHoursForSave.value,
+    memory_limit_gb: draft.memory_limit_gb,
+    disk_limit_gb: draft.disk_limit_gb,
+    seal_size_gb: draft.seal_size_gb,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' ? clearStoredSecret.value : false,
@@ -886,6 +936,14 @@ const validationError = computed(() => {
   if (draft.storage_mode === 'local' && (!Number.isInteger(draft.retention_hours) || draft.retention_hours < 1 || draft.retention_hours > 720)) {
     return t('admin.settings.rawdata.invalidRetention')
   }
+  const invalidLimit = captureLimitFields.find(({ key, max }) => {
+    const value = draft[key]
+    return !Number.isInteger(value) || (value ?? 0) < 1 || (value ?? 0) > max
+  })
+  if (invalidLimit) {
+    return t('admin.settings.rawdata.invalidCaptureLimit', { field: t(invalidLimit.label), max: invalidLimit.max })
+  }
+  if ((draft.disk_limit_gb ?? 0) < (draft.seal_size_gb ?? 0)) return t('admin.settings.rawdata.invalidDiskBelowSeal')
   if (draft.storage_mode === 's3' && !storageValid.value) return t('admin.settings.rawdata.invalidStorage')
   return ''
 })
@@ -894,6 +952,9 @@ function applyConfig(value: RawdataConfig) {
   savedRetentionHours.value = value.retention_hours
   config.value = {
     ...value,
+    memory_limit_gb: value.memory_limit_gb ?? captureLimitDefaults.memory_limit_gb,
+    disk_limit_gb: value.disk_limit_gb ?? captureLimitDefaults.disk_limit_gb,
+    seal_size_gb: value.seal_size_gb ?? captureLimitDefaults.seal_size_gb,
     group_ids: value.group_ids ?? [],
     user_ids: value.user_scope === 'all' ? [] : value.user_ids ?? [],
   }
@@ -1096,6 +1157,9 @@ async function save() {
     records_per_file: draft.records_per_file,
     archive_format: 'jsonl' as const,
     retention_hours: retentionHoursForSave.value,
+    memory_limit_gb: draft.memory_limit_gb,
+    disk_limit_gb: draft.disk_limit_gb,
+    seal_size_gb: draft.seal_size_gb,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' && clearStoredSecret.value ? true : undefined,

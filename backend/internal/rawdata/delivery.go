@@ -8,14 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
 // deliveryRecord describes one completed call in the customer-facing format.
 type deliveryRecord struct {
 	SessionID       string          `json:"session_id,omitempty"`
-	RequestID       string          `json:"request_id"`
+	RequestID       string          `json:"request_id,omitempty"`
 	Timestamp       time.Time       `json:"timestamp"`
 	ReasoningEffort *string         `json:"reasoning_effort"`
 	Request         json.RawMessage `json:"request"`
@@ -47,18 +46,10 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := entry.turnID
-	if id == "" {
-		id = entry.RequestID
-	}
-	if id == "" {
-		id = entry.ClientRequestID
-	}
-	if id == "" {
-		id = uuid.NewString()
-	}
+	// Only the client's own request ID is delivered; absent stays absent.
+	id := entry.RequestID
 	sessionID := entry.clientSession
-	if !entry.sessionChecked && entry.turnID == "" {
+	if !entry.sessionChecked && !entry.socketTurn {
 		sessionID = deliverySessionID(requestObject)
 	}
 	item := deliveryRecord{

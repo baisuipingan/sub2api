@@ -59,6 +59,9 @@ func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 	require.Equal(t, 100, defaults.RecordsPerFile)
 	require.Equal(t, "jsonl", defaults.ArchiveFormat)
 	require.Equal(t, rawdata.DefaultLocalQuotaGiB, defaults.LocalQuotaGiB)
+	require.Equal(t, 5, defaults.MemoryLimitGB)
+	require.Equal(t, 30, defaults.DiskLimitGB)
+	require.Equal(t, 10, defaults.SealSizeGB)
 
 	s3 := RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", SecretAccessKey: "canary"}
 	quotaGiB := 12
@@ -134,6 +137,45 @@ func TestRawdataRejectsInvalidLocalQuota(t *testing.T) {
 		})
 		require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
 	}
+}
+
+func TestRawdataRejectsOutOfRangeCaptureLimits(t *testing.T) {
+	control := &RawdataControl{}
+	zero, hugeDisk, bigSeal, hugeMemory := 0, rawdata.MaxDiskLimitGB+1, rawdata.MaxSealSizeGB+1, rawdata.MaxMemoryLimitGB+1
+	for _, req := range []RawdataUpdateRequest{
+		{MemoryLimitGB: &zero}, {MemoryLimitGB: &hugeMemory},
+		{DiskLimitGB: &zero}, {DiskLimitGB: &hugeDisk},
+		{SealSizeGB: &zero}, {SealSizeGB: &bigSeal},
+	} {
+		req.ExpectedVersion, req.StorageMode = 1, "local"
+		_, err := control.Save(t.Context(), req)
+		require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
+	}
+}
+
+func TestRawdataDiskLimitMustHoldOneSealedFile(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	control := NewRawdataControl(db, nil, nil, false, t.TempDir, "test", nil)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
+	// A configuration saved before the limits existed gets the 10 GB seal default.
+	mock.ExpectQuery("SELECT value FROM settings").WithArgs(rawdataSettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":3}`))
+	mock.ExpectRollback()
+	disk := 5
+	_, err = control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 3, StorageMode: "local", DiskLimitGB: &disk})
+	require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRawdataRuntimeCarriesCaptureLimits(t *testing.T) {
+	cfg := rawdataStoredConfig{RawdataConfigView: RawdataConfigView{MemoryLimitGB: 5, DiskLimitGB: 30, SealSizeGB: 2}}
+	runtime := cfg.runtime()
+	require.Equal(t, int64(5_000_000_000), runtime.MemoryLimitBytes)
+	require.Equal(t, int64(30_000_000_000), runtime.DiskLimitBytes)
+	require.Equal(t, int64(2_000_000_000), runtime.SealBytes)
 }
 
 func TestRawdataClearS3SecretOnlyInLocalMode(t *testing.T) {

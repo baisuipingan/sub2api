@@ -3,8 +3,6 @@ package rawdata
 import (
 	"context"
 	"sync"
-
-	"github.com/google/uuid"
 )
 
 type socketScope struct {
@@ -42,8 +40,8 @@ func BeginSocketTurn(ctx context.Context) context.Context {
 	turnCtx := Default().Begin(ctx, scope.groupID, scope.userID, scope.requestID)
 	scope.turn = session(turnCtx)
 	if scope.turn != nil {
-		// One incoming socket can carry multiple calls under the handshake ID.
-		scope.turn.record.turnID = uuid.NewString()
+		// Turns on one socket share the client's handshake request ID, if any.
+		scope.turn.record.socketTurn = true
 	}
 	return turnCtx
 }

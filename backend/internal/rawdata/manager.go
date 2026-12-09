@@ -432,7 +432,10 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 		var err error
 		limit, day, overhead := int64(maxBatchBytes), "", int64(3)
 		if item.config.ArchiveFormat == "jsonl" {
-			limit, day, overhead = maxJSONLBytes, captureDate(part.Started), 1
+			limit, day, overhead = item.config.SealBytes, captureDate(part.Started), 1
+			if limit <= 0 {
+				limit = maxJSONLBytes
+			}
 			delivery, err = encodeDelivery(&part, part.Attempts[0])
 			if err != nil {
 				m.drop("response_assembly")
@@ -444,6 +447,10 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 		}
 		if err != nil {
 			m.drop("spool_write")
+			return
+		}
+		if diskLimit := item.config.DiskLimitBytes; diskLimit > 0 && m.spool.used()+size+overhead > diskLimit {
+			m.drop("disk_limit")
 			return
 		}
 		writer := open[model]

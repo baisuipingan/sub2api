@@ -59,6 +59,9 @@ type RawdataConfigView struct {
 	ArchiveFormat  string          `json:"archive_format"`
 	RetentionHours int             `json:"retention_hours"`
 	LocalQuotaGiB  int             `json:"local_quota_gib"`
+	MemoryLimitGB  int             `json:"memory_limit_gb"`
+	DiskLimitGB    int             `json:"disk_limit_gb"`
+	SealSizeGB     int             `json:"seal_size_gb"`
 	PauseUpload    bool            `json:"pause_upload"`
 	StorageMode    string          `json:"storage_mode"`
 	S3             RawdataS3Config `json:"s3"`
@@ -75,6 +78,9 @@ type RawdataUpdateRequest struct {
 	ArchiveFormat        string           `json:"archive_format"`
 	RetentionHours       int              `json:"retention_hours"`
 	LocalQuotaGiB        *int             `json:"local_quota_gib"`
+	MemoryLimitGB        *int             `json:"memory_limit_gb"`
+	DiskLimitGB          *int             `json:"disk_limit_gb"`
+	SealSizeGB           *int             `json:"seal_size_gb"`
 	PauseUpload          bool             `json:"pause_upload"`
 	StorageMode          string           `json:"storage_mode"`
 	S3                   *RawdataS3Config `json:"s3"`
@@ -511,6 +517,19 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	if req.LocalQuotaGiB != nil && (*req.LocalQuotaGiB < 1 || *req.LocalQuotaGiB > rawdata.MaxLocalQuotaGiB) {
 		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "本地暂存配额须为 1 至 "+strconv.Itoa(rawdata.MaxLocalQuotaGiB)+" GiB")
 	}
+	for _, limit := range []struct {
+		value *int
+		max   int
+		name  string
+	}{
+		{req.MemoryLimitGB, rawdata.MaxMemoryLimitGB, "采集内存上限"},
+		{req.DiskLimitGB, rawdata.MaxDiskLimitGB, "采集磁盘上限"},
+		{req.SealSizeGB, rawdata.MaxSealSizeGB, "自动封存大小"},
+	} {
+		if limit.value != nil && (*limit.value < 1 || *limit.value > limit.max) {
+			return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", limit.name+"须为 1 至 "+strconv.Itoa(limit.max)+" GB")
+		}
+	}
 	if req.ClearSecretAccessKey && (req.StorageMode != "local" || (req.S3 != nil && req.S3.SecretAccessKey != "")) {
 		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_S3_CLEAR_REQUIRES_LOCAL", "切换到本地存储后才能清除 S3 密钥")
 	}
@@ -552,6 +571,18 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = req.RecordsPerFile, "jsonl", req.RetentionHours
 	if req.LocalQuotaGiB != nil {
 		next.LocalQuotaGiB = *req.LocalQuotaGiB
+	}
+	if req.MemoryLimitGB != nil {
+		next.MemoryLimitGB = *req.MemoryLimitGB
+	}
+	if req.DiskLimitGB != nil {
+		next.DiskLimitGB = *req.DiskLimitGB
+	}
+	if req.SealSizeGB != nil {
+		next.SealSizeGB = *req.SealSizeGB
+	}
+	if next.DiskLimitGB < next.SealSizeGB {
+		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "采集磁盘上限不能小于自动封存大小")
 	}
 	next.PauseUpload, next.StorageMode = req.PauseUpload, req.StorageMode
 	if req.ClearSecretAccessKey {
@@ -672,6 +703,7 @@ func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataSto
 		Version: 1, UserScope: rawdata.UserScopeAll, RecordsPerFile: 100, ArchiveFormat: "jsonl", RetentionHours: 24, StorageMode: "local",
 		LocalQuotaGiB: rawdata.DefaultLocalQuotaGiB,
 	}}
+	cfg.applyLimitDefaults()
 	var body string
 	err := db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = $1", rawdataSettingKey).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -687,9 +719,23 @@ func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataSto
 	if cfg.LocalQuotaGiB == 0 {
 		cfg.LocalQuotaGiB = rawdata.DefaultLocalQuotaGiB
 	}
+	cfg.applyLimitDefaults()
 	cfg.S3.SecretAccessKey = ""
 	cfg.S3.SecretAccessKeyConfigured = false
 	return cfg, nil
+}
+
+// applyLimitDefaults fills limits missing from configurations saved before they existed.
+func (cfg *rawdataStoredConfig) applyLimitDefaults() {
+	if cfg.MemoryLimitGB == 0 {
+		cfg.MemoryLimitGB = rawdata.DefaultMemoryLimitGB
+	}
+	if cfg.DiskLimitGB == 0 {
+		cfg.DiskLimitGB = rawdata.DefaultDiskLimitGB
+	}
+	if cfg.SealSizeGB == 0 {
+		cfg.SealSizeGB = rawdata.DefaultSealSizeGB
+	}
 }
 
 func uniqueRawdataIDs(ids []int64) []int64 {
@@ -744,6 +790,9 @@ func (cfg rawdataStoredConfig) runtime() rawdata.Config {
 		UserIDs: cfg.UserIDs, ModelAllowlist: cfg.ModelAllowlist, RecordsPerFile: cfg.RecordsPerFile,
 		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours,
 		PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
+		MemoryLimitBytes: int64(cfg.MemoryLimitGB) * rawdata.BytesPerGB,
+		DiskLimitBytes:   int64(cfg.DiskLimitGB) * rawdata.BytesPerGB,
+		SealBytes:        int64(cfg.SealSizeGB) * rawdata.BytesPerGB,
 	}
 	if cfg.StorageMode == "s3" {
 		runtime.Destination = cfg.S3.destination()

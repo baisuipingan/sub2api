@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/tidwall/gjson"
 )
 
@@ -26,19 +25,19 @@ type capture struct {
 }
 
 type record struct {
-	ID              string    `json:"capture_id"`
-	RequestID       string    `json:"request_id,omitempty"`
-	ClientRequestID string    `json:"client_request_id,omitempty"`
-	Schema          int       `json:"schema_version"`
-	Started         time.Time `json:"started_at"`
-	Version         int64     `json:"config_version"`
-	GroupID         int64     `json:"group_id"`
+	ID string `json:"capture_id"`
+	// RequestID is only ever the ID the client sent; the gateway never fills one in.
+	RequestID string    `json:"request_id,omitempty"`
+	Schema    int       `json:"schema_version"`
+	Started   time.Time `json:"started_at"`
+	Version   int64     `json:"config_version"`
+	GroupID   int64     `json:"group_id"`
 	// Model uses the historical JSON key for archive consumers. Its value is the upstream model.
 	Model          string     `json:"requested_model,omitempty"`
 	Omitted        int        `json:"omitted_attempts"`
 	Attempts       []*Attempt `json:"-"`
 	reserved       int64
-	turnID         string
+	socketTurn     bool
 	clientSession  string
 	sessionChecked bool
 }
@@ -64,7 +63,9 @@ type Attempt struct {
 	requestDone bool
 }
 
-func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID string) context.Context {
+// Begin opens a capture. clientRequestID must come from the client's own request
+// headers; pass "" when the client sent none.
+func (m *Manager) Begin(ctx context.Context, groupID, userID int64, clientRequestID string) context.Context {
 	if m == nil || !m.Ready() || userID < 1 {
 		return ctx
 	}
@@ -79,10 +80,9 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID st
 	if (snap.UserScope == UserScopeExcluded && listed) || (snap.UserScope == UserScopeSelected && !listed) {
 		return ctx
 	}
-	clientID, _ := ctx.Value(ctxkey.ClientRequestID).(string)
 	c := &capture{manager: m, snap: snap, record: record{
 		Schema: 1, Version: snap.Version, GroupID: groupID, Started: time.Now().UTC(),
-		RequestID: correlationID(requestID, 64), ClientRequestID: correlationID(clientID, 64),
+		RequestID: correlationID(clientRequestID, 64),
 	}}
 	return context.WithValue(ctx, contextKey{}, c)
 }
@@ -233,6 +233,12 @@ func (a *Attempt) copy(dst *payload, data []byte) {
 	if c.done || c.broken != "" || a.Completion != "" {
 		return
 	}
+	// Check before and after growth so slice doubling cannot overshoot for long.
+	limit := c.snap.MemoryLimitBytes
+	if limit > 0 && c.manager.memory.Load()+int64(len(data)) > limit {
+		c.breakLocked("memory_limit")
+		return
+	}
 	oldBytes := cap(dst.bytes)
 	dst.bytes = append(dst.bytes, data...)
 	added := int64(cap(dst.bytes) - oldBytes)
@@ -244,6 +250,9 @@ func (a *Attempt) copy(dst *payload, data []byte) {
 	if added != 0 {
 		c.manager.memory.Add(added)
 		c.record.reserved += added
+	}
+	if limit > 0 && c.manager.memory.Load() > limit {
+		c.breakLocked("memory_limit")
 	}
 }
 

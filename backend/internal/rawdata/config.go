@@ -12,6 +12,15 @@ const (
 	DefaultLocalQuotaGiB = 20
 	MaxLocalQuotaGiB     = 1024
 
+	// Capture limits use decimal gigabytes, the same unit as the JSONL file cap.
+	BytesPerGB           int64 = 1_000_000_000
+	DefaultMemoryLimitGB       = 5
+	DefaultDiskLimitGB         = 30
+	DefaultSealSizeGB          = 10
+	MaxMemoryLimitGB           = 1024
+	MaxDiskLimitGB             = 100_000
+	MaxSealSizeGB              = 10
+
 	UserScopeAll      = "all"
 	UserScopeSelected = "selected" // Existing include-only configurations.
 	UserScopeExcluded = "excluded"
@@ -30,6 +39,13 @@ type Config struct {
 	Destination    string
 	PauseUpload    bool
 	StaleAfter     time.Duration
+	// MemoryLimitBytes caps payload bytes held by captures and the write queue.
+	// DiskLimitBytes caps sealed, pending and open spool files. A record that
+	// would cross either limit is dropped; the gateway request is unaffected.
+	MemoryLimitBytes int64
+	DiskLimitBytes   int64
+	// SealBytes is the JSONL size at which an open file is sealed.
+	SealBytes int64
 }
 
 var modelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,191}$`)
@@ -43,6 +59,20 @@ func NormalizeConfig(cfg Config) (Config, error) {
 	}
 	if cfg.RecordsPerFile < 1 || cfg.RecordsPerFile > 1000 || cfg.RetentionHours < 1 || cfg.RetentionHours > 720 {
 		return Config{}, errors.New("invalid Rawdata batch size or retention")
+	}
+	if cfg.MemoryLimitBytes == 0 {
+		cfg.MemoryLimitBytes = DefaultMemoryLimitGB * BytesPerGB
+	}
+	if cfg.DiskLimitBytes == 0 {
+		cfg.DiskLimitBytes = DefaultDiskLimitGB * BytesPerGB
+	}
+	if cfg.SealBytes == 0 {
+		cfg.SealBytes = DefaultSealSizeGB * BytesPerGB
+	}
+	// The settings API enforces whole-GB ranges; tests may use smaller byte values.
+	if cfg.MemoryLimitBytes < 0 || cfg.DiskLimitBytes < 0 || cfg.SealBytes < 0 ||
+		cfg.SealBytes > maxJSONLBytes || cfg.DiskLimitBytes < cfg.SealBytes {
+		return Config{}, errors.New("invalid Rawdata memory, disk or seal size limit")
 	}
 	if cfg.ArchiveFormat == "" {
 		cfg.ArchiveFormat = "jsonl"

@@ -17,6 +17,12 @@ interface RawdataSettings {
   retention_hours: number
   pause_upload: boolean
   storage_mode: 'local' | 's3'
+  /** 采集自身可占用的内存上限（十进制 GB），超出时丢弃采集、不影响请求 */
+  memory_limit_gb?: number
+  /** 采集文件可占用的磁盘上限（十进制 GB），含待上传和未封存文件 */
+  disk_limit_gb?: number
+  /** 单个文件达到该大小（十进制 GB）时自动封存 */
+  seal_size_gb?: number
 }
 
 export interface RawdataConfig extends RawdataSettings {

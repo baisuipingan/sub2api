@@ -46,8 +46,10 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	for _, path := range []string{"/json", "/stream"} {
-		base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "client-"+path[1:])
-		ctx := manager.Begin(base, 42, 1, "gateway-"+path[1:])
+		// The gateway's own correlation ID must not reach the archive; only the
+		// ID from the client's request headers (passed to Begin) is kept.
+		base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "gateway-"+path[1:])
+		ctx := manager.Begin(base, 42, 1, "client-"+path[1:])
 		req, err := rawdata.NewModelRequest(ctx, http.MethodPost, upstream.URL+path, []byte(requestJSON), "openai", "")
 		require.NoError(t, err)
 		resp, err := doUpstreamRequest(upstream.Client(), req, 0)
@@ -73,9 +75,9 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 	var batch []struct {
-		CaptureID       string `json:"capture_id"`
-		RequestID       string `json:"request_id"`
-		ClientRequestID string `json:"client_request_id"`
+		CaptureID       string  `json:"capture_id"`
+		RequestID       string  `json:"request_id"`
+		ClientRequestID *string `json:"client_request_id"`
 		Attempts        []struct {
 			Request    string
 			Response   string
@@ -85,10 +87,10 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 	require.NoError(t, json.NewDecoder(file).Decode(&batch))
 	require.Len(t, batch, 2)
 	require.NotEmpty(t, batch[0].CaptureID)
-	require.Equal(t, "gateway-json", batch[0].RequestID)
-	require.Equal(t, "client-json", batch[0].ClientRequestID)
-	require.Equal(t, "gateway-stream", batch[1].RequestID)
-	require.Equal(t, "client-stream", batch[1].ClientRequestID)
+	require.Equal(t, "client-json", batch[0].RequestID)
+	require.Nil(t, batch[0].ClientRequestID)
+	require.Equal(t, "client-stream", batch[1].RequestID)
+	require.Nil(t, batch[1].ClientRequestID)
 	require.Len(t, batch[0].Attempts, 1)
 	require.Len(t, batch[1].Attempts, 1)
 	require.Equal(t, requestJSON, batch[0].Attempts[0].Request)

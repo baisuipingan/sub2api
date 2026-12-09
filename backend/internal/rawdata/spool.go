@@ -249,6 +249,13 @@ func (s *spool) stats() (int64, int, int, int, map[string]int) {
 	return s.bytes + s.openSize, openRecords, pending, s.uploaded, byModel
 }
 
+// used reports sealed, pending, open and not-yet-removed bytes for the disk limit.
+func (s *spool) used() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bytes + s.openSize
+}
+
 func (s *spool) list() []Batch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
