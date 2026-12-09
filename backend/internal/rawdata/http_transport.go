@@ -45,7 +45,6 @@ func StartHTTP(req *http.Request, boundary string) *Attempt {
 	}
 	attempt := Start(req.Context(), meta.provider, meta.model, "http", boundary)
 	if attempt != nil {
-		attempt.AddCredentials(Credentials(req)...)
 		attempt.Request(meta.body)
 	}
 	return attempt
@@ -85,7 +84,6 @@ func ObserveHTTP(req *http.Request, resp *http.Response, attempt *Attempt, expli
 		attempt.Fail("transport_error")
 		return
 	}
-	attempt.AddCredentials(Credentials(&http.Request{Header: resp.Header})...)
 	attempt.SetStatus(resp.StatusCode)
 	if resp.Request != nil && (resp.Request.Method != req.Method || resp.Request.URL.String() != req.URL.String()) {
 		attempt.Incomplete("http_redirect")
@@ -127,7 +125,7 @@ func (b *observedHTTPBody) Read(p []byte) (int, error) {
 			}
 		})
 	} else if err != nil {
-		b.finish.Do(func() { b.attempt.Incomplete("read_error") })
+		b.finish.Do(func() { b.attempt.End(b.status, completionReadError) })
 	}
 	return n, err
 }

@@ -15,7 +15,7 @@ func TestCaptureOmitsUnavailableCorrelationIDs(t *testing.T) {
 	m.Configure(testConfig())
 	for _, id := range []string{"", "bad\nvalue", strings.Repeat("x", 193)} {
 		ctx := context.WithValue(t.Context(), ctxkey.ClientRequestID, id)
-		ctx = m.Begin(ctx, 12, 9, id, "", "")
+		ctx = m.Begin(ctx, 12, 9, id)
 		attempt := Start(ctx, "openai", "gpt-6-astra", "websocket", "upstream")
 		SetTurnResponseID(ctx, id)
 		d, err := json.Marshal(session(ctx).record)

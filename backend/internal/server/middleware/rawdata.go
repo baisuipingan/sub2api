@@ -31,7 +31,6 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		var requestedModel string
 		if modelAction := c.Param("modelAction"); modelAction != "" {
 			modelAction = strings.TrimPrefix(modelAction, "/")
 			separator := strings.LastIndexByte(modelAction, ':')
@@ -39,20 +38,19 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 				c.Next()
 				return
 			}
-			model, action := modelAction[:separator], modelAction[separator+1:]
+			action := modelAction[separator+1:]
 			if action != "generateContent" && action != "streamGenerateContent" {
 				c.Next()
 				return
 			}
-			requestedModel = model
 		}
 		ctx := request.Context()
 		requestID, _ := ctx.Value(ctxkey.RequestID).(string)
 		if request.Method == http.MethodGet {
-			ctx = rawdata.SocketScope(ctx, *apiKey.GroupID, subject.UserID, requestID, apiKey.Key)
+			ctx = rawdata.SocketScope(ctx, *apiKey.GroupID, subject.UserID, requestID)
 			defer rawdata.FinishSocketTurn(ctx)
 		} else {
-			ctx = manager.Begin(ctx, *apiKey.GroupID, subject.UserID, requestID, requestedModel, apiKey.Key)
+			ctx = manager.Begin(ctx, *apiKey.GroupID, subject.UserID, requestID)
 			if !rawdata.Active(ctx) {
 				c.Next()
 				return
