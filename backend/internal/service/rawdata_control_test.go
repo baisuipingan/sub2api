@@ -74,7 +74,7 @@ func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 		return stored.Version == 2 && stored.Enabled && stored.SecretCiphertext == "encrypted:canary" &&
 			stored.S3.Bucket == "rawdata-archive" && len(stored.GroupIDs) == 1 &&
 			len(stored.ModelAllowlist) == 1 && stored.ModelAllowlist[0] == "gpt-6-astra" &&
-			stored.LocalQuotaGiB == quotaGiB && stored.runtime().LocalQuotaGiB == quotaGiB
+			stored.LocalQuotaGiB == quotaGiB
 	})).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	saved, err := control.Save(context.Background(), req)
@@ -236,6 +236,9 @@ func (f *fakeRawdataStore) List(context.Context, int) ([]RawdataS3Object, error)
 		return nil, ErrRawdataS3Forbidden
 	}
 	return f.objects, nil
+}
+func (f *fakeRawdataStore) DownloadURL(context.Context, string) (string, error) {
+	return "", ErrRawdataS3Forbidden
 }
 func (f *fakeRawdataStore) Delete(_ context.Context, filename string) error {
 	if f.deleteErr != nil {

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -13,7 +12,7 @@ import (
 	"time"
 )
 
-func TestConcurrentModelArchivesShareSpoolLimits(t *testing.T) {
+func TestConcurrentModelArchivesTrackOpenUsage(t *testing.T) {
 	s, err := openSpool(filepath.Join(t.TempDir(), "spool"))
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +34,7 @@ func TestConcurrentModelArchivesShareSpoolLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := w.append(&entry, bytes); err != nil {
+		if err := w.append(&entry, bytes, nil); err != nil {
 			t.Fatal(err)
 		}
 		if w.zipEntry.Writer != nil {
@@ -50,18 +49,6 @@ func TestConcurrentModelArchivesShareSpoolLimits(t *testing.T) {
 	if size != a.size+b.size || count != 3 || !maps.Equal(progress, map[string]int{"a": 2, "b": 1}) {
 		t.Fatalf("bad aggregate open usage: bytes=%d count=%d models=%v", size, count, progress)
 	}
-	s.bytes = (1 << 30) - size - 100
-	if !s.capacity(100, 1, 0) || s.capacity(101, 1, 0) {
-		t.Fatal("the disk quota did not include both open archives")
-	}
-	s.bytes = 0
-	for i := 0; i < maxSpoolFiles-2; i++ {
-		s.tombstones[fmt.Sprint(i)] = 0
-	}
-	if !s.capacity(1, 1, 0) || s.capacity(1, 1, 1) {
-		t.Fatal("adding to an existing archive and opening a new file must account for different file slots")
-	}
-	clear(s.tombstones)
 	if err := a.prepare(); err != nil {
 		t.Fatal(err)
 	}

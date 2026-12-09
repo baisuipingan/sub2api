@@ -27,13 +27,14 @@ const (
 )
 
 var (
-	errRawdataUnavailable    = infraerrors.ServiceUnavailable("RAWDATA_UNAVAILABLE", "Rawdata 配置暂不可用")
-	errRawdataConflict       = infraerrors.Conflict("RAWDATA_CONFIG_CONFLICT", "Rawdata 配置已经更新，请重新加载")
-	errRawdataS3Invalid      = infraerrors.BadRequest("RAWDATA_S3_INVALID", "S3 配置无效，请检查目标及凭据")
-	errRawdataS3Test         = infraerrors.BadRequest("RAWDATA_S3_TEST_FAILED", "S3 测试失败，请检查网络和目标前缀的写入权限")
-	ErrRawdataS3Forbidden    = errors.New("rawdata s3 permission denied")
-	errRawdataS3NotEnabled   = infraerrors.BadRequest("RAWDATA_S3_NOT_ENABLED", "当前未启用 S3 存储模式")
-	errRawdataS3DeleteDenied = infraerrors.Forbidden("RAWDATA_S3_DELETE_FORBIDDEN", "当前 S3 凭据缺少删除权限")
+	errRawdataUnavailable      = infraerrors.ServiceUnavailable("RAWDATA_UNAVAILABLE", "Rawdata 配置暂不可用")
+	errRawdataConflict         = infraerrors.Conflict("RAWDATA_CONFIG_CONFLICT", "Rawdata 配置已经更新，请重新加载")
+	errRawdataS3Invalid        = infraerrors.BadRequest("RAWDATA_S3_INVALID", "S3 配置无效，请检查目标及凭据")
+	errRawdataS3Test           = infraerrors.BadRequest("RAWDATA_S3_TEST_FAILED", "S3 测试失败，请检查网络和目标前缀的写入权限")
+	ErrRawdataS3Forbidden      = errors.New("rawdata s3 permission denied")
+	ErrRawdataS3ObjectNotFound = errors.New("rawdata s3 object not found")
+	errRawdataS3NotEnabled     = infraerrors.BadRequest("RAWDATA_S3_NOT_ENABLED", "当前未启用 S3 存储模式")
+	errRawdataS3DeleteDenied   = infraerrors.Forbidden("RAWDATA_S3_DELETE_FORBIDDEN", "当前 S3 凭据缺少删除权限")
 )
 
 type RawdataS3Config struct {
@@ -129,6 +130,7 @@ type RawdataObjectStore interface {
 	Test(context.Context) (RawdataS3Capabilities, error)
 	ProbeCapabilities(context.Context) RawdataS3Capabilities
 	List(context.Context, int) ([]RawdataS3Object, error)
+	DownloadURL(context.Context, string) (string, error)
 	Delete(context.Context, string) error
 	Close()
 }
@@ -385,6 +387,33 @@ func (s *RawdataControl) ListS3Objects(ctx context.Context, limit int) ([]Rawdat
 	return items, *caps, nil
 }
 
+func (s *RawdataControl) S3DownloadURL(ctx context.Context, filename string) (string, error) {
+	s.mu.RLock()
+	store := s.store
+	version := s.appliedVersion
+	s.mu.RUnlock()
+	if store == nil {
+		return "", errRawdataS3NotEnabled
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	url, err := store.DownloadURL(ctx, filename)
+	switch {
+	case errors.Is(err, ErrRawdataS3Forbidden):
+		return "", infraerrors.Forbidden("RAWDATA_S3_READ_FORBIDDEN", "当前 S3 凭据缺少读取该文件的权限")
+	case errors.Is(err, ErrRawdataS3ObjectNotFound):
+		return "", infraerrors.NotFound("RAWDATA_S3_FILE_NOT_FOUND", "当前 S3 前缀下没有此采集文件")
+	case err != nil:
+		return "", infraerrors.ServiceUnavailable("RAWDATA_S3_DOWNLOAD_FAILED", "暂时无法生成 S3 下载链接")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.store != store || s.appliedVersion != version || version < s.expectedVersion {
+		return "", errRawdataConflict
+	}
+	return url, nil
+}
+
 // DeleteS3Objects 批量删除当前 S3 前缀下的 Rawdata 文件；遇到 403 自动降级删除权限标记。
 func (s *RawdataControl) DeleteS3Objects(ctx context.Context, filenames []string) (RawdataS3DeleteResult, error) {
 	s.mu.RLock()
@@ -549,7 +578,6 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	next.GroupIDs, next.UserIDs, next.UserScope = runtime.GroupIDs, runtime.UserIDs, runtime.UserScope
 	next.ModelAllowlist = runtime.ModelAllowlist
 	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = runtime.RecordsPerFile, runtime.ArchiveFormat, runtime.RetentionHours
-	next.LocalQuotaGiB = runtime.LocalQuotaGiB
 	body, err := json.Marshal(next)
 	if err != nil {
 		return RawdataConfigView{}, errRawdataUnavailable
@@ -714,7 +742,7 @@ func (cfg rawdataStoredConfig) runtime() rawdata.Config {
 	runtime := rawdata.Config{
 		Version: cfg.Version, Enabled: cfg.Enabled, GroupIDs: cfg.GroupIDs, UserScope: cfg.UserScope,
 		UserIDs: cfg.UserIDs, ModelAllowlist: cfg.ModelAllowlist, RecordsPerFile: cfg.RecordsPerFile,
-		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours, LocalQuotaGiB: cfg.LocalQuotaGiB,
+		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours,
 		PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
 	}
 	if cfg.StorageMode == "s3" {

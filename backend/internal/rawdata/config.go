@@ -2,15 +2,15 @@ package rawdata
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
 )
 
 const (
+	// These values are retained for the legacy settings API and rollback.
 	DefaultLocalQuotaGiB = 20
-	MaxLocalQuotaGiB     = (legacyBatchBytes * maxSpoolFiles) >> 30
+	MaxLocalQuotaGiB     = 1024
 
 	UserScopeAll      = "all"
 	UserScopeSelected = "selected" // Existing include-only configurations.
@@ -27,7 +27,6 @@ type Config struct {
 	RecordsPerFile int
 	ArchiveFormat  string
 	RetentionHours int
-	LocalQuotaGiB  int
 	Destination    string
 	PauseUpload    bool
 	StaleAfter     time.Duration
@@ -44,12 +43,6 @@ func NormalizeConfig(cfg Config) (Config, error) {
 	}
 	if cfg.RecordsPerFile < 1 || cfg.RecordsPerFile > 1000 || cfg.RetentionHours < 1 || cfg.RetentionHours > 720 {
 		return Config{}, errors.New("invalid Rawdata batch size or retention")
-	}
-	if cfg.LocalQuotaGiB == 0 {
-		cfg.LocalQuotaGiB = DefaultLocalQuotaGiB
-	}
-	if cfg.LocalQuotaGiB < 1 || cfg.LocalQuotaGiB > MaxLocalQuotaGiB {
-		return Config{}, fmt.Errorf("rawdata local quota must be between 1 and %d GiB", MaxLocalQuotaGiB)
 	}
 	if cfg.ArchiveFormat == "" {
 		cfg.ArchiveFormat = "jsonl"

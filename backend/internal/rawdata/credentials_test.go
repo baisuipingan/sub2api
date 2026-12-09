@@ -1,8 +1,8 @@
 package rawdata
 
 import (
+	"bytes"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -59,33 +59,24 @@ func TestCompleteBodiesWithCredentialFieldsAreArchived(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = file.Close() }()
-			var record struct {
-				Attempts []struct {
-					Request, Response json.RawMessage
-				}
-			}
-			if err := json.NewDecoder(file).Decode(&record); err != nil {
+			var item deliveryRecord
+			if err := json.NewDecoder(file).Decode(&item); err != nil {
 				t.Fatal(err)
 			}
-			if len(record.Attempts) != 1 {
-				t.Fatal("expected one archived attempt")
+			var request bytes.Buffer
+			if err := json.Compact(&request, []byte(strings.Join(test.request, ""))); err != nil {
+				t.Fatal(err)
 			}
-			checkArchiveBody := func(body json.RawMessage, want []string) {
-				t.Helper()
-				if test.protocol == "websocket" {
-					var frames []string
-					if err := json.Unmarshal(body, &frames); err != nil || !slices.Equal(frames, want) {
-						t.Fatalf("archived WebSocket frames changed: %v", err)
-					}
-					return
-				}
-				var text string
-				if err := json.Unmarshal(body, &text); err != nil || text != strings.Join(want, "") {
-					t.Fatalf("archived HTTP body changed: %v", err)
-				}
+			if request.String() != string(item.Request) {
+				t.Fatal("archived request fields changed")
 			}
-			checkArchiveBody(record.Attempts[0].Request, test.request)
-			checkArchiveBody(record.Attempts[0].Response, test.response)
+			want := strings.Join(test.response, "")
+			if test.protocol != "http" {
+				want = `{"api_key":"fixture-api-value"}`
+			}
+			if want != string(item.Response.Data) {
+				t.Fatal("archived response fields changed")
+			}
 		})
 	}
 }

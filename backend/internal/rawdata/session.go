@@ -9,18 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
-)
-
-const (
-	maxAttempts = 8
-	// A captured call may be large enough to contain multimodal inputs and
-	// long streamed responses. The manager-wide memory budget remains the
-	// backstop when several calls are captured concurrently.
-	maxCall     = 100 << 20
-	maxFrames   = 4096
-	maxActive   = 16
-	maxMemory   = 1 << 30 // Shared in-memory capture budget across active calls.
-	maxLifetime = 10 * time.Minute
+	"github.com/tidwall/gjson"
 )
 
 type contextKey struct{}
@@ -29,7 +18,7 @@ type capture struct {
 	manager *Manager
 	snap    *snapshot
 	mu      sync.Mutex
-	timer   *time.Timer
+	started bool
 	done    bool
 	broken  string
 	final   bool
@@ -45,11 +34,13 @@ type record struct {
 	Version         int64     `json:"config_version"`
 	GroupID         int64     `json:"group_id"`
 	// Model uses the historical JSON key for archive consumers. Its value is the upstream model.
-	Model    string     `json:"requested_model,omitempty"`
-	Omitted  int        `json:"omitted_attempts"`
-	Attempts []*Attempt `json:"-"`
-	reserved int64
-	size     int
+	Model          string     `json:"requested_model,omitempty"`
+	Omitted        int        `json:"omitted_attempts"`
+	Attempts       []*Attempt `json:"-"`
+	reserved       int64
+	turnID         string
+	clientSession  string
+	sessionChecked bool
 }
 
 type payload struct {
@@ -126,6 +117,25 @@ func session(ctx context.Context) *capture {
 
 func Active(ctx context.Context) bool { return session(ctx) != nil }
 
+// ObserveClientSession reads existing request identifiers before the gateway
+// applies provider fingerprinting. It also records an observed absence.
+func ObserveClientSession(ctx context.Context, body []byte, headerSession string) {
+	c := session(ctx)
+	if c == nil {
+		return
+	}
+	id := deliverySessionID(gjson.ParseBytes(body))
+	if id == "" && strings.TrimSpace(headerSession) != "" {
+		id = headerSession
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done && !c.record.sessionChecked {
+		c.record.sessionChecked = true
+		c.record.clientSession = id
+	}
+}
+
 func Start(ctx context.Context, provider, model, protocol, boundary string) *Attempt {
 	c := session(ctx)
 	if c == nil {
@@ -147,17 +157,9 @@ func Start(ctx context.Context, provider, model, protocol, boundary string) *Att
 		c.record.Omitted++
 		return nil
 	}
-	if ordinal > maxAttempts {
-		c.breakLocked("attempt_limit")
-		return nil
-	}
-	if c.timer == nil {
-		if c.manager.active.Add(1) > maxActive {
-			c.manager.active.Add(-1)
-			c.breakLocked("active_limit")
-			return nil
-		}
-		c.timer = time.AfterFunc(maxLifetime, func() { c.finish("expired") })
+	if !c.started {
+		c.started = true
+		c.manager.active.Add(1)
 	}
 	a := &Attempt{capture: c, batchModel: batchModel, Ordinal: ordinal, Provider: provider, Model: model, Protocol: protocol, Boundary: boundary}
 	c.record.Attempts = append(c.record.Attempts, a)
@@ -166,19 +168,18 @@ func Start(ctx context.Context, provider, model, protocol, boundary string) *Att
 
 func Finish(ctx context.Context) {
 	if c := session(ctx); c != nil {
-		c.finish("")
+		c.finish()
 	}
 }
 
-func (c *capture) finish(reason string) {
+func (c *capture) finish() {
 	c.mu.Lock()
 	if c.done {
 		c.mu.Unlock()
 		return
 	}
 	c.done = true
-	if c.timer != nil {
-		c.timer.Stop()
+	if c.started {
 		defer c.manager.active.Add(-1)
 	}
 	entry := c.record
@@ -187,8 +188,6 @@ func (c *capture) finish(reason string) {
 	c.mu.Unlock()
 	switch {
 	case len(entry.Attempts) == 0 && broken == "":
-	case reason != "":
-		c.manager.drop(reason)
 	case broken != "":
 		c.manager.drop(broken)
 	case !c.final:
@@ -199,7 +198,7 @@ func (c *capture) finish(reason string) {
 		if c.manager.submit(queuedRecord{entry, c.snap.Config}) {
 			return
 		}
-		c.manager.drop("queue_full")
+		c.manager.drop("shutdown")
 	}
 	c.manager.release(&entry)
 }
@@ -234,41 +233,18 @@ func (a *Attempt) copy(dst *payload, data []byte) {
 	if c.done || c.broken != "" || a.Completion != "" {
 		return
 	}
-	isFrame := a.Protocol == "websocket"
-	if c.record.size+len(data) > maxCall || isFrame && len(dst.ends) >= maxFrames {
-		c.breakLocked("payload_limit")
-		return
-	}
-	if needed := len(dst.bytes) + len(data); needed > cap(dst.bytes) {
-		capacity := min(maxCall, max(4096, needed, 2*cap(dst.bytes)))
-		if !c.manager.reserve(int64(capacity)) {
-			c.breakLocked("memory_limit")
-			return
-		}
-		replacement := make([]byte, len(dst.bytes), capacity)
-		copy(replacement, dst.bytes)
-		clear(dst.bytes)
-		c.manager.memory.Add(-int64(cap(dst.bytes)))
-		c.record.reserved += int64(capacity - cap(dst.bytes))
-		dst.bytes = replacement
-	}
-	if isFrame {
-		if len(dst.ends) == cap(dst.ends) {
-			capacity := max(16, 2*cap(dst.ends))
-			if !c.manager.reserve(int64(capacity * 8)) {
-				c.breakLocked("memory_limit")
-				return
-			}
-			ends := make([]int, len(dst.ends), capacity)
-			copy(ends, dst.ends)
-			c.manager.memory.Add(-int64(cap(dst.ends) * 8))
-			c.record.reserved += int64((capacity - cap(dst.ends)) * 8)
-			dst.ends = ends
-		}
-		dst.ends = append(dst.ends, len(dst.bytes)+len(data))
-	}
+	oldBytes := cap(dst.bytes)
 	dst.bytes = append(dst.bytes, data...)
-	c.record.size += len(data)
+	added := int64(cap(dst.bytes) - oldBytes)
+	if a.Protocol == "websocket" {
+		oldFrames := cap(dst.ends)
+		dst.ends = append(dst.ends, len(dst.bytes))
+		added += int64(cap(dst.ends)-oldFrames) * 8
+	}
+	if added != 0 {
+		c.manager.memory.Add(added)
+		c.record.reserved += added
+	}
 }
 
 func (a *Attempt) update(fn func()) {

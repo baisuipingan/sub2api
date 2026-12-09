@@ -1,5 +1,4 @@
-import axios from 'axios'
-import { apiClient } from '../client'
+import { apiClient, buildApiUrl } from '../client'
 import type { BackupS3Config } from './backup'
 
 export type RawdataS3Input = BackupS3Config
@@ -28,7 +27,6 @@ export interface RawdataConfig extends RawdataSettings {
 
 export interface RawdataConfigUpdate extends RawdataSettings {
   expected_version: number
-  local_quota_gib: number
   clear_secret_access_key?: boolean
   s3?: RawdataS3Input
 }
@@ -76,6 +74,7 @@ export interface RawdataStatus {
     spool_bytes: number
     cleanup_failures?: number
     pending: number
+    uploading_batch_id?: string
     uploaded: number
     last_upload_error?: string
   }
@@ -131,69 +130,14 @@ export async function listBatches(): Promise<RawdataBatchList> {
   return data
 }
 
-export async function downloadBatch(id: string, filename = ''): Promise<Blob> {
-  const { data } = await apiClient.get<ArrayBuffer>(`${resource}/batches/${encodeURIComponent(id)}/download`, {
-    // Legacy and small archives can use the browser's normal download flow.
-    timeout: 0,
-    responseType: 'arraybuffer',
-    transformResponse: [(data: unknown, _headers, status) => {
-      // Preserve the attachment bytes and decode JSON errors for the shared 2FA handler.
-      if (typeof status !== 'number' || status < 400 || Object.prototype.toString.call(data) !== '[object ArrayBuffer]') {
-        return data
-      }
-      const body = data as ArrayBuffer
-      if (body.byteLength > 64 * 1024) return data
-      try {
-        return JSON.parse(new TextDecoder().decode(body))
-      } catch {
-        return data
-      }
-    }],
-  })
-  const mimeType = filename.endsWith('.zip') ? 'application/zip' : filename.endsWith('.jsonl') ? 'application/x-ndjson' : 'application/json'
-  return new Blob([data], { type: mimeType })
+export async function prepareBatchDownload(id: string): Promise<string> {
+  const { data } = await apiClient.post<{ grant_id: string }>(`${resource}/batches/${encodeURIComponent(id)}/download-grant`)
+  return buildApiUrl(`/rawdata-download/${encodeURIComponent(data.grant_id)}`)
 }
 
-// Decode only bounded error bodies so the common response interceptor can
-// process 401 refresh and step-up 2FA normally, even on streamed downloads.
-async function readStreamError(stream: ReadableStream<Uint8Array>): Promise<unknown> {
-  const reader = stream.getReader()
-  const decoder = new TextDecoder()
-  let bytes = 0
-  let body = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) return JSON.parse(body + decoder.decode())
-      bytes += value.byteLength
-      if (bytes > 64 * 1024) return undefined
-      body += decoder.decode(value, { stream: true })
-    }
-  } catch {
-    return undefined
-  } finally {
-    await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
-  }
-}
-
-export async function downloadBatchStream(id: string): Promise<ReadableStream<Uint8Array>> {
-  const fetchAdapter = axios.getAdapter('fetch')
-  const { data } = await apiClient.get<ReadableStream<Uint8Array>>(`${resource}/batches/${encodeURIComponent(id)}/download`, {
-    timeout: 0,
-    responseType: 'stream',
-    adapter: async config => {
-      try {
-        return await fetchAdapter(config)
-      } catch (error) {
-        if (axios.isAxiosError(error) && error.response?.data?.getReader) {
-          error.response.data = await readStreamError(error.response.data)
-        }
-        throw error
-      }
-    },
-  })
-  return data
+export async function prepareS3Download(filename: string): Promise<string> {
+  const { data } = await apiClient.post<{ url: string }>(`${resource}/s3/objects/download`, { filename })
+  return data.url
 }
 
 export async function deleteBatch(id: string): Promise<void> {

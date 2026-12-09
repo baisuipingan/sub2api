@@ -121,22 +121,6 @@
                 :aria-label="t('admin.settings.rawdata.storage')"
               />
             </div>
-            <div>
-              <label for="rawdata-local-quota" class="input-label">{{ t('admin.settings.rawdata.localQuota') }}</label>
-              <input
-                id="rawdata-local-quota"
-                v-model.number="config.local_quota_gib"
-                class="input w-full tabular-nums"
-                type="number"
-                :min="minLocalQuotaGiB"
-                :max="maxLocalQuotaGiB"
-                step="1"
-                aria-describedby="rawdata-local-quota-hint"
-              />
-              <p id="rawdata-local-quota-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.settings.rawdata.localQuotaHint') }}
-              </p>
-            </div>
             <div v-if="config.storage_mode === 'local'">
               <label for="rawdata-retention" class="input-label">{{ t('admin.settings.rawdata.retentionHours') }}</label>
               <input
@@ -337,6 +321,9 @@
               <div class="mt-1 font-mono text-base font-semibold tabular-nums text-gray-900 dark:text-white">
                 {{ status.stats.pending }}
               </div>
+              <p v-if="status.stats.uploading_batch_id" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.rawdata.oneBatchUploading') }}
+              </p>
             </div>
             <div class="rounded-xl border border-gray-200/70 bg-gray-50/60 px-3.5 py-2.5 dark:border-dark-700 dark:bg-dark-900/40">
               <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.statUploaded') }}</div>
@@ -473,13 +460,13 @@
                   </div>
                 </td>
                 <td class="px-4 py-3">
-                  <span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium" :class="batchStatusBadgeClass(batch.status)">
-                    {{ batchStatus(batch.status) }}
+                  <span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium" :class="batchStatusBadgeClass(localBatchStatus(batch))">
+                    {{ batchStatus(localBatchStatus(batch)) }}
                   </span>
                 </td>
                 <td class="px-4 py-3">
                   <div class="flex justify-end gap-2">
-                    <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="download(batch)">
+                    <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || preparingDownload" @click="downloadLocalBatch(batch)">
                       {{ t('admin.settings.rawdata.download') }}
                     </button>
                     <button type="button" class="btn btn-danger-outline btn-sm" :disabled="busy" @click="openSingleDeleteDialog(batch)">
@@ -604,6 +591,14 @@
                   <td class="px-4 py-3 text-right">
                     <button
                       type="button"
+                      class="btn btn-secondary btn-sm mr-2"
+                      :disabled="busy || preparingDownload"
+                      @click="downloadS3Object(obj)"
+                    >
+                      {{ t('admin.settings.rawdata.download') }}
+                    </button>
+                    <button
+                      type="button"
                       class="btn btn-danger-outline btn-sm"
                       :class="!s3CanDelete ? 'cursor-not-allowed opacity-50' : ''"
                       :disabled="busy || !s3CanDelete"
@@ -675,7 +670,6 @@
 </template>
 
 <script setup lang="ts">
-import { saveAs } from 'file-saver'
 import { computed, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
@@ -714,10 +708,7 @@ const showBatchesSection = computed(() => props.section === 'all' || props.secti
 const { t, te, locale } = useI18n()
 const appStore = useAppStore()
 const stepUp = useStepUp()
-const defaultLocalQuotaGiB = 20
-const minLocalQuotaGiB = 1
-const maxLocalQuotaGiB = 1024
-const config = ref<(RawdataConfig & { local_quota_gib: number }) | null>(null)
+const config = ref<RawdataConfig | null>(null)
 const groups = ref<AdminGroup[]>([])
 const status = ref<RawdataStatus | null>(null)
 const batches = ref<RawdataBatch[]>([])
@@ -740,6 +731,7 @@ const saving = ref(false)
 const flushing = ref(false)
 const testingStorage = ref(false)
 const workingOnBatch = ref(false)
+const preparingDownload = ref(false)
 const conflict = ref(false)
 const clearStoredSecret = ref(false)
 const loadError = ref('')
@@ -862,7 +854,6 @@ function buildDraftSnapshot(): string {
     user_ids: draft.user_scope === 'all' ? [] : [...draft.user_ids],
     model_allowlist: [...modelAllowlist.value],
     retention_hours: retentionHoursForSave.value,
-    local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' ? clearStoredSecret.value : false,
@@ -895,9 +886,6 @@ const validationError = computed(() => {
   if (draft.storage_mode === 'local' && (!Number.isInteger(draft.retention_hours) || draft.retention_hours < 1 || draft.retention_hours > 720)) {
     return t('admin.settings.rawdata.invalidRetention')
   }
-  if (!Number.isInteger(draft.local_quota_gib) || draft.local_quota_gib < minLocalQuotaGiB || draft.local_quota_gib > maxLocalQuotaGiB) {
-    return t('admin.settings.rawdata.invalidLocalQuota', { min: minLocalQuotaGiB, max: maxLocalQuotaGiB })
-  }
   if (draft.storage_mode === 's3' && !storageValid.value) return t('admin.settings.rawdata.invalidStorage')
   return ''
 })
@@ -906,7 +894,6 @@ function applyConfig(value: RawdataConfig) {
   savedRetentionHours.value = value.retention_hours
   config.value = {
     ...value,
-    local_quota_gib: value.local_quota_gib ?? defaultLocalQuotaGiB,
     group_ids: value.group_ids ?? [],
     user_ids: value.user_scope === 'all' ? [] : value.user_ids ?? [],
   }
@@ -957,6 +944,10 @@ function dropReason(reason: string) {
   return te(key) ? t(key) : reason
 }
 
+function localBatchStatus(batch: RawdataBatch) {
+  return batch.status === 'pending' && status.value?.stats.uploading_batch_id === batch.id ? 'uploading' : batch.status
+}
+
 function batchStatus(value: string) {
   const key = `admin.settings.rawdata.batchStatuses.${value}`
   return te(key) ? t(key) : value
@@ -965,6 +956,9 @@ function batchStatus(value: string) {
 function batchStatusBadgeClass(value: string) {
   if (value === 'uploaded') {
     return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+  }
+  if (value === 'uploading') {
+    return 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
   }
   if (value === 'pending') {
     return 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
@@ -1102,7 +1096,6 @@ async function save() {
     records_per_file: draft.records_per_file,
     archive_format: 'jsonl' as const,
     retention_hours: retentionHoursForSave.value,
-    local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' && clearStoredSecret.value ? true : undefined,
@@ -1164,55 +1157,34 @@ async function testStorage() {
   }
 }
 
-async function download(batch: RawdataBatch) {
-  if (busy.value) return
-  workingOnBatch.value = true
+function downloadLocalBatch(batch: RawdataBatch) {
+  return download(batch.filename, () => rawdataAPI.prepareBatchDownload(batch.id))
+}
+
+function downloadS3Object(object: RawdataS3Object) {
+  const filename = object.filename.split('/').pop() || object.filename
+  return download(filename, () => rawdataAPI.prepareS3Download(object.filename))
+}
+
+async function download(filename: string, prepare: () => Promise<string>) {
+  if (busy.value || preparingDownload.value) return
+  preparingDownload.value = true
   try {
-    if (batch.bytes <= 100 * 1024 * 1024) {
-      saveAs(await stepUp.run(() => rawdataAPI.downloadBatch(batch.id, batch.filename)), batch.filename)
-      return
-    }
-
-    type SaveFileHandle = { createWritable(): Promise<WritableStream<Uint8Array>> }
-    const browser = window as Window & {
-      showSaveFilePicker?: (options: { suggestedName: string }) => Promise<SaveFileHandle>
-    }
-    if (!browser.showSaveFilePicker) {
-      appStore.showError(t('admin.settings.rawdata.largeDownloadBrowser'))
-      return
-    }
-    let handle: SaveFileHandle
+    const url = await stepUp.run(prepare)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.referrerPolicy = 'no-referrer'
+    document.body.appendChild(link)
     try {
-      // The picker must be called while this click still grants user activation.
-      handle = await browser.showSaveFilePicker({ suggestedName: batch.filename })
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return
-      throw error
-    }
-
-    const stream = await stepUp.run(() => rawdataAPI.downloadBatchStream(batch.id))
-    try {
-      let received = 0
-      const lengthCheck = new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          received += chunk.byteLength
-          if (received > batch.bytes) throw new Error(t('admin.settings.rawdata.downloadFailed'))
-          controller.enqueue(chunk)
-        },
-        flush() {
-          if (received !== batch.bytes) throw new Error(t('admin.settings.rawdata.downloadFailed'))
-        },
-      })
-      const writable = await handle.createWritable()
-      await stream.pipeThrough(lengthCheck).pipeTo(writable)
-    } catch (error) {
-      if (!stream.locked) await stream.cancel().catch(() => undefined)
-      throw error
+      link.click()
+    } finally {
+      link.remove()
     }
   } catch (error) {
     reportActionError(error, 'admin.settings.rawdata.downloadFailed')
   } finally {
-    workingOnBatch.value = false
+    preparingDownload.value = false
   }
 }
 

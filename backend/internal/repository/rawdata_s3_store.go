@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -24,11 +27,13 @@ import (
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
 	rawdataS3MultipartThreshold = 64 << 20
 	rawdataS3PartSize           = 16 << 20
+	rawdataS3PartConcurrency    = 4
 	rawdataS3MaxParts           = 10_000
 	rawdataS3MaxKeyBytes        = 1024
 )
@@ -102,6 +107,7 @@ func (s *rawdataS3Store) Upload(ctx context.Context, filename, filePath, checksu
 		})
 	}
 	if err != nil {
+		slog.Warn("rawdata.s3_request_failed", "reason", rawdataS3Failure(err))
 		if rawdataS3UploadRejected(err) {
 			return rawdata.ErrUploadRejected
 		}
@@ -115,7 +121,7 @@ func (s *rawdataS3Store) uploadMultipart(ctx context.Context, file *os.File, siz
 		Bucket: bucket, Key: key, ContentType: contentType, Metadata: metadata,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("create multipart upload: %w", err)
 	}
 	if aws.ToString(start.UploadId) == "" {
 		return errors.New("s3 multipart response missing upload id")
@@ -133,28 +139,64 @@ func (s *rawdataS3Store) uploadMultipart(ctx context.Context, file *os.File, siz
 	}()
 
 	partSize := max(rawdataS3PartSize, (size-1)/rawdataS3MaxParts+1)
-	parts := make([]types.CompletedPart, 0, (size-1)/partSize+1)
-	for offset := int64(0); offset < size; offset += partSize {
-		partNumber := aws.Int32(int32(len(parts) + 1))
-		length := min(partSize, size-offset)
-		out, err := s.client.UploadPart(ctx, &s3.UploadPartInput{
-			Bucket: bucket, Key: key, UploadId: start.UploadId, PartNumber: partNumber,
-			Body: io.NewSectionReader(file, offset, length), ContentLength: aws.Int64(length),
+	parts := make([]types.CompletedPart, (size-1)/partSize+1)
+	group, partCtx := errgroup.WithContext(ctx)
+	group.SetLimit(rawdataS3PartConcurrency)
+	for index := range parts {
+		if partCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			if err := partCtx.Err(); err != nil {
+				return err
+			}
+			offset := int64(index) * partSize
+			length := min(partSize, size-offset)
+			partNumber := aws.Int32(int32(index + 1))
+			out, err := s.client.UploadPart(partCtx, &s3.UploadPartInput{
+				Bucket: bucket, Key: key, UploadId: start.UploadId, PartNumber: partNumber,
+				Body: io.NewSectionReader(file, offset, length), ContentLength: aws.Int64(length),
+			})
+			if err != nil {
+				return fmt.Errorf("upload part %d: %w", index+1, err)
+			}
+			if aws.ToString(out.ETag) == "" {
+				return fmt.Errorf("upload part %d: missing etag", index+1)
+			}
+			parts[index] = types.CompletedPart{PartNumber: partNumber, ETag: out.ETag}
+			return nil
 		})
-		if err != nil {
-			return err
-		}
-		if aws.ToString(out.ETag) == "" {
-			return errors.New("s3 multipart response missing part etag")
-		}
-		parts = append(parts, types.CompletedPart{PartNumber: partNumber, ETag: out.ETag})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	_, err = s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket: bucket, Key: key, UploadId: start.UploadId,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
 	})
-	completed = err == nil
-	return err
+	if err != nil {
+		return fmt.Errorf("complete multipart upload: %w", err)
+	}
+	completed = true
+	return nil
+}
+
+func rawdataS3Failure(err error) string {
+	var responseError *smithyhttp.ResponseError
+	if errors.As(err, &responseError) {
+		return fmt.Sprintf("s3_upload_http_%d", responseError.HTTPStatusCode())
+	}
+	if errors.Is(err, context.Canceled) {
+		return "s3_upload_cancelled"
+	}
+	var networkError net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) && networkError.Timeout() {
+		return "s3_upload_timeout"
+	}
+	return "s3_upload_failed"
 }
 
 func rawdataS3UploadRejected(err error) bool {
@@ -235,6 +277,34 @@ func (s *rawdataS3Store) listPrefix() string {
 		return ""
 	}
 	return trimmed + "/"
+}
+
+func (s *rawdataS3Store) DownloadURL(ctx context.Context, filename string) (string, error) {
+	key, ok := s.objectKey(filename)
+	if !ok {
+		return "", service.ErrRawdataS3ObjectNotFound
+	}
+	bucket := aws.String(s.bucket)
+	_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: bucket, Key: aws.String(key)})
+	if rawdataS3IsForbidden(err) {
+		return "", service.ErrRawdataS3Forbidden
+	}
+	if rawdataS3IsNotFound(err) {
+		return "", service.ErrRawdataS3ObjectNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	attachment := mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(filename)})
+	signed, err := s3.NewPresignClient(s.client).PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: bucket, Key: aws.String(key),
+		ResponseContentDisposition: aws.String(attachment),
+		ResponseCacheControl:       aws.String("private, no-store"),
+	}, s3.WithPresignExpires(5*time.Minute))
+	if err != nil {
+		return "", err
+	}
+	return signed.URL, nil
 }
 
 // List 返回当前前缀下最近修改的原始数据文件，包含旧批次和按日期与模型归档的 JSONL。

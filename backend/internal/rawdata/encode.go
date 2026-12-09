@@ -44,10 +44,10 @@ func (entry *zipEntryDeflater) Close() error {
 	return err
 }
 
-func (b *batchWriter) append(entry *record, expected int64) error {
+func (b *batchWriter) append(entry *record, expected int64, delivery []byte) error {
 	if b.config.ArchiveFormat == "jsonl" {
 		out := bufio.NewWriterSize(io.MultiWriter(b.file, b.digest), 16<<10)
-		if err := writeRecord(out, entry); err != nil {
+		if _, err := out.Write(delivery); err != nil {
 			return err
 		}
 		if err := out.WriteByte('\n'); err != nil {

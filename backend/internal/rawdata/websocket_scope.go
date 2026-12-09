@@ -3,6 +3,8 @@ package rawdata
 import (
 	"context"
 	"sync"
+
+	"github.com/google/uuid"
 )
 
 type socketScope struct {
@@ -39,7 +41,19 @@ func BeginSocketTurn(ctx context.Context) context.Context {
 	}
 	turnCtx := Default().Begin(ctx, scope.groupID, scope.userID, scope.requestID)
 	scope.turn = session(turnCtx)
+	if scope.turn != nil {
+		// One incoming socket can carry multiple calls under the handshake ID.
+		scope.turn.record.turnID = uuid.NewString()
+	}
 	return turnCtx
+}
+
+// ObserveSocketClientSession associates the original frame with its capture
+// before fingerprinting or request routing can replace session identifiers.
+func ObserveSocketClientSession(ctx context.Context, body []byte, headerSession string) {
+	if HasSocketScope(ctx) {
+		ObserveClientSession(BeginSocketTurn(ctx), body, headerSession)
+	}
 }
 
 // FinishSocketTurn seals one logical turn, leaving the connection live.
@@ -53,7 +67,7 @@ func FinishSocketTurn(ctx context.Context) {
 	scope.turn = nil
 	scope.mu.Unlock()
 	if turn != nil {
-		turn.finish("")
+		turn.finish()
 	}
 }
 

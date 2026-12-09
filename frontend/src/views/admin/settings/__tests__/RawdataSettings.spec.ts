@@ -14,8 +14,8 @@ const mocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
   listBatches: vi.fn(),
   flushBatch: vi.fn(),
-  downloadBatch: vi.fn(),
-  downloadBatchStream: vi.fn(),
+  prepareBatchDownload: vi.fn(),
+  prepareS3Download: vi.fn(),
   deleteBatch: vi.fn(),
   batchDeleteBatches: vi.fn(),
   listS3Objects: vi.fn(),
@@ -113,7 +113,7 @@ describe('RawdataSettings', () => {
     const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
     // 未修改时保存按钮禁用
     expect(save.attributes('disabled')).toBeDefined()
-    expect(wrapper.get<HTMLInputElement>('#rawdata-local-quota').element.value).toBe('20')
+    expect(wrapper.find('#rawdata-local-quota').exists()).toBe(false)
     expect(wrapper.find('#rawdata-records').exists()).toBe(false)
     expect(wrapper.text()).toContain('10 GB')
     expect(wrapper.get<HTMLInputElement>('#rawdata-retention').element.value).toBe('24')
@@ -141,7 +141,6 @@ describe('RawdataSettings', () => {
       records_per_file: 100,
       archive_format: 'jsonl',
       retention_hours: 24,
-      local_quota_gib: 20,
       storage_mode: 'local',
       pause_upload: false,
       clear_secret_access_key: undefined,
@@ -207,20 +206,13 @@ describe('RawdataSettings', () => {
     wrapper.unmount()
   })
 
-  it('validates and saves the local staging quota in S3 mode', async () => {
+  it('preserves saved retention when saving S3 settings with an unfinished local edit', async () => {
     const s3Config = { ...initial, retention_hours: 48, local_quota_gib: 8, storage_mode: 's3', s3: savedS3 } satisfies RawdataConfig
     mocks.getConfig.mockResolvedValue(s3Config)
-    mocks.updateConfig.mockResolvedValue({ ...s3Config, version: 4, local_quota_gib: 12 })
+    mocks.updateConfig.mockResolvedValue({ ...s3Config, version: 4, pause_upload: true })
     const wrapper = mountSettings({ section: 'config' })
     await flushPromises()
-
-    const quota = wrapper.get<HTMLInputElement>('#rawdata-local-quota')
-    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
-    expect(quota.element.value).toBe('8')
-    expect(save.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('#rawdata-retention').exists()).toBe(false)
-
-    // An unfinished edit to local retention should not block saving S3 settings.
+    expect(wrapper.find('#rawdata-local-quota').exists()).toBe(false)
     const storage = wrapper.findAllComponents(Select).find(select => select.props('ariaLabel') === 'Storage')!
     storage.vm.$emit('update:modelValue', 'local')
     await flushPromises()
@@ -228,26 +220,16 @@ describe('RawdataSettings', () => {
     storage.vm.$emit('update:modelValue', 's3')
     await flushPromises()
     expect(wrapper.find('#rawdata-retention').exists()).toBe(false)
-
-    for (const value of ['', '0', '1.5', '1025']) {
-      await quota.setValue(value)
-      expect(wrapper.get('[role="alert"]').text()).toContain('local staging quota')
-      expect(save.attributes('disabled')).toBeDefined()
-    }
-
-    await quota.setValue('12')
-    expect(save.attributes('disabled')).toBeUndefined()
+    await wrapper.get('[aria-labelledby="rawdata-pause-upload-label"]').trigger('click')
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
     await save.trigger('click')
     await flushPromises()
-
     expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
       expected_version: 3,
       storage_mode: 's3',
       retention_hours: 48,
-      local_quota_gib: 12,
+      pause_upload: true,
     }))
-    expect(quota.element.value).toBe('12')
-    expect(save.attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 
@@ -368,52 +350,7 @@ describe('RawdataSettings', () => {
     wrapper.unmount()
   })
 
-  it('streams a large local file to the browser save picker and verifies the expected length', async () => {
-    const size = 101 * 1024 * 1024
-    mocks.listBatches.mockResolvedValue({ node: 'gateway-1', batches: [{
-      id: 'large-batch',
-      filename: 'large.jsonl',
-      created_at: '2026-12-07T03:00:00Z',
-      records: 100,
-      bytes: size,
-      models: { 'gpt-6.2-sol': 100 },
-      status: 'local',
-      checksum: 'def',
-    }] })
-    const chunk = new Uint8Array(1024 * 1024)
-    let chunksLeft = 101
-    let written = 0
-    const close = vi.fn()
-    const savePicker = vi.fn(async () => ({
-      createWritable: async () => new WritableStream<Uint8Array>({
-        write(data) { written += data.byteLength },
-        close,
-      }),
-    }))
-    vi.stubGlobal('showSaveFilePicker', savePicker)
-    try {
-      mocks.downloadBatchStream.mockResolvedValue(new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (chunksLeft-- > 0) controller.enqueue(chunk)
-          else controller.close()
-        },
-      }))
-      const wrapper = mountSettings({ section: 'batches' })
-      await flushPromises()
-      await wrapper.findAll('button').find(button => button.text() === 'Download')!.trigger('click')
-      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
-      expect(savePicker).toHaveBeenCalledWith({ suggestedName: 'large.jsonl' })
-      expect(mocks.downloadBatchStream).toHaveBeenCalledWith('large-batch')
-      expect(mocks.downloadBatch).not.toHaveBeenCalled()
-      expect(written).toBe(size)
-      expect(mocks.showError).not.toHaveBeenCalled()
-      wrapper.unmount()
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('avoids an in-memory download when the browser cannot save a large file directly', async () => {
+  it('hands a large archive to browser downloads without locking refresh', async () => {
     mocks.listBatches.mockResolvedValue({ node: 'gateway-1', batches: [{
       id: 'large-batch',
       filename: 'large.jsonl',
@@ -424,17 +361,31 @@ describe('RawdataSettings', () => {
       status: 'local',
       checksum: 'def',
     }] })
-    vi.stubGlobal('showSaveFilePicker', undefined)
+    let deliverGrant!: (url: string) => void
+    mocks.prepareBatchDownload.mockReturnValue(new Promise<string>(resolve => {
+      deliverGrant = resolve
+    }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.getAttribute('href')).toBe('/api/v1/rawdata-download/test-grant')
+      expect(this.download).toBe('large.jsonl')
+    })
+    const wrapper = mountSettings({ section: 'batches' })
     try {
-      const wrapper = mountSettings({ section: 'batches' })
       await flushPromises()
       await wrapper.findAll('button').find(button => button.text() === 'Download')!.trigger('click')
-      expect(mocks.showError).toHaveBeenCalledWith(expect.stringContaining('Chrome or Edge'))
-      expect(mocks.downloadBatchStream).not.toHaveBeenCalled()
-      expect(mocks.downloadBatch).not.toHaveBeenCalled()
-      wrapper.unmount()
+      expect(mocks.prepareBatchDownload).toHaveBeenCalledWith('large-batch')
+      const refresh = wrapper.findAll('button').find(button => button.text() === 'Refresh')!
+      expect(refresh.attributes('disabled')).toBeUndefined()
+      await refresh.trigger('click')
+      await flushPromises()
+      expect(mocks.listBatches).toHaveBeenCalledTimes(2)
+      deliverGrant('/api/v1/rawdata-download/test-grant')
+      await flushPromises()
+      expect(click).toHaveBeenCalledOnce()
+      expect(mocks.showError).not.toHaveBeenCalled()
     } finally {
-      vi.unstubAllGlobals()
+      click.mockRestore()
+      wrapper.unmount()
     }
   })
 
@@ -464,6 +415,22 @@ describe('RawdataSettings', () => {
     const s3RowCheckbox = noDeleteWrapper.get('input[aria-label="2026-12-07/gpt-6.2-sol/b-1.jsonl"]')
     expect(s3RowCheckbox.attributes('disabled')).toBeDefined()
     expect(noDeleteWrapper.text()).toContain('Current S3 credential lacks delete permission')
+    const downloadURL = 'https://objects.example.invalid/archive.jsonl?X-Amz-Signature=test'
+    mocks.prepareS3Download.mockResolvedValue(downloadURL)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.href).toBe(downloadURL)
+      expect(this.download).toBe('b-1.jsonl')
+    })
+    try {
+      const download = noDeleteWrapper.findAll('button').find(button => button.text() === 'Download')!
+      expect(download.attributes('disabled')).toBeUndefined()
+      await download.trigger('click')
+      await flushPromises()
+      expect(mocks.prepareS3Download).toHaveBeenCalledWith('2026-12-07/gpt-6.2-sol/b-1.jsonl')
+      expect(click).toHaveBeenCalledOnce()
+    } finally {
+      click.mockRestore()
+    }
     noDeleteWrapper.unmount()
 
     // 有删除权限：勾选并批量删除 S3 对象成功
