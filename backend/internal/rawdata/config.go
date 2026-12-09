@@ -7,19 +7,20 @@ import (
 	"time"
 )
 
+// Capture limits use decimal gigabytes, the same unit as the JSONL file cap.
+const BytesPerGB int64 = 1_000_000_000
+
 const (
 	// These values are retained for the legacy settings API and rollback.
 	DefaultLocalQuotaGiB = 20
 	MaxLocalQuotaGiB     = 1024
 
-	// Capture limits use decimal gigabytes, the same unit as the JSONL file cap.
-	BytesPerGB           int64 = 1_000_000_000
-	DefaultMemoryLimitGB       = 5
-	DefaultDiskLimitGB         = 30
-	DefaultSealSizeGB          = 10
-	MaxMemoryLimitGB           = 1024
-	MaxDiskLimitGB             = 100_000
-	MaxSealSizeGB              = 10
+	DefaultMemoryLimitGB = 5
+	DefaultDiskLimitGB   = 30
+	DefaultSealSizeGB    = 10
+	MaxMemoryLimitGB     = 1024
+	MaxDiskLimitGB       = 100_000
+	MaxSealSizeGB        = 10
 
 	UserScopeAll      = "all"
 	UserScopeSelected = "selected" // Existing include-only configurations.
