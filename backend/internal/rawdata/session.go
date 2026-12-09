@@ -2,10 +2,6 @@ package rawdata
 
 import (
 	"context"
-	"encoding/base64"
-	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,19 +37,19 @@ type capture struct {
 }
 
 type record struct {
-	ID              string     `json:"capture_id"`
-	RequestID       string     `json:"request_id,omitempty"`
-	ClientRequestID string     `json:"client_request_id,omitempty"`
-	Schema          int        `json:"schema_version"`
-	Started         time.Time  `json:"started_at"`
-	Version         int64      `json:"config_version"`
-	GroupID         int64      `json:"group_id"`
-	RequestedModel  string     `json:"requested_model,omitempty"`
-	Omitted         int        `json:"omitted_attempts"`
-	Attempts        []*Attempt `json:"-"`
-	secrets         []string
-	reserved        int64
-	size            int
+	ID              string    `json:"capture_id"`
+	RequestID       string    `json:"request_id,omitempty"`
+	ClientRequestID string    `json:"client_request_id,omitempty"`
+	Schema          int       `json:"schema_version"`
+	Started         time.Time `json:"started_at"`
+	Version         int64     `json:"config_version"`
+	GroupID         int64     `json:"group_id"`
+	// Model uses the historical JSON key for archive consumers. Its value is the upstream model.
+	Model    string     `json:"requested_model,omitempty"`
+	Omitted  int        `json:"omitted_attempts"`
+	Attempts []*Attempt `json:"-"`
+	reserved int64
+	size     int
 }
 
 type payload struct {
@@ -77,7 +73,7 @@ type Attempt struct {
 	requestDone bool
 }
 
-func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID, requestedModel, credential string) context.Context {
+func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID string) context.Context {
 	if m == nil || !m.Ready() || userID < 1 {
 		return ctx
 	}
@@ -97,8 +93,6 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID, r
 		Schema: 1, Version: snap.Version, GroupID: groupID, Started: time.Now().UTC(),
 		RequestID: correlationID(requestID, 64), ClientRequestID: correlationID(clientID, 64),
 	}}
-	c.setModel(requestedModel)
-	c.addSecrets(credential)
 	return context.WithValue(ctx, contextKey{}, c)
 }
 
@@ -132,38 +126,7 @@ func session(ctx context.Context) *capture {
 
 func Active(ctx context.Context) bool { return session(ctx) != nil }
 
-func SetRequestedModel(ctx context.Context, model string) {
-	if c := session(ctx); c != nil {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if !c.done {
-			c.setModel(model)
-		}
-	}
-}
-
-func (c *capture) setModel(model string) {
-	if modelID.MatchString(model) {
-		c.record.RequestedModel = model
-	}
-}
-
-// addSecrets keeps observed credentials in memory only, so captured bodies can
-// be checked before archiving. Repeated headers do not consume additional slots.
-func (c *capture) addSecrets(values ...string) {
-	for _, value := range values {
-		if value == "" || slices.Contains(c.record.secrets, value) {
-			continue
-		}
-		if len(value) > maxCredentialBytes || len(c.record.secrets) >= maxCredentials {
-			c.breakLocked("credential_limit")
-			return
-		}
-		c.record.secrets = append(c.record.secrets, value)
-	}
-}
-
-func Start(ctx context.Context, provider, model, protocol, boundary string, credentials ...string) *Attempt {
+func Start(ctx context.Context, provider, model, protocol, boundary string) *Attempt {
 	c := session(ctx)
 	if c == nil {
 		return nil
@@ -195,10 +158,6 @@ func Start(ctx context.Context, provider, model, protocol, boundary string, cred
 			return nil
 		}
 		c.timer = time.AfterFunc(maxLifetime, func() { c.finish("expired") })
-	}
-	c.addSecrets(credentials...)
-	if c.broken != "" {
-		return nil
 	}
 	a := &Attempt{capture: c, batchModel: batchModel, Ordinal: ordinal, Provider: provider, Model: model, Protocol: protocol, Boundary: boundary}
 	c.record.Attempts = append(c.record.Attempts, a)
@@ -324,9 +283,6 @@ func (a *Attempt) update(fn func()) {
 }
 
 func (a *Attempt) RequestEnd() { a.update(func() { a.requestDone = true }) }
-func (a *Attempt) AddCredentials(values ...string) {
-	a.update(func() { a.capture.addSecrets(values...) })
-}
 func (a *Attempt) SetProtocol(protocol string) {
 	a.update(func() { a.Protocol = protocol })
 }
@@ -347,78 +303,4 @@ func (a *Attempt) Fail(_ string) { a.End(0, "transport_error") }
 
 func (a *Attempt) Incomplete(reason string) {
 	a.update(func() { a.capture.breakLocked(reason) })
-}
-
-// Credentials returns transport credentials for in-memory matching only.
-func Credentials(req *http.Request) []string {
-	if req == nil {
-		return nil
-	}
-	var values []string
-	// Several providers intentionally write noncanonical header names to
-	// preserve wire casing. Header.Get and Header.Values miss those entries.
-	for name, entries := range req.Header {
-		lower := strings.ToLower(name)
-		if !credentialKey(lower) && !customAuthHeader(lower) {
-			continue
-		}
-		for _, value := range entries {
-			values = append(values, value)
-			switch lower {
-			case "authorization", "proxy-authorization", "x-authorization":
-				if separator := strings.IndexAny(value, " \t"); separator != -1 {
-					values = append(values, strings.TrimSpace(value[separator+1:]))
-				}
-			case "cookie":
-				// Parse each pair independently so one malformed pair does
-				// not hide neighboring cookies from credential matching.
-				for part := range strings.SplitSeq(value, ";") {
-					if cookies, err := http.ParseCookie(strings.TrimSpace(part)); err == nil {
-						values = append(values, cookies[0].Value)
-					}
-				}
-			case "set-cookie":
-				if cookie, err := http.ParseSetCookie(value); err == nil {
-					values = append(values, cookie.Value)
-				}
-			}
-		}
-	}
-	if req.URL != nil {
-		if password, ok := req.URL.User.Password(); ok {
-			values = append(values, password)
-		}
-		for name, items := range req.URL.Query() {
-			if credentialKey(name) || strings.EqualFold(name, "key") || strings.EqualFold(name, "signature") || strings.EqualFold(name, "sig") {
-				values = append(values, items...)
-			}
-		}
-	}
-	return values
-}
-
-// customAuthHeader covers common credential names used by upstream relays and
-// configurable account header overrides.
-func customAuthHeader(name string) bool {
-	switch name {
-	case "x-authorization", "token", "x-token", "x-auth-token", "x-access-token", "x-session-token", "x-auth-key":
-		return true
-	}
-	return false
-}
-
-// ProxyCredentials are checked against captured bodies, never archived.
-func ProxyCredentials(proxyURL string) []string {
-	if proxyURL == "" {
-		return nil
-	}
-	parsed, err := url.Parse(proxyURL)
-	if err != nil || parsed.User == nil {
-		return nil
-	}
-	password, ok := parsed.User.Password()
-	if !ok || password == "" {
-		return nil
-	}
-	return []string{password, base64.StdEncoding.EncodeToString([]byte(parsed.User.Username() + ":" + password))}
 }

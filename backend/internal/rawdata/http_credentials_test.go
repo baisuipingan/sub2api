@@ -2,6 +2,8 @@ package rawdata
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,13 +19,13 @@ func TestCapturePreservesCompleteBodiesWithoutGatewayHeaderLeak(t *testing.T) {
 	reqBody := `{"model":"gpt-6-astra","input":"task-management-service sk-proj-1234567890abcdef data:image/png;base64,AAAA","tools":[{"parameters":{"properties":{"password":{"type":"string"},"api_key":{"type":"string"}}}}]}`
 	respBody := `{"id":"resp_1","output":[{"text":"ok with Bearer example_token_123456"}]}`
 
-	ctx := manager.Begin(context.Background(), 12, 9, "", "gpt-6-astra", "sk-gateway-live-secret-do-not-store")
+	ctx := manager.Begin(context.Background(), 12, 9, "")
 	req, err := NewModelRequest(ctx, http.MethodPost, "https://models.example/v1/responses", []byte(reqBody), "openai", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer upstream-secret-token-xyz")
-	req.Header.Set("X-API-Key", "upstream-api-key-999")
+	req.Header.Set("X-API-Key", strings.Repeat("upstream-api-key-999", 600))
 	attempt := StartHTTP(req, "upstream_http_entity")
 	if attempt == nil {
 		t.Fatal("capture attempt was not admitted")
@@ -39,21 +41,29 @@ func TestCapturePreservesCompleteBodiesWithoutGatewayHeaderLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	buf := make([]byte, 8192)
-	n, _ := file.Read(buf)
-	saved := string(buf[:n])
-
-	if strings.Contains(saved, "upstream-secret-token-xyz") || strings.Contains(saved, "upstream-api-key-999") || strings.Contains(saved, "sk-gateway-live-secret-do-not-store") {
-		t.Fatalf("HTTP header API key leaked into saved rawdata: %s", saved)
+	var batch []struct {
+		Attempts []struct {
+			Request, Response string
+		}
 	}
-	if !strings.Contains(saved, "task-management-service") || !strings.Contains(saved, "data:image/png;base64,AAAA") {
-		t.Fatalf("request body was not preserved intact: %s", saved)
+	if err := json.NewDecoder(file).Decode(&batch); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestProxyCredentialsParsesPassword(t *testing.T) {
-	proxySecrets := ProxyCredentials("http://proxy-user:opaque%2Bpassword@proxy.example")
-	if len(proxySecrets) != 2 || proxySecrets[0] != "opaque+password" {
-		t.Fatal("proxy credentials were not decoded")
+	if len(batch) != 1 || len(batch[0].Attempts) != 1 {
+		t.Fatal("expected one archived attempt")
+	}
+	attemptData := batch[0].Attempts[0]
+	if attemptData.Request != reqBody || attemptData.Response != respBody {
+		t.Fatal("archive did not preserve the complete bodies")
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "upstream-secret-token-xyz") || strings.Contains(string(saved), "upstream-api-key-999") {
+		t.Fatal("archive included HTTP authentication headers")
 	}
 }

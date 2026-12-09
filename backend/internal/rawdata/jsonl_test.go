@@ -28,7 +28,7 @@ func TestJSONLByModelAndDay(t *testing.T) {
 		{"gemini", "gemini-4-carbon", time.Now()},
 		{"openai", "gpt-6-astra", time.Now()},
 	} {
-		ctx := manager.Begin(t.Context(), 12, 9, "gateway-request", tc.model, "")
+		ctx := manager.Begin(t.Context(), 12, 9, "gateway-request")
 		c := session(ctx)
 		c.mu.Lock()
 		c.record.Started = tc.started
@@ -126,7 +126,7 @@ func TestJSONLUploadUsesStableDailyPath(t *testing.T) {
 	cfg := testConfig()
 	cfg.ArchiveFormat, cfg.Destination = "jsonl", "s3"
 	manager.Configure(cfg)
-	ctx := manager.Begin(t.Context(), 12, 9, "", "", "")
+	ctx := manager.Begin(t.Context(), 12, 9, "")
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
 	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })

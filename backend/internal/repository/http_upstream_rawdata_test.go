@@ -47,10 +47,10 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 
 	for _, path := range []string{"/json", "/stream"} {
 		base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "client-"+path[1:])
-		ctx := manager.Begin(base, 42, 1, "gateway-"+path[1:], "public-model", "fake-sensitive-key")
+		ctx := manager.Begin(base, 42, 1, "gateway-"+path[1:])
 		req, err := rawdata.NewModelRequest(ctx, http.MethodPost, upstream.URL+path, []byte(requestJSON), "openai", "")
 		require.NoError(t, err)
-		resp, err := doUpstreamRequest(upstream.Client(), req, "", 0)
+		resp, err := doUpstreamRequest(upstream.Client(), req, 0)
 		require.NoError(t, err)
 		if path == "/stream" {
 			reader := bufio.NewReader(resp.Body)
@@ -114,11 +114,11 @@ func TestRawdataHTTPRejectsUnsentExpectBody(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	ctx := manager.Begin(context.Background(), 42, 1, "", "gpt-6.2-sol", "")
+	ctx := manager.Begin(context.Background(), 42, 1, "")
 	req, err := rawdata.NewModelRequest(ctx, http.MethodPost, upstream.URL, []byte(`{"model":"gpt-6.2-sol","input":"not sent"}`), "openai", "gpt-6.2-sol")
 	require.NoError(t, err)
 	req.Header.Set("Expect", "100-continue")
-	resp, err := doUpstreamRequest(upstream.Client(), req, "", 0)
+	resp, err := doUpstreamRequest(upstream.Client(), req, 0)
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)

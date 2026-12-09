@@ -350,12 +350,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			model = mappedModel
 		}
 		captureAttempt = rawdata.Start(ctx, account.Platform, model, "websocket", "upstream")
-		if captureAttempt != nil {
-			captureAttempt.AddCredentials(append(rawdata.Credentials(&http.Request{Header: wsHeaders}), token)...)
-			if account.ProxyID != nil && account.Proxy != nil {
-				captureAttempt.AddCredentials(rawdata.ProxyCredentials(account.Proxy.URL())...)
-			}
-		}
 	}
 	defer captureAttempt.End(http.StatusSwitchingProtocols, "closed")
 	if err := lease.WriteJSONWithContextTimeout(rawdata.WithSocketAttempt(ctx, captureAttempt), payload, s.openAIWSWriteTimeout()); err != nil {

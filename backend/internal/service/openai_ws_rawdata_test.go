@@ -25,7 +25,7 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	})
 
 	base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "client-correlation")
-	scope := rawdata.SocketScope(base, 42, 1, "gateway-correlation", "fake-sensitive-key")
+	scope := rawdata.SocketScope(base, 42, 1, "gateway-correlation")
 	socket := &rawdataTestSocket{}
 	conn := &openAIWSRawdataFrameConn{
 		FrameConn: socket, scope: scope, provider: "openai",

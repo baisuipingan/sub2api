@@ -6,12 +6,11 @@ import (
 )
 
 type socketScope struct {
-	groupID    int64
-	userID     int64
-	requestID  string
-	credential string
-	mu         sync.Mutex
-	turn       *capture
+	groupID   int64
+	userID    int64
+	requestID string
+	mu        sync.Mutex
+	turn      *capture
 }
 
 type socketScopeKey struct{}
@@ -19,8 +18,8 @@ type socketAttemptKey struct{}
 
 // SocketScope records authenticated identity for a long-lived connection.
 // Eligibility is evaluated again for each generation turn.
-func SocketScope(ctx context.Context, groupID, userID int64, requestID, credential string) context.Context {
-	return context.WithValue(ctx, socketScopeKey{}, &socketScope{groupID: groupID, userID: userID, requestID: requestID, credential: credential})
+func SocketScope(ctx context.Context, groupID, userID int64, requestID string) context.Context {
+	return context.WithValue(ctx, socketScopeKey{}, &socketScope{groupID: groupID, userID: userID, requestID: requestID})
 }
 
 func HasSocketScope(ctx context.Context) bool {
@@ -28,7 +27,7 @@ func HasSocketScope(ctx context.Context) bool {
 	return scope != nil
 }
 
-func BeginSocketTurn(ctx context.Context, model string) context.Context {
+func BeginSocketTurn(ctx context.Context) context.Context {
 	scope, _ := ctx.Value(socketScopeKey{}).(*socketScope)
 	if scope == nil || Active(ctx) {
 		return ctx
@@ -38,7 +37,7 @@ func BeginSocketTurn(ctx context.Context, model string) context.Context {
 	if scope.turn != nil {
 		return context.WithValue(ctx, contextKey{}, scope.turn)
 	}
-	turnCtx := Default().Begin(ctx, scope.groupID, scope.userID, scope.requestID, model, scope.credential)
+	turnCtx := Default().Begin(ctx, scope.groupID, scope.userID, scope.requestID)
 	scope.turn = session(turnCtx)
 	return turnCtx
 }

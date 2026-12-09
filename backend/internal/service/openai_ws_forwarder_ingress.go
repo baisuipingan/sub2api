@@ -812,7 +812,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}
-			turnCaptureCtx := rawdata.BeginSocketTurn(ctx, currentBridgePayload.originalModel)
+			turnCaptureCtx := rawdata.BeginSocketTurn(ctx)
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				turnCaptureCtx,
 				c,
@@ -1147,7 +1147,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = listPayload
 			}
 		}
-		turnCaptureCtx := rawdata.BeginSocketTurn(ctx, originalModel)
+		turnCaptureCtx := rawdata.BeginSocketTurn(ctx)
 		var captureAttempt *rawdata.Attempt
 		if rawdata.Active(turnCaptureCtx) {
 			model := openAIWSPayloadStringFromRaw(upstreamPayload, "model")
@@ -1155,10 +1155,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				model = normalizeOpenAIModelForUpstream(account, account.GetMappedModel(originalModel))
 			}
 			captureAttempt = rawdata.Start(turnCaptureCtx, account.Platform, model, "websocket", "upstream")
-			if captureAttempt != nil {
-				captureAttempt.AddCredentials(append(rawdata.Credentials(&http.Request{Header: baseAcquireReq.Headers}), token)...)
-				captureAttempt.AddCredentials(rawdata.ProxyCredentials(baseAcquireReq.ProxyURL)...)
-			}
 		}
 		defer captureAttempt.End(http.StatusSwitchingProtocols, "closed")
 		if err := lease.WriteJSONWithContextTimeout(rawdata.WithSocketAttempt(ctx, captureAttempt), json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {

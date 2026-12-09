@@ -188,8 +188,6 @@ func (m *Manager) release(record *record) {
 		a.request = payload{}
 		a.response = payload{}
 	}
-	clear(record.secrets)
-	record.secrets = nil
 	m.memory.Add(-record.reserved)
 	record.reserved = 0
 }
@@ -437,6 +435,7 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) bool
 	for _, model := range keys {
 		part := entry
 		part.Attempts = groups[model]
+		part.Model = part.Attempts[0].Model
 		part.Omitted += len(entry.Attempts) - len(groups[model])
 		size, err := measureRecord(&part)
 		limit, day, overhead := int64(maxBatchBytes), "", int64(3)

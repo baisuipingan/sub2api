@@ -2,46 +2,42 @@ package rawdata
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestKnownCredentialsPreventArchive(t *testing.T) {
-	const gatewayKey = "fixture-gateway-credential-secret"
-	const upstreamKey = "fixture-upstream-credential-secret"
+func TestCompleteBodiesWithCredentialFieldsAreArchived(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		protocol   string
 		request    []string
 		response   []string
 		completion string
-		dropped    bool
 	}{
-		{"gateway key echoed", "http", []string{"{\"text\":\"" + gatewayKey + "\"}"}, []string{"{}"}, "eof", true},
-		{"upstream key echoed", "http", []string{"{}"}, []string{"{\"text\":\"" + upstreamKey + "\"}"}, "eof", true},
-		{"explicit key", "http", []string{"{\"api_key\":\"any-opaque-value\"}"}, []string{"{}"}, "eof", true},
-		{"escaped key", "http", []string{"{\"api\\u005fkey\":\"opaque-value\"}"}, []string{"{}"}, "eof", true},
-		{"escaped credential", "http", []string{"{\"text\":\"fixture-gateway-credential-\\u0073ecret\"}"}, []string{"{}"}, "eof", true},
+		{"response credential field", "http", []string{"{}"}, []string{`{"client_secret":"fixture-response-value"}`}, "eof"},
+		{"explicit key", "http", []string{"{\"api_key\":\"any-opaque-value\"}"}, []string{"{}"}, "eof"},
+		{"escaped key", "http", []string{"{\"api\\u005fkey\":\"opaque-value\"}"}, []string{"{}"}, "eof"},
 		{"stream deltas", "sse", []string{"{}"}, []string{
-			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture-upstream-\"}\n\n",
-			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"credential-secret\"}\n\n",
-			"data: {\"type\":\"response.completed\"}\n\n",
-		}, "closed", true},
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture-response-\"}\n\n",
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"value\"}\n\n",
+			"data: {\"type\":\"response.completed\",\"response\":{\"api_key\":\"fixture-api-value\"}}\n\n",
+		}, "closed"},
 		{"ws deltas", "websocket", []string{"{}"}, []string{
-			"{\"type\":\"response.output_text.delta\",\"delta\":\"fixture-upstream-\"}",
-			"{\"type\":\"response.output_text.delta\",\"delta\":\"credential-secret\"}",
-			"{\"type\":\"response.completed\"}",
-		}, "websocket_terminal", true},
+			"{\"type\":\"response.output_text.delta\",\"delta\":\"fixture-response-\"}",
+			"{\"type\":\"response.output_text.delta\",\"delta\":\"value\"}",
+			"{\"type\":\"response.completed\",\"response\":{\"api_key\":\"fixture-api-value\"}}",
+		}, "websocket_terminal"},
 		{"clean schema", "http", []string{"{\"tools\":[{\"parameters\":{\"properties\":{\"api_key\":{\"type\":\"string\"}}}}],\"input\":\"data:image/png;base64,AAAA\"}"},
-			[]string{"{\"text\":\"raw body unchanged\",\"api_key\":\"\"}"}, "eof", false},
+			[]string{"{\"text\":\"raw body unchanged\",\"api_key\":\"\"}"}, "eof"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			manager := testManager(t, t.TempDir(), nil)
 			cfg := testConfig()
-			cfg.RecordsPerFile = 1
+			cfg.ArchiveFormat = "jsonl"
 			manager.Configure(cfg)
-			ctx := manager.Begin(t.Context(), 12, 9, "", "gpt-6-astra", gatewayKey)
-			attempt := Start(ctx, "openai", "gpt-6-astra", test.protocol, "upstream", upstreamKey)
+			ctx := manager.Begin(t.Context(), 12, 9, "")
+			attempt := Start(ctx, "openai", "gpt-6-astra", test.protocol, "upstream")
 			if attempt == nil {
 				t.Fatal("capture not admitted")
 			}
@@ -54,58 +50,42 @@ func TestKnownCredentialsPreventArchive(t *testing.T) {
 			}
 			attempt.End(200, test.completion)
 			Finish(ctx)
-			waitUntil(t, func() bool {
-				stats := manager.Stats()
-				return stats.Saved+stats.Dropped["credential_detected"] > 0
-			})
-			stats := manager.Stats()
-			if test.dropped {
-				if stats.Dropped["credential_detected"] != 1 || stats.Saved != 0 || len(manager.Batches()) != 0 {
-					t.Fatal("sensitive sample was not excluded")
-				}
-				return
-			}
-			if stats.Saved != 1 || len(manager.Batches()) != 1 {
-				t.Fatal("clean sample was excluded")
+			waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
+			if !manager.Flush(t.Context()) || manager.Stats().Saved != 1 || len(manager.Batches()) != 1 {
+				t.Fatal("expected one archived record")
 			}
 			file, err := manager.OpenBatch(manager.Batches()[0].ID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = file.Close() }()
-			var batch []struct {
+			var record struct {
 				Attempts []struct {
-					Request, Response string
+					Request, Response json.RawMessage
 				}
 			}
-			if err := json.NewDecoder(file).Decode(&batch); err != nil {
+			if err := json.NewDecoder(file).Decode(&record); err != nil {
 				t.Fatal(err)
 			}
-			if len(batch) != 1 || len(batch[0].Attempts) != 1 ||
-				batch[0].Attempts[0].Request != strings.Join(test.request, "") ||
-				batch[0].Attempts[0].Response != strings.Join(test.response, "") {
-				t.Fatal("clean raw text changed")
+			if len(record.Attempts) != 1 {
+				t.Fatal("expected one archived attempt")
 			}
+			checkArchiveBody := func(body json.RawMessage, want []string) {
+				t.Helper()
+				if test.protocol == "websocket" {
+					var frames []string
+					if err := json.Unmarshal(body, &frames); err != nil || !slices.Equal(frames, want) {
+						t.Fatalf("archived WebSocket frames changed: %v", err)
+					}
+					return
+				}
+				var text string
+				if err := json.Unmarshal(body, &text); err != nil || text != strings.Join(want, "") {
+					t.Fatalf("archived HTTP body changed: %v", err)
+				}
+			}
+			checkArchiveBody(record.Attempts[0].Request, test.request)
+			checkArchiveBody(record.Attempts[0].Response, test.response)
 		})
-	}
-}
-
-func TestCredentialsAreBoundedAndDeduplicated(t *testing.T) {
-	manager := testManager(t, t.TempDir(), nil)
-	cfg := testConfig()
-	cfg.RecordsPerFile = 1
-	manager.Configure(cfg)
-	ctx := manager.Begin(t.Context(), 12, 9, "", "gpt-6-astra", "fixture-secret")
-	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream")
-	for range maxCredentials * 2 {
-		attempt.AddCredentials("fixture-secret")
-	}
-	if got := len(session(ctx).record.secrets); got != 1 {
-		t.Fatalf("repeated known credential took %d slots", got)
-	}
-	attempt.AddCredentials(strings.Repeat("x", maxCredentialBytes+1))
-	Finish(ctx)
-	if manager.Stats().Dropped["credential_limit"] != 1 || len(manager.Batches()) != 0 {
-		t.Fatal("an unbounded observed credential was accepted")
 	}
 }

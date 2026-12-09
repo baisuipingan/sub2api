@@ -19,7 +19,6 @@ type openAIWSRawdataFrameConn struct {
 	openaiwsv2.FrameConn
 	scope       context.Context
 	provider    string
-	credentials []string
 	models      func(string) (string, string)
 	turn        atomic.Pointer[openAIWSRawdataTurn]
 	previousIDs [8]string // owned by the relay's upstream reader
@@ -40,12 +39,12 @@ func (c *openAIWSRawdataFrameConn) WriteFrame(ctx context.Context, messageType c
 		}
 		return err
 	}
-	requested, upstream := c.models(requestmodel.FromJSON(payload))
-	turnCtx := rawdata.BeginSocketTurn(c.scope, requested)
+	_, upstream := c.models(requestmodel.FromJSON(payload))
+	turnCtx := rawdata.BeginSocketTurn(c.scope)
 	if !rawdata.Active(turnCtx) {
 		return c.FrameConn.WriteFrame(ctx, messageType, payload)
 	}
-	attempt := rawdata.Start(turnCtx, c.provider, upstream, "websocket", "upstream", c.credentials...)
+	attempt := rawdata.Start(turnCtx, c.provider, upstream, "websocket", "upstream")
 	attempt.Request(payload)
 	attempt.RequestEnd()
 	turn := &openAIWSRawdataTurn{attempt: attempt, ctx: turnCtx}
