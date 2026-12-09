@@ -303,7 +303,7 @@ func (a *anthropicDelivery) observe(kind string, event gjson.Result) error {
 	case "content_block_delta":
 		block := a.blocks[event.Get("index").Int()]
 		if block == nil || block.finished {
-			return fmt.Errorf("Anthropic content delta without an open block")
+			return fmt.Errorf("received Anthropic content delta without an open block")
 		}
 		delta := event.Get("delta")
 		for _, key := range []string{"text", "thinking", "signature", "partial_json"} {
@@ -314,7 +314,7 @@ func (a *anthropicDelivery) observe(kind string, event gjson.Result) error {
 			if block.deltas[key] == nil {
 				block.deltas[key] = new(strings.Builder)
 			}
-			block.deltas[key].WriteString(value.Str)
+			_, _ = block.deltas[key].WriteString(value.Str)
 		}
 		if citations := delta.Get("citation"); citations.Exists() {
 			var all []json.RawMessage
@@ -329,12 +329,12 @@ func (a *anthropicDelivery) observe(kind string, event gjson.Result) error {
 	case "content_block_stop":
 		block := a.blocks[event.Get("index").Int()]
 		if block == nil {
-			return fmt.Errorf("Anthropic content stop without an open block")
+			return fmt.Errorf("received Anthropic content stop without an open block")
 		}
 		block.finished = true
 	case "message_delta":
 		if a.message == nil {
-			return fmt.Errorf("Anthropic message delta without a message start")
+			return fmt.Errorf("received Anthropic message delta without a message start")
 		}
 		if delta := event.Get("delta"); delta.IsObject() {
 			fields, err := readDeliveryFields(delta)
@@ -567,7 +567,7 @@ func (c *chatDelivery) observe(event gjson.Result) error {
 					if entry.text[key.Str] == nil {
 						entry.text[key.Str] = new(strings.Builder)
 					}
-					entry.text[key.Str].WriteString(value.Str)
+					_, _ = entry.text[key.Str].WriteString(value.Str)
 				} else if value.Type != gjson.Null || entry.message[key.Str] == nil {
 					entry.message[key.Str] = json.RawMessage(value.Raw)
 				}
@@ -598,7 +598,7 @@ func (c *chatDelivery) observe(event gjson.Result) error {
 					return err
 				}
 				if args := function.Get("arguments"); args.Type == gjson.String {
-					item.args.WriteString(args.Str)
+					_, _ = item.args.WriteString(args.Str)
 					delete(raw, "arguments")
 				}
 				item.fn.merge(raw)
