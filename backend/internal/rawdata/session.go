@@ -5,8 +5,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
 )
@@ -64,7 +62,9 @@ type Attempt struct {
 }
 
 // Begin opens a capture. clientRequestID must come from the client's own request
-// headers; pass "" when the client sent none.
+// headers; pass "" when the client sent none. Any non-blank value the client sent
+// is kept as-is (only surrounding whitespace is trimmed); its size is already
+// bounded by the server's MaxHeaderBytes.
 func (m *Manager) Begin(ctx context.Context, groupID, userID int64, clientRequestID string) context.Context {
 	if m == nil || !m.Ready() || userID < 1 {
 		return ctx
@@ -82,31 +82,24 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64, clientReques
 	}
 	c := &capture{manager: m, snap: snap, record: record{
 		Schema: 1, Version: snap.Version, GroupID: groupID, Started: time.Now().UTC(),
-		RequestID: correlationID(clientRequestID, 64),
+		RequestID: strings.TrimSpace(clientRequestID),
 	}}
 	return context.WithValue(ctx, contextKey{}, c)
 }
 
-// Omit malformed identifiers rather than truncating them into a different correlation key.
-func correlationID(value string, maxBytes int) string {
-	value = strings.TrimSpace(value)
-	if len(value) > maxBytes || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
-		return ""
-	}
-	return value
-}
-
 // SetTurnResponseID links the current generation to its observed upstream
 // response ID. Turns on one WebSocket connection share handshake request IDs.
+// Any non-blank upstream value is kept as-is apart from surrounding whitespace.
 func SetTurnResponseID(ctx context.Context, id string) {
 	c := session(ctx)
+	id = strings.TrimSpace(id)
 	if c == nil || id == "" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.done && c.final && len(c.record.Attempts) > 0 {
-		c.record.Attempts[len(c.record.Attempts)-1].ResponseID = correlationID(id, 192)
+		c.record.Attempts[len(c.record.Attempts)-1].ResponseID = id
 	}
 }
 
