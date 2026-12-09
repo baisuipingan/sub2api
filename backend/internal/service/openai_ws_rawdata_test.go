@@ -24,8 +24,9 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
 	})
 
-	base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "client-correlation")
-	scope := rawdata.SocketScope(base, 42, 1, "gateway-correlation")
+	// A gateway-generated correlation ID in the context must never reach the archive.
+	base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "gateway-generated")
+	scope := rawdata.SocketScope(base, 42, 1, "client-header-id")
 	socket := &rawdataTestSocket{}
 	conn := &openAIWSRawdataFrameConn{
 		FrameConn: socket, scope: scope, provider: "openai",
@@ -77,8 +78,8 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 	var batch []struct {
-		RequestID       string `json:"request_id"`
-		ClientRequestID string `json:"client_request_id"`
+		RequestID       string  `json:"request_id"`
+		ClientRequestID *string `json:"client_request_id"`
 		Attempts        []struct {
 			Request    []string
 			Response   []string
@@ -90,8 +91,9 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	require.Len(t, batch[0].Attempts, 1)
 	require.Len(t, batch[1].Attempts, 1)
 	for _, entry := range batch {
-		require.Equal(t, "gateway-correlation", entry.RequestID)
-		require.Equal(t, "client-correlation", entry.ClientRequestID)
+		// Turns on one socket share the client's handshake request ID.
+		require.Equal(t, "client-header-id", entry.RequestID)
+		require.Nil(t, entry.ClientRequestID)
 	}
 	require.Equal(t, "resp_1", batch[0].Attempts[0].ResponseID)
 	require.Equal(t, "resp_2", batch[1].Attempts[0].ResponseID)

@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -46,7 +45,7 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 			}
 		}
 		ctx := request.Context()
-		requestID, _ := ctx.Value(ctxkey.RequestID).(string)
+		requestID := rawdataClientRequestID(request.Header)
 		if request.Method == http.MethodGet {
 			ctx = rawdata.SocketScope(ctx, *apiKey.GroupID, subject.UserID, requestID)
 			defer rawdata.FinishSocketTurn(ctx)
@@ -70,4 +69,16 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 		c.Request = request.WithContext(ctx)
 		c.Next()
 	}
+}
+
+// rawdataClientRequestID returns the request ID the client itself sent. IDs the
+// gateway generates (RequestLogger, ClientRequestID) are never used, because the
+// archive must hold real client data.
+func rawdataClientRequestID(header http.Header) string {
+	for _, name := range []string{"X-Request-ID", "X-Client-Request-ID"} {
+		if value := strings.TrimSpace(header.Get(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }

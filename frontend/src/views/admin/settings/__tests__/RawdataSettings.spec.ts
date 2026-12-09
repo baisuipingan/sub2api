@@ -141,11 +141,43 @@ describe('RawdataSettings', () => {
       records_per_file: 100,
       archive_format: 'jsonl',
       retention_hours: 24,
+      memory_limit_gb: 5,
+      disk_limit_gb: 30,
+      seal_size_gb: 10,
       storage_mode: 'local',
       pause_upload: false,
       clear_secret_access_key: undefined,
       s3: undefined,
     })
+    wrapper.unmount()
+  })
+
+  it('fills capture limit defaults for older configs, validates ranges and saves edited limits', async () => {
+    mocks.updateConfig.mockResolvedValue({ ...initial, version: 4, memory_limit_gb: 8, disk_limit_gb: 50, seal_size_gb: 2 })
+    const wrapper = mountSettings({ section: 'config' })
+    await flushPromises()
+    const value = (id: string) => wrapper.get<HTMLInputElement>(`#rawdata-${id}`).element.value
+    expect([value('memory-limit'), value('disk-limit'), value('seal-size')]).toEqual(['5', '30', '10'])
+    const save = wrapper.findAll('button').find(button => button.text() === 'Save capture settings')!
+
+    await wrapper.get('#rawdata-seal-size').setValue('11')
+    expect(wrapper.text()).toContain('Auto-seal size (GB) must be a whole number from 1 to 10.')
+    expect(save.attributes('disabled')).toBeDefined()
+
+    await wrapper.get('#rawdata-seal-size').setValue('2')
+    await wrapper.get('#rawdata-disk-limit').setValue('1')
+    expect(wrapper.text()).toContain('The capture disk limit cannot be smaller than the auto-seal size.')
+    expect(save.attributes('disabled')).toBeDefined()
+
+    await wrapper.get('#rawdata-disk-limit').setValue('50')
+    await wrapper.get('#rawdata-memory-limit').setValue('8')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      memory_limit_gb: 8, disk_limit_gb: 50, seal_size_gb: 2,
+    }))
+    expect([value('memory-limit'), value('disk-limit'), value('seal-size')]).toEqual(['8', '50', '2'])
     wrapper.unmount()
   })
 
