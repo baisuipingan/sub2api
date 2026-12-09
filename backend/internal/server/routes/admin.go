@@ -23,6 +23,9 @@ func RegisterAdminRoutes(
 ) {
 	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源。
 	v1.GET("/plugin-ui/:token/*path", h.Admin.Plugin.ServeUIAsset)
+	if h.Admin.Rawdata != nil {
+		v1.GET("/rawdata-download/:grant", h.Admin.Rawdata.BrowserDownload)
+	}
 
 	admin := v1.Group("/admin")
 	admin.Use(gin.HandlerFunc(adminAuth))
@@ -654,6 +657,7 @@ func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.Rawd
 	group.POST("/batches/flush", gin.HandlerFunc(stepUpAuth), handler.FlushBatch)
 	group.POST("/batches/delete", gin.HandlerFunc(stepUpAuth), handler.BatchDeleteBatches)
 	group.GET("/batches/:id/download", gin.HandlerFunc(stepUpAuth), handler.Download)
+	group.POST("/batches/:id/download-grant", gin.HandlerFunc(stepUpAuth), handler.PrepareBrowserDownload)
 	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
 	group.GET("/s3/objects", handler.ListS3Objects)
 	group.POST("/s3/objects/delete", gin.HandlerFunc(stepUpAuth), handler.DeleteS3Objects)

@@ -121,22 +121,6 @@
                 :aria-label="t('admin.settings.rawdata.storage')"
               />
             </div>
-            <div>
-              <label for="rawdata-local-quota" class="input-label">{{ t('admin.settings.rawdata.localQuota') }}</label>
-              <input
-                id="rawdata-local-quota"
-                v-model.number="config.local_quota_gib"
-                class="input w-full tabular-nums"
-                type="number"
-                :min="minLocalQuotaGiB"
-                :max="maxLocalQuotaGiB"
-                step="1"
-                aria-describedby="rawdata-local-quota-hint"
-              />
-              <p id="rawdata-local-quota-hint" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.settings.rawdata.localQuotaHint') }}
-              </p>
-            </div>
             <div v-if="config.storage_mode === 'local'">
               <label for="rawdata-retention" class="input-label">{{ t('admin.settings.rawdata.retentionHours') }}</label>
               <input
@@ -479,7 +463,7 @@
                 </td>
                 <td class="px-4 py-3">
                   <div class="flex justify-end gap-2">
-                    <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="download(batch)">
+                    <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || preparingDownload" @click="download(batch)">
                       {{ t('admin.settings.rawdata.download') }}
                     </button>
                     <button type="button" class="btn btn-danger-outline btn-sm" :disabled="busy" @click="openSingleDeleteDialog(batch)">
@@ -675,7 +659,6 @@
 </template>
 
 <script setup lang="ts">
-import { saveAs } from 'file-saver'
 import { computed, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
@@ -714,10 +697,7 @@ const showBatchesSection = computed(() => props.section === 'all' || props.secti
 const { t, te, locale } = useI18n()
 const appStore = useAppStore()
 const stepUp = useStepUp()
-const defaultLocalQuotaGiB = 20
-const minLocalQuotaGiB = 1
-const maxLocalQuotaGiB = 1024
-const config = ref<(RawdataConfig & { local_quota_gib: number }) | null>(null)
+const config = ref<RawdataConfig | null>(null)
 const groups = ref<AdminGroup[]>([])
 const status = ref<RawdataStatus | null>(null)
 const batches = ref<RawdataBatch[]>([])
@@ -740,6 +720,7 @@ const saving = ref(false)
 const flushing = ref(false)
 const testingStorage = ref(false)
 const workingOnBatch = ref(false)
+const preparingDownload = ref(false)
 const conflict = ref(false)
 const clearStoredSecret = ref(false)
 const loadError = ref('')
@@ -862,7 +843,6 @@ function buildDraftSnapshot(): string {
     user_ids: draft.user_scope === 'all' ? [] : [...draft.user_ids],
     model_allowlist: [...modelAllowlist.value],
     retention_hours: retentionHoursForSave.value,
-    local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' ? clearStoredSecret.value : false,
@@ -895,9 +875,6 @@ const validationError = computed(() => {
   if (draft.storage_mode === 'local' && (!Number.isInteger(draft.retention_hours) || draft.retention_hours < 1 || draft.retention_hours > 720)) {
     return t('admin.settings.rawdata.invalidRetention')
   }
-  if (!Number.isInteger(draft.local_quota_gib) || draft.local_quota_gib < minLocalQuotaGiB || draft.local_quota_gib > maxLocalQuotaGiB) {
-    return t('admin.settings.rawdata.invalidLocalQuota', { min: minLocalQuotaGiB, max: maxLocalQuotaGiB })
-  }
   if (draft.storage_mode === 's3' && !storageValid.value) return t('admin.settings.rawdata.invalidStorage')
   return ''
 })
@@ -906,7 +883,6 @@ function applyConfig(value: RawdataConfig) {
   savedRetentionHours.value = value.retention_hours
   config.value = {
     ...value,
-    local_quota_gib: value.local_quota_gib ?? defaultLocalQuotaGiB,
     group_ids: value.group_ids ?? [],
     user_ids: value.user_scope === 'all' ? [] : value.user_ids ?? [],
   }
@@ -1102,7 +1078,6 @@ async function save() {
     records_per_file: draft.records_per_file,
     archive_format: 'jsonl' as const,
     retention_hours: retentionHoursForSave.value,
-    local_quota_gib: draft.local_quota_gib,
     storage_mode: draft.storage_mode,
     pause_upload: draft.pause_upload,
     clear_secret_access_key: draft.storage_mode === 'local' && clearStoredSecret.value ? true : undefined,
@@ -1165,54 +1140,24 @@ async function testStorage() {
 }
 
 async function download(batch: RawdataBatch) {
-  if (busy.value) return
-  workingOnBatch.value = true
+  if (busy.value || preparingDownload.value) return
+  preparingDownload.value = true
   try {
-    if (batch.bytes <= 100 * 1024 * 1024) {
-      saveAs(await stepUp.run(() => rawdataAPI.downloadBatch(batch.id, batch.filename)), batch.filename)
-      return
-    }
-
-    type SaveFileHandle = { createWritable(): Promise<WritableStream<Uint8Array>> }
-    const browser = window as Window & {
-      showSaveFilePicker?: (options: { suggestedName: string }) => Promise<SaveFileHandle>
-    }
-    if (!browser.showSaveFilePicker) {
-      appStore.showError(t('admin.settings.rawdata.largeDownloadBrowser'))
-      return
-    }
-    let handle: SaveFileHandle
+    const url = await stepUp.run(() => rawdataAPI.prepareBatchDownload(batch.id))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = batch.filename
+    link.referrerPolicy = 'no-referrer'
+    document.body.appendChild(link)
     try {
-      // The picker must be called while this click still grants user activation.
-      handle = await browser.showSaveFilePicker({ suggestedName: batch.filename })
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return
-      throw error
-    }
-
-    const stream = await stepUp.run(() => rawdataAPI.downloadBatchStream(batch.id))
-    try {
-      let received = 0
-      const lengthCheck = new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          received += chunk.byteLength
-          if (received > batch.bytes) throw new Error(t('admin.settings.rawdata.downloadFailed'))
-          controller.enqueue(chunk)
-        },
-        flush() {
-          if (received !== batch.bytes) throw new Error(t('admin.settings.rawdata.downloadFailed'))
-        },
-      })
-      const writable = await handle.createWritable()
-      await stream.pipeThrough(lengthCheck).pipeTo(writable)
-    } catch (error) {
-      if (!stream.locked) await stream.cancel().catch(() => undefined)
-      throw error
+      link.click()
+    } finally {
+      link.remove()
     }
   } catch (error) {
     reportActionError(error, 'admin.settings.rawdata.downloadFailed')
   } finally {
-    workingOnBatch.value = false
+    preparingDownload.value = false
   }
 }
 

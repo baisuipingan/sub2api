@@ -24,16 +24,11 @@ import (
 )
 
 const (
-	// Legacy archive limits are retained for compatibility with existing files.
-	maxBatchBytes          = 100 << 20
-	maxJSONLBytes    int64 = 10_000_000_000
-	legacyBatchBytes       = 256 << 20
-	maxSpoolFiles          = 4096
-	// Reserve room for the database and container runtime while allowing a
-	// 10 GB JSONL object plus upload/backpressure headroom.
-	minFreeSpace   = 2 << 30
-	deletedSuffix  = ".deleted"
-	uploadedMarker = "uploaded"
+	// Archive sizes are rotation thresholds. A larger record gets its own file.
+	maxBatchBytes        = 100 << 20
+	maxJSONLBytes  int64 = 10_000_000_000
+	deletedSuffix        = ".deleted"
+	uploadedMarker       = "uploaded"
 )
 
 var ErrBatchInUse = errors.New("rawdata batch in use")
@@ -194,13 +189,8 @@ func (s *spool) load(id string) (Batch, error) {
 	batch := entry.Batch
 	hash, err := hex.DecodeString(batch.Checksum)
 	validName := batch.Filename == id+".json" || batch.Filename == id+".zip"
-	limit := int64(legacyBatchBytes)
-	if validJSONLBatch(batch, id) {
-		validName = true
-		limit = maxJSONLBytes
-	}
-	if batch.ID != id || !validName || batch.Bytes <= 0 || batch.Bytes > limit ||
-		batch.Records <= 0 || (limit == legacyBatchBytes && batch.Records > 1000) || err != nil || len(hash) != sha256.Size {
+	if batch.ID != id || (!validName && !validJSONLBatch(batch, id)) ||
+		batch.Bytes <= 0 || batch.Records <= 0 || err != nil || len(hash) != sha256.Size {
 		return Batch{}, errors.New("invalid Rawdata batch manifest")
 	}
 	info, err := os.Lstat(filepath.Join(path, batch.Filename))
@@ -213,7 +203,7 @@ func (s *spool) load(id string) (Batch, error) {
 	}
 	defer func() { _ = data.Close() }()
 	digest := sha256.New()
-	if length, err := io.Copy(digest, io.LimitReader(data, limit+1)); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
+	if length, err := io.Copy(digest, data); err != nil || length != batch.Bytes || !bytes.Equal(hash, digest.Sum(nil)) {
 		return Batch{}, errors.New("rawdata batch checksum mismatch")
 	}
 	batch.Destination = entry.Target
@@ -231,14 +221,6 @@ func statusFor(destination string) string {
 		return "pending"
 	}
 	return "local"
-}
-
-func (s *spool) capacity(bytes int64, quotaGiB int, newFiles int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	files := len(s.items) + len(s.tombstones) + len(s.activeBatches) + newFiles
-	return !s.fault.Load() && s.bytes+s.openSize+bytes <= int64(quotaGiB)<<30 && files <= maxSpoolFiles &&
-		diskAvailable(s.dir, minFreeSpace+bytes)
 }
 
 func (s *spool) stats() (int64, int, int, int, map[string]int) {
@@ -532,7 +514,7 @@ func (b *batchWriter) sameScope(next *snapshot) bool {
 func (b *batchWriter) prepare() error {
 	if b.config.ArchiveFormat == "jsonl" {
 		b.Bytes = b.size
-		if b.Bytes <= 0 || b.Bytes > maxJSONLBytes {
+		if b.Bytes <= 0 {
 			return errors.New("rawdata JSONL batch size out of range")
 		}
 	} else if b.zipWriter != nil {
@@ -544,7 +526,7 @@ func (b *batchWriter) prepare() error {
 		if err != nil {
 			return err
 		}
-		if info.Size() <= 0 || info.Size() > maxBatchBytes {
+		if info.Size() <= 0 {
 			return errors.New("rawdata zip batch size out of range")
 		}
 		b.Bytes = info.Size()

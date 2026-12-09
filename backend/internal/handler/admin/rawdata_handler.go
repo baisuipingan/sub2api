@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
@@ -17,12 +18,14 @@ import (
 )
 
 type RawdataHandler struct {
-	control *service.RawdataControl
-	probe   chan struct{}
+	control    *service.RawdataControl
+	probe      chan struct{}
+	downloadMu sync.Mutex
+	downloads  map[string]*rawdataDownloadGrant
 }
 
 func NewRawdataHandler(control *service.RawdataControl) *RawdataHandler {
-	return &RawdataHandler{control: control, probe: make(chan struct{}, 1)}
+	return &RawdataHandler{control: control, probe: make(chan struct{}, 1), downloads: make(map[string]*rawdataDownloadGrant)}
 }
 
 func RequireRawdataAdminSession(c *gin.Context) {
@@ -113,12 +116,17 @@ func (h *RawdataHandler) Download(c *gin.Context) {
 		return
 	}
 	defer func() { _ = file.Close() }()
+	middleware.SetAuditExtra(c, map[string]any{"batch_id": id})
+	serveRawdataFile(c, file)
+}
+
+func serveRawdataFile(c *gin.Context, file *os.File) {
 	info, err := file.Stat()
 	if err != nil {
 		rawdataBatchError(c, err)
 		return
 	}
-	middleware.SetAuditExtra(c, map[string]any{"batch_id": id})
+	c.Header("Cache-Control", "private, no-store")
 	filename := filepath.Base(file.Name())
 	contentType := "application/json"
 	if strings.HasSuffix(filename, ".zip") {

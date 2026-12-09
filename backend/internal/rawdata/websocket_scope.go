@@ -53,7 +53,7 @@ func FinishSocketTurn(ctx context.Context) {
 	scope.turn = nil
 	scope.mu.Unlock()
 	if turn != nil {
-		turn.finish("")
+		turn.finish()
 	}
 }
 

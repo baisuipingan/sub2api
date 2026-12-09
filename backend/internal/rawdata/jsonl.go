@@ -78,7 +78,7 @@ func (s *spool) recoverJSONL(id string) error {
 		return errors.New("invalid partial JSONL manifest")
 	}
 	info, err := os.Lstat(filepath.Join(dir, record.Filename))
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxJSONLBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return errors.New("invalid partial JSONL file")
 	}
 	file, err := os.OpenFile(filepath.Join(dir, record.Filename), os.O_RDWR, 0600)

@@ -549,7 +549,6 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 	next.GroupIDs, next.UserIDs, next.UserScope = runtime.GroupIDs, runtime.UserIDs, runtime.UserScope
 	next.ModelAllowlist = runtime.ModelAllowlist
 	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = runtime.RecordsPerFile, runtime.ArchiveFormat, runtime.RetentionHours
-	next.LocalQuotaGiB = runtime.LocalQuotaGiB
 	body, err := json.Marshal(next)
 	if err != nil {
 		return RawdataConfigView{}, errRawdataUnavailable
@@ -714,7 +713,7 @@ func (cfg rawdataStoredConfig) runtime() rawdata.Config {
 	runtime := rawdata.Config{
 		Version: cfg.Version, Enabled: cfg.Enabled, GroupIDs: cfg.GroupIDs, UserScope: cfg.UserScope,
 		UserIDs: cfg.UserIDs, ModelAllowlist: cfg.ModelAllowlist, RecordsPerFile: cfg.RecordsPerFile,
-		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours, LocalQuotaGiB: cfg.LocalQuotaGiB,
+		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours,
 		PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
 	}
 	if cfg.StorageMode == "s3" {

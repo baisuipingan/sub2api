@@ -74,7 +74,7 @@ func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 		return stored.Version == 2 && stored.Enabled && stored.SecretCiphertext == "encrypted:canary" &&
 			stored.S3.Bucket == "rawdata-archive" && len(stored.GroupIDs) == 1 &&
 			len(stored.ModelAllowlist) == 1 && stored.ModelAllowlist[0] == "gpt-6-astra" &&
-			stored.LocalQuotaGiB == quotaGiB && stored.runtime().LocalQuotaGiB == quotaGiB
+			stored.LocalQuotaGiB == quotaGiB
 	})).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	saved, err := control.Save(context.Background(), req)
