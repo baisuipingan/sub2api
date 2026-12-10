@@ -16,10 +16,12 @@ type deliveryRecord struct {
 	SessionID       string          `json:"session_id,omitempty"`
 	RequestID       string          `json:"request_id,omitempty"`
 	Timestamp       time.Time       `json:"timestamp"`
+	StatusCode      int             `json:"status_code,omitempty"`
 	ReasoningEffort *string         `json:"reasoning_effort"`
 	Request         json.RawMessage `json:"request"`
 	Response        struct {
-		Data json.RawMessage `json:"response_data"`
+		Data         json.RawMessage   `json:"response_data"`
+		StreamEvents []json.RawMessage `json:"stream_events,omitempty"`
 	} `json:"response"`
 }
 
@@ -46,6 +48,10 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	events, err := deliveryStreamEvents(attempt)
+	if err != nil {
+		return nil, err
+	}
 	// Only the client's own request ID is delivered; absent stays absent.
 	id := entry.RequestID
 	sessionID := entry.clientSession
@@ -53,10 +59,11 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 		sessionID = deliverySessionID(requestObject)
 	}
 	item := deliveryRecord{
-		SessionID: sessionID,
-		RequestID: id,
-		Timestamp: entry.Started.UTC(),
-		Request:   request,
+		SessionID:  sessionID,
+		RequestID:  id,
+		Timestamp:  entry.Started.UTC(),
+		StatusCode: attempt.Status,
+		Request:    request,
 	}
 	for _, key := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort", "generationConfig.thinkingConfig.thinkingLevel", "request.generationConfig.thinkingConfig.thinkingLevel"} {
 		if effort := requestObject.Get(key); effort.Type == gjson.String && strings.TrimSpace(effort.Str) != "" {
@@ -65,6 +72,7 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 		}
 	}
 	item.Response.Data = response
+	item.Response.StreamEvents = events
 	return json.Marshal(&item)
 }
 
@@ -114,6 +122,35 @@ func deliveryResponse(attempt *Attempt) (json.RawMessage, error) {
 			return nil, fmt.Errorf("missing upstream response object")
 		}
 		return attempt.response.bytes, nil
+	}
+}
+
+// deliveryStreamEvents returns the ordered upstream stream payloads for SSE and
+// WebSocket captures. Non-stream HTTP JSON responses omit the field. "[DONE]" is
+// preserved as a JSON string so consumers can verify end markers.
+func deliveryStreamEvents(attempt *Attempt) ([]json.RawMessage, error) {
+	switch attempt.Protocol {
+	case "websocket":
+		var events []json.RawMessage
+		for frame := range payloadFrames(attempt.response) {
+			events = append(events, append(json.RawMessage(nil), frame...))
+		}
+		return events, nil
+	case "sse", "http_sse":
+		var events []json.RawMessage
+		if reason := visitSSE(attempt.response.bytes, func(_ string, event []byte) bool {
+			if bytes.Equal(event, []byte("[DONE]")) {
+				events = append(events, json.RawMessage(`"[DONE]"`))
+				return true
+			}
+			events = append(events, append(json.RawMessage(nil), event...))
+			return true
+		}); reason != "" {
+			return nil, fmt.Errorf("invalid upstream stream: %s", reason)
+		}
+		return events, nil
+	default:
+		return nil, nil
 	}
 }
 

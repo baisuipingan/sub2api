@@ -82,10 +82,13 @@ func TestRequestIDComesOnlyFromClient(t *testing.T) {
 	}
 	Finish(ctx)
 
-	attempt := &Attempt{Protocol: "http", request: payload{bytes: []byte(`{"model":"m"}`)}, response: payload{bytes: []byte(`{"id":"r"}`)}}
+	attempt := &Attempt{Protocol: "http", Status: 200, request: payload{bytes: []byte(`{"model":"m"}`)}, response: payload{bytes: []byte(`{"id":"r"}`)}}
 	line, err := encodeDelivery(&record{}, attempt)
 	if err != nil || bytes.Contains(line, []byte(`"request_id"`)) {
 		t.Fatalf("missing client ID must be omitted: %s %v", line, err)
+	}
+	if !bytes.Contains(line, []byte(`"status_code":200`)) || bytes.Contains(line, []byte(`"stream_events"`)) {
+		t.Fatalf("http delivery must keep status_code and omit stream_events: %s", line)
 	}
 	line, err = encodeDelivery(&record{RequestID: "client-abc"}, attempt)
 	if err != nil || !bytes.Contains(line, []byte(`"request_id":"client-abc"`)) {

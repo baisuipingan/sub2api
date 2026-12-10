@@ -33,6 +33,7 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 			events: []string{
 				`{"type":"response.output_text.delta","delta":"ok"}`,
 				`{"type":"response.completed","response":{"model":"gpt-6-astra","status":"completed","prompt_cache_key":"response-cache","output":[{"encrypted_content":"sealed-response","type":"reasoning"}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4,"unrecognized":{"amount":9007199254740993}}}}`,
+				`[DONE]`,
 			},
 			want:   `{"model":"gpt-6-astra","status":"completed","prompt_cache_key":"response-cache","output":[{"encrypted_content":"sealed-response","type":"reasoning"}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4,"unrecognized":{"amount":9007199254740993}}}`,
 			effort: "xhigh",
@@ -95,14 +96,25 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 				defer func() { _ = file.Close() }()
 				var row map[string]json.RawMessage
 				require.NoError(t, json.NewDecoder(file).Decode(&row))
-				require.Len(t, row, 5+boolInt(tc.session != ""))
+				require.Len(t, row, 6+boolInt(tc.session != ""))
 				require.JSONEq(t, tc.request, string(row["request"]))
+				require.JSONEq(t, `200`, string(row["status_code"]))
 				var response map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(row["response"], &response))
-				require.Len(t, response, 1)
+				require.Len(t, response, 2)
 				require.JSONEq(t, tc.want, string(response["response_data"]))
 				if tc.provider == "openai" {
 					require.Equal(t, tc.want, string(response["response_data"]))
+				}
+				var streamEvents []json.RawMessage
+				require.NoError(t, json.Unmarshal(response["stream_events"], &streamEvents))
+				require.Len(t, streamEvents, len(tc.events))
+				for i, event := range tc.events {
+					if event == "[DONE]" {
+						require.Equal(t, `"[DONE]"`, string(streamEvents[i]))
+						continue
+					}
+					require.JSONEq(t, event, string(streamEvents[i]))
 				}
 				if tc.session == "" {
 					require.NotContains(t, row, "session_id")
