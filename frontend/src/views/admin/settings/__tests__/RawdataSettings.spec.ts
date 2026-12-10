@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
   listBatches: vi.fn(),
   flushBatch: vi.fn(),
+  uploadBatch: vi.fn(),
   prepareBatchDownload: vi.fn(),
   prepareS3Download: vi.fn(),
   deleteBatch: vi.fn(),
@@ -379,6 +380,54 @@ describe('RawdataSettings', () => {
     await flushPromises()
 
     expect(mocks.batchDeleteBatches).toHaveBeenCalledWith(['b-1', 'b-2'], false)
+    wrapper.unmount()
+  })
+
+  it('reloads local and S3 lists after a fast manual upload finishes', async () => {
+    mocks.getConfig.mockResolvedValue({ ...initial, enabled: true, storage_mode: 's3', s3: savedS3 })
+    mocks.listBatches.mockResolvedValue({
+      node: 'gateway-1',
+      batches: [{
+        id: 'local-1',
+        filename: 'local-1.jsonl',
+        created_at: '2026-12-07T03:00:00Z',
+        records: 3,
+        bytes: 128,
+        models: { 'gpt-6.2-sol': 3 },
+        status: 'local',
+        checksum: 'abc',
+      }],
+    })
+    mocks.listS3Objects.mockResolvedValue({
+      objects: [],
+      s3_capabilities: { checked: true, can_list: true, can_delete: true },
+    })
+    mocks.uploadBatch.mockImplementation(async () => {
+      mocks.listBatches.mockResolvedValue({ node: 'gateway-1', batches: [] })
+      mocks.listS3Objects.mockResolvedValue({
+        objects: [{
+          key: 'rawdata/local-1.jsonl',
+          filename: 'local-1.jsonl',
+          bytes: 128,
+          last_modified: '2026-12-07T03:01:00Z',
+        }],
+        s3_capabilities: { checked: true, can_list: true, can_delete: true },
+      })
+      return { queued: true }
+    })
+
+    const wrapper = mountSettings({ section: 'batches' })
+    await flushPromises()
+    const listCallsBefore = mocks.listBatches.mock.calls.length
+    const s3CallsBefore = mocks.listS3Objects.mock.calls.length
+    await wrapper.findAll('button').find(button => button.text() === 'Upload')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.uploadBatch).toHaveBeenCalledWith('local-1')
+    expect(mocks.listBatches.mock.calls.length).toBeGreaterThan(listCallsBefore)
+    expect(mocks.listS3Objects.mock.calls.length).toBeGreaterThan(s3CallsBefore)
+    expect(wrapper.findAll('button').some(button => button.text() === 'Upload')).toBe(false)
+    expect(wrapper.text()).toContain('local-1.jsonl')
     wrapper.unmount()
   })
 

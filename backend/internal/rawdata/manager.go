@@ -200,8 +200,32 @@ func (m *Manager) release(record *record) {
 		a.request = payload{}
 		a.response = payload{}
 	}
-	m.memory.Add(-record.reserved)
+	m.releaseMemory(record.reserved)
 	record.reserved = 0
+}
+
+// reserveMemory atomically claims bytes so concurrent captures and the encode
+// worker cannot all pass a limit check against the same available space.
+func (m *Manager) reserveMemory(size, limit int64) bool {
+	if size <= 0 {
+		return size == 0
+	}
+	const maxInt64 = int64(^uint64(0) >> 1)
+	for {
+		used := m.memory.Load()
+		if used > maxInt64-size || limit > 0 && (used > limit || size > limit-used) {
+			return false
+		}
+		if m.memory.CompareAndSwap(used, used+size) {
+			return true
+		}
+	}
+}
+
+func (m *Manager) releaseMemory(size int64) {
+	if size > 0 {
+		m.memory.Add(-size)
+	}
 }
 
 func (m *Manager) drop(reason string) { m.dropRecords(reason, 1) }
@@ -425,6 +449,10 @@ func (m *Manager) run() {
 
 func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 	defer m.release(&item.record)
+	var encodedBytes int64
+	defer func() {
+		m.releaseMemory(encodedBytes)
+	}()
 	// A queued record was fully captured under its own version's scope, so it
 	// is written even if capture has since been suspended, disabled, its lease
 	// has lapsed, or a newer configuration applies. Those states only stop new
@@ -465,12 +493,30 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 			if limit <= 0 {
 				limit = maxJSONLBytes
 			}
-			delivery, err = encodeDelivery(&part, part.Attempts[0])
+			attempt := part.Attempts[0]
+			// Reserve before encoding. The bound covers JSON escape expansion,
+			// assembled responses, event framing, and the final JSONL line.
+			reservation := estimateDeliveryBytes(attempt)
+			if !m.reserveMemory(reservation, item.config.MemoryLimitBytes) {
+				m.drop("memory_limit")
+				return
+			}
+			encodedBytes += reservation
+			delivery, err = encodeDelivery(&part, attempt)
 			if err != nil {
 				m.drop("response_assembly")
 				return
 			}
 			size = int64(len(delivery))
+			if size > reservation {
+				if !m.reserveMemory(size-reservation, item.config.MemoryLimitBytes) {
+					m.drop("memory_limit")
+					return
+				}
+			} else {
+				m.releaseMemory(reservation - size)
+			}
+			encodedBytes = size
 		} else {
 			size, err = measureRecord(&part)
 		}
@@ -696,7 +742,7 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot, manual bool) error {
 		}
 		return err
 	}
-	if err := m.spool.markUploaded(id); err != nil {
+	if err := m.spool.markUploaded(id, destination); err != nil {
 		slog.Warn("rawdata.upload_confirmation_failed", "batch_id", id)
 		m.setUploadError(id, "confirmation_failed")
 		return err

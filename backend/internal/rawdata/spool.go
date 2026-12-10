@@ -394,7 +394,7 @@ func (s *spool) uploadable(destination string) []string {
 	return ids
 }
 
-func (s *spool) markUploaded(id string) error {
+func (s *spool) markUploaded(id, destination string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	batch, ok := s.items[id]
@@ -405,6 +405,15 @@ func (s *spool) markUploaded(id string) error {
 		return nil
 	}
 	dir := filepath.Join(s.dir, id)
+	// Manual uploads (and destination changes) must persist the storage target
+	// that actually received the object; otherwise recovery treats local-mode
+	// batches as never uploaded because Destination stays empty.
+	if destination != "" && batch.Destination != destination {
+		if err := rewriteManifestDestination(dir, destination); err != nil {
+			return err
+		}
+		batch.Destination = destination
+	}
 	// Keep the marker name compatible with older versions so a rollback
 	// also recognizes confirmed uploads.
 	if err := writeSynced(filepath.Join(dir, uploadedMarker), []byte("cleanup\n")); err != nil && !errors.Is(err, os.ErrExist) {
@@ -418,6 +427,38 @@ func (s *spool) markUploaded(id string) error {
 	s.items[id] = batch
 	s.uploaded++
 	return nil
+}
+
+func rewriteManifestDestination(dir, destination string) error {
+	path := filepath.Join(dir, "manifest.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var entry manifest
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return err
+	}
+	if entry.Target == destination {
+		return nil
+	}
+	entry.Target = destination
+	body, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "upload.manifest")
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := writeSynced(tmp, body); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return syncFolder(dir)
 }
 
 type batchWriter struct {

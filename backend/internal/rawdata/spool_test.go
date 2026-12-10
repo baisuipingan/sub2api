@@ -2,6 +2,7 @@ package rawdata
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -244,7 +245,7 @@ func TestSpoolRecoversCleanupAfterConfirmedUpload(t *testing.T) {
 	if _, _, err := s.retain(batch.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.markUploaded(batch.ID); err != nil {
+	if err := s.markUploaded(batch.ID, batch.Destination); err != nil {
 		t.Fatal(err)
 	}
 	s.expire(time.Now())
@@ -265,5 +266,46 @@ func TestSpoolRecoversCleanupAfterConfirmedUpload(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, batch.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("confirmed upload did not free disk on restart: %v", err)
+	}
+}
+
+func TestMarkUploadedPersistsManualDestination(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := writeSpoolTestBatch(t, s, "")
+	if batch.Status != "local" || batch.Destination != "" {
+		t.Fatalf("expected local batch, got %+v", batch)
+	}
+	if err := s.markUploaded(batch.ID, "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s.get(batch.ID)
+	if !ok || got.Status != "uploaded" || got.Destination != "bucket" {
+		t.Fatalf("destination not saved in memory: ok=%v batch=%+v", ok, got)
+	}
+	manifest, err := os.ReadFile(filepath.Join(dir, batch.ID, "manifest.json"))
+	if err != nil || !bytes.Contains(manifest, []byte(`"destination":"bucket"`)) {
+		t.Fatalf("manifest missing destination: %s err=%v", manifest, err)
+	}
+	if err := s.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resumed.lock.Close() }()
+	items := resumed.list()
+	switch {
+	case len(items) == 0:
+		// Destination was recovered, status became uploaded, local copy cleaned.
+	case len(items) == 1 && items[0].ID == batch.ID && items[0].Status == "uploaded" && items[0].Destination == "bucket":
+		// Kept with the destination that actually received the object.
+	default:
+		t.Fatalf("restart lost manual upload destination: %+v", items)
 	}
 }

@@ -11,6 +11,14 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// deliveryStreamEvent is one ordered upstream stream payload. Event keeps the
+// SSE event: name when present so consumers can recover types that only appear
+// there. Data is the data: JSON body, or the string "[DONE]".
+type deliveryStreamEvent struct {
+	Event string          `json:"event,omitempty"`
+	Data  json.RawMessage `json:"data"`
+}
+
 // deliveryRecord describes one completed call in the customer-facing format.
 type deliveryRecord struct {
 	SessionID       string          `json:"session_id,omitempty"`
@@ -20,8 +28,8 @@ type deliveryRecord struct {
 	ReasoningEffort *string         `json:"reasoning_effort"`
 	Request         json.RawMessage `json:"request"`
 	Response        struct {
-		Data         json.RawMessage   `json:"response_data"`
-		StreamEvents []json.RawMessage `json:"stream_events,omitempty"`
+		Data         json.RawMessage       `json:"response_data"`
+		StreamEvents []deliveryStreamEvent `json:"stream_events,omitempty"`
 	} `json:"response"`
 }
 
@@ -44,11 +52,7 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 		return nil, fmt.Errorf("missing upstream request object")
 	}
 
-	response, err := deliveryResponse(attempt)
-	if err != nil {
-		return nil, err
-	}
-	events, err := deliveryStreamEvents(attempt)
+	response, events, err := deliveryResponseAndEvents(attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -95,62 +99,91 @@ func deliverySessionID(request gjson.Result) string {
 	return ""
 }
 
-func deliveryResponse(attempt *Attempt) (json.RawMessage, error) {
+// estimateDeliveryBytes reserves a conservative bound for the encoder's output
+// and intermediate values. JSON marshaling can expand HTML characters to
+// six-byte escapes, and each stream event adds its own JSON framing.
+func estimateDeliveryBytes(attempt *Attempt) int64 {
+	if attempt == nil {
+		return 0
+	}
+	req := int64(len(attempt.request.bytes))
+	resp := int64(len(attempt.response.bytes))
+	const framing = 4096
+	const payloadMultiplier = 32
+	const frameOverhead = 64
+	maxInt64 := int64(^uint64(0) >> 1)
+	if req > maxInt64-resp {
+		return maxInt64
+	}
+	inputBytes := req + resp
+	if inputBytes > (maxInt64-framing)/payloadMultiplier {
+		return maxInt64
+	}
+	estimate := inputBytes*payloadMultiplier + framing
+	switch attempt.Protocol {
+	case "websocket":
+		requestFrames := int64(len(attempt.request.ends))
+		responseFrames := int64(len(attempt.response.ends))
+		if requestFrames > maxInt64-responseFrames {
+			return maxInt64
+		}
+		frames := requestFrames + responseFrames
+		if frames > (maxInt64-estimate)/frameOverhead {
+			return maxInt64
+		}
+		estimate += frames * frameOverhead
+	}
+	return estimate
+}
+
+// deliveryResponseAndEvents walks a stream once: assemble the terminal response
+// and retain ordered raw events (including SSE event names and [DONE]).
+// Non-stream HTTP JSON responses omit stream_events. Websocket frame Data values
+// alias attempt.response.bytes until encodeDelivery returns; SSE event bodies are
+// copied into one arena so visitSSE's reused buffer is safe.
+func deliveryResponseAndEvents(attempt *Attempt) (json.RawMessage, []deliveryStreamEvent, error) {
 	switch attempt.Protocol {
 	case "websocket":
 		var stream deliveryStream
+		var events []deliveryStreamEvent
 		for frame := range payloadFrames(attempt.response) {
+			events = append(events, deliveryStreamEvent{Data: json.RawMessage(frame)})
 			if err := stream.observe(frame); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
-		return stream.result()
+		final, err := stream.result()
+		return final, events, err
 	case "sse", "http_sse":
 		var stream deliveryStream
+		var events []deliveryStreamEvent
+		var arena []byte
 		if reason := visitSSE(attempt.response.bytes, func(name string, event []byte) bool {
+			item := deliveryStreamEvent{Event: name}
+			if bytes.Equal(event, []byte("[DONE]")) {
+				item.Data = json.RawMessage(`"[DONE]"`)
+				events = append(events, item)
+				return true
+			}
+			start := len(arena)
+			arena = append(arena, event...)
+			item.Data = arena[start:len(arena):len(arena)]
+			events = append(events, item)
 			stream.err = stream.observeNamed(name, event)
 			return stream.err == nil
 		}); reason != "" {
-			return nil, fmt.Errorf("invalid upstream stream: %s", reason)
+			return nil, nil, fmt.Errorf("invalid upstream stream: %s", reason)
 		}
 		if stream.err != nil {
-			return nil, stream.err
+			return nil, nil, stream.err
 		}
-		return stream.result()
+		final, err := stream.result()
+		return final, events, err
 	default:
 		if !gjson.ParseBytes(attempt.response.bytes).IsObject() {
-			return nil, fmt.Errorf("missing upstream response object")
+			return nil, nil, fmt.Errorf("missing upstream response object")
 		}
-		return attempt.response.bytes, nil
-	}
-}
-
-// deliveryStreamEvents returns the ordered upstream stream payloads for SSE and
-// WebSocket captures. Non-stream HTTP JSON responses omit the field. "[DONE]" is
-// preserved as a JSON string so consumers can verify end markers.
-func deliveryStreamEvents(attempt *Attempt) ([]json.RawMessage, error) {
-	switch attempt.Protocol {
-	case "websocket":
-		var events []json.RawMessage
-		for frame := range payloadFrames(attempt.response) {
-			events = append(events, append(json.RawMessage(nil), frame...))
-		}
-		return events, nil
-	case "sse", "http_sse":
-		var events []json.RawMessage
-		if reason := visitSSE(attempt.response.bytes, func(_ string, event []byte) bool {
-			if bytes.Equal(event, []byte("[DONE]")) {
-				events = append(events, json.RawMessage(`"[DONE]"`))
-				return true
-			}
-			events = append(events, append(json.RawMessage(nil), event...))
-			return true
-		}); reason != "" {
-			return nil, fmt.Errorf("invalid upstream stream: %s", reason)
-		}
-		return events, nil
-	default:
-		return nil, nil
+		return attempt.response.bytes, nil, nil
 	}
 }
 

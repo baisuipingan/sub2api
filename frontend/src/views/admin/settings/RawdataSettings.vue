@@ -1103,7 +1103,9 @@ async function uploadLocalBatch(batch: RawdataBatch) {
   try {
     await stepUp.run(() => rawdataAPI.uploadBatch(batch.id))
     appStore.showSuccess(t('admin.settings.rawdata.uploadQueued', { name: batch.filename }))
-    await refreshStatus()
+    // Always reload local/S3 lists: a fast upload can finish before status ever
+    // shows uploading_batch_id, so refreshStatus alone would keep stale rows.
+    await loadOperations()
   } catch (error) {
     reportActionError(error, 'admin.settings.rawdata.uploadRequestFailed')
   } finally {
@@ -1111,14 +1113,22 @@ async function uploadLocalBatch(batch: RawdataBatch) {
   }
 }
 
-// 只刷新状态（不重新拉文件列表）；正在上传的文件变了说明有文件传完，再刷新列表。
+function uploadActivity(stats: RawdataStatus['stats'] | undefined) {
+  return Boolean(stats?.upload || stats?.uploading_batch_id || stats?.upload_queue?.length)
+}
+
+// 只刷新状态（不重新拉文件列表）；上传活动结束或切换批次时再刷新列表。
 async function refreshStatus() {
-  const previous = status.value?.stats.uploading_batch_id ?? ''
+  const previousId = status.value?.stats.uploading_batch_id ?? ''
+  const previouslyActive = uploadActivity(status.value?.stats)
   try {
     const next = await rawdataAPI.getStatus()
     status.value = next
     s3Capabilities.value = next.s3_capabilities ?? null
-    if (previous && previous !== (next.stats.uploading_batch_id ?? '')) void loadOperations()
+    const nextId = next.stats.uploading_batch_id ?? ''
+    if ((previousId && previousId !== nextId) || (previouslyActive && !uploadActivity(next.stats))) {
+      void loadOperations()
+    }
   } catch {
     // 下一次轮询会重试
   }

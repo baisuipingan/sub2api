@@ -226,27 +226,63 @@ func (a *Attempt) copy(dst *payload, data []byte) {
 	if c.done || c.broken != "" || a.Completion != "" {
 		return
 	}
-	// Check before and after growth so slice doubling cannot overshoot for long.
-	limit := c.snap.MemoryLimitBytes
-	if limit > 0 && c.manager.memory.Load()+int64(len(data)) > limit {
+	oldBytes := int64(cap(dst.bytes)) + int64(cap(dst.ends))*8
+	neededBytes := sliceGrowthReservation(cap(dst.bytes), len(dst.bytes)+len(data), 1)
+	neededFrames := int64(0)
+	if a.Protocol == "websocket" {
+		neededFrames = sliceGrowthReservation(cap(dst.ends), len(dst.ends)+1, 8)
+	}
+	if neededBytes > int64(^uint64(0)>>1)-neededFrames {
 		c.breakLocked("memory_limit")
 		return
 	}
-	oldBytes := cap(dst.bytes)
-	dst.bytes = append(dst.bytes, data...)
-	added := int64(cap(dst.bytes) - oldBytes)
-	if a.Protocol == "websocket" {
-		oldFrames := cap(dst.ends)
-		dst.ends = append(dst.ends, len(dst.bytes))
-		added += int64(cap(dst.ends)-oldFrames) * 8
-	}
-	if added != 0 {
-		c.manager.memory.Add(added)
-		c.record.reserved += added
-	}
-	if limit > 0 && c.manager.memory.Load() > limit {
+	reservation := neededBytes + neededFrames
+	if !c.manager.reserveMemory(reservation, c.snap.MemoryLimitBytes) {
 		c.breakLocked("memory_limit")
+		return
 	}
+	dst.bytes = append(dst.bytes, data...)
+	if a.Protocol == "websocket" {
+		dst.ends = append(dst.ends, len(dst.bytes))
+	}
+	newBytes := int64(cap(dst.bytes)) + int64(cap(dst.ends))*8
+	actualGrowth := newBytes - oldBytes
+	if actualGrowth > reservation {
+		extra := actualGrowth - reservation
+		if !c.manager.reserveMemory(extra, c.snap.MemoryLimitBytes) {
+			c.manager.memory.Add(actualGrowth - reservation)
+			c.record.reserved += actualGrowth
+			c.breakLocked("memory_limit")
+			return
+		}
+	} else {
+		c.manager.releaseMemory(reservation - actualGrowth)
+	}
+	c.record.reserved += actualGrowth
+}
+
+// sliceGrowthReservation claims room for the new backing array while the old
+// array is still live. Doubling the old capacity bounds Go's slice growth and
+// allocatorSlack covers size-class and page rounding.
+func sliceGrowthReservation(oldCapacity, requiredLength, elementBytes int) int64 {
+	if requiredLength <= oldCapacity {
+		return 0
+	}
+	const maxInt64 = int64(^uint64(0) >> 1)
+	oldBytes := int64(oldCapacity) * int64(elementBytes)
+	needed := int64(requiredLength) * int64(elementBytes)
+	if needed <= oldBytes {
+		return 0
+	}
+	target := needed
+	if oldBytes <= maxInt64/2 && oldBytes*2 > target {
+		target = oldBytes * 2
+	}
+	slack := max(int64(64), min(int64(8192), target/4+64))
+	if target > maxInt64-slack {
+		return maxInt64 - oldBytes
+	}
+	return target + slack - oldBytes
 }
 
 func (a *Attempt) update(fn func()) {

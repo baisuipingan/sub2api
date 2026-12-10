@@ -106,15 +106,16 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 				if tc.provider == "openai" {
 					require.Equal(t, tc.want, string(response["response_data"]))
 				}
-				var streamEvents []json.RawMessage
+				var streamEvents []deliveryStreamEvent
 				require.NoError(t, json.Unmarshal(response["stream_events"], &streamEvents))
 				require.Len(t, streamEvents, len(tc.events))
 				for i, event := range tc.events {
+					require.Empty(t, streamEvents[i].Event)
 					if event == "[DONE]" {
-						require.Equal(t, `"[DONE]"`, string(streamEvents[i]))
+						require.Equal(t, `"[DONE]"`, string(streamEvents[i].Data))
 						continue
 					}
-					require.JSONEq(t, event, string(streamEvents[i]))
+					require.JSONEq(t, event, string(streamEvents[i].Data))
 				}
 				if tc.session == "" {
 					require.NotContains(t, row, "session_id")
@@ -138,4 +139,52 @@ func boolInt(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+func TestDeliveryKeepsSSEEventNames(t *testing.T) {
+	// Types live only on event: lines; JSON bodies omit "type" so a lost name
+	// would make assembly and stream_events both fail to identify the event.
+	body := strings.Join([]string{
+		"event: message_start",
+		`data: {"message":{"id":"msg_1","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
+		"",
+		"event: content_block_start",
+		`data: {"index":0,"content_block":{"type":"text","text":""}}`,
+		"",
+		"event: content_block_delta",
+		`data: {"index":0,"delta":{"text":"hi"}}`,
+		"",
+		"event: content_block_stop",
+		`data: {"index":0}`,
+		"",
+		"event: message_delta",
+		`data: {"delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}`,
+		"",
+		"event: message_stop",
+		"data: {}",
+		"",
+		"",
+	}, "\r\n")
+	line, err := encodeDelivery(&record{}, &Attempt{
+		Protocol: "sse",
+		Status:   200,
+		request:  payload{bytes: []byte(`{"model":"claude-opus-5-5","system":"keep"}`)},
+		response: payload{bytes: []byte(body)},
+	})
+	require.NoError(t, err)
+
+	var row deliveryRecord
+	require.NoError(t, json.Unmarshal(line, &row))
+	require.Equal(t, 200, row.StatusCode)
+	require.Len(t, row.Response.StreamEvents, 6)
+	names := make([]string, len(row.Response.StreamEvents))
+	for i, event := range row.Response.StreamEvents {
+		names[i] = event.Event
+		require.NotContains(t, string(event.Data), `"type":"message_`)
+	}
+	require.Equal(t, []string{
+		"message_start", "content_block_start", "content_block_delta",
+		"content_block_stop", "message_delta", "message_stop",
+	}, names)
+	require.JSONEq(t, `{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":1,"output_tokens":1},"stop_reason":"end_turn","stop_sequence":null}`, string(row.Response.Data))
 }
