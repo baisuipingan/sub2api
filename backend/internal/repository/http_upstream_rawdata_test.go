@@ -116,7 +116,7 @@ func TestRawdataHTTPRejectsUnsentExpectBody(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	ctx := manager.Begin(context.Background(), 42, 1, "")
+	ctx := manager.Begin(context.Background(), 42, 1, "client-expect")
 	req, err := rawdata.NewModelRequest(ctx, http.MethodPost, upstream.URL, []byte(`{"model":"gpt-6.2-sol","input":"not sent"}`), "openai", "gpt-6.2-sol")
 	require.NoError(t, err)
 	req.Header.Set("Expect", "100-continue")
