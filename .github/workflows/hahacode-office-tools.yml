@@ -1,4 +1,4 @@
-name: HaHaCode Release
+name: HaHaCode Office Tools Image
 
 on:
   workflow_dispatch:
@@ -8,21 +8,15 @@ on:
         required: true
         type: string
         default: '1'
-      office_tools:
-        description: Publish the companion office tools image
-        required: true
-        type: boolean
-        default: true
 
 concurrency:
-  group: hahacode-release
+  group: hahacode-office-tools
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  APP_IMAGE: ghcr.io/baisuipingan/hahacode-sub2api
   OFFICE_IMAGE: ghcr.io/baisuipingan/hahacode-office-tools
 
 jobs:
@@ -85,93 +79,8 @@ jobs:
             printf 'schema_epoch=%s\n' "$epoch"
             printf 'database_rollback=%s\n' "$policy"
           } >> "$GITHUB_OUTPUT"
-      - name: Check deployment and rollback handling
-        run: bash deploy/tests/hahacode-release-test.sh
-
-  app:
-    needs: metadata
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.metadata.outputs.source_commit }}
-          persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and publish HaHaCode
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ env.APP_IMAGE }}:${{ needs.metadata.outputs.version }}
-            ${{ env.APP_IMAGE }}:sha-${{ needs.metadata.outputs.short_commit }}
-          build-args: |
-            VERSION=${{ needs.metadata.outputs.version }}
-            COMMIT=${{ needs.metadata.outputs.source_commit }}
-            BUILD_TYPE=managed-image
-            GOPROXY=https://proxy.golang.org,direct
-            GOSUMDB=sum.golang.org
-            NPM_CONFIG_REGISTRY=https://registry.npmjs.org
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.title=HaHaCode Sub2API
-            org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
-            org.opencontainers.image.revision=${{ needs.metadata.outputs.source_commit }}
-            io.hahacode.build.type=fork
-            io.hahacode.upstream.version=${{ needs.metadata.outputs.upstream }}
-            io.hahacode.upstream.commit=${{ needs.metadata.outputs.upstream_commit }}
-            io.hahacode.database.schema-epoch=${{ needs.metadata.outputs.schema_epoch }}
-            io.hahacode.database.rollback=${{ needs.metadata.outputs.database_rollback }}
-          cache-from: type=gha,scope=hahacode-app
-          cache-to: type=gha,scope=hahacode-app,mode=min
-      - name: Verify version and metadata from the published digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          VERSION: ${{ needs.metadata.outputs.version }}
-          SOURCE_COMMIT: ${{ needs.metadata.outputs.source_commit }}
-          UPSTREAM: ${{ needs.metadata.outputs.upstream }}
-          UPSTREAM_COMMIT: ${{ needs.metadata.outputs.upstream_commit }}
-          SCHEMA_EPOCH: ${{ needs.metadata.outputs.schema_epoch }}
-          DATABASE_ROLLBACK: ${{ needs.metadata.outputs.database_rollback }}
-        run: |
-          set -euo pipefail
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          image="$APP_IMAGE@$DIGEST"
-          docker pull --platform linux/amd64 "$image"
-          actual="$(docker run --rm --network none --entrypoint /app/sub2api "$image" --version 2>&1)"
-          [[ "$actual" == *"Sub2API $VERSION (commit: $SOURCE_COMMIT,"* ]]
-          check_label() {
-            [[ "$(docker image inspect --format "{{index .Config.Labels \"$1\"}}" "$image")" == "$2" ]]
-          }
-          check_label org.opencontainers.image.version "$VERSION"
-          check_label org.opencontainers.image.revision "$SOURCE_COMMIT"
-          check_label io.hahacode.build.type fork
-          check_label io.hahacode.upstream.version "$UPSTREAM"
-          check_label io.hahacode.upstream.commit "$UPSTREAM_COMMIT"
-          check_label io.hahacode.database.schema-epoch "$SCHEMA_EPOCH"
-          check_label io.hahacode.database.rollback "$DATABASE_ROLLBACK"
-
-          {
-            printf '## HaHaCode application %s\n\n' "$VERSION"
-            printf 'Verified deployment image \x60%s\x60\n\n' "$image"
-            printf 'Source commit \x60%s\x60\n\n' "$SOURCE_COMMIT"
-            printf 'Upstream \x60%s\x60, schema epoch \x60%s\x60, rollback policy \x60%s\x60\n' "$UPSTREAM" "$SCHEMA_EPOCH" "$DATABASE_ROLLBACK"
-          } >> "$GITHUB_STEP_SUMMARY"
 
   office-tools:
-    if: inputs.office_tools
     needs: metadata
     runs-on: ubuntu-latest
     timeout-minutes: 30

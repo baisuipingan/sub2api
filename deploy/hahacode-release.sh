@@ -194,6 +194,20 @@ for backup in backups[keep:]:
     if env.is_file() and not env.is_symlink():
         env.unlink()
     print(f"[hahacode-release] rotated backup {backup.name}", file=sys.stderr)
+
+# Env copies are normally removed together with their dump above. Copies whose
+# dump is already gone would otherwise stay forever, and each holds full
+# secrets, so apply the same grace period and record protection to them.
+dumps = {path.name[:-len(".dump.gz")] for path in (root / "backups").glob("hahacode-*.dump.gz")}
+for env in sorted((root / "env").glob("hahacode-*.env")):
+    if (env.is_symlink() or not env.is_file()
+            or not re.fullmatch(r"hahacode-\d{8}T\d{6}Z-\d+\.env", env.name)):
+        continue
+    if (env.name[:-len(".env")] in dumps or env.resolve() in protected
+            or env.stat().st_mtime >= cutoff):
+        continue
+    env.unlink()
+    print(f"[hahacode-release] rotated orphan env backup {env.name}", file=sys.stderr)
 PY
 }
 

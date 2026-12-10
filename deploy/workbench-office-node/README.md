@@ -6,7 +6,7 @@
 
 ## 启动第一台或新增节点
 
-1. 将此目录中的 `compose.yml` 放到 Linux AMD64 算力机。打开同版本的 GitHub Actions **HaHaCode Release**，在办公工具作业成功后，将摘要中的完整 `ghcr.io/baisuipingan/hahacode-office-tools@sha256:…` 引用填入节点 `.env` 的 `OFFICE_TOOLS_IMAGE`。以 `openssl rand -hex 32` 生成节点自己的 `OFFICE_TOOLS_TOKEN`，然后设置 `OFFICE_TOOLS_STORAGE_ORIGINS`。
+1. 将此目录中的 `compose.yml` 放到 Linux AMD64 算力机。运行 GitHub Actions **HaHaCode Office Tools Image**（序号与应用版本一致），成功后，将摘要中的完整 `ghcr.io/baisuipingan/hahacode-office-tools@sha256:…` 引用填入节点 `.env` 的 `OFFICE_TOOLS_IMAGE`。以 `openssl rand -hex 32` 生成节点自己的 `OFFICE_TOOLS_TOKEN`，然后设置 `OFFICE_TOOLS_STORAGE_ORIGINS`。
 2. 存在多个签名域名时用逗号分隔。如果 S3 使用路径寻址，R2 的常见值是 `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`。若实际签名使用带桶名的主机名，填实际来源。从不同存储桶读取引用素材时，也加入其实际签名来源。
 3. 使用有读取权限的凭据登录 GHCR，执行 `docker compose pull office-tools`，再执行 `docker compose up -d --no-build --pull never office-tools`。同版本的多个节点可以使用同一个镜像摘要。
 4. 在 Sub2API 的「工作台管理 → 算力节点」登记地址和令牌，测试连接后启用。内网可用 HTTP。跨供应商机器可登记公网 HTTPS 域名，或登记使用受信证书且证书覆盖该地址的 HTTPS IP。
