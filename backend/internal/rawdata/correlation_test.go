@@ -53,7 +53,7 @@ func TestCaptureKeepsAnyUpstreamResponseID(t *testing.T) {
 		{"with\ttab", "with\ttab"},
 		{"bad\nvalue", "bad\nvalue"},
 	} {
-		ctx := m.Begin(t.Context(), 12, 9, "")
+		ctx := m.Begin(t.Context(), 12, 9, "test-request")
 		attempt := Start(ctx, "openai", "gpt-6-astra", "websocket", "upstream")
 		SetTurnResponseID(ctx, tc.in)
 		if attempt == nil || attempt.ResponseID != tc.want {

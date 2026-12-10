@@ -187,6 +187,10 @@ func (c *capture) finish() {
 		c.manager.drop("final_model_excluded")
 	case !c.manager.accepts(c.snap.Version):
 		c.manager.drop("config_changed")
+	case entry.RequestID == "":
+		// Records without a client request ID are ignored, not saved; the drop
+		// counter (Stats().Dropped["missing_request_id"]) shows how many.
+		c.manager.drop("missing_request_id")
 	default:
 		if c.manager.submit(queuedRecord{entry, c.snap.Config}) {
 			return

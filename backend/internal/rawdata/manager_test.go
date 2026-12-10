@@ -56,20 +56,20 @@ func TestCaptureScopeBatchAndPreservesOriginalBody(t *testing.T) {
 	cfg := testConfig()
 	manager.Configure(cfg)
 	base := context.Background()
-	if ctx := manager.Begin(base, 12, 10, ""); ctx != base {
+	if ctx := manager.Begin(base, 12, 10, "test-request"); ctx != base {
 		t.Fatal("unlisted user was admitted")
 	}
-	if ctx := manager.Begin(base, 17, 9, ""); ctx != base {
+	if ctx := manager.Begin(base, 17, 9, "test-request"); ctx != base {
 		t.Fatal("unlisted group was admitted")
 	}
-	ctx := manager.Begin(base, 15, 9, "")
+	ctx := manager.Begin(base, 15, 9, "test-request")
 	sendAttempt(ctx, "claude", "unlisted", "{\"will\":\"not be included\"}", "{}")
 	request := "{ \"model\": \"gpt-6-astra\", \"input\": \"中文<&>\", \"decimal\": 1.2300 }\r\n"
 	response := "{\n\"usage\": { \"input_tokens\": 3 }, \"signature\": \"vendor-opaque-signature\"\n}"
 	sendAttempt(ctx, "openai", "gpt-6-astra", request, response)
 	Finish(ctx)
 
-	ctx = manager.Begin(base, 12, 9, "")
+	ctx = manager.Begin(base, 12, 9, "test-request")
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
 	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 2 })
@@ -176,7 +176,7 @@ func TestCaptureArchivesRecordLargerThanRotationThreshold(t *testing.T) {
 	manager := testManager(t, dir, nil)
 	manager.Configure(testConfig())
 
-	ctx := manager.Begin(t.Context(), 12, 9, "")
+	ctx := manager.Begin(t.Context(), 12, 9, "test-request")
 	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
 	attempt.Request([]byte("{}"))
 	attempt.RequestEnd()
@@ -210,7 +210,7 @@ func TestCaptureRejectsIncompleteStreamsAndPreservesCompleteBodies(t *testing.T)
 			"data: {\"type\":\"response.completed\"}\n\n",
 		"data: {\"type\":\"response.completed\",\"image\":\"data:image/png;base64,iVBORw0KGgo=\"}\n\n",
 	} {
-		ctx := manager.Begin(context.Background(), 12, 9, "")
+		ctx := manager.Begin(context.Background(), 12, 9, "test-request")
 		attempt := Start(ctx, "openai", "gpt-6-astra", "sse", "upstream_http_entity")
 		attempt.Request([]byte(`{"input":"check task-management-service and Bearer token"}`))
 		attempt.RequestEnd()
@@ -231,7 +231,7 @@ func TestCaptureDropsUpstreamErrorsAndKeepsFailoverSuccess(t *testing.T) {
 	manager.Configure(cfg)
 
 	// 1. 纯 429 报错 -> 按 upstream_error 丢弃
-	ctx1 := manager.Begin(context.Background(), 12, 9, "")
+	ctx1 := manager.Begin(context.Background(), 12, 9, "test-request")
 	a1 := Start(ctx1, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
 	a1.Request([]byte(`{"model":"gpt-6-astra"}`))
 	a1.RequestEnd()
@@ -240,7 +240,7 @@ func TestCaptureDropsUpstreamErrorsAndKeepsFailoverSuccess(t *testing.T) {
 	Finish(ctx1)
 
 	// 2. 传输层失败（Response 为空）-> 按 upstream_error 丢弃
-	ctx2 := manager.Begin(context.Background(), 12, 9, "")
+	ctx2 := manager.Begin(context.Background(), 12, 9, "test-request")
 	a2 := Start(ctx2, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
 	a2.Request([]byte(`{"model":"gpt-6-astra"}`))
 	a2.RequestEnd()
@@ -248,7 +248,7 @@ func TestCaptureDropsUpstreamErrorsAndKeepsFailoverSuccess(t *testing.T) {
 	Finish(ctx2)
 
 	// 3. SSE 返回 response.failed -> 按 upstream_error 丢弃
-	ctx3 := manager.Begin(context.Background(), 12, 9, "")
+	ctx3 := manager.Begin(context.Background(), 12, 9, "test-request")
 	a3 := Start(ctx3, "openai", "gpt-6-astra", "sse", "upstream_http_entity")
 	a3.Request([]byte(`{"model":"gpt-6-astra","stream":true}`))
 	a3.RequestEnd()
@@ -257,7 +257,7 @@ func TestCaptureDropsUpstreamErrorsAndKeepsFailoverSuccess(t *testing.T) {
 	Finish(ctx3)
 
 	// 4. 故障切换（第 1 次 502，第 2 次 200 成功）-> 仅保存成功的第 2 次
-	ctx4 := manager.Begin(context.Background(), 12, 9, "")
+	ctx4 := manager.Begin(context.Background(), 12, 9, "test-request")
 	failAttempt := Start(ctx4, "openai", "gpt-6-astra", "http_entity", "upstream_http_entity")
 	failAttempt.Request([]byte(`{"model":"gpt-6-astra"}`))
 	failAttempt.RequestEnd()
@@ -299,22 +299,22 @@ func TestCaptureConfigChangeInvalidatesOldSamples(t *testing.T) {
 	cfg := testConfig()
 	manager.Configure(cfg)
 	base := context.Background()
-	ctx := manager.Begin(base, 12, 9, "")
+	ctx := manager.Begin(base, 12, 9, "test-request")
 	sendAttempt(ctx, "openai", "gpt-6-astra", "{}", "{}")
 	cfg.Version++
 	cfg.UserIDs = []int64{10}
 	manager.Configure(cfg)
 	Finish(ctx)
 	manager.Configure(testConfig())
-	if manager.Begin(base, 12, 9, "") != base || manager.Stats().Dropped["config_changed"] != 1 {
+	if manager.Begin(base, 12, 9, "test-request") != base || manager.Stats().Dropped["config_changed"] != 1 {
 		t.Fatal("an old scope remained active")
 	}
 	manager.Suspend()
-	if manager.Begin(base, 12, 10, "") != base {
+	if manager.Begin(base, 12, 10, "test-request") != base {
 		t.Fatal("a suspended scope admitted traffic")
 	}
 	manager.Configure(cfg)
-	resumed := manager.Begin(base, 12, 10, "")
+	resumed := manager.Begin(base, 12, 10, "test-request")
 	if resumed == base {
 		t.Fatal("successful same-version reload did not resume capture")
 	}
@@ -327,7 +327,7 @@ func TestCaptureScopeChangeSealsOpenBatch(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
 	manager.Configure(cfg)
-	call := manager.Begin(context.Background(), 12, 9, "")
+	call := manager.Begin(context.Background(), 12, 9, "test-request")
 	sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
 	Finish(call)
 	waitUntil(t, func() bool {
@@ -368,7 +368,7 @@ func TestCaptureStopSealsOpenBatch(t *testing.T) {
 				cfg.StaleAfter = 300 * time.Millisecond
 			}
 			manager.Configure(cfg)
-			call := manager.Begin(context.Background(), 12, 9, "")
+			call := manager.Begin(context.Background(), 12, 9, "test-request")
 			sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
 			Finish(call)
 			waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
@@ -380,7 +380,7 @@ func TestCaptureStopSealsOpenBatch(t *testing.T) {
 			if batch := manager.Batches()[0]; batch.Records != 1 {
 				t.Fatalf("sealed batch has %d records, want 1", batch.Records)
 			}
-			if ctx := manager.Begin(context.Background(), 12, 9, ""); Active(ctx) {
+			if ctx := manager.Begin(context.Background(), 12, 9, "test-request"); Active(ctx) {
 				t.Fatal("stopped capture admitted new traffic")
 			}
 			if dropped := manager.Stats().Dropped["config_changed"]; dropped != 0 {
@@ -397,7 +397,7 @@ func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	cfg.RecordsPerFile = 1
 	cfg.Destination = "original"
 	manager.Configure(cfg)
-	call := manager.Begin(context.Background(), 12, 9, "")
+	call := manager.Begin(context.Background(), 12, 9, "test-request")
 	sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
 	Finish(call)
 	waitUntil(t, func() bool { return manager.Stats().Saved == 1 })
@@ -460,7 +460,7 @@ func TestCollectorDoesNotAllocateWhenDisabledOrOutOfScope(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	ctx := context.Background()
 	check := func() {
-		if value := manager.Begin(ctx, 99, 99, ""); value != ctx {
+		if value := manager.Begin(ctx, 99, 99, "test-request"); value != ctx {
 			t.Fatal("unexpectedly entered the collection path")
 		}
 	}
@@ -484,7 +484,7 @@ func TestSpoolRefusesSecondWriterAndDoesNotRecoverCorruptFile(t *testing.T) {
 	cfg := testConfig()
 	cfg.RecordsPerFile = 1
 	manager.Configure(cfg)
-	call := manager.Begin(context.Background(), 12, 9, "")
+	call := manager.Begin(context.Background(), 12, 9, "test-request")
 	sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
 	Finish(call)
 	waitUntil(t, func() bool { return manager.Stats().Saved == 1 })
@@ -523,7 +523,7 @@ func TestS3FailureKeepsBatchAndLeavesOtherCapturesAvailable(t *testing.T) {
 	cfg.Destination = "s3"
 	manager.Configure(cfg)
 	collect := func() {
-		call := manager.Begin(context.Background(), 12, 9, "")
+		call := manager.Begin(context.Background(), 12, 9, "test-request")
 		sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
 		Finish(call)
 	}
@@ -547,20 +547,20 @@ func BenchmarkCaptureAdmission(b *testing.B) {
 	b.Run("disabled", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			manager.Begin(ctx, 12, 9, "")
+			manager.Begin(ctx, 12, 9, "test-request")
 		}
 	})
 	manager.Configure(testConfig())
 	b.Run("group_miss", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			manager.Begin(ctx, 13, 9, "")
+			manager.Begin(ctx, 13, 9, "test-request")
 		}
 	})
 	b.Run("user_miss", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			manager.Begin(ctx, 12, 10, "")
+			manager.Begin(ctx, 12, 10, "test-request")
 		}
 	})
 }
@@ -569,7 +569,7 @@ func TestUnlistedModelsDoNotStartCaptures(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	manager.Configure(testConfig())
 	for range 32 {
-		call := manager.Begin(context.Background(), 12, 9, "")
+		call := manager.Begin(context.Background(), 12, 9, "test-request")
 		if Start(call, "openai", "unlisted", "http", "upstream") != nil {
 			t.Fatal("unlisted model entered capture")
 		}
@@ -578,7 +578,7 @@ func TestUnlistedModelsDoNotStartCaptures(t *testing.T) {
 	if got := manager.Stats().Active; got != 0 {
 		t.Fatalf("unlisted calls started %d captures", got)
 	}
-	call := manager.Begin(context.Background(), 12, 9, "")
+	call := manager.Begin(context.Background(), 12, 9, "test-request")
 	attempt := Start(call, "openai", "gpt-6-astra", "http", "upstream")
 	if attempt == nil || manager.Stats().Active != 1 {
 		t.Fatal("listed model did not start a capture")
@@ -597,7 +597,7 @@ func TestCaptureArchivesConcurrentCallsBeyondPreviousLimits(t *testing.T) {
 	manager.Configure(config)
 	calls := make([]context.Context, concurrentCalls)
 	for i := range calls {
-		ctx := manager.Begin(t.Context(), 12, 9, "")
+		ctx := manager.Begin(t.Context(), 12, 9, "test-request")
 		calls[i] = ctx
 		attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
 		if attempt == nil {
@@ -642,7 +642,7 @@ func TestManagerFlushAndGracefulCloseSavesOpenBatch(t *testing.T) {
 	manager.Configure(cfg)
 
 	recordOne := func() {
-		call := manager.Begin(context.Background(), 12, 9, "")
+		call := manager.Begin(context.Background(), 12, 9, "test-request")
 		attempt := Start(call, "openai", "gpt-6-astra", "http", "upstream")
 		if attempt == nil {
 			t.Fatal("expected attempt")
@@ -708,7 +708,7 @@ func TestGracefulCloseWaitsForEachAuthorizedModelBatch(t *testing.T) {
 	for _, model := range []struct{ provider, name string }{
 		{"openai", "gpt-6-astra"}, {"gemini", "gemini-4-carbon"},
 	} {
-		ctx := manager.Begin(t.Context(), 12, 9, "")
+		ctx := manager.Begin(t.Context(), 12, 9, "test-request")
 		sendAttempt(ctx, model.provider, model.name, "{}", "{}")
 		Finish(ctx)
 	}
@@ -750,7 +750,7 @@ func TestManagerZipArchiveWritesIndividualJSONFiles(t *testing.T) {
 	manager.Configure(cfg)
 
 	for i := range 2 {
-		call := manager.Begin(context.Background(), 12, 9, "")
+		call := manager.Begin(context.Background(), 12, 9, "test-request")
 		attempt := Start(call, "openai", "gpt-6-astra", "http", "upstream_http_entity")
 		if attempt == nil {
 			t.Fatalf("attempt %d unexpectedly nil", i)

@@ -36,7 +36,7 @@ func TestCompleteBodiesWithCredentialFieldsAreArchived(t *testing.T) {
 			cfg := testConfig()
 			cfg.ArchiveFormat = "jsonl"
 			manager.Configure(cfg)
-			ctx := manager.Begin(t.Context(), 12, 9, "")
+			ctx := manager.Begin(t.Context(), 12, 9, "test-request")
 			attempt := Start(ctx, "openai", "gpt-6-astra", test.protocol, "upstream")
 			if attempt == nil {
 				t.Fatal("capture not admitted")
