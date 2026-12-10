@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -30,6 +31,12 @@ type Stats struct {
 	UploadingBatchID   string            `json:"uploading_batch_id,omitempty"`
 	Uploaded           int               `json:"uploaded"`
 	LastUploadError    string            `json:"last_upload_error,omitempty"`
+	// Upload describes the batch this node is uploading right now.
+	Upload *UploadProgress `json:"upload,omitempty"`
+	// UploadQueue lists batches an operator asked to upload, in order.
+	UploadQueue []string `json:"upload_queue,omitempty"`
+	// UploadErrors holds the last failure reason per batch until it uploads.
+	UploadErrors map[string]string `json:"upload_errors,omitempty"`
 }
 
 type queuedRecord struct {
@@ -55,12 +62,16 @@ type Manager struct {
 	flushCh     chan chan bool
 	uploadWake  chan struct{}
 
-	controlMu       sync.Mutex // serializes configuration installation and the batch commit
-	drainAuthorized bool       // the capture lease was valid when admission closed
-	submitMu        sync.Mutex
-	uploadMu        sync.Mutex
-	uploadCancel    context.CancelFunc
-	uploadingBatch  string
+	controlMu      sync.Mutex // serializes configuration installation and the batch commit
+	submitMu       sync.Mutex
+	uploadMu       sync.Mutex
+	uploadCancel   context.CancelFunc
+	uploadingBatch string
+	// The following are guarded by uploadMu.
+	uploadingManual bool
+	uploadProgress  *uploadProgress
+	manualUploads   []string
+	uploadErrors    map[string]string
 	spool           *spool
 	upload          Uploader
 	uploadError     atomic.Bool
@@ -77,7 +88,7 @@ func New(dir string, sink Uploader) *Manager {
 		ctx: ctx, cancel: cancel, queueReady: make(chan struct{}, 1),
 		done: make(chan struct{}), captureDone: make(chan struct{}), wake: make(chan struct{}, 1),
 		flushCh:    make(chan chan bool, 1),
-		uploadWake: make(chan struct{}, 1), upload: sink,
+		uploadWake: make(chan struct{}, 1), upload: sink, uploadErrors: make(map[string]string),
 	}
 	m.spool, _ = openSpool(dir)
 	if m.spool == nil {
@@ -146,8 +157,14 @@ func (m *Manager) Configure(cfg Config) {
 	m.config.Store(version)
 	m.suspended.Store(false)
 	m.controlMu.Unlock()
-	if version.PauseUpload || current != nil && current.Destination != version.Destination {
-		m.stopUpload()
+	switch {
+	case current != nil && current.Destination != version.Destination:
+		// Manual requests were made for the previous destination.
+		m.stopUpload(true)
+		m.clearManualUploads()
+	case version.PauseUpload:
+		// Pausing only governs automatic uploads; a manual upload keeps going.
+		m.stopUpload(false)
 	}
 	signal(m.wake)
 	signal(m.uploadWake)
@@ -158,15 +175,15 @@ func (m *Manager) Suspend() {
 		m.controlMu.Lock()
 		m.suspended.Store(true)
 		m.controlMu.Unlock()
-		m.stopUpload()
+		m.stopUpload(true)
 		signal(m.wake)
 	}
 }
 
-func (m *Manager) stopUpload() {
+func (m *Manager) stopUpload(includeManual bool) {
 	m.uploadMu.Lock()
 	defer m.uploadMu.Unlock()
-	if m.uploadCancel != nil {
+	if m.uploadCancel != nil && (includeManual || !m.uploadingManual) {
 		m.uploadCancel()
 	}
 }
@@ -187,13 +204,20 @@ func (m *Manager) release(record *record) {
 	record.reserved = 0
 }
 
-func (m *Manager) drop(reason string) {
+func (m *Manager) drop(reason string) { m.dropRecords(reason, 1) }
+
+// dropRecords counts lost records. Drop counters are in records, so losing an
+// open batch adds every record it held, not one event.
+func (m *Manager) dropRecords(reason string, records int) {
+	if records <= 0 {
+		return
+	}
 	v, ok := m.drops.Load(reason)
 	if !ok {
 		v, _ = m.drops.LoadOrStore(reason, new(atomic.Uint64))
 	}
 	if counter, ok := v.(*atomic.Uint64); ok {
-		counter.Add(1)
+		counter.Add(uint64(records))
 	}
 }
 
@@ -216,12 +240,20 @@ func (m *Manager) Stats() Stats {
 		s.SpoolBytes, s.OpenRecords, s.Pending, s.Uploaded, s.OpenRecordsByModel = m.spool.stats()
 		s.CleanupFailures = m.spool.cleanupFailures.Load()
 	}
-	if m.uploadError.Load() {
-		s.LastUploadError = "upload_failed"
-	}
 	m.uploadMu.Lock()
 	s.UploadingBatchID = m.uploadingBatch
+	if m.uploadProgress != nil {
+		progress := m.uploadProgress.snapshot()
+		s.Upload = &progress
+	}
+	s.UploadQueue = slices.Clone(m.manualUploads)
+	if len(m.uploadErrors) > 0 {
+		s.UploadErrors = maps.Clone(m.uploadErrors)
+	}
 	m.uploadMu.Unlock()
+	if m.uploadError.Load() || len(s.UploadErrors) > 0 {
+		s.LastUploadError = "upload_failed"
+	}
 	return s
 }
 
@@ -283,9 +315,6 @@ func (m *Manager) Close() {
 	}
 	m.controlMu.Lock()
 	first := !m.closed.Swap(true)
-	if first {
-		m.drainAuthorized = !m.suspended.Load() && m.config.Load().valid()
-	}
 	m.controlMu.Unlock()
 	if first {
 		m.submitMu.Lock()
@@ -396,10 +425,10 @@ func (m *Manager) run() {
 
 func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 	defer m.release(&item.record)
-	if !m.canConsume(item.config.Version) {
-		m.drop("config_changed")
-		return
-	}
+	// A queued record was fully captured under its own version's scope, so it
+	// is written even if capture has since been suspended, disabled, its lease
+	// has lapsed, or a newer configuration applies. Those states only stop new
+	// captures and uploads.
 	if m.spool.fault.Load() {
 		m.drop("spool_write")
 		return
@@ -470,7 +499,8 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 			open[model] = writer
 		}
 		if err := writer.append(&part, size, delivery); err != nil {
-			m.drop("spool_write")
+			// The batch's earlier records are lost along with this one.
+			m.dropRecords("spool_write", writer.Records+1)
 			if item.config.ArchiveFormat == "jsonl" {
 				writer.preservePartial()
 			} else {
@@ -487,16 +517,6 @@ func (m *Manager) consume(open map[string]*batchWriter, item *queuedRecord) {
 	}
 }
 
-func (m *Manager) canConsume(version int64) bool {
-	m.controlMu.Lock()
-	defer m.controlMu.Unlock()
-	if !m.closed.Load() {
-		return m.accepts(version)
-	}
-	cfg := m.config.Load()
-	return m.drainAuthorized && !m.suspended.Load() && cfg != nil && cfg.Version == version
-}
-
 func (m *Manager) finishBatch(writer *batchWriter) bool {
 	if err := writer.prepare(); err != nil {
 		if writer.config.ArchiveFormat == "jsonl" {
@@ -504,35 +524,19 @@ func (m *Manager) finishBatch(writer *batchWriter) bool {
 		} else {
 			writer.abort()
 		}
-		m.drop("spool_write")
+		m.dropRecords("spool_write", writer.Records)
 		return false
 	}
+	// An open batch is always sealed under the configuration it was captured
+	// with. A scope change, suspension, disabled capture or lapsed lease only
+	// governs what is captured and uploaded from now on; the sealed batch keeps
+	// its original destination and uploads once that destination is active.
 	m.controlMu.Lock()
-	var allowed bool
-	if m.closed.Load() {
-		cur := m.config.Load()
-		allowed = m.drainAuthorized && !m.suspended.Load() && cur != nil &&
-			(cur.Version == writer.Version || (cur.Version > writer.Version && writer.sameScope(cur)))
-	} else {
-		allowed = m.accepts(writer.Version)
-		if !allowed {
-			next := m.config.Load()
-			allowed = !m.suspended.Load() && !m.closed.Load() && next != nil && next.Version > writer.Version &&
-				(next.until.IsZero() || time.Now().Before(next.until)) && writer.sameScope(next)
-		}
-	}
-	var err error
-	if allowed {
-		err = writer.publish()
-	}
+	err := writer.publish()
 	m.controlMu.Unlock()
-	if !allowed || err != nil {
+	if err != nil {
 		writer.abort()
-		if err != nil {
-			m.drop("spool_write")
-		} else {
-			m.drop("config_changed")
-		}
+		m.dropRecords("spool_write", writer.Records)
 		return false
 	}
 	m.saved.Add(uint64(writer.Records))
@@ -551,27 +555,37 @@ func (m *Manager) runUpload() {
 		case <-m.uploadWake:
 		case <-ticker.C:
 		}
-		cfg := m.config.Load()
-		if cfg == nil || cfg.PauseUpload || cfg.Destination == "" || m.suspended.Load() ||
-			!cfg.until.IsZero() && time.Now().After(cfg.until) {
-			continue
-		}
-		for _, id := range m.spool.uploadable(cfg.Destination) {
-			state := retries[id]
-			if state.rejectedVersion == cfg.Version || time.Now().Before(state.until) {
-				continue
-			}
-			err := m.uploadBatch(id, cfg)
-			if errors.Is(err, errUploadPaused) || m.ctx.Err() != nil {
+		// Manual requests go first, one batch at a time, then automatic uploads.
+		// A batch in backoff or rejected for this version is skipped automatically
+		// but can still be uploaded manually.
+		for m.ctx.Err() == nil {
+			cfg := m.config.Load()
+			if !m.uploadReady(cfg) {
 				break
 			}
-			if err == nil || errors.Is(err, os.ErrNotExist) {
+			id, manual := m.nextManualUpload()
+			if !manual {
+				if id = m.nextAutomaticUpload(cfg, retries); id == "" {
+					break
+				}
+			}
+			err := m.uploadBatch(id, cfg, manual)
+			if errors.Is(err, errUploadPaused) {
+				if manual {
+					m.requeueManualUpload(id, cfg.Destination)
+				}
+				break
+			}
+			if m.ctx.Err() != nil {
+				break
+			}
+			if err == nil || errors.Is(err, os.ErrNotExist) && !m.spool.exists(id) {
 				delete(retries, id)
 				m.spool.expire(time.Now())
 				signal(m.wake)
 				continue
 			}
-			m.uploadError.Store(true)
+			state := retries[id]
 			if errors.Is(err, ErrUploadRejected) {
 				state.rejectedVersion = cfg.Version
 			} else {
@@ -584,8 +598,27 @@ func (m *Manager) runUpload() {
 				delete(retries, id)
 			}
 		}
+		m.pruneUploadErrors()
 		m.uploadError.Store(len(retries) != 0)
 	}
+}
+
+func (m *Manager) uploadReady(cfg *snapshot) bool {
+	return cfg != nil && cfg.Destination != "" && !m.suspended.Load() &&
+		(cfg.until.IsZero() || !time.Now().After(cfg.until))
+}
+
+func (m *Manager) nextAutomaticUpload(cfg *snapshot, retries map[string]retry) string {
+	if cfg.PauseUpload {
+		return ""
+	}
+	now := time.Now()
+	for _, id := range m.spool.uploadable(cfg.Destination) {
+		if state := retries[id]; state.rejectedVersion != cfg.Version && !now.Before(state.until) {
+			return id
+		}
+	}
+	return ""
 }
 
 type retry struct {
@@ -599,35 +632,52 @@ var ErrUploadRejected = errors.New("rawdata storage rejected upload")
 
 var errUploadPaused = errors.New("rawdata uploads paused")
 
-func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
+// uploadBatch uploads one batch. An automatic upload goes to the batch's own
+// destination. A manual upload goes to the current destination, so it also
+// covers batches captured in local mode or for an earlier destination, and it
+// ignores the automatic-upload pause.
+func (m *Manager) uploadBatch(id string, cfg *snapshot, manual bool) error {
 	batch, dataPath, err := m.spool.retain(id)
 	if err != nil {
 		return err
 	}
 	defer m.spool.unretain(id)
+	if batch.Status == "uploaded" {
+		return nil
+	}
+	destination := batch.Destination
+	if manual {
+		destination = cfg.Destination
+	}
 	m.uploadMu.Lock()
 	current := m.config.Load()
-	if current == nil || current.PauseUpload || current.Destination != cfg.Destination ||
-		m.suspended.Load() || !current.until.IsZero() && time.Now().After(current.until) {
+	if !m.uploadReady(current) || current.Destination != cfg.Destination || destination != current.Destination ||
+		!manual && current.PauseUpload {
 		m.uploadMu.Unlock()
 		return errUploadPaused
 	}
+	progress := newUploadProgress(id, batch.Bytes, manual)
 	// Large multipart uploads need enough time on slower uplinks.
-	ctx, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
+	ctx, cancel := context.WithTimeout(WithUploadProgress(m.ctx, progress.set), 6*time.Hour)
 	m.uploadCancel = cancel
 	m.uploadingBatch = id
+	m.uploadingManual = manual
+	m.uploadProgress = progress
 	m.uploadMu.Unlock()
 	defer func() {
 		cancel()
 		m.uploadMu.Lock()
 		m.uploadCancel = nil
 		m.uploadingBatch = ""
+		m.uploadingManual = false
+		m.uploadProgress = nil
 		m.uploadMu.Unlock()
 	}()
 	started := time.Now()
 	queueAge := max(time.Duration(0), started.Sub(batch.SealedAt))
-	slog.Info("rawdata.upload_started", "batch_id", id, "bytes", batch.Bytes, "sealed_age_ms", queueAge.Milliseconds())
-	if err := m.upload(ctx, batch.Destination, batch.RemoteName(), dataPath, batch.Checksum); err != nil {
+	slog.Info("rawdata.upload_started", "batch_id", id, "bytes", batch.Bytes, "manual", manual,
+		"sealed_age_ms", queueAge.Milliseconds())
+	if err := m.upload(ctx, destination, batch.RemoteName(), dataPath, batch.Checksum); err != nil {
 		reason := "upload_failed"
 		switch {
 		case m.ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled):
@@ -637,14 +687,21 @@ func (m *Manager) uploadBatch(id string, cfg *snapshot) error {
 		case errors.Is(err, ErrUploadRejected):
 			reason = "store_rejected"
 		}
-		slog.Warn("rawdata.upload_failed", "batch_id", id, "bytes", batch.Bytes,
+		slog.Warn("rawdata.upload_failed", "batch_id", id, "bytes", batch.Bytes, "manual", manual,
 			"duration_ms", time.Since(started).Milliseconds(), "reason", reason)
+		// An automatic upload cancelled by a pause resumes on its own; a
+		// cancelled manual upload has to be requested again, so show it.
+		if reason != "cancelled" || manual {
+			m.setUploadError(id, reason)
+		}
 		return err
 	}
 	if err := m.spool.markUploaded(id); err != nil {
 		slog.Warn("rawdata.upload_confirmation_failed", "batch_id", id)
+		m.setUploadError(id, "confirmation_failed")
 		return err
 	}
+	m.setUploadError(id, "")
 	slog.Info("rawdata.upload_completed", "batch_id", id, "bytes", batch.Bytes, "duration_ms", time.Since(started).Milliseconds())
 	return nil
 }

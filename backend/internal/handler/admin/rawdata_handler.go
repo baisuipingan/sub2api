@@ -166,6 +166,23 @@ func (h *RawdataHandler) FlushBatch(c *gin.Context) {
 	response.Success(c, gin.H{"flushed": flushed})
 }
 
+// UploadBatch 把本机一个采集文件加入手动上传队列，排在自动上传之前。
+// 暂停自动上传时也能用；本地模式采集的文件会传到当前 S3 存储桶。
+func (h *RawdataHandler) UploadBatch(c *gin.Context) {
+	id := c.Param("id")
+	manager := h.control.Manager()
+	if manager == nil {
+		rawdataBatchError(c, os.ErrNotExist)
+		return
+	}
+	if err := manager.RequestUpload(id); err != nil {
+		rawdataBatchError(c, err)
+		return
+	}
+	middleware.SetAuditExtra(c, map[string]any{"batch_id": id})
+	response.Success(c, gin.H{"queued": true})
+}
+
 type rawdataBatchDeleteRequest struct {
 	IDs      []string `json:"ids"`
 	DeleteS3 bool     `json:"delete_s3"`
@@ -268,6 +285,10 @@ func rawdataBatchError(c *gin.Context, err error) {
 		response.NotFound(c, "当前节点没有该采集文件")
 	case errors.Is(err, rawdata.ErrBatchInUse):
 		response.Error(c, http.StatusConflict, "该采集文件正在上传，请稍后删除")
+	case errors.Is(err, rawdata.ErrBatchUploaded):
+		response.Error(c, http.StatusConflict, "该采集文件已上传")
+	case errors.Is(err, rawdata.ErrUploadUnavailable):
+		response.Error(c, http.StatusConflict, "当前节点无法上传：请确认存储模式为 S3，且最新设置已在本节点生效")
 	default:
 		response.InternalError(c, "无法访问当前节点采集文件")
 	}

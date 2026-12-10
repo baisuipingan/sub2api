@@ -3,6 +3,7 @@ package repository
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -33,7 +34,7 @@ import (
 const (
 	rawdataS3MultipartThreshold = 64 << 20
 	rawdataS3PartSize           = 16 << 20
-	rawdataS3PartConcurrency    = 4
+	rawdataS3PartConcurrency    = 8
 	rawdataS3MaxParts           = 10_000
 	rawdataS3MaxKeyBytes        = 1024
 )
@@ -47,17 +48,20 @@ type rawdataS3Store struct {
 
 func NewRawdataS3Store(ctx context.Context, cfg service.RawdataS3Config) (service.RawdataObjectStore, error) {
 	transport := &http.Transport{
-		DialContext:         rawdataS3Dial,
-		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 2,
+		DialContext: rawdataS3Dial,
+		// Use HTTP/1.1 so each part gets its own TCP connection. Over HTTP/2 all
+		// parts share one stream window and measured ~6x slower against nginx.
+		ForceAttemptHTTP2:   false,
+		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{},
+		MaxIdleConns:        rawdataS3PartConcurrency,
+		MaxIdleConnsPerHost: rawdataS3PartConcurrency,
 		IdleConnTimeout:     45 * time.Second,
 		TLSHandshakeTimeout: 5 * time.Second,
 		// Allow the object store to verify uploaded bytes before responding.
 		ResponseHeaderTimeout: 120 * time.Second,
 	}
 	httpClient := &http.Client{
-		Transport:     transport,
+		Transport:     rawdataProgressTransport{base: transport},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	client, err := newS3Client(ctx, s3ClientParams{
@@ -73,6 +77,54 @@ func NewRawdataS3Store(ctx context.Context, cfg service.RawdataS3Config) (servic
 
 func (s *rawdataS3Store) Close() {
 	s.transport.CloseIdleConnections()
+}
+
+type rawdataS3Part struct {
+	index  int
+	length int64
+}
+
+type rawdataS3PartKey struct{}
+
+// withRawdataS3Part marks a request as carrying one part of a batch upload.
+func withRawdataS3Part(ctx context.Context, index int, length int64) context.Context {
+	return context.WithValue(ctx, rawdataS3PartKey{}, rawdataS3Part{index: index, length: length})
+}
+
+// rawdataProgressTransport counts upload bytes as the HTTP transport sends
+// them. The SDK reads a body earlier to sign or checksum it; only the reads
+// made here go to the network. Each attempt restarts its part from zero, so a
+// retried part is not counted twice.
+type rawdataProgressTransport struct {
+	base http.RoundTripper
+}
+
+func (t rawdataProgressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	part, ok := req.Context().Value(rawdataS3PartKey{}).(rawdataS3Part)
+	if !ok || req.Body == nil || req.Body == http.NoBody {
+		return t.base.RoundTrip(req)
+	}
+	rawdata.ReportUploadProgress(req.Context(), part.index, 0)
+	counted := req.Clone(req.Context())
+	counted.Body = &rawdataProgressBody{ReadCloser: req.Body, ctx: req.Context(), part: part}
+	return t.base.RoundTrip(counted)
+}
+
+type rawdataProgressBody struct {
+	io.ReadCloser
+	ctx  context.Context
+	part rawdataS3Part
+	sent int64
+}
+
+func (b *rawdataProgressBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.sent += int64(n)
+		// Chunked signing adds framing bytes; progress never exceeds the part.
+		rawdata.ReportUploadProgress(b.ctx, b.part.index, min(b.sent, b.part.length))
+	}
+	return n, err
 }
 
 func (s *rawdataS3Store) Upload(ctx context.Context, filename, filePath, checksum string) error {
@@ -101,10 +153,13 @@ func (s *rawdataS3Store) Upload(ctx context.Context, filename, filePath, checksu
 	if info.Size() >= rawdataS3MultipartThreshold {
 		err = s.uploadMultipart(ctx, file, info.Size(), bucket, aws.String(key), aws.String(contentType), metadata)
 	} else {
-		_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
+		_, err = s.client.PutObject(withRawdataS3Part(ctx, 0, info.Size()), &s3.PutObjectInput{
 			Bucket: bucket, Key: aws.String(key), Body: file, ContentLength: aws.Int64(info.Size()),
 			ContentType: aws.String(contentType), Metadata: metadata,
 		})
+		if err == nil {
+			rawdata.ReportUploadProgress(ctx, 0, info.Size())
+		}
 	}
 	if err != nil {
 		slog.Warn("rawdata.s3_request_failed", "reason", rawdataS3Failure(err))
@@ -153,7 +208,7 @@ func (s *rawdataS3Store) uploadMultipart(ctx context.Context, file *os.File, siz
 			offset := int64(index) * partSize
 			length := min(partSize, size-offset)
 			partNumber := aws.Int32(int32(index + 1))
-			out, err := s.client.UploadPart(partCtx, &s3.UploadPartInput{
+			out, err := s.client.UploadPart(withRawdataS3Part(partCtx, index, length), &s3.UploadPartInput{
 				Bucket: bucket, Key: key, UploadId: start.UploadId, PartNumber: partNumber,
 				Body: io.NewSectionReader(file, offset, length), ContentLength: aws.Int64(length),
 			})
@@ -164,6 +219,7 @@ func (s *rawdataS3Store) uploadMultipart(ctx context.Context, file *os.File, siz
 				return fmt.Errorf("upload part %d: missing etag", index+1)
 			}
 			parts[index] = types.CompletedPart{PartNumber: partNumber, ETag: out.ETag}
+			rawdata.ReportUploadProgress(ctx, index, length)
 			return nil
 		})
 	}

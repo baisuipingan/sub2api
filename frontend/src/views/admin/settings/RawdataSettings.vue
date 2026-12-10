@@ -484,9 +484,49 @@
                   <span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium" :class="batchStatusBadgeClass(localBatchStatus(batch))">
                     {{ batchStatus(localBatchStatus(batch)) }}
                   </span>
+                  <!-- 上传进度：自动和手动上传都会显示 -->
+                  <div v-if="currentUpload && currentUpload.batch_id === batch.id" class="mt-1.5 w-44 max-w-full">
+                    <div
+                      class="h-1.5 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700"
+                      role="progressbar"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      :aria-valuenow="uploadPercent(currentUpload)"
+                      :aria-label="batch.filename"
+                    >
+                      <div
+                        class="h-full rounded-full bg-primary-500 transition-[width] duration-700 ease-linear"
+                        :style="{ width: `${uploadPercent(currentUpload)}%` }"
+                      />
+                    </div>
+                    <div class="mt-1 font-mono text-[11px] tabular-nums text-gray-600 dark:text-gray-300">
+                      {{
+                        t('admin.settings.rawdata.uploadProgress', {
+                          percent: uploadPercent(currentUpload),
+                          sent: formatBytes(currentUpload.sent_bytes),
+                          total: formatBytes(currentUpload.total_bytes),
+                        })
+                      }}
+                    </div>
+                    <div class="font-mono text-[11px] tabular-nums text-gray-500 dark:text-gray-400">
+                      {{ uploadSpeedText(currentUpload) }}
+                    </div>
+                  </div>
+                  <p v-else-if="localBatchStatus(batch) === 'failed'" class="mt-1 max-w-[14rem] text-xs text-red-600 dark:text-red-400">
+                    {{ uploadFailureReason(batch) }}
+                  </p>
                 </td>
                 <td class="px-4 py-3">
                   <div class="flex justify-end gap-2">
+                    <button
+                      v-if="canUploadBatch(batch)"
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      :disabled="busy || requestingUpload !== null"
+                      @click="uploadLocalBatch(batch)"
+                    >
+                      {{ requestingUpload === batch.id ? t('common.loading') : t('admin.settings.rawdata.upload') }}
+                    </button>
                     <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || preparingDownload" @click="downloadLocalBatch(batch)">
                       {{ t('admin.settings.rawdata.download') }}
                     </button>
@@ -691,7 +731,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import * as rawdataAPI from '@/api/admin/rawdata'
@@ -702,6 +742,7 @@ import type {
   RawdataS3Input,
   RawdataS3Object,
   RawdataStatus,
+  RawdataUploadProgress,
 } from '@/api/admin/rawdata'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -753,6 +794,7 @@ const flushing = ref(false)
 const testingStorage = ref(false)
 const workingOnBatch = ref(false)
 const preparingDownload = ref(false)
+const requestingUpload = ref<string | null>(null)
 const conflict = ref(false)
 const clearStoredSecret = ref(false)
 const loadError = ref('')
@@ -856,6 +898,12 @@ const s3CapabilityBadgeClass = computed(() => {
   return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
 })
 
+const currentUpload = computed(() => status.value?.stats.upload ?? null)
+/** 有文件在上传或排队时，状态每秒刷新一次以更新进度条 */
+const uploadActive = computed(() => {
+  const stats = status.value?.stats
+  return Boolean(stats?.upload || stats?.uploading_batch_id || stats?.upload_queue?.length)
+})
 const openRecords = computed(() => status.value?.stats.open_records ?? 0)
 const droppedCount = computed(() => Object.values(status.value?.stats.dropped ?? {}).reduce((sum, count) => sum + count, 0))
 const unavailableGroupIds = computed(() => config.value?.group_ids.filter(id => !groups.value.some(group => group.id === id)) ?? [])
@@ -1006,7 +1054,94 @@ function dropReason(reason: string) {
 }
 
 function localBatchStatus(batch: RawdataBatch) {
-  return batch.status === 'pending' && status.value?.stats.uploading_batch_id === batch.id ? 'uploading' : batch.status
+  if (batch.status === 'uploaded') return 'uploaded'
+  const stats = status.value?.stats
+  if (stats?.upload?.batch_id === batch.id || stats?.uploading_batch_id === batch.id) return 'uploading'
+  if (stats?.upload_queue?.includes(batch.id)) return 'queued'
+  if (stats?.upload_errors?.[batch.id]) return 'failed'
+  return batch.status
+}
+
+function canUploadBatch(batch: RawdataBatch) {
+  if (config.value?.storage_mode !== 's3') return false
+  const value = localBatchStatus(batch)
+  return value !== 'uploaded' && value !== 'uploading' && value !== 'queued'
+}
+
+function uploadPercent(progress: RawdataUploadProgress) {
+  if (progress.total_bytes <= 0) return 0
+  return Math.min(100, Math.floor((progress.sent_bytes / progress.total_bytes) * 100))
+}
+
+function formatDuration(seconds: number) {
+  const total = Math.max(0, Math.ceil(seconds))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
+function uploadSpeedText(progress: RawdataUploadProgress) {
+  if (progress.bytes_per_second <= 0) return t('admin.settings.rawdata.uploadSpeedMeasuring')
+  const remaining = Math.max(0, progress.total_bytes - progress.sent_bytes)
+  return t('admin.settings.rawdata.uploadSpeed', {
+    speed: formatBytes(progress.bytes_per_second),
+    eta: formatDuration(remaining / progress.bytes_per_second),
+  })
+}
+
+function uploadFailureReason(batch: RawdataBatch) {
+  const reason = status.value?.stats.upload_errors?.[batch.id] ?? ''
+  const key = `admin.settings.rawdata.uploadFailureReasons.${reason}`
+  return te(key) ? t(key) : reason
+}
+
+async function uploadLocalBatch(batch: RawdataBatch) {
+  if (requestingUpload.value || busy.value) return
+  requestingUpload.value = batch.id
+  try {
+    await stepUp.run(() => rawdataAPI.uploadBatch(batch.id))
+    appStore.showSuccess(t('admin.settings.rawdata.uploadQueued', { name: batch.filename }))
+    await refreshStatus()
+  } catch (error) {
+    reportActionError(error, 'admin.settings.rawdata.uploadRequestFailed')
+  } finally {
+    requestingUpload.value = null
+  }
+}
+
+// 只刷新状态（不重新拉文件列表）；正在上传的文件变了说明有文件传完，再刷新列表。
+async function refreshStatus() {
+  const previous = status.value?.stats.uploading_batch_id ?? ''
+  try {
+    const next = await rawdataAPI.getStatus()
+    status.value = next
+    s3Capabilities.value = next.s3_capabilities ?? null
+    if (previous && previous !== (next.stats.uploading_batch_id ?? '')) void loadOperations()
+  } catch {
+    // 下一次轮询会重试
+  }
+}
+
+let statusTimer: ReturnType<typeof setTimeout> | undefined
+let pollingStopped = false
+
+function scheduleStatusPoll() {
+  clearTimeout(statusTimer)
+  statusTimer = undefined
+  if (pollingStopped || !uploadActive.value || !showBatchesSection.value) return
+  statusTimer = setTimeout(async () => {
+    statusTimer = undefined
+    await refreshStatus()
+    scheduleStatusPoll()
+  }, 1000)
+}
+
+function stopStatusPoll() {
+  pollingStopped = true
+  clearTimeout(statusTimer)
+  statusTimer = undefined
 }
 
 function batchStatus(value: string) {
@@ -1020,6 +1155,12 @@ function batchStatusBadgeClass(value: string) {
   }
   if (value === 'uploading') {
     return 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
+  }
+  if (value === 'queued') {
+    return 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+  }
+  if (value === 'failed') {
+    return 'bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-300'
   }
   if (value === 'pending') {
     return 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
@@ -1371,7 +1512,14 @@ async function confirmS3Delete() {
 
 onMounted(loadConfiguration)
 watch(batchPages, pages => { batchPage.value = Math.min(batchPage.value, pages) })
+watch(uploadActive, scheduleStatusPoll)
+onActivated(() => {
+  pollingStopped = false
+  scheduleStatusPoll()
+})
+onBeforeUnmount(stopStatusPoll)
 onDeactivated(() => {
+  stopStatusPoll()
   s3Form.secret_access_key = ''
   clearStoredSecret.value = false
   closeLocalDeleteDialog()

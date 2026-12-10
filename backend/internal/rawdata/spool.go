@@ -517,13 +517,6 @@ func (s *spool) forgetOpenLocked(id string) {
 	delete(s.activeBatches, id)
 }
 
-func (b *batchWriter) sameScope(next *snapshot) bool {
-	return b.config.UserScope == next.UserScope && b.config.Destination == next.Destination &&
-		b.config.ArchiveFormat == next.ArchiveFormat &&
-		slices.Equal(b.config.GroupIDs, next.GroupIDs) && slices.Equal(b.config.UserIDs, next.UserIDs) &&
-		slices.Equal(b.config.ModelAllowlist, next.ModelAllowlist)
-}
-
 func (b *batchWriter) prepare() error {
 	if b.config.ArchiveFormat == "jsonl" {
 		b.Bytes = b.size

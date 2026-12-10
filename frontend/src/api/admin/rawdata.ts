@@ -83,7 +83,23 @@ export interface RawdataStatus {
     uploading_batch_id?: string
     uploaded: number
     last_upload_error?: string
+    /** 本节点正在上传的文件及进度（自动或手动上传） */
+    upload?: RawdataUploadProgress | null
+    /** 手动上传排队中的批次 ID，按请求顺序 */
+    upload_queue?: string[] | null
+    /** 批次 ID → 最近一次上传失败原因，上传成功后清除 */
+    upload_errors?: Record<string, string> | null
   }
+}
+
+export interface RawdataUploadProgress {
+  batch_id: string
+  manual: boolean
+  sent_bytes: number
+  total_bytes: number
+  /** 最近几秒的平均发送速度（字节/秒） */
+  bytes_per_second: number
+  started_at: string
 }
 
 export interface RawdataBatch {
@@ -148,6 +164,12 @@ export async function prepareS3Download(filename: string): Promise<string> {
 
 export async function deleteBatch(id: string): Promise<void> {
   await apiClient.delete(`${resource}/batches/${encodeURIComponent(id)}`)
+}
+
+/** 把一个本机文件加入手动上传队列（排在自动上传之前，暂停自动上传时也可用） */
+export async function uploadBatch(id: string): Promise<{ queued: boolean }> {
+  const { data } = await apiClient.post<{ queued: boolean }>(`${resource}/batches/${encodeURIComponent(id)}/upload`)
+  return data
 }
 
 export async function flushBatch(): Promise<{ flushed: boolean }> {

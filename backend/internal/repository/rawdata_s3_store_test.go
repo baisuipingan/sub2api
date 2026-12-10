@@ -150,7 +150,8 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "large.jsonl")
 	file, err := os.Create(filePath)
 	require.NoError(t, err)
-	const size = int64(rawdataS3MultipartThreshold) + 31
+	// Keep more parts than the concurrency limit so the test proves the limit is reached.
+	const size = max(int64(rawdataS3MultipartThreshold), int64(rawdataS3PartConcurrency+1)*rawdataS3PartSize) + 31
 	require.NoError(t, file.Truncate(size))
 	// Use a sparse fixture with distinct markers in every part, including
 	// the final short part, to catch incorrect section offsets.
@@ -267,7 +268,11 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				slices.Sort(parts)
-				require.Equal(t, []int{1, 2, 3, 4, 5}, parts)
+				wantParts := make([]int, (size-1)/rawdataS3PartSize+1)
+				for i := range wantParts {
+					wantParts[i] = i + 1
+				}
+				require.Equal(t, wantParts, parts)
 				for _, part := range parts {
 					offset := int64(part-1) * rawdataS3PartSize
 					expected := make([]byte, min(int64(rawdataS3PartSize), size-offset))

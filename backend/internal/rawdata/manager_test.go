@@ -321,6 +321,75 @@ func TestCaptureConfigChangeInvalidatesOldSamples(t *testing.T) {
 	Finish(resumed)
 }
 
+// Records already written under an older scope stay in their batch: a new
+// configuration only governs what is captured afterwards.
+func TestCaptureScopeChangeSealsOpenBatch(t *testing.T) {
+	manager := testManager(t, t.TempDir(), nil)
+	cfg := testConfig()
+	manager.Configure(cfg)
+	call := manager.Begin(context.Background(), 12, 9, "")
+	sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
+	Finish(call)
+	waitUntil(t, func() bool {
+		stats := manager.Stats()
+		return stats.QueueDepth == 0 && stats.MemoryBytes == 0
+	})
+	if len(manager.Batches()) != 0 {
+		t.Fatal("batch sealed before reaching its record limit")
+	}
+	cfg.Version++
+	cfg.GroupIDs = []int64{15}
+	manager.Configure(cfg)
+	waitUntil(t, func() bool { return manager.Stats().Saved == 1 && len(manager.Batches()) == 1 })
+	if batch := manager.Batches()[0]; batch.Records != 1 {
+		t.Fatalf("sealed batch has %d records, want 1", batch.Records)
+	}
+	if dropped := manager.Stats().Dropped["config_changed"]; dropped != 0 {
+		t.Fatalf("scope change dropped %d batches", dropped)
+	}
+}
+
+// Suspension, a lapsed configuration lease or disabled capture stop new
+// captures but seal the batch already being filled instead of deleting it.
+func TestCaptureStopSealsOpenBatch(t *testing.T) {
+	for name, stop := range map[string]func(*Manager, Config){
+		"suspended":    func(m *Manager, _ Config) { m.Suspend() },
+		"lease_lapsed": func(*Manager, Config) {},
+		"disabled": func(m *Manager, cfg Config) {
+			cfg.Version++
+			cfg.Enabled = false
+			m.Configure(cfg)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manager := testManager(t, t.TempDir(), nil)
+			cfg := testConfig()
+			if name == "lease_lapsed" {
+				cfg.StaleAfter = 300 * time.Millisecond
+			}
+			manager.Configure(cfg)
+			call := manager.Begin(context.Background(), 12, 9, "")
+			sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
+			Finish(call)
+			waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
+			if len(manager.Batches()) != 0 {
+				t.Fatal("batch sealed before reaching its record limit")
+			}
+			stop(manager, cfg)
+			waitUntil(t, func() bool { return manager.Stats().Saved == 1 && len(manager.Batches()) == 1 })
+			if batch := manager.Batches()[0]; batch.Records != 1 {
+				t.Fatalf("sealed batch has %d records, want 1", batch.Records)
+			}
+			if ctx := manager.Begin(context.Background(), 12, 9, ""); Active(ctx) {
+				t.Fatal("stopped capture admitted new traffic")
+			}
+			if dropped := manager.Stats().Dropped["config_changed"]; dropped != 0 {
+				t.Fatalf("stopping capture dropped %d batches", dropped)
+			}
+		})
+	}
+}
+
 func TestSealedBatchRecoveryAndDestinationBinding(t *testing.T) {
 	dir := t.TempDir()
 	manager := testManager(t, dir, nil)

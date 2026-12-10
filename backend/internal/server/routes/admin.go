@@ -656,6 +656,7 @@ func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.Rawd
 	group.GET("/batches", handler.Batches)
 	group.POST("/batches/flush", gin.HandlerFunc(stepUpAuth), handler.FlushBatch)
 	group.POST("/batches/delete", gin.HandlerFunc(stepUpAuth), handler.BatchDeleteBatches)
+	group.POST("/batches/:id/upload", gin.HandlerFunc(stepUpAuth), handler.UploadBatch)
 	group.GET("/batches/:id/download", gin.HandlerFunc(stepUpAuth), handler.Download)
 	group.POST("/batches/:id/download-grant", gin.HandlerFunc(stepUpAuth), handler.PrepareBrowserDownload)
 	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
