@@ -124,7 +124,7 @@ func TestJSONLUploadUsesStableDailyPath(t *testing.T) {
 	cfg := testConfig()
 	cfg.ArchiveFormat, cfg.Destination = "jsonl", "s3"
 	manager.Configure(cfg)
-	ctx := manager.Begin(t.Context(), 12, 9, "test-request")
+	ctx := manager.Begin(t.Context(), 12, 9, "")
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
 	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })

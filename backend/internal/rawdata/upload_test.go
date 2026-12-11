@@ -11,7 +11,7 @@ import (
 )
 
 func captureOne(manager *Manager) {
-	call := manager.Begin(context.Background(), 12, 9, "test-request")
+	call := manager.Begin(context.Background(), 12, 9, "")
 	sendAttempt(call, "openai", "gpt-6-astra", "{}", "{}")
 	Finish(call)
 }
