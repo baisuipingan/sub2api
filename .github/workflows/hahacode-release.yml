@@ -9,10 +9,10 @@ on:
         type: string
         default: '1'
       office_tools:
-        description: Publish the companion office tools image
+        description: Publish the legacy companion office tools node image (not needed for the browser workbench)
         required: true
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: hahacode-release
