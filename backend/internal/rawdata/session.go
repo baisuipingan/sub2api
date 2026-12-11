@@ -2,6 +2,8 @@ package rawdata
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"strings"
 	"sync"
 	"time"
@@ -24,9 +26,7 @@ type capture struct {
 
 type record struct {
 	ID string `json:"capture_id"`
-	// RequestID is the client's own request ID when it sent one, else its Codex
-	// thread identity, else the gateway's X-Client-Request-ID echoed to the client
-	// (see middleware.rawdataRequestID). It is not unique per request.
+	// RequestID identifies one gateway capture across all upstream attempts.
 	RequestID string    `json:"request_id,omitempty"`
 	Schema    int       `json:"schema_version"`
 	Started   time.Time `json:"started_at"`
@@ -63,10 +63,8 @@ type Attempt struct {
 	requestDone bool
 }
 
-// Begin opens a capture. requestID becomes the archived request_id; pass "" and
-// call SetRequestID once the capture is active when resolving it is costly. Any
-// non-blank value is kept as-is (only surrounding whitespace is trimmed).
-func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID string) context.Context {
+// Begin assigns a fresh request ID to each admitted HTTP request or WebSocket turn.
+func (m *Manager) Begin(ctx context.Context, groupID, userID int64) context.Context {
 	if m == nil || !m.Ready() || userID < 1 {
 		return ctx
 	}
@@ -81,31 +79,17 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID st
 	if (snap.UserScope == UserScopeExcluded && listed) || (snap.UserScope == UserScopeSelected && !listed) {
 		return ctx
 	}
+	var id [16]byte
+	_, _ = rand.Read(id[:])
 	c := &capture{manager: m, snap: snap, record: record{
 		Schema: 1, Version: snap.Version, GroupID: groupID, Started: time.Now().UTC(),
-		RequestID: strings.TrimSpace(requestID),
+		RequestID: hex.EncodeToString(id[:]),
 	}}
 	return context.WithValue(ctx, contextKey{}, c)
 }
 
-// SetRequestID replaces the archived request_id of an open capture. Blank values
-// are ignored; surrounding whitespace is trimmed. It has no effect outside a
-// capture or once the capture is finished.
-func SetRequestID(ctx context.Context, id string) {
-	c := session(ctx)
-	id = strings.TrimSpace(id)
-	if c == nil || id == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.done {
-		c.record.RequestID = id
-	}
-}
-
 // SetTurnResponseID links the current generation to its observed upstream
-// response ID. Turns on one WebSocket connection share handshake request IDs.
+// response ID.
 // Any non-blank upstream value is kept as-is apart from surrounding whitespace.
 func SetTurnResponseID(ctx context.Context, id string) {
 	c := session(ctx)
@@ -317,7 +301,6 @@ func (a *Attempt) RequestEnd() { a.update(func() { a.requestDone = true }) }
 func (a *Attempt) SetProtocol(protocol string) {
 	a.update(func() { a.Protocol = protocol })
 }
-func (a *Attempt) SetStatus(status int) { a.update(func() { a.Status = status }) }
 
 func (a *Attempt) End(status int, completion string) {
 	a.update(func() {

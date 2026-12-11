@@ -1,30 +1,33 @@
 package rawdata
 
-import "testing"
+import (
+	"encoding/hex"
+	"strings"
+	"sync"
+	"testing"
+)
 
-func TestSetRequestIDFillsOpenCapture(t *testing.T) {
+func TestConcurrentCapturesGenerateDistinctRequestIDs(t *testing.T) {
 	m := testManager(t, t.TempDir(), nil)
 	m.Configure(testConfig())
-
-	ctx := m.Begin(t.Context(), 12, 9, "")
-	SetRequestID(ctx, "  thread-abc  ")
-	if got := session(ctx).record.RequestID; got != "thread-abc" {
-		t.Fatalf("request id = %q, want %q", got, "thread-abc")
+	const count = 64
+	ids := make(chan string, count)
+	var wg sync.WaitGroup
+	for range count {
+		wg.Go(func() {
+			ctx := m.Begin(t.Context(), 12, 9)
+			ids <- session(ctx).record.RequestID
+			Finish(ctx)
+		})
 	}
-	// Blank values never erase an ID that was already resolved.
-	SetRequestID(ctx, "   ")
-	if got := session(ctx).record.RequestID; got != "thread-abc" {
-		t.Fatalf("blank overwrote request id: %q", got)
+	wg.Wait()
+	close(ids)
+	seen := make(map[string]bool)
+	for id := range ids {
+		b, err := hex.DecodeString(id)
+		if err != nil || len(b) != 16 || id != strings.ToLower(id) || seen[id] {
+			t.Fatalf("invalid or repeated gateway ID %q", id)
+		}
+		seen[id] = true
 	}
-	c := session(ctx)
-	Finish(ctx)
-	// finish hands the record off and clears it; late writes must not land.
-	SetRequestID(ctx, "late")
-	if got := c.record.RequestID; got != "" {
-		t.Fatalf("finished capture accepted request id: %q", got)
-	}
-}
-
-func TestSetRequestIDOutsideCaptureIsNoop(t *testing.T) {
-	SetRequestID(t.Context(), "ignored")
 }

@@ -24,7 +24,7 @@ func TestCaptureUserScope(t *testing.T) {
 				group, user int64
 				want        bool
 			}{{12, 9, tc.user9}, {12, 10, tc.user10}, {17, 9, false}, {12, 0, false}} {
-				ctx := m.Begin(t.Context(), check.group, check.user, "")
+				ctx := m.Begin(t.Context(), check.group, check.user)
 				if got := Active(ctx); got != check.want {
 					t.Errorf("group %d user %d: got capture %v, want %v", check.group, check.user, got, check.want)
 				}
@@ -42,7 +42,7 @@ func TestExcludedUserOnExistingWebSocket(t *testing.T) {
 	cfg := testConfig()
 	cfg.UserScope, cfg.UserIDs = UserScopeExcluded, nil
 	m.Configure(cfg)
-	socket := SocketScope(t.Context(), 12, 9, "")
+	socket := SocketScope(t.Context(), 12, 9)
 	if !Active(BeginSocketTurn(socket)) {
 		t.Fatal("expected first turn to be eligible")
 	}
@@ -66,7 +66,7 @@ func TestCaptureUsesMostSpecificAllowlistEntry(t *testing.T) {
 		{"another", "common", "common"},
 		{"openai", "unlisted", ""},
 	} {
-		ctx := m.Begin(t.Context(), 12, 9, "")
+		ctx := m.Begin(t.Context(), 12, 9)
 		attempt := Start(ctx, tc.provider, tc.model, "http", "upstream_http_entity")
 		if tc.want == "" {
 			if attempt != nil {

@@ -24,9 +24,9 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
 	})
 
-	// A gateway-generated correlation ID in the context must never reach the archive.
+	// Both turns share the same connection context.
 	base := context.WithValue(t.Context(), ctxkey.ClientRequestID, "gateway-generated")
-	scope := rawdata.SocketScope(base, 42, 1, "client-header-id")
+	scope := rawdata.SocketScope(base, 42, 1)
 	socket := &rawdataTestSocket{}
 	conn := &openAIWSRawdataFrameConn{
 		FrameConn: socket, scope: scope, provider: "openai",
@@ -90,9 +90,9 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 	require.Len(t, batch, 2)
 	require.Len(t, batch[0].Attempts, 1)
 	require.Len(t, batch[1].Attempts, 1)
+	require.NotEqual(t, batch[0].RequestID, batch[1].RequestID)
 	for _, entry := range batch {
-		// Turns on one socket share the client's handshake request ID.
-		require.Equal(t, "client-header-id", entry.RequestID)
+		require.Regexp(t, "^[0-9a-f]{32}$", entry.RequestID)
 		require.Nil(t, entry.ClientRequestID)
 	}
 	require.Equal(t, "resp_1", batch[0].Attempts[0].ResponseID)

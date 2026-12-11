@@ -6,11 +6,10 @@ import (
 )
 
 type socketScope struct {
-	groupID   int64
-	userID    int64
-	requestID string
-	mu        sync.Mutex
-	turn      *capture
+	groupID int64
+	userID  int64
+	mu      sync.Mutex
+	turn    *capture
 }
 
 type socketScopeKey struct{}
@@ -18,8 +17,8 @@ type socketAttemptKey struct{}
 
 // SocketScope records authenticated identity for a long-lived connection.
 // Eligibility is evaluated again for each generation turn.
-func SocketScope(ctx context.Context, groupID, userID int64, requestID string) context.Context {
-	return context.WithValue(ctx, socketScopeKey{}, &socketScope{groupID: groupID, userID: userID, requestID: requestID})
+func SocketScope(ctx context.Context, groupID, userID int64) context.Context {
+	return context.WithValue(ctx, socketScopeKey{}, &socketScope{groupID: groupID, userID: userID})
 }
 
 func HasSocketScope(ctx context.Context) bool {
@@ -37,10 +36,9 @@ func BeginSocketTurn(ctx context.Context) context.Context {
 	if scope.turn != nil {
 		return context.WithValue(ctx, contextKey{}, scope.turn)
 	}
-	turnCtx := Default().Begin(ctx, scope.groupID, scope.userID, scope.requestID)
+	turnCtx := Default().Begin(ctx, scope.groupID, scope.userID)
 	scope.turn = session(turnCtx)
 	if scope.turn != nil {
-		// Turns on one socket share the client's handshake request ID, if any.
 		scope.turn.record.socketTurn = true
 	}
 	return turnCtx

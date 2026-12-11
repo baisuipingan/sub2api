@@ -19,6 +19,7 @@ func TestJSONLByModelAndDay(t *testing.T) {
 	cfg.RecordsPerFile = 1 // The former record threshold must not close JSONL.
 	manager.Configure(cfg)
 	yesterday := time.Now().Add(-24 * time.Hour)
+	expectedIDs := map[string]bool{}
 	for _, tc := range []struct {
 		provider, model string
 		started         time.Time
@@ -28,8 +29,9 @@ func TestJSONLByModelAndDay(t *testing.T) {
 		{"gemini", "gemini-4-carbon", time.Now()},
 		{"openai", "gpt-6-astra", time.Now()},
 	} {
-		ctx := manager.Begin(t.Context(), 12, 9, "gateway-request")
+		ctx := manager.Begin(t.Context(), 12, 9)
 		c := session(ctx)
+		expectedIDs[c.record.RequestID] = true
 		c.mu.Lock()
 		c.record.Started = tc.started
 		c.mu.Unlock()
@@ -59,10 +61,11 @@ func TestJSONLByModelAndDay(t *testing.T) {
 		for scanner.Scan() {
 			var row deliveryRecord
 			err := json.Unmarshal(scanner.Bytes(), &row)
-			if err != nil || row.RequestID != "gateway-request" || string(row.Request) != `{"input":"中文"}` ||
+			if err != nil || !expectedIDs[row.RequestID] || string(row.Request) != `{"input":"中文"}` ||
 				string(row.Response.Data) != `{"id":"test"}` || row.SessionID != "" {
 				t.Fatalf("invalid JSONL row: %v", err)
 			}
+			delete(expectedIDs, row.RequestID)
 			n++
 		}
 		_ = file.Close()
@@ -124,7 +127,7 @@ func TestJSONLUploadUsesStableDailyPath(t *testing.T) {
 	cfg := testConfig()
 	cfg.ArchiveFormat, cfg.Destination = "jsonl", "s3"
 	manager.Configure(cfg)
-	ctx := manager.Begin(t.Context(), 12, 9, "")
+	ctx := manager.Begin(t.Context(), 12, 9)
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
 	waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })

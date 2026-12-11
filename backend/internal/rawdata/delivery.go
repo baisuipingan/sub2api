@@ -56,15 +56,13 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The request ID resolved at capture time is delivered as-is; blank stays absent.
-	id := entry.RequestID
 	sessionID := entry.clientSession
 	if !entry.sessionChecked && !entry.socketTurn {
 		sessionID = deliverySessionID(requestObject)
 	}
 	item := deliveryRecord{
 		SessionID:  sessionID,
-		RequestID:  id,
+		RequestID:  entry.RequestID,
 		Timestamp:  entry.Started.UTC(),
 		StatusCode: attempt.Status,
 		Request:    request,

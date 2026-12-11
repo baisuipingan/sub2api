@@ -6,8 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
 
 func TestNormalizeConfigCaptureLimits(t *testing.T) {
@@ -31,7 +29,7 @@ func TestMemoryLimitDropsCaptureOnly(t *testing.T) {
 	cfg := testConfig()
 	cfg.ArchiveFormat, cfg.MemoryLimitBytes = "jsonl", 1
 	manager.Configure(cfg)
-	ctx := manager.Begin(context.Background(), 12, 9, "")
+	ctx := manager.Begin(context.Background(), 12, 9)
 	if !Active(ctx) {
 		t.Fatal("capture did not start")
 	}
@@ -48,7 +46,7 @@ func TestDiskLimitDropsRecordBeforeWriting(t *testing.T) {
 	cfg := testConfig()
 	cfg.ArchiveFormat, cfg.DiskLimitBytes, cfg.SealBytes = "jsonl", 1, 1
 	manager.Configure(cfg)
-	ctx := manager.Begin(context.Background(), 12, 9, "")
+	ctx := manager.Begin(context.Background(), 12, 9)
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
 	waitUntil(t, func() bool { return manager.Stats().Dropped["disk_limit"] == 1 })
@@ -63,7 +61,7 @@ func TestConfiguredSealSizeSealsFiles(t *testing.T) {
 	cfg.ArchiveFormat, cfg.SealBytes = "jsonl", 1
 	manager.Configure(cfg)
 	for range 2 {
-		ctx := manager.Begin(context.Background(), 12, 9, "")
+		ctx := manager.Begin(context.Background(), 12, 9)
 		sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 		Finish(ctx)
 	}
@@ -87,7 +85,7 @@ func TestJSONLDeliveryMemoryLimitCountsEncodedLine(t *testing.T) {
 	cfg.ArchiveFormat = "jsonl"
 	cfg.MemoryLimitBytes = 50 << 20
 	probe.Configure(cfg)
-	ctx := probe.Begin(context.Background(), 12, 9, "")
+	ctx := probe.Begin(context.Background(), 12, 9)
 	attempt := Start(ctx, "openai", "gpt-6-astra", "sse", "upstream_http_entity")
 	attempt.Request([]byte(request))
 	attempt.RequestEnd()
@@ -112,7 +110,7 @@ func TestJSONLDeliveryMemoryLimitCountsEncodedLine(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg.MemoryLimitBytes = reserved + 2048
 	manager.Configure(cfg)
-	ctx = manager.Begin(context.Background(), 12, 9, "")
+	ctx = manager.Begin(context.Background(), 12, 9)
 	attempt = Start(ctx, "openai", "gpt-6-astra", "sse", "upstream_http_entity")
 	attempt.Request([]byte(request))
 	attempt.RequestEnd()
@@ -160,27 +158,13 @@ func TestConcurrentMemoryReservationsRespectLimit(t *testing.T) {
 	}
 }
 
-func TestRequestIDComesOnlyFromClient(t *testing.T) {
-	manager := testManager(t, t.TempDir(), nil)
-	manager.Configure(testConfig())
-	// The gateway's own correlation ID in the context is not client data.
-	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "gateway-generated")
-	ctx = manager.Begin(ctx, 12, 9, "")
-	if id := session(ctx).record.RequestID; id != "" {
-		t.Fatalf("gateway ID leaked into the record: %q", id)
-	}
-	Finish(ctx)
-
+func TestHTTPDeliveryIncludesStatusAndOmitsStreamEvents(t *testing.T) {
 	attempt := &Attempt{Protocol: "http", Status: 200, request: payload{bytes: []byte(`{"model":"m"}`)}, response: payload{bytes: []byte(`{"id":"r"}`)}}
 	line, err := encodeDelivery(&record{}, attempt)
-	if err != nil || bytes.Contains(line, []byte(`"request_id"`)) {
-		t.Fatalf("missing client ID must be omitted: %s %v", line, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !bytes.Contains(line, []byte(`"status_code":200`)) || bytes.Contains(line, []byte(`"stream_events"`)) {
 		t.Fatalf("http delivery must keep status_code and omit stream_events: %s", line)
-	}
-	line, err = encodeDelivery(&record{RequestID: "client-abc"}, attempt)
-	if err != nil || !bytes.Contains(line, []byte(`"request_id":"client-abc"`)) {
-		t.Fatalf("client ID must be delivered: %s %v", line, err)
 	}
 }

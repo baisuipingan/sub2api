@@ -70,7 +70,8 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 		},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
-			ctx := manager.Begin(t.Context(), 12, 9, tc.provider+"-request")
+			ctx := manager.Begin(t.Context(), 12, 9)
+			wantRequestID := session(ctx).record.RequestID
 			ObserveClientSession(ctx, nil, tc.session)
 			failed := Start(ctx, tc.provider, tc.model, "http", "upstream_http_entity")
 			failed.Request([]byte(`{}`))
@@ -97,6 +98,7 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 				var row map[string]json.RawMessage
 				require.NoError(t, json.NewDecoder(file).Decode(&row))
 				require.Len(t, row, 6+boolInt(tc.session != ""))
+				require.JSONEq(t, `"`+wantRequestID+`"`, string(row["request_id"]))
 				require.JSONEq(t, tc.request, string(row["request"]))
 				require.JSONEq(t, `200`, string(row["status_code"]))
 				var response map[string]json.RawMessage

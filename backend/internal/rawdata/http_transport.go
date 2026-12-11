@@ -84,7 +84,9 @@ func ObserveHTTP(req *http.Request, resp *http.Response, attempt *Attempt, expli
 		attempt.Fail("transport_error")
 		return
 	}
-	attempt.SetStatus(resp.StatusCode)
+	attempt.update(func() {
+		attempt.Status = resp.StatusCode
+	})
 	if resp.Request != nil && (resp.Request.Method != req.Method || resp.Request.URL.String() != req.URL.String()) {
 		attempt.Incomplete("http_redirect")
 		return

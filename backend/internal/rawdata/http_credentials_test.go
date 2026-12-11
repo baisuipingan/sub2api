@@ -19,7 +19,7 @@ func TestCapturePreservesCompleteBodiesWithoutGatewayHeaderLeak(t *testing.T) {
 	reqBody := `{"model":"gpt-6-astra","input":"task-management-service sk-proj-1234567890abcdef data:image/png;base64,AAAA","tools":[{"parameters":{"properties":{"password":{"type":"string"},"api_key":{"type":"string"}}}}]}`
 	respBody := `{"id":"resp_1","output":[{"text":"ok with Bearer example_token_123456"}]}`
 
-	ctx := manager.Begin(context.Background(), 12, 9, "")
+	ctx := manager.Begin(context.Background(), 12, 9)
 	req, err := NewModelRequest(ctx, http.MethodPost, "https://models.example/v1/responses", []byte(reqBody), "openai", "")
 	if err != nil {
 		t.Fatal(err)
