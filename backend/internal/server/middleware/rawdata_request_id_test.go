@@ -9,7 +9,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,7 +30,8 @@ func TestRawdataClientRequestIDIgnoresGatewayGeneratedIDs(t *testing.T) {
 	})
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-	// The gateway still issues its own IDs to the client, but they are not captured.
+	// Gateway-issued IDs must not be mistaken for ones the client sent; they are
+	// only used later as rawdataRequestID's last fallback.
 	require.NotEmpty(t, w.Header().Get("X-Request-ID"))
 	require.Empty(t, w.Body.String())
 }
@@ -50,9 +50,21 @@ func TestRawdataRequestIDUsesCodexThreadIdentityBeforeGatewayFallback(t *testing
 	require.Equal(t, "gateway-generated", rawdataRequestID(header, nil, ctx))
 }
 
-func TestRawdataRequestIDGeneratesCodexFormatWhenNoIdentityExists(t *testing.T) {
-	requestID := rawdataRequestID(http.Header{}, nil, context.Background())
-	parsed, err := uuid.Parse(requestID)
-	require.NoError(t, err)
-	require.Equal(t, uuid.Version(7), parsed.Version())
+// Mirrors the gateway routes, where ClientRequestID always runs before capture:
+// without any client identity, the archived ID is the one echoed to the client.
+func TestRawdataRequestIDFallsBackToEchoedClientRequestID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(RequestLogger(), ClientRequestID())
+	router.POST("/", func(c *gin.Context) {
+		c.String(http.StatusOK, rawdataRequestID(c.Request.Header, nil, c.Request.Context()))
+	})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", nil))
+	require.NotEmpty(t, w.Body.String())
+	require.Equal(t, w.Header().Get("X-Client-Request-ID"), w.Body.String())
+}
+
+func TestRawdataRequestIDIsEmptyWithoutAnyIdentity(t *testing.T) {
+	require.Empty(t, rawdataRequestID(http.Header{}, nil, context.Background()))
 }

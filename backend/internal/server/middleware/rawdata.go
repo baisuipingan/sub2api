@@ -11,7 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -54,16 +53,20 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 		if bodyAvailable {
 			requestBody = preread.Bytes()
 		}
-		requestID := rawdataRequestID(request.Header, requestBody, ctx)
 		if request.Method == http.MethodGet {
+			// WebSocket handshakes carry no body, so resolving the ID here is cheap.
+			requestID := rawdataRequestID(request.Header, requestBody, ctx)
 			ctx = rawdata.SocketScope(ctx, *apiKey.GroupID, subject.UserID, requestID)
 			defer rawdata.FinishSocketTurn(ctx)
 		} else {
-			ctx = manager.Begin(ctx, *apiKey.GroupID, subject.UserID, requestID)
+			ctx = manager.Begin(ctx, *apiKey.GroupID, subject.UserID, "")
 			if !rawdata.Active(ctx) {
 				c.Next()
 				return
 			}
+			// Resolved only after Begin accepted the request, so traffic outside the
+			// capture scope never pays for scanning its body for a thread ID.
+			rawdata.SetRequestID(ctx, rawdataRequestID(request.Header, requestBody, ctx))
 			sessionID := request.Header.Get("session-id")
 			if strings.TrimSpace(sessionID) == "" {
 				sessionID = request.Header.Get("session_id")
@@ -80,9 +83,10 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 	}
 }
 
-// rawdataClientRequestID returns the request ID the client itself sent. IDs the
-// gateway generates (RequestLogger, ClientRequestID) are never used, because the
-// archive must hold real client data.
+// rawdataClientRequestID returns the request ID the client itself sent in its
+// headers. It deliberately ignores the IDs the gateway generates (RequestLogger,
+// ClientRequestID); rawdataRequestID falls back to those only after every
+// client-supplied identity is exhausted.
 func rawdataClientRequestID(header http.Header) string {
 	for _, name := range []string{"X-Request-ID", "X-Client-Request-ID"} {
 		if value := strings.TrimSpace(header.Get(name)); value != "" {
@@ -92,9 +96,13 @@ func rawdataClientRequestID(header http.Header) string {
 	return ""
 }
 
-// rawdataRequestID follows Codex's convention of using thread_id as
-// X-Client-Request-ID. If that client header is absent, it reuses the inbound
-// thread identity, then the gateway's request-scoped generated ID.
+// rawdataRequestID picks the archived request_id, preferring what the client
+// supplied: an explicit request ID header, then its Codex thread identity from
+// headers or body. Requests sharing a thread therefore share a request_id.
+// Without either it uses the gateway's client request ID, the same value echoed
+// to the client as X-Client-Request-ID and logged by Ops, so the record stays
+// correlatable. On gateway routes ClientRequestID always runs first, so the
+// result is never blank there; "" only comes back when no ID exists at all.
 func rawdataRequestID(header http.Header, body []byte, ctx context.Context) string {
 	if requestID := rawdataClientRequestID(header); requestID != "" {
 		return requestID
@@ -120,10 +128,7 @@ func rawdataRequestID(header http.Header, body []byte, ctx context.Context) stri
 			return strings.TrimSpace(requestID)
 		}
 	}
-	if requestID, err := uuid.NewV7(); err == nil {
-		return requestID.String()
-	}
-	return uuid.NewString()
+	return ""
 }
 
 func rawdataThreadID(body []byte) string {

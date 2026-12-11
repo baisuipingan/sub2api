@@ -56,7 +56,7 @@ func encodeDelivery(entry *record, attempt *Attempt) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Only the client's own request ID is delivered; absent stays absent.
+	// The request ID resolved at capture time is delivered as-is; blank stays absent.
 	id := entry.RequestID
 	sessionID := entry.clientSession
 	if !entry.sessionChecked && !entry.socketTurn {

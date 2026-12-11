@@ -24,7 +24,9 @@ type capture struct {
 
 type record struct {
 	ID string `json:"capture_id"`
-	// RequestID is only ever the ID the client sent; the gateway never fills one in.
+	// RequestID is the client's own request ID when it sent one, else its Codex
+	// thread identity, else the gateway's X-Client-Request-ID echoed to the client
+	// (see middleware.rawdataRequestID). It is not unique per request.
 	RequestID string    `json:"request_id,omitempty"`
 	Schema    int       `json:"schema_version"`
 	Started   time.Time `json:"started_at"`
@@ -61,11 +63,10 @@ type Attempt struct {
 	requestDone bool
 }
 
-// Begin opens a capture. clientRequestID must come from the client's own request
-// headers; pass "" when the client sent none. Any non-blank value the client sent
-// is kept as-is (only surrounding whitespace is trimmed); its size is already
-// bounded by the server's MaxHeaderBytes.
-func (m *Manager) Begin(ctx context.Context, groupID, userID int64, clientRequestID string) context.Context {
+// Begin opens a capture. requestID becomes the archived request_id; pass "" and
+// call SetRequestID once the capture is active when resolving it is costly. Any
+// non-blank value is kept as-is (only surrounding whitespace is trimmed).
+func (m *Manager) Begin(ctx context.Context, groupID, userID int64, requestID string) context.Context {
 	if m == nil || !m.Ready() || userID < 1 {
 		return ctx
 	}
@@ -82,9 +83,25 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64, clientReques
 	}
 	c := &capture{manager: m, snap: snap, record: record{
 		Schema: 1, Version: snap.Version, GroupID: groupID, Started: time.Now().UTC(),
-		RequestID: strings.TrimSpace(clientRequestID),
+		RequestID: strings.TrimSpace(requestID),
 	}}
 	return context.WithValue(ctx, contextKey{}, c)
+}
+
+// SetRequestID replaces the archived request_id of an open capture. Blank values
+// are ignored; surrounding whitespace is trimmed. It has no effect outside a
+// capture or once the capture is finished.
+func SetRequestID(ctx context.Context, id string) {
+	c := session(ctx)
+	id = strings.TrimSpace(id)
+	if c == nil || id == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done {
+		c.record.RequestID = id
+	}
 }
 
 // SetTurnResponseID links the current generation to its observed upstream
