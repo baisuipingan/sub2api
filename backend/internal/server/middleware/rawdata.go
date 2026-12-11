@@ -1,14 +1,18 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/rawdata"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
 )
 
 // CaptureGatewayRawdata establishes an authenticated capture scope. Bodies are
@@ -45,7 +49,12 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 			}
 		}
 		ctx := request.Context()
-		requestID := rawdataClientRequestID(request.Header)
+		var requestBody []byte
+		preread, bodyAvailable := request.Body.(*httputil.PrereadBody)
+		if bodyAvailable {
+			requestBody = preread.Bytes()
+		}
+		requestID := rawdataRequestID(request.Header, requestBody, ctx)
 		if request.Method == http.MethodGet {
 			ctx = rawdata.SocketScope(ctx, *apiKey.GroupID, subject.UserID, requestID)
 			defer rawdata.FinishSocketTurn(ctx)
@@ -59,8 +68,8 @@ func CaptureGatewayRawdata() gin.HandlerFunc {
 			if strings.TrimSpace(sessionID) == "" {
 				sessionID = request.Header.Get("session_id")
 			}
-			if body, ok := request.Body.(*httputil.PrereadBody); ok {
-				rawdata.ObserveClientSession(ctx, body.Bytes(), sessionID)
+			if bodyAvailable {
+				rawdata.ObserveClientSession(ctx, requestBody, sessionID)
 			} else {
 				rawdata.ObserveClientSession(ctx, nil, sessionID)
 			}
@@ -78,6 +87,62 @@ func rawdataClientRequestID(header http.Header) string {
 	for _, name := range []string{"X-Request-ID", "X-Client-Request-ID"} {
 		if value := strings.TrimSpace(header.Get(name)); value != "" {
 			return value
+		}
+	}
+	return ""
+}
+
+// rawdataRequestID follows Codex's convention of using thread_id as
+// X-Client-Request-ID. If that client header is absent, it reuses the inbound
+// thread identity, then the gateway's request-scoped generated ID.
+func rawdataRequestID(header http.Header, body []byte, ctx context.Context) string {
+	if requestID := rawdataClientRequestID(header); requestID != "" {
+		return requestID
+	}
+	for _, name := range []string{"thread-id", "thread_id"} {
+		if threadID := strings.TrimSpace(header.Get(name)); threadID != "" {
+			return threadID
+		}
+	}
+	if metadata := gjson.Parse(header.Get("x-codex-turn-metadata")); metadata.IsObject() {
+		if threadID := strings.TrimSpace(metadata.Get("thread_id").String()); threadID != "" {
+			return threadID
+		}
+	}
+	if threadID := rawdataThreadID(body); threadID != "" {
+		return threadID
+	}
+	if ctx != nil {
+		if requestID, _ := ctx.Value(ctxkey.ClientRequestID).(string); strings.TrimSpace(requestID) != "" {
+			return strings.TrimSpace(requestID)
+		}
+		if requestID, _ := ctx.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
+			return strings.TrimSpace(requestID)
+		}
+	}
+	if requestID, err := uuid.NewV7(); err == nil {
+		return requestID.String()
+	}
+	return uuid.NewString()
+}
+
+func rawdataThreadID(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	request := gjson.ParseBytes(body)
+	for _, object := range []gjson.Result{request, request.Get("request")} {
+		for _, field := range []string{"thread_id", "client_metadata.thread_id", "metadata.thread_id"} {
+			if threadID := strings.TrimSpace(object.Get(field).String()); threadID != "" {
+				return threadID
+			}
+		}
+		metadata := object.Get("client_metadata.x-codex-turn-metadata")
+		if metadata.Type == gjson.String {
+			metadata = gjson.Parse(metadata.String())
+		}
+		if threadID := strings.TrimSpace(metadata.Get("thread_id").String()); threadID != "" {
+			return threadID
 		}
 	}
 	return ""

@@ -1,11 +1,15 @@
 package middleware
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,4 +34,25 @@ func TestRawdataClientRequestIDIgnoresGatewayGeneratedIDs(t *testing.T) {
 	// The gateway still issues its own IDs to the client, but they are not captured.
 	require.NotEmpty(t, w.Header().Get("X-Request-ID"))
 	require.Empty(t, w.Body.String())
+}
+
+func TestRawdataRequestIDUsesCodexThreadIdentityBeforeGatewayFallback(t *testing.T) {
+	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "gateway-generated")
+
+	header := http.Header{}
+	header.Set("thread-id", "codex-thread")
+	require.Equal(t, "codex-thread", rawdataRequestID(header, nil, ctx))
+
+	header = http.Header{}
+	body := json.RawMessage(`{"client_metadata":{"thread_id":"codex-body-thread"}}`)
+	require.Equal(t, "codex-body-thread", rawdataRequestID(header, body, ctx))
+
+	require.Equal(t, "gateway-generated", rawdataRequestID(header, nil, ctx))
+}
+
+func TestRawdataRequestIDGeneratesCodexFormatWhenNoIdentityExists(t *testing.T) {
+	requestID := rawdataRequestID(http.Header{}, nil, context.Background())
+	parsed, err := uuid.Parse(requestID)
+	require.NoError(t, err)
+	require.Equal(t, uuid.Version(7), parsed.Version())
 }
