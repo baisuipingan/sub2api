@@ -308,7 +308,8 @@ func TestUnspecifiedOpenAIReasoningEffort(t *testing.T) {
 		`{"model":"gpt-5","reasoning":"invalid"}`,
 		`{"model":"gpt-5","reasoning":{"mode":"pro"}}`,
 		`{"model":"gpt-5","reasoning":{"effort":"unspecified"}}`,
-		`{"model":"gpt-5","input":[{"type":"configuration_update","reasoning":{"effort":"none"}}]}`,
+		`{"model":"gpt-5","input":[{"type":"configuration_update","reasoning":{"effort":"low"}}]}`,
+		`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`,
 	} {
 		result, changed, defaulted, err := ApplyOpenAIReasoningEffortPolicyForFormat([]byte(body), "", rules, "", OpenAIResponsesEffortPath)
 		require.NoError(t, err, body)
@@ -316,6 +317,14 @@ func TestUnspecifiedOpenAIReasoningEffort(t *testing.T) {
 		require.False(t, defaulted, body)
 		require.Equal(t, body, string(result))
 	}
+	t.Run("active configuration update uses its own mapping", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{"effort":"none"}}]}`)
+		result, changed, defaulted, err := ApplyOpenAIReasoningEffortPolicyForFormat(body, "", rules, "", OpenAIResponsesEffortPath)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, defaulted)
+		require.JSONEq(t, `{"model":"gpt-5","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{"effort":"minimal"}}]}`, string(result))
+	})
 	body := []byte(`{"model":"gpt-5"}`)
 	untouched, changed, err := ApplyReasoningEffortPolicy(body, "low", rules, "")
 	require.NoError(t, err)

@@ -331,3 +331,10 @@ func applyCompositePoolReasoningEffortPolicyForSelectedAccount(c *gin.Context, a
 	}
 	return service.ApplyOpenAIReasoningEffortPolicyForFormat(body, maxEffort, mappings, overLimit, effortPath)
 }
+
+func openAIWSReasoningEffortPolicyForAccount(c *gin.Context, apiKey *service.APIKey, account *service.Account) (string, []service.ReasoningEffortMapping, string, bool) {
+	if compositePoolAttemptPolicyApplies(c, apiKey) && account != nil {
+		return openAIReasoningEffortPolicyForPlatform(apiKey, account.Platform)
+	}
+	return openAIReasoningEffortPolicyForRequest(c, apiKey)
+}
