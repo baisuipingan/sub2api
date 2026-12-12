@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-6">
     <!-- 状态栏 -->
-    <section class="card overflow-hidden" aria-labelledby="rawdata-state">
+    <section class="card" aria-labelledby="rawdata-state">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-6 py-4 dark:border-dark-700">
         <div class="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 text-sm">
           <span id="rawdata-state" class="inline-flex items-center gap-2 font-semibold text-gray-900 dark:text-white" data-testid="rawdata-state">
@@ -26,10 +26,11 @@
                 {{ t('admin.settings.rawdata.data.dropped', { count: droppedTotal }) }}
               </button>
               <div
-                v-show="dropsOpen"
+                v-if="dropsOpen"
+                ref="dropsPanel"
                 id="rawdata-drops"
                 role="tooltip"
-                class="absolute left-0 top-full z-20 mt-2 w-64 rounded-xl border border-gray-200/80 bg-white p-3 text-xs shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                class="absolute left-0 top-full z-20 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200/80 bg-white p-3 text-xs shadow-lg before:absolute before:inset-x-0 before:bottom-full before:h-3 dark:border-dark-600 dark:bg-dark-800"
               >
                 <p v-if="dropRows.length === 0" class="text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.data.droppedNone') }}</p>
                 <ul v-else class="space-y-1">
@@ -182,6 +183,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useWindowSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import * as rawdataAPI from '@/api/admin/rawdata'
 import type { RawdataConfig, RawdataFileState, RawdataLocalFile, RawdataOverview } from '@/api/admin/rawdata'
@@ -224,6 +226,16 @@ const loadError = ref('')
 const pausing = ref(false)
 const requesting = ref<string | null>(null)
 const dropsOpen = ref(false)
+const dropsPanel = ref<HTMLElement | null>(null)
+const { width: viewportWidth } = useWindowSize()
+
+// 状态栏换行后，丢弃数按钮可能靠近视口右边缘。
+watch([dropsPanel, viewportWidth], ([panel]) => {
+  if (!panel?.parentElement) return
+  const anchorLeft = panel.parentElement.getBoundingClientRect().left
+  const available = document.documentElement.clientWidth - anchorLeft - 16
+  panel.style.left = `${Math.min(0, available - panel.offsetWidth)}px`
+}, { flush: 'post' })
 
 const uploadsPaused = computed(() => props.config.pause_upload || Boolean(overview.value?.paused))
 
