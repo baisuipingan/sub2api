@@ -31,7 +31,6 @@ func TestCaptureHTTPReadErrorKeepsOnlyCompleteAttempts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := testManager(t, t.TempDir(), nil)
 			cfg := testConfig()
-			cfg.ArchiveFormat = "jsonl"
 			manager.Configure(cfg)
 			ctx := manager.Begin(t.Context(), 12, 9)
 			wantRequestID := session(ctx).record.RequestID
@@ -74,20 +73,12 @@ func TestCaptureHTTPReadErrorKeepsOnlyCompleteAttempts(t *testing.T) {
 			}
 			Finish(ctx)
 			if tc.wantResponse == "" {
-				waitUntil(t, func() bool { return manager.Stats().Dropped["read_error"] == 1 })
+				waitUntil(t, func() bool { return manager.Overview().Dropped["read_error"] == 1 })
 				return
 			}
-			waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
-			if !manager.Flush(t.Context()) || len(manager.Batches()) != 1 {
-				t.Fatal("expected one archived record")
-			}
-			file, err := manager.OpenBatch(manager.Batches()[0].ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = file.Close() }()
+			waitWritten(t, manager, 1)
 			var entry deliveryRecord
-			if err := json.NewDecoder(file).Decode(&entry); err != nil {
+			if err := json.Unmarshal(onlyLine(t, manager), &entry); err != nil {
 				t.Fatal(err)
 			}
 			if string(entry.Request) != request || string(entry.Response.Data) != tc.wantResponse {

@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,14 +16,15 @@ import (
 )
 
 func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
-	manager := rawdata.New(filepath.Join(t.TempDir(), "spool"), nil)
+	spool := filepath.Join(t.TempDir(), "spool")
+	manager := rawdata.New(spool, nil)
 	t.Cleanup(manager.Close)
 	previous := rawdata.Default()
 	rawdata.SetDefault(manager)
 	t.Cleanup(func() { rawdata.SetDefault(previous) })
 	manager.Configure(rawdata.Config{
 		Version: 1, Enabled: true, GroupIDs: []int64{42},
-		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
+		ModelAllowlist: []string{"gpt-6.2-sol"},
 	})
 
 	// Both turns share the same connection context.
@@ -71,36 +74,53 @@ func TestRawdataWebSocketSeparatesGenerationsOnOneConnection(t *testing.T) {
 		socket.incoming = []byte(test.terminal)
 		_, _, err = conn.ReadFrame(scope)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool { return manager.Stats().Dropped[test.reason] == 1 }, 2*time.Second, 10*time.Millisecond)
+		require.Eventually(t, func() bool { return manager.Overview().Dropped[test.reason] == 1 }, 2*time.Second, 10*time.Millisecond)
 	}
-	require.Eventually(t, func() bool { return len(manager.Batches()) == 1 }, 2*time.Second, 10*time.Millisecond)
-	file, err := manager.OpenBatch(manager.Batches()[0].ID)
+	require.Eventually(t, func() bool { return manager.Overview().Written == 2 }, 2*time.Second, 10*time.Millisecond)
+	type socketRecord struct {
+		RequestID string          `json:"request_id"`
+		Request   json.RawMessage `json:"request"`
+		Response  struct {
+			StreamEvents []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"stream_events"`
+		} `json:"response"`
+	}
+	lines := rawdataSpoolLines(t, spool)
+	require.Len(t, lines, 2)
+	records := make([]socketRecord, len(lines))
+	for i, line := range lines {
+		require.NoError(t, json.Unmarshal(line, &records[i]))
+		require.Regexp(t, "^[0-9a-f]{32}$", records[i].RequestID)
+		// The client request ID and frames between turns stay out of the archive.
+		require.NotContains(t, string(line), "gateway-generated")
+		require.NotContains(t, string(line), "must stay outside either turn")
+	}
+	require.NotEqual(t, records[0].RequestID, records[1].RequestID)
+	for i, want := range []struct{ request, response string }{{firstRequest, firstResponse}, {secondRequest, secondResponse}} {
+		require.JSONEq(t, want.request, string(records[i].Request))
+		require.Len(t, records[i].Response.StreamEvents, 1)
+		require.JSONEq(t, want.response, string(records[i].Response.StreamEvents[0].Data))
+	}
+}
+
+// rawdataSpoolLines returns the records of every open and sealed JSONL file
+// in the spool directory.
+func rawdataSpoolLines(t *testing.T, spool string) [][]byte {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(spool, "*", "*.jsonl"))
 	require.NoError(t, err)
-	defer func() { _ = file.Close() }()
-	var batch []struct {
-		RequestID       string  `json:"request_id"`
-		ClientRequestID *string `json:"client_request_id"`
-		Attempts        []struct {
-			Request    []string
-			Response   []string
-			ResponseID string `json:"response_id"`
+	var lines [][]byte
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for _, line := range bytes.Split(body, []byte("\n")) {
+			if len(line) > 0 {
+				lines = append(lines, line)
+			}
 		}
 	}
-	require.NoError(t, json.NewDecoder(file).Decode(&batch))
-	require.Len(t, batch, 2)
-	require.Len(t, batch[0].Attempts, 1)
-	require.Len(t, batch[1].Attempts, 1)
-	require.NotEqual(t, batch[0].RequestID, batch[1].RequestID)
-	for _, entry := range batch {
-		require.Regexp(t, "^[0-9a-f]{32}$", entry.RequestID)
-		require.Nil(t, entry.ClientRequestID)
-	}
-	require.Equal(t, "resp_1", batch[0].Attempts[0].ResponseID)
-	require.Equal(t, "resp_2", batch[1].Attempts[0].ResponseID)
-	require.Equal(t, []string{firstRequest}, batch[0].Attempts[0].Request)
-	require.Equal(t, []string{firstResponse}, batch[0].Attempts[0].Response)
-	require.Equal(t, []string{secondRequest}, batch[1].Attempts[0].Request)
-	require.Equal(t, []string{secondResponse}, batch[1].Attempts[0].Response)
+	return lines
 }
 
 type rawdataTestSocket struct {

@@ -25,7 +25,6 @@ func TestOpenAIJSONLUsesGatewayRequestID(t *testing.T) {
 			manager := New(filepath.Join(t.TempDir(), "spool"), nil)
 			t.Cleanup(manager.Close)
 			cfg := testConfig()
-			cfg.ArchiveFormat = "jsonl"
 			cfg.SealBytes = 1
 			manager.Configure(cfg)
 
@@ -57,14 +56,9 @@ func TestOpenAIJSONLUsesGatewayRequestID(t *testing.T) {
 			}
 			Finish(ctx)
 
-			waitUntil(t, func() bool { return manager.Stats().Saved == 1 && len(manager.Batches()) == 1 })
-			file, err := manager.OpenBatch(manager.Batches()[0].ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = file.Close() }()
+			waitWritten(t, manager, 1)
 			var row deliveryRecord
-			if err := json.NewDecoder(file).Decode(&row); err != nil {
+			if err := json.Unmarshal(onlyLine(t, manager), &row); err != nil {
 				t.Fatal(err)
 			}
 			if row.RequestID != wantRequestID || row.SessionID != "codex-thread" || row.RequestID == row.SessionID {
@@ -77,7 +71,6 @@ func TestOpenAIJSONLUsesGatewayRequestID(t *testing.T) {
 func TestOpenAIWebSocketJSONLUsesGatewayRequestID(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
-	cfg.ArchiveFormat = "jsonl"
 	cfg.SealBytes = 1
 	manager.Configure(cfg)
 
@@ -94,50 +87,12 @@ func TestOpenAIWebSocketJSONLUsesGatewayRequestID(t *testing.T) {
 	attempt.End(http.StatusSwitchingProtocols, "websocket_terminal")
 	Finish(ctx)
 
-	// The file being written is listed too; wait until it is sealed.
-	waitUntil(t, func() bool { return manager.Stats().Saved == 1 && len(manager.Batches()) == 1 })
-	file, err := manager.OpenBatch(manager.Batches()[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
+	waitWritten(t, manager, 1)
 	var row deliveryRecord
-	if err := json.NewDecoder(file).Decode(&row); err != nil {
+	if err := json.Unmarshal(onlyLine(t, manager), &row); err != nil {
 		t.Fatal(err)
 	}
 	if row.RequestID != wantRequestID || row.SessionID != "codex-thread" {
 		t.Fatalf("wrong websocket request/session IDs: %q / %q", row.RequestID, row.SessionID)
-	}
-}
-
-func TestOpenAINonJSONLFormatsKeepGatewayRequestID(t *testing.T) {
-	manager := testManager(t, t.TempDir(), nil)
-	cfg := testConfig()
-	cfg.ArchiveFormat = "json"
-	cfg.RecordsPerFile = 1
-	manager.Configure(cfg)
-	ctx := manager.Begin(t.Context(), 12, 9)
-	wantRequestID := session(ctx).record.RequestID
-	attempt := Start(ctx, "openai", "gpt-6-astra", "http", "upstream_http_entity")
-	attempt.Request([]byte(`{"model":"gpt-6-astra"}`))
-	attempt.RequestEnd()
-	attempt.Response([]byte(`{"id":"resp_body","output":[]}`))
-	attempt.End(http.StatusOK, "eof")
-	Finish(ctx)
-	waitUntil(t, func() bool { return manager.Stats().Saved == 1 && len(manager.Batches()) == 1 })
-	if len(manager.Batches()) != 1 {
-		t.Fatal("legacy archive record was not flushed")
-	}
-	file, err := manager.OpenBatch(manager.Batches()[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
-	var rows []record
-	if err := json.NewDecoder(file).Decode(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].RequestID != wantRequestID {
-		t.Fatalf("legacy archive request_id changed: %+v", rows)
 	}
 }

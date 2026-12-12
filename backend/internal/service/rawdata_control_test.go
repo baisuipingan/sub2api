@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +27,8 @@ func (rawdataTestEncryptor) Decrypt(ciphertext string) (string, error) {
 	return strings.TrimPrefix(ciphertext, "encrypted:"), nil
 }
 
+// rawdataPayloadArgument matches a stored configuration that carries no
+// plaintext secret and satisfies the predicate.
 type rawdataPayloadArgument func(rawdataStoredConfig) bool
 
 func (match rawdataPayloadArgument) Match(value driver.Value) bool {
@@ -39,70 +43,158 @@ func (match rawdataPayloadArgument) Match(value driver.Value) bool {
 	return stored.S3.SecretAccessKey == "" && match(stored)
 }
 
-func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	control := NewRawdataControl(db, nil, rawdataTestEncryptor{}, true, t.TempDir, "test", nil)
-	manager := rawdata.New(filepath.Join(t.TempDir(), "rawdata"), nil)
+var (
+	rawdataSelectQuery = regexp.QuoteMeta("SELECT value FROM settings WHERE key = $1")
+	rawdataLockQuery   = regexp.QuoteMeta(rawdataLockSQL)
+	rawdataGroupsQuery = regexp.QuoteMeta("SELECT COUNT(*) FROM groups")
+	rawdataUsersQuery  = regexp.QuoteMeta("SELECT id FROM users")
+)
+
+// expectRawdataRead expects one read of the stored configuration; "" means none is stored.
+func expectRawdataRead(mock sqlmock.Sqlmock, stored string) {
+	rows := sqlmock.NewRows([]string{"value"})
+	if stored != "" {
+		rows.AddRow(stored)
+	}
+	mock.ExpectQuery(rawdataSelectQuery).WithArgs(rawdataSettingKey).WillReturnRows(rows)
+}
+
+func expectRawdataLockedRead(mock sqlmock.Sqlmock, stored string) {
+	mock.ExpectBegin()
+	mock.ExpectExec(rawdataLockQuery).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
+	expectRawdataRead(mock, stored)
+}
+
+func expectRawdataGroups(mock sqlmock.Sqlmock, ids string, found int) {
+	mock.ExpectQuery(rawdataGroupsQuery).WithArgs(ids).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(found))
+}
+
+func expectRawdataWrite(mock sqlmock.Sqlmock, payload rawdataPayloadArgument) {
+	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, payload).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+}
+
+func newRawdataTestManager(t *testing.T) *rawdata.Manager {
+	t.Helper()
+	manager := rawdata.New(filepath.Join(t.TempDir(), "spool"), nil)
 	t.Cleanup(manager.Close)
 	require.True(t, manager.Ready())
-	control.manager.Store(manager)
-	selectConfig := regexp.QuoteMeta("SELECT value FROM settings WHERE key = $1")
-	lock := regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")
-	mock.ExpectQuery(selectConfig).WithArgs(rawdataSettingKey).WillReturnRows(sqlmock.NewRows([]string{"value"}))
-	defaults, err := control.Config(context.Background())
+	return manager
+}
+
+// newRawdataTestControl returns a control with a ready spool. Every store it
+// opens is store; without one it cannot open any.
+func newRawdataTestControl(t *testing.T, store *fakeRawdataStore) (*RawdataControl, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	var factory RawdataStoreFactory
+	if store != nil {
+		factory = func(context.Context, RawdataS3Config) (RawdataObjectStore, error) { return store, nil }
+	}
+	control := NewRawdataControl(db, nil, rawdataTestEncryptor{}, true, t.TempDir, "test", factory)
+	control.manager.Store(newRawdataTestManager(t))
+	return control, mock
+}
+
+func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
+	store := &fakeRawdataStore{caps: RawdataS3Capabilities{CanList: true}}
+	control, mock := newRawdataTestControl(t, store)
+	expectRawdataRead(mock, "")
+	defaults, err := control.Config(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, int64(1), defaults.Version)
 	require.False(t, defaults.Enabled)
-	require.Equal(t, "all", defaults.UserScope)
-	require.Equal(t, 100, defaults.RecordsPerFile)
-	require.Equal(t, "jsonl", defaults.ArchiveFormat)
-	require.Equal(t, rawdata.DefaultLocalQuotaGiB, defaults.LocalQuotaGiB)
+	require.False(t, defaults.PauseUpload)
+	require.Empty(t, defaults.ExcludedUserIDs)
+	require.Nil(t, defaults.S3)
 	require.Equal(t, 5, defaults.MemoryLimitGB)
 	require.Equal(t, 30, defaults.DiskLimitGB)
 	require.Equal(t, 10, defaults.SealSizeGB)
 
 	s3 := RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", SecretAccessKey: "canary"}
-	quotaGiB := 12
 	req := RawdataUpdateRequest{
-		ExpectedVersion: defaults.Version, Enabled: true, UserScope: rawdata.UserScopeExcluded, UserIDs: []int64{8, 8}, GroupIDs: []int64{9, 9},
-		ModelAllowlist: []string{"gpt-6-astra", " gpt-6-astra "}, StorageMode: "s3", S3: &s3, LocalQuotaGiB: &quotaGiB,
+		ExpectedVersion: defaults.Version, Enabled: true, GroupIDs: []int64{9, 9}, ExcludedUserIDs: []int64{8, 8},
+		ModelAllowlist: []string{"gpt-6-astra", " gpt-6-astra "}, S3: &s3,
 	}
-	mock.ExpectBegin()
-	mock.ExpectExec(lock).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(selectConfig).WithArgs(rawdataSettingKey).WillReturnRows(sqlmock.NewRows([]string{"value"}))
-	mock.ExpectQuery("SELECT.*COUNT.*FROM groups").WithArgs("{9}", "{8}").WillReturnRows(sqlmock.NewRows([]string{"groups", "users"}).AddRow(1, 1))
-	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, rawdataPayloadArgument(func(stored rawdataStoredConfig) bool {
+	expectRawdataRead(mock, "")
+	expectRawdataLockedRead(mock, "")
+	expectRawdataGroups(mock, "{9}", 1)
+	expectRawdataWrite(mock, func(stored rawdataStoredConfig) bool {
 		return stored.Version == 2 && stored.Enabled && stored.SecretCiphertext == "encrypted:canary" &&
-			stored.S3.Bucket == "rawdata-archive" && len(stored.GroupIDs) == 1 &&
-			len(stored.ModelAllowlist) == 1 && stored.ModelAllowlist[0] == "gpt-6-astra" &&
-			stored.LocalQuotaGiB == quotaGiB
-	})).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-	saved, err := control.Save(context.Background(), req)
+			stored.S3.Bucket == "rawdata-archive" && slices.Equal(stored.GroupIDs, []int64{9}) &&
+			slices.Equal(stored.ExcludedUserIDs, []int64{8}) && slices.Equal(stored.ModelAllowlist, []string{"gpt-6-astra"}) &&
+			stored.LegacyUserScope == "" && stored.LegacyUserIDs == nil
+	})
+	saved, err := control.Save(t.Context(), req)
 	require.NoError(t, err)
+	require.Equal(t, 1, store.tests, "switching capture on runs the S3 write test")
 	require.Equal(t, int64(2), saved.Version)
-	require.Equal(t, rawdata.UserScopeExcluded, saved.UserScope)
-	require.Equal(t, []int64{8}, saved.UserIDs)
-	require.Equal(t, quotaGiB, saved.LocalQuotaGiB)
+	require.Equal(t, []int64{8}, saved.ExcludedUserIDs)
 	require.True(t, saved.S3.SecretAccessKeyConfigured)
 	require.Empty(t, saved.S3.SecretAccessKey)
 	view, err := json.Marshal(saved)
 	require.NoError(t, err)
 	require.NotContains(t, string(view), "canary")
 
-	mock.ExpectBegin()
-	mock.ExpectExec(lock).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(selectConfig).WithArgs(rawdataSettingKey).WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":2}`))
-	mock.ExpectRollback()
-	_, err = control.Save(context.Background(), req)
+	// The passed write test is the write capability of the applied target,
+	// and the overview lists the allowlisted model before it has any file.
+	overview := control.Overview(t.Context())
+	require.Equal(t, "rawdata-archive", overview.Bucket)
+	require.NotNil(t, overview.S3Capabilities)
+	require.True(t, overview.S3Capabilities.CanWrite)
+	require.True(t, overview.S3Capabilities.CanList)
+	require.Len(t, overview.Models, 1)
+	require.Equal(t, "gpt-6-astra", overview.Models[0].Model)
+
+	expectRawdataRead(mock, `{"version":2}`)
+	_, err = control.Save(t.Context(), req)
 	require.ErrorIs(t, err, errRawdataConflict)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestRawdataEnableRequiresReadyLocalSpool(t *testing.T) {
-	req := RawdataUpdateRequest{ExpectedVersion: 1, Enabled: true, StorageMode: "local"}
+func TestRawdataSaveRejectsEnablingWhenS3TestFails(t *testing.T) {
+	store := &fakeRawdataStore{testErr: errors.New("access denied")}
+	control, mock := newRawdataTestControl(t, store)
+	s3 := RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", SecretAccessKey: "canary"}
+	req := RawdataUpdateRequest{ExpectedVersion: 1, Enabled: true, GroupIDs: []int64{9}, ModelAllowlist: []string{"gpt-6-astra"}, S3: &s3}
+	expectRawdataRead(mock, "")
+	_, err := control.Save(t.Context(), req)
+	require.Equal(t, "RAWDATA_S3_TEST_FAILED", infraerrors.Reason(err))
+	require.Equal(t, 1, store.tests)
+
+	// With capture off the same target is stored without a test.
+	req.Enabled = false
+	expectRawdataRead(mock, "")
+	expectRawdataLockedRead(mock, "")
+	expectRawdataWrite(mock, func(stored rawdataStoredConfig) bool {
+		return stored.Version == 2 && !stored.Enabled && stored.SecretCiphertext == "encrypted:canary"
+	})
+	_, err = control.Save(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.tests)
+
+	// With capture already on, changing only the models keeps the tested target.
+	target := normalizeRawdataS3(RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive"})
+	targetJSON, err := json.Marshal(target)
+	require.NoError(t, err)
+	enabled := `{"version":3,"enabled":true,"group_ids":[9],"model_allowlist":["gpt-6-astra"],"secret_ciphertext":"encrypted:canary","s3":` + string(targetJSON) + `}`
+	req = RawdataUpdateRequest{ExpectedVersion: 3, Enabled: true, GroupIDs: []int64{9}, ModelAllowlist: []string{"gpt-6-astra", "gemini-4-carbon"}, S3: &target}
+	expectRawdataRead(mock, enabled)
+	expectRawdataLockedRead(mock, enabled)
+	expectRawdataGroups(mock, "{9}", 1)
+	expectRawdataWrite(mock, func(stored rawdataStoredConfig) bool {
+		return stored.Version == 4 && stored.Enabled && len(stored.ModelAllowlist) == 2 && stored.SecretCiphertext == "encrypted:canary"
+	})
+	_, err = control.Save(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, store.tests)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRawdataEnableRequiresReadyCapture(t *testing.T) {
+	req := RawdataUpdateRequest{ExpectedVersion: 1, Enabled: true}
 	control := &RawdataControl{}
 	_, err := control.Save(t.Context(), req)
 	require.Equal(t, "RAWDATA_CAPTURE_NOT_READY", infraerrors.Reason(err))
@@ -111,32 +203,102 @@ func TestRawdataEnableRequiresReadyLocalSpool(t *testing.T) {
 	require.Equal(t, "RAWDATA_DISABLED_BY_OPERATOR", infraerrors.Reason(err))
 }
 
-func TestRawdataSavePreservesLegacyUserScope(t *testing.T) {
+func TestRawdataStoredConfigHasOnlyCurrentKeys(t *testing.T) {
+	// Even a configuration still carrying an unmigrated scope is stored without it.
+	body, err := encodeRawdataConfig(rawdataStoredConfig{
+		Version: 7, Enabled: true, ExcludedUserIDs: []int64{3, 5}, LegacyUserScope: "selected", LegacyUserIDs: []int64{9},
+	})
+	require.NoError(t, err)
+	var keys map[string]any
+	require.NoError(t, json.Unmarshal(body, &keys))
+	require.Equal(t, []any{3.0, 5.0}, keys["excluded_user_ids"])
+	for _, key := range []string{"storage_mode", "archive_format", "records_per_file", "retention_hours", "local_quota_gib", "user_scope", "user_ids"} {
+		require.NotContains(t, keys, key)
+	}
+	empty, err := encodeRawdataConfig(rawdataStoredConfig{Version: 1})
+	require.NoError(t, err)
+	require.Contains(t, string(empty), `"excluded_user_ids":[]`)
+	require.NotContains(t, string(empty), "user_scope")
+	require.NotContains(t, string(empty), `"user_ids"`)
+
+	// A stored configuration of an earlier version still loads: its user scope
+	// is read for the migration, its other keys are ignored.
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
-	control := NewRawdataControl(db, nil, nil, false, t.TempDir, "test", nil)
-	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT value FROM settings").WithArgs(rawdataSettingKey).
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":2,"user_scope":"selected","user_ids":[8]}`))
-	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, rawdataPayloadArgument(func(stored rawdataStoredConfig) bool {
-		return stored.UserScope == rawdata.UserScopeSelected && len(stored.UserIDs) == 1 && stored.UserIDs[0] == 8
-	})).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-	_, err = control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 2, StorageMode: "local"})
+	expectRawdataRead(mock, `{"version":8,"enabled":true,"secret_ciphertext":"x","storage_mode":"s3","archive_format":"zip","records_per_file":100,"user_scope":"excluded","user_ids":[4]}`)
+	cfg, err := loadRawdataConfig(t.Context(), db)
 	require.NoError(t, err)
+	require.True(t, cfg.needsMigration())
+	require.Equal(t, []int64{4}, cfg.LegacyUserIDs)
 	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Any user scope that is not migrated yet captures nobody.
+	for _, scope := range []string{"all", "selected", "excluded"} {
+		unmigrated := rawdataStoredConfig{Enabled: true, SecretCiphertext: "x", LegacyUserScope: scope}
+		require.True(t, unmigrated.needsMigration(), scope)
+		require.False(t, unmigrated.runtime().Enabled, scope)
+	}
+	migrated := rawdataStoredConfig{Enabled: true, SecretCiphertext: "x"}
+	require.False(t, migrated.needsMigration())
+	require.True(t, migrated.runtime().Enabled)
 }
 
-func TestRawdataRejectsInvalidLocalQuota(t *testing.T) {
-	control := &RawdataControl{}
-	for _, quota := range []int{-1, 0, rawdata.MaxLocalQuotaGiB + 1} {
-		_, err := control.Save(t.Context(), RawdataUpdateRequest{
-			ExpectedVersion: 1, StorageMode: "local", LocalQuotaGiB: &quota,
+func TestRawdataStartMigratesUserScope(t *testing.T) {
+	const prefix = `{"version":2,"enabled":true,"group_ids":[1],"model_allowlist":["gpt-6-astra"],"secret_ciphertext":"encrypted:x",`
+	for _, tc := range []struct {
+		name     string
+		stored   string
+		others   []int64 // non-deleted users outside the include list
+		excluded []int64
+	}{
+		{"selected", prefix + `"user_scope":"selected","user_ids":[8]}`, []int64{3, 5}, []int64{3, 5}},
+		{"all", prefix + `"user_scope":"all"}`, nil, []int64{}},
+		{"excluded", prefix + `"user_scope":"excluded","user_ids":[4,7,4]}`, nil, []int64{4, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			control, mock := newRawdataTestControl(t, nil)
+			expectRawdataRead(mock, tc.stored)
+			expectRawdataLockedRead(mock, tc.stored)
+			if tc.others != nil {
+				rows := sqlmock.NewRows([]string{"id"})
+				for _, id := range tc.others {
+					rows.AddRow(id)
+				}
+				mock.ExpectQuery(rawdataUsersQuery).WithArgs("{8}").WillReturnRows(rows)
+			}
+			expectRawdataWrite(mock, func(stored rawdataStoredConfig) bool {
+				return stored.Version == 3 && stored.Enabled && slices.Equal(stored.ExcludedUserIDs, tc.excluded) &&
+					stored.LegacyUserScope == "" && stored.LegacyUserIDs == nil
+			})
+			// The reload after the migration reads the migrated form.
+			expectRawdataRead(mock, `{"version":3}`)
+			control.reload(t.Context())
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
-		require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
 	}
+}
+
+func TestRawdataUpdatePauseKeepsTheRest(t *testing.T) {
+	control, mock := newRawdataTestControl(t, nil)
+	_, err := control.UpdatePause(t.Context(), RawdataPauseRequest{Paused: true})
+	require.Equal(t, "RAWDATA_CONFIG_VERSION_REQUIRED", infraerrors.Reason(err))
+
+	stored := `{"version":4,"group_ids":[1],"model_allowlist":["gpt-6-astra"],"seal_size_gb":2}`
+	expectRawdataLockedRead(mock, stored)
+	expectRawdataWrite(mock, func(stored rawdataStoredConfig) bool {
+		return stored.Version == 5 && stored.PauseUpload && slices.Equal(stored.GroupIDs, []int64{1}) && stored.SealSizeGB == 2
+	})
+	saved, err := control.UpdatePause(t.Context(), RawdataPauseRequest{ExpectedVersion: 4, Paused: true})
+	require.NoError(t, err)
+	require.True(t, saved.PauseUpload)
+	require.Equal(t, int64(5), saved.Version)
+
+	expectRawdataLockedRead(mock, `{"version":5}`)
+	mock.ExpectRollback()
+	_, err = control.UpdatePause(t.Context(), RawdataPauseRequest{ExpectedVersion: 4})
+	require.ErrorIs(t, err, errRawdataConflict)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRawdataRejectsOutOfRangeCaptureLimits(t *testing.T) {
@@ -147,61 +309,49 @@ func TestRawdataRejectsOutOfRangeCaptureLimits(t *testing.T) {
 		{DiskLimitGB: &zero}, {DiskLimitGB: &hugeDisk},
 		{SealSizeGB: &zero}, {SealSizeGB: &bigSeal},
 	} {
-		req.ExpectedVersion, req.StorageMode = 1, "local"
+		req.ExpectedVersion = 1
 		_, err := control.Save(t.Context(), req)
 		require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
 	}
 }
 
 func TestRawdataDiskLimitMustHoldOneSealedFile(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	control := NewRawdataControl(db, nil, nil, false, t.TempDir, "test", nil)
-	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
+	control, mock := newRawdataTestControl(t, nil)
 	// A configuration saved before the limits existed gets the 10 GB seal default.
-	mock.ExpectQuery("SELECT value FROM settings").WithArgs(rawdataSettingKey).
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":3}`))
-	mock.ExpectRollback()
+	expectRawdataRead(mock, `{"version":3}`)
 	disk := 5
-	_, err = control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 3, StorageMode: "local", DiskLimitGB: &disk})
+	_, err := control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 3, DiskLimitGB: &disk})
 	require.Equal(t, "RAWDATA_CONFIG_INVALID", infraerrors.Reason(err))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRawdataRuntimeCarriesCaptureLimits(t *testing.T) {
-	cfg := rawdataStoredConfig{RawdataConfigView: RawdataConfigView{MemoryLimitGB: 5, DiskLimitGB: 30, SealSizeGB: 2}}
+	cfg := rawdataStoredConfig{Enabled: true, MemoryLimitGB: 5, DiskLimitGB: 30, SealSizeGB: 2}
 	runtime := cfg.runtime()
 	require.Equal(t, int64(5_000_000_000), runtime.MemoryLimitBytes)
 	require.Equal(t, int64(30_000_000_000), runtime.DiskLimitBytes)
 	require.Equal(t, int64(2_000_000_000), runtime.SealBytes)
+	// Without an S3 secret nothing is captured and nothing uploads.
+	require.False(t, runtime.Enabled)
+	require.Empty(t, runtime.Destination)
 }
 
-func TestRawdataClearS3SecretOnlyInLocalMode(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	control := NewRawdataControl(db, nil, rawdataTestEncryptor{}, true, t.TempDir, "test", nil)
-	req := RawdataUpdateRequest{ExpectedVersion: 10, StorageMode: "s3", ClearSecretAccessKey: true}
-	_, err = control.Save(context.Background(), req)
-	require.Error(t, err)
+func TestRawdataClearS3SecretOnlyWhileDisabled(t *testing.T) {
+	control, mock := newRawdataTestControl(t, nil)
+	_, err := control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 10, Enabled: true, ClearSecretAccessKey: true})
+	require.Equal(t, "RAWDATA_S3_CLEAR_REQUIRES_DISABLED", infraerrors.Reason(err))
 
-	req.StorageMode = "local"
-	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).WithArgs(rawdataConfigLock).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT value FROM settings WHERE key = $1")).WithArgs(rawdataSettingKey).
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":10,"local_quota_gib":12,"secret_ciphertext":"encrypted:old","s3":{"bucket":"rawdata-archive"}}`))
-	mock.ExpectExec("INSERT INTO settings").WithArgs(rawdataSettingKey, rawdataPayloadArgument(func(stored rawdataStoredConfig) bool {
-		return stored.Version == 11 && stored.StorageMode == "local" && stored.SecretCiphertext == "" &&
-			stored.S3.Bucket == "rawdata-archive" && stored.LocalQuotaGiB == 12
-	})).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-	saved, err := control.Save(context.Background(), req)
+	stored := `{"version":10,"secret_ciphertext":"encrypted:old","s3":{"bucket":"rawdata-archive"}}`
+	expectRawdataRead(mock, stored)
+	expectRawdataLockedRead(mock, stored)
+	expectRawdataWrite(mock, func(stored rawdataStoredConfig) bool {
+		return stored.Version == 11 && stored.SecretCiphertext == "" && stored.S3.Bucket == "rawdata-archive"
+	})
+	saved, err := control.Save(t.Context(), RawdataUpdateRequest{ExpectedVersion: 10, ClearSecretAccessKey: true})
 	require.NoError(t, err)
+	require.NotNil(t, saved.S3)
 	require.False(t, saved.S3.SecretAccessKeyConfigured)
 	require.Equal(t, "rawdata-archive", saved.S3.Bucket)
-	require.Equal(t, 12, saved.LocalQuotaGiB)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -210,7 +360,7 @@ func TestRawdataS3CredentialsBelongToConfiguredTarget(t *testing.T) {
 	original := normalizeRawdataS3(RawdataS3Config{
 		Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", Prefix: "gateway/rawdata",
 	})
-	current := rawdataStoredConfig{RawdataConfigView: RawdataConfigView{S3: original}, SecretCiphertext: "encrypted:old"}
+	current := rawdataStoredConfig{S3: original, SecretCiphertext: "encrypted:old"}
 	cfg, ciphertext, err := service.prepareS3(current, original)
 	require.NoError(t, err)
 	require.Equal(t, "encrypted:old", ciphertext)
@@ -262,22 +412,36 @@ func TestRawdataS3ValidatesEndpointAndPrefix(t *testing.T) {
 }
 
 type fakeRawdataStore struct {
-	caps      RawdataS3Capabilities
-	objects   []RawdataS3Object
-	deleted   []string
-	deleteErr error
+	caps        RawdataS3Capabilities
+	testErr     error
+	tests       int
+	objects     []RawdataS3Object
+	truncated   bool
+	listedUnder string
+	deleted     []string
+	deleteErr   error
 }
 
 func (f *fakeRawdataStore) Upload(context.Context, string, string, string) error { return nil }
-func (f *fakeRawdataStore) Test(context.Context) (RawdataS3Capabilities, error)  { return f.caps, nil }
+func (f *fakeRawdataStore) Test(context.Context) (RawdataS3Capabilities, error) {
+	f.tests++
+	return f.caps, f.testErr
+}
 func (f *fakeRawdataStore) ProbeCapabilities(context.Context) RawdataS3Capabilities {
 	return f.caps
 }
-func (f *fakeRawdataStore) List(context.Context, int) ([]RawdataS3Object, error) {
+func (f *fakeRawdataStore) List(_ context.Context, under string, _ int, keep func(string) bool) ([]RawdataS3Object, bool, error) {
 	if !f.caps.CanList {
-		return nil, ErrRawdataS3Forbidden
+		return nil, false, ErrRawdataS3Forbidden
 	}
-	return f.objects, nil
+	f.listedUnder = under
+	var out []RawdataS3Object
+	for _, object := range f.objects {
+		if strings.HasPrefix(object.Key, under) && (keep == nil || keep(object.Key)) {
+			out = append(out, object)
+		}
+	}
+	return out, f.truncated, nil
 }
 func (f *fakeRawdataStore) DownloadURL(context.Context, string) (string, error) {
 	return "", ErrRawdataS3Forbidden
@@ -292,39 +456,73 @@ func (f *fakeRawdataStore) Delete(_ context.Context, filename string) error {
 func (f *fakeRawdataStore) Close() {}
 
 func TestRawdataS3CapabilitiesAndPermissionDegradeOnDelete(t *testing.T) {
-	// 探测阶段认为有权限，但真实删除返回 403 时应立即降级 CanDelete=false
+	// The probe reports delete access, but a real delete answers 403: CanDelete drops at once.
 	store := &fakeRawdataStore{
 		caps:      RawdataS3Capabilities{Checked: true, CanList: true, CanDelete: true},
-		objects:   []RawdataS3Object{{Key: "raw/a.zip", Filename: "a.zip", Bytes: 1024}},
+		objects:   []RawdataS3Object{{Key: "2026-12-10/gpt-6-astra/a.jsonl", Filename: "a.jsonl", Bytes: 1024}},
 		deleteErr: ErrRawdataS3Forbidden,
 	}
-	control := &RawdataControl{
-		node:           "test-node",
-		appliedVersion: 5,
-		destination:    "dest-1",
-		store:          store,
-	}
-	status := control.Status(context.Background())
-	require.NotNil(t, status.S3Capabilities)
-	require.True(t, status.S3Capabilities.CanList)
-	require.True(t, status.S3Capabilities.CanDelete)
+	control := &RawdataControl{node: "test-node", appliedVersion: 5, destination: "dest-1", store: store, s3CanWrite: true}
+	control.manager.Store(newRawdataTestManager(t))
+	overview := control.Overview(t.Context())
+	require.Equal(t, "test-node", overview.Node)
+	require.NotNil(t, overview.S3Capabilities)
+	require.True(t, overview.S3Capabilities.CanWrite)
+	require.True(t, overview.S3Capabilities.CanList)
+	require.True(t, overview.S3Capabilities.CanDelete)
 
-	objects, caps, err := control.ListS3Objects(context.Background(), 50)
+	listed, err := control.ListS3Objects(t.Context(), "", "", 50)
 	require.NoError(t, err)
-	require.Len(t, objects, 1)
-	require.True(t, caps.CanDelete)
+	require.Len(t, listed.Objects, 1)
+	require.True(t, listed.S3Capabilities.CanDelete)
 
-	res, err := control.DeleteS3Objects(context.Background(), []string{"a.zip", "b.zip"})
+	res, err := control.DeleteS3Objects(t.Context(), []string{"a.jsonl", "b.jsonl"})
 	require.NoError(t, err)
 	require.Empty(t, res.Deleted)
 	require.False(t, res.S3Capabilities.CanDelete)
-	require.Contains(t, res.Failed, "a.zip")
+	require.Contains(t, res.Failed, "a.jsonl")
 
-	// 降级后再次查询状态与尝试删除应直接返回禁止删除
-	afterStatus := control.Status(context.Background())
-	require.NotNil(t, afterStatus.S3Capabilities)
-	require.False(t, afterStatus.S3Capabilities.CanDelete)
-
-	_, err = control.DeleteS3Objects(context.Background(), []string{"a.zip"})
+	// After the downgrade the overview and further deletes report no delete access.
+	after := control.Overview(t.Context())
+	require.NotNil(t, after.S3Capabilities)
+	require.False(t, after.S3Capabilities.CanDelete)
+	_, err = control.DeleteS3Objects(t.Context(), []string{"a.jsonl"})
 	require.ErrorIs(t, err, errRawdataS3DeleteDenied)
+}
+
+func TestRawdataS3ListFiltersByDateAndModel(t *testing.T) {
+	store := &fakeRawdataStore{
+		caps: RawdataS3Capabilities{Checked: true, CanList: true}, truncated: true,
+		objects: []RawdataS3Object{
+			{Key: "2026-12-10/gpt-6-astra/a.jsonl"}, {Key: "2026-12-10/gemini-4-carbon/b.jsonl"},
+			{Key: "2026-12-11/gpt-6-astra/c.jsonl"}, {Key: "legacy.zip"},
+		},
+	}
+	control := &RawdataControl{appliedVersion: 1, store: store}
+	keys := func(res RawdataS3ListResult) []string {
+		out := []string{}
+		for _, object := range res.Objects {
+			out = append(out, object.Key)
+		}
+		return out
+	}
+
+	res, err := control.ListS3Objects(t.Context(), "2026-12-10", "gpt-6-astra", 10)
+	require.NoError(t, err)
+	require.Equal(t, rawdata.ObjectPrefix("2026-12-10", "gpt-6-astra"), store.listedUnder)
+	require.Equal(t, []string{"2026-12-10/gpt-6-astra/a.jsonl"}, keys(res))
+	require.True(t, res.Truncated)
+
+	res, err = control.ListS3Objects(t.Context(), "", "gpt-6-astra", 10)
+	require.NoError(t, err)
+	require.Empty(t, store.listedUnder)
+	require.Equal(t, []string{"2026-12-10/gpt-6-astra/a.jsonl", "2026-12-11/gpt-6-astra/c.jsonl"}, keys(res))
+
+	res, err = control.ListS3Objects(t.Context(), "2026-12-11", "", 10)
+	require.NoError(t, err)
+	require.Equal(t, "2026-12-11/", store.listedUnder)
+	require.Equal(t, []string{"2026-12-11/gpt-6-astra/c.jsonl"}, keys(res))
+
+	_, err = control.ListS3Objects(t.Context(), "12/10/2026", "", 10)
+	require.Equal(t, "RAWDATA_S3_FILTER_INVALID", infraerrors.Reason(err))
 }

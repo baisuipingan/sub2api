@@ -3,6 +3,8 @@ package rawdata
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"sync"
@@ -10,15 +12,21 @@ import (
 )
 
 var (
-	// ErrUploadUnavailable means this node has no active, current upload destination.
+	// ErrUploadUnavailable means this node has no current upload destination.
 	ErrUploadUnavailable = errors.New("rawdata upload destination unavailable")
-	// ErrBatchUploaded means the object store already confirmed the batch.
-	ErrBatchUploaded = errors.New("rawdata batch already uploaded")
+	// ErrUploadPaused means uploads are paused, manual ones included.
+	ErrUploadPaused = errors.New("rawdata uploads paused")
+	// ErrUploadRejected holds a file until the operator changes the configuration.
+	ErrUploadRejected = errors.New("rawdata storage rejected upload")
+
+	// errUploadInterrupted cancels an upload for a pause, suspension or
+	// destination change. The file restarts from zero once uploads continue.
+	errUploadInterrupted = errors.New("rawdata upload interrupted")
 )
 
-// UploadProgress describes the batch this node is uploading right now.
+// UploadProgress describes the file this node is uploading right now.
 type UploadProgress struct {
-	BatchID        string    `json:"batch_id"`
+	FileID         string    `json:"file_id"`
 	Manual         bool      `json:"manual"`
 	SentBytes      int64     `json:"sent_bytes"`
 	TotalBytes     int64     `json:"total_bytes"`
@@ -55,7 +63,7 @@ type progressSample struct {
 }
 
 type uploadProgress struct {
-	batchID string
+	fileID  string
 	manual  bool
 	total   int64
 	started time.Time
@@ -66,9 +74,9 @@ type uploadProgress struct {
 	samples []progressSample
 }
 
-func newUploadProgress(batchID string, total int64, manual bool) *uploadProgress {
+func newUploadProgress(fileID string, total int64, manual bool) *uploadProgress {
 	now := time.Now()
-	return &uploadProgress{batchID: batchID, manual: manual, total: total, started: now,
+	return &uploadProgress{fileID: fileID, manual: manual, total: total, started: now,
 		parts: make(map[int]int64), samples: []progressSample{{at: now}}}
 }
 
@@ -97,7 +105,7 @@ func (p *uploadProgress) snapshot() UploadProgress {
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := UploadProgress{BatchID: p.batchID, Manual: p.manual, SentBytes: min(max(p.sent, 0), p.total),
+	out := UploadProgress{FileID: p.fileID, Manual: p.manual, SentBytes: min(max(p.sent, 0), p.total),
 		TotalBytes: p.total, StartedAt: p.started.UTC()}
 	base := p.samples[0]
 	if elapsed := now.Sub(base.at); elapsed >= time.Second/2 && p.sent > base.sent {
@@ -106,32 +114,52 @@ func (p *uploadProgress) snapshot() UploadProgress {
 	return out
 }
 
-// RequestUpload queues one local batch for upload to the current destination,
-// ahead of automatic uploads. It works while automatic uploads are paused, for
-// batches waiting out a retry backoff, and for batches captured in local mode
-// or for an earlier destination.
+// RequestUpload uploads one local file next. An open file is sealed as it is
+// and the model's next record starts a new file. A file waiting out a retry
+// backoff or rejected by the store loses that state and is tried at once.
 func (m *Manager) RequestUpload(id string) error {
-	if m == nil || m.spool == nil || m.upload == nil || m.closed.Load() {
+	if m == nil || m.spool == nil || m.closed.Load() {
 		return ErrUploadUnavailable
 	}
-	batch, ok := m.spool.get(id)
-	if !ok {
+	if !m.spool.isOpen(id) && !m.spool.pending(id) {
 		return os.ErrNotExist
 	}
-	if batch.Status == "uploaded" {
-		return ErrBatchUploaded
-	}
-	if !m.uploadReady(m.config.Load()) {
+	cfg := m.config.Load()
+	if m.upload == nil || cfg == nil || cfg.Destination == "" {
 		return ErrUploadUnavailable
 	}
-	m.uploadMu.Lock()
-	if m.uploadingBatch != id && !slices.Contains(m.manualUploads, id) {
-		m.manualUploads = append(m.manualUploads, id)
+	if cfg.PauseUpload {
+		return ErrUploadPaused
 	}
+	if m.spool.isOpen(id) {
+		if err := m.seal(id); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if !m.spool.pending(id) {
+		return os.ErrNotExist
+	}
+	m.uploadMu.Lock()
+	delete(m.retries, id)
 	delete(m.uploadErrors, id)
+	if m.uploadingBatch != id {
+		m.manualUploads = slices.DeleteFunc(m.manualUploads, func(queued string) bool { return queued == id })
+		m.manualUploads = slices.Insert(m.manualUploads, 0, id)
+	}
 	m.uploadMu.Unlock()
 	signal(m.uploadWake)
 	return nil
+}
+
+// seal asks the writer loop, which owns open files, to seal one now.
+func (m *Manager) seal(id string) error {
+	reply := make(chan error, 1)
+	select {
+	case m.sealCh <- sealRequest{id: id, reply: reply}:
+	case <-m.captureDone:
+		return ErrUploadUnavailable
+	}
+	return <-reply
 }
 
 func (m *Manager) nextManualUpload() (string, bool) {
@@ -145,34 +173,39 @@ func (m *Manager) nextManualUpload() (string, bool) {
 	return id, true
 }
 
-// requeueManualUpload puts a request back when uploads paused before it
-// started, unless the destination it was made for is gone.
-func (m *Manager) requeueManualUpload(id, destination string) {
+func (m *Manager) requeueManualUpload(id string) {
 	m.uploadMu.Lock()
 	defer m.uploadMu.Unlock()
-	if cfg := m.config.Load(); cfg == nil || cfg.Destination != destination || slices.Contains(m.manualUploads, id) {
-		return
+	if !slices.Contains(m.manualUploads, id) {
+		m.manualUploads = slices.Insert(m.manualUploads, 0, id)
 	}
-	m.manualUploads = slices.Insert(m.manualUploads, 0, id)
 }
 
-func (m *Manager) clearManualUploads() {
-	m.uploadMu.Lock()
-	m.manualUploads = nil
-	m.uploadMu.Unlock()
-}
-
-func (m *Manager) setUploadError(id, reason string) {
+func (m *Manager) uploadSucceeded(id string) {
 	m.uploadMu.Lock()
 	defer m.uploadMu.Unlock()
-	if reason == "" {
-		delete(m.uploadErrors, id)
+	delete(m.uploadErrors, id)
+	delete(m.retries, id)
+	m.lastUploadError = ""
+}
+
+// uploadFailed keeps the reason for the overview. A rejected file waits for
+// a configuration change; any other failure backs off.
+func (m *Manager) uploadFailed(id, reason string, version int64, rejected bool) {
+	m.uploadMu.Lock()
+	defer m.uploadMu.Unlock()
+	m.uploadErrors[id] = reason
+	m.lastUploadError = reason
+	state := m.retries[id]
+	if rejected {
+		state.rejectedVersion = version
 	} else {
-		m.uploadErrors[id] = reason
+		state.later()
 	}
+	m.retries[id] = state
 }
 
-func (m *Manager) pruneUploadErrors() {
+func (m *Manager) pruneUploadState() {
 	m.uploadMu.Lock()
 	defer m.uploadMu.Unlock()
 	for id := range m.uploadErrors {
@@ -180,4 +213,139 @@ func (m *Manager) pruneUploadErrors() {
 			delete(m.uploadErrors, id)
 		}
 	}
+	for id := range m.retries {
+		if !m.spool.exists(id) {
+			delete(m.retries, id)
+		}
+	}
+}
+
+type retry struct {
+	failures        int
+	until           time.Time
+	rejectedVersion int64
+}
+
+func (r *retry) later() {
+	r.failures = min(6, r.failures+1)
+	delay := time.Second << r.failures
+	r.until = time.Now().Add(delay + rand.N(delay))
+}
+
+func (m *Manager) runUpload() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-m.uploadWake:
+		case <-ticker.C:
+		}
+		// Manual requests go first, then the oldest sealed file. A file in
+		// backoff or rejected under this version waits unless requested.
+		for m.ctx.Err() == nil {
+			cfg := m.config.Load()
+			if !m.uploadReady(cfg) {
+				break
+			}
+			id, manual := m.nextManualUpload()
+			if !manual {
+				if id = m.nextAutomaticUpload(cfg); id == "" {
+					break
+				}
+			}
+			err := m.uploadFile(id, cfg, manual)
+			switch {
+			case err == nil:
+				m.spool.cleanup()
+			case errors.Is(err, errUploadInterrupted) && manual:
+				m.requeueManualUpload(id)
+			}
+		}
+		m.pruneUploadState()
+	}
+}
+
+func (m *Manager) uploadReady(cfg *snapshot) bool {
+	return m.upload != nil && cfg != nil && cfg.Destination != "" && !cfg.PauseUpload && !m.suspended.Load() &&
+		(cfg.until.IsZero() || !time.Now().After(cfg.until))
+}
+
+func (m *Manager) nextAutomaticUpload(cfg *snapshot) string {
+	ids := m.spool.uploadable()
+	now := time.Now()
+	m.uploadMu.Lock()
+	defer m.uploadMu.Unlock()
+	for _, id := range ids {
+		if state := m.retries[id]; state.rejectedVersion != cfg.Version && !now.Before(state.until) {
+			return id
+		}
+	}
+	return ""
+}
+
+// uploadFile uploads one sealed file to the current destination. The local
+// copy is removed only after the store confirmed the complete object.
+func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
+	batch, dataPath, err := m.spool.retain(id)
+	if err != nil {
+		return err
+	}
+	defer m.spool.unretain(id)
+	if batch.Status != "pending" {
+		return nil
+	}
+	progress := newUploadProgress(id, batch.Bytes, manual)
+	base, cancel := context.WithCancelCause(WithUploadProgress(m.ctx, progress.set))
+	// Large multipart uploads need enough time on slower uplinks.
+	ctx, stop := context.WithTimeout(base, 6*time.Hour)
+	defer stop()
+	m.uploadMu.Lock()
+	if current := m.config.Load(); !m.uploadReady(current) || current.Destination != cfg.Destination {
+		m.uploadMu.Unlock()
+		cancel(nil)
+		return errUploadInterrupted
+	}
+	m.uploadCancel, m.uploadingBatch, m.uploadingManual, m.uploadProgress = cancel, id, manual, progress
+	m.uploadMu.Unlock()
+	defer func() {
+		cancel(nil)
+		m.uploadMu.Lock()
+		m.uploadCancel, m.uploadingBatch, m.uploadingManual, m.uploadProgress = nil, "", false, nil
+		m.uploadMu.Unlock()
+	}()
+	started := time.Now()
+	slog.Info("rawdata.upload_started", "file_id", id, "bytes", batch.Bytes, "manual", manual,
+		"sealed_age_ms", max(0, started.Sub(batch.SealedAt)).Milliseconds())
+	if err := m.upload(ctx, cfg.Destination, batch.RemoteName(), dataPath, batch.Checksum); err != nil {
+		if errors.Is(context.Cause(base), errUploadInterrupted) {
+			slog.Info("rawdata.upload_interrupted", "file_id", id, "manual", manual)
+			return errUploadInterrupted
+		}
+		if m.ctx.Err() != nil {
+			return err
+		}
+		reason := "upload_failed"
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			reason = "deadline"
+		case errors.Is(err, ErrUploadRejected):
+			reason = "store_rejected"
+		case errors.Is(ctx.Err(), context.Canceled):
+			reason = "cancelled"
+		}
+		slog.Warn("rawdata.upload_failed", "file_id", id, "bytes", batch.Bytes, "manual", manual,
+			"duration_ms", time.Since(started).Milliseconds(), "reason", reason)
+		m.uploadFailed(id, reason, cfg.Version, errors.Is(err, ErrUploadRejected))
+		return err
+	}
+	if err := m.spool.markUploaded(id); err != nil {
+		slog.Warn("rawdata.upload_confirmation_failed", "file_id", id)
+		m.uploadFailed(id, "confirmation_failed", cfg.Version, false)
+		return err
+	}
+	m.uploadSucceeded(id)
+	slog.Info("rawdata.upload_completed", "file_id", id, "bytes", batch.Bytes, "duration_ms", time.Since(started).Milliseconds())
+	return nil
 }

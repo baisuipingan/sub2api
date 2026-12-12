@@ -288,7 +288,7 @@ func (s *rawdataS3Store) Test(ctx context.Context) (service.RawdataS3Capabilitie
 		return service.RawdataS3Capabilities{}, err
 	}
 	// 只写凭据允许无删除/列举权限，探测结果仅用于前端决定是否置灰删除和展示远端列表
-	caps := service.RawdataS3Capabilities{Checked: true}
+	caps := service.RawdataS3Capabilities{Checked: true, CanWrite: true}
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	_, delErr := s.client.DeleteObject(deleteCtx, &s3.DeleteObjectInput{Bucket: bucket, Key: key})
 	cancel()
@@ -363,37 +363,42 @@ func (s *rawdataS3Store) DownloadURL(ctx context.Context, filename string) (stri
 	return signed.URL, nil
 }
 
-// List 返回当前前缀下最近修改的原始数据文件，包含旧批次和按日期与模型归档的 JSONL。
-func (s *rawdataS3Store) List(ctx context.Context, limit int) ([]service.RawdataS3Object, error) {
+// List 返回当前前缀下最近修改的原始数据文件（含旧批次和按日期与模型归档的 JSONL），最新在前。
+// under 是相对前缀的键前缀（日期或日期/模型目录），keep 按相对键筛选；truncated 表示匹配数超过 limit。
+func (s *rawdataS3Store) List(ctx context.Context, under string, limit int, keep func(string) bool) ([]service.RawdataS3Object, bool, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
 	prefix := s.listPrefix()
 	objects := make([]service.RawdataS3Object, 0, limit)
+	truncated := false
 	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
-		Bucket: aws.String(s.bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1000),
+		Bucket: aws.String(s.bucket), Prefix: aws.String(prefix + under), MaxKeys: aws.Int32(1000),
 	}, func(options *s3.ListObjectsV2PaginatorOptions) { options.StopOnDuplicateToken = true })
 	for pages.HasMorePages() {
 		out, err := pages.NextPage(ctx)
 		if err != nil {
 			if rawdataS3IsForbidden(err) {
-				return nil, service.ErrRawdataS3Forbidden
+				return nil, false, service.ErrRawdataS3Forbidden
 			}
-			return nil, err
+			return nil, false, err
 		}
 		for _, item := range out.Contents {
 			key := aws.ToString(item.Key)
 			rel, matches := strings.CutPrefix(key, prefix)
-			if !matches || len(key) > rawdataS3MaxKeyBytes || !validRawdataS3Filename(rel) {
+			if !matches || len(key) > rawdataS3MaxKeyBytes || !validRawdataS3Filename(rel) || keep != nil && !keep(rel) {
 				continue
 			}
 			var modified time.Time
 			if item.LastModified != nil {
 				modified = item.LastModified.UTC()
 			}
+			day, model := rawdata.ParseObjectKey(rel)
 			objects = append(objects, service.RawdataS3Object{
 				Key:          key,
 				Filename:     rel,
+				Date:         day,
+				Model:        model,
 				Bytes:        aws.ToInt64(item.Size),
 				LastModified: modified,
 			})
@@ -406,9 +411,12 @@ func (s *rawdataS3Store) List(ctx context.Context, limit int) ([]service.Rawdata
 			}
 			return strings.Compare(a.Key, b.Key)
 		})
-		objects = objects[:min(limit, len(objects))]
+		if len(objects) > limit {
+			truncated = true
+			objects = objects[:limit]
+		}
 	}
-	return objects, nil
+	return objects, truncated, nil
 }
 
 // Delete 删除当前前缀下的指定原始数据文件，参数为前缀相对路径。

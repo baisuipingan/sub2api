@@ -7,18 +7,14 @@ func TestCaptureUserScope(t *testing.T) {
 	cfg := testConfig()
 	for i, tc := range []struct {
 		name          string
-		scope         string
-		users         []int64
+		excluded      []int64
 		user9, user10 bool
 	}{
-		{"default all", "", nil, true, true},
-		{"legacy all ignores stale IDs", UserScopeAll, []int64{9}, true, true},
-		{"empty exclusion list", UserScopeExcluded, nil, true, true},
-		{"exclude listed", UserScopeExcluded, []int64{9}, false, true},
-		{"legacy include listed", UserScopeSelected, []int64{9}, true, false},
+		{"everyone in the groups", nil, true, true},
+		{"excluded user", []int64{9}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg.Version, cfg.UserScope, cfg.UserIDs = int64(i+1), tc.scope, tc.users
+			cfg.Version, cfg.ExcludedUserIDs = int64(i+1), tc.excluded
 			m.Configure(cfg)
 			for _, check := range []struct {
 				group, user int64
@@ -40,7 +36,6 @@ func TestExcludedUserOnExistingWebSocket(t *testing.T) {
 	SetDefault(m)
 	t.Cleanup(func() { SetDefault(previous) })
 	cfg := testConfig()
-	cfg.UserScope, cfg.UserIDs = UserScopeExcluded, nil
 	m.Configure(cfg)
 	socket := SocketScope(t.Context(), 12, 9)
 	if !Active(BeginSocketTurn(socket)) {
@@ -48,7 +43,7 @@ func TestExcludedUserOnExistingWebSocket(t *testing.T) {
 	}
 	FinishSocketTurn(socket)
 	cfg.Version++
-	cfg.UserIDs = []int64{9}
+	cfg.ExcludedUserIDs = []int64{9}
 	m.Configure(cfg)
 	if Active(BeginSocketTurn(socket)) {
 		t.Fatal("socket turn was sampled after the user was excluded")

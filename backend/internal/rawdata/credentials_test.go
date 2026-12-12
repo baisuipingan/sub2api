@@ -34,7 +34,6 @@ func TestCompleteBodiesWithCredentialFieldsAreArchived(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			manager := testManager(t, t.TempDir(), nil)
 			cfg := testConfig()
-			cfg.ArchiveFormat = "jsonl"
 			manager.Configure(cfg)
 			ctx := manager.Begin(t.Context(), 12, 9)
 			attempt := Start(ctx, "openai", "gpt-6-astra", test.protocol, "upstream")
@@ -50,17 +49,9 @@ func TestCompleteBodiesWithCredentialFieldsAreArchived(t *testing.T) {
 			}
 			attempt.End(200, test.completion)
 			Finish(ctx)
-			waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
-			if !manager.Flush(t.Context()) || manager.Stats().Saved != 1 || len(manager.Batches()) != 1 {
-				t.Fatal("expected one archived record")
-			}
-			file, err := manager.OpenBatch(manager.Batches()[0].ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = file.Close() }()
+			waitWritten(t, manager, 1)
 			var item deliveryRecord
-			if err := json.NewDecoder(file).Decode(&item); err != nil {
+			if err := json.Unmarshal(onlyLine(t, manager), &item); err != nil {
 				t.Fatal(err)
 			}
 			var request bytes.Buffer

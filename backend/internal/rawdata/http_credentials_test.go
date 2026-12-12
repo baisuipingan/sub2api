@@ -3,7 +3,6 @@ package rawdata
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,13 +10,11 @@ import (
 
 func TestCapturePreservesCompleteBodiesWithoutGatewayHeaderLeak(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
-	cfg := testConfig()
-	cfg.RecordsPerFile = 1
-	manager.Configure(cfg)
+	manager.Configure(testConfig())
 
 	// 验证网关不存储 HTTP 认证头（API Key 不落盘），但对正文中的代码/凭据样例/图片 Base64 全部完整保留
 	reqBody := `{"model":"gpt-6-astra","input":"task-management-service sk-proj-1234567890abcdef data:image/png;base64,AAAA","tools":[{"parameters":{"properties":{"password":{"type":"string"},"api_key":{"type":"string"}}}}]}`
-	respBody := `{"id":"resp_1","output":[{"text":"ok with Bearer example_token_123456"}]}`
+	respBody := `{"id":"resp_1","output":[{"text":"ok with [REDACTED_TOKEN]"}]}`
 
 	ctx := manager.Begin(context.Background(), 12, 9)
 	req, err := NewModelRequest(ctx, http.MethodPost, "https://models.example/v1/responses", []byte(reqBody), "openai", "")
@@ -35,35 +32,16 @@ func TestCapturePreservesCompleteBodiesWithoutGatewayHeaderLeak(t *testing.T) {
 	attempt.End(http.StatusOK, "eof")
 	Finish(ctx)
 
-	waitUntil(t, func() bool { return manager.Stats().Saved == 1 && len(manager.Batches()) == 1 })
-	file, err := manager.OpenBatch(manager.Batches()[0].ID)
-	if err != nil {
+	waitWritten(t, manager, 1)
+	line := onlyLine(t, manager)
+	var row deliveryRecord
+	if err := json.Unmarshal(line, &row); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = file.Close() }()
-	var batch []struct {
-		Attempts []struct {
-			Request, Response string
-		}
-	}
-	if err := json.NewDecoder(file).Decode(&batch); err != nil {
-		t.Fatal(err)
-	}
-	if len(batch) != 1 || len(batch[0].Attempts) != 1 {
-		t.Fatal("expected one archived attempt")
-	}
-	attemptData := batch[0].Attempts[0]
-	if attemptData.Request != reqBody || attemptData.Response != respBody {
+	if string(row.Request) != reqBody || string(row.Response.Data) != respBody {
 		t.Fatal("archive did not preserve the complete bodies")
 	}
-	if _, err := file.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := io.ReadAll(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(saved), "upstream-secret-token-xyz") || strings.Contains(string(saved), "upstream-api-key-999") {
+	if strings.Contains(string(line), "upstream-secret-token-xyz") || strings.Contains(string(line), "upstream-api-key-999") {
 		t.Fatal("archive included HTTP authentication headers")
 	}
 }

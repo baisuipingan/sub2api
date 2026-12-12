@@ -75,8 +75,7 @@ func (m *Manager) Begin(ctx context.Context, groupID, userID int64) context.Cont
 	if _, ok := snap.groups[groupID]; !ok {
 		return ctx
 	}
-	_, listed := snap.users[userID]
-	if (snap.UserScope == UserScopeExcluded && listed) || (snap.UserScope == UserScopeSelected && !listed) {
+	if _, excluded := snap.excluded[userID]; excluded {
 		return ctx
 	}
 	var id [16]byte

@@ -88,7 +88,7 @@ func TestRawdataS3NestedJSONLKeys(t *testing.T) {
 	checksum := fmt.Sprintf("%x", sha256.Sum256(payload))
 	require.NoError(t, store.Upload(t.Context(), filename, file, checksum))
 	require.ErrorIs(t, store.Upload(t.Context(), "../escape.zip", file, checksum), rawdata.ErrUploadRejected)
-	items, err := store.List(t.Context(), 2)
+	items, _, err := store.List(t.Context(), "", 2, nil)
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	require.Equal(t, filename, items[0].Filename)
@@ -435,7 +435,7 @@ func TestRawdataS3ListDeleteAndWriteOnlyCapabilities(t *testing.T) {
 	require.True(t, fullCaps.CanList)
 	require.True(t, fullCaps.CanDelete)
 
-	items, err := fullStore.List(t.Context(), 50)
+	items, _, err := fullStore.List(t.Context(), "", 50, nil)
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	require.Equal(t, "newer.zip", items[0].Filename)

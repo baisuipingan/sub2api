@@ -27,7 +27,7 @@ func TestNormalizeConfigCaptureLimits(t *testing.T) {
 func TestMemoryLimitDropsCaptureOnly(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
-	cfg.ArchiveFormat, cfg.MemoryLimitBytes = "jsonl", 1
+	cfg.MemoryLimitBytes = 1
 	manager.Configure(cfg)
 	ctx := manager.Begin(context.Background(), 12, 9)
 	if !Active(ctx) {
@@ -35,39 +35,39 @@ func TestMemoryLimitDropsCaptureOnly(t *testing.T) {
 	}
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
-	waitUntil(t, func() bool { return manager.Stats().Dropped["memory_limit"] == 1 })
-	if stats := manager.Stats(); stats.MemoryBytes != 0 || stats.Saved != 0 || stats.OpenRecords != 0 {
-		t.Fatalf("memory-limited capture left state behind: %+v", stats)
+	waitUntil(t, func() bool { return manager.Overview().Dropped["memory_limit"] == 1 })
+	if o := manager.Overview(); o.MemoryBytes != 0 || o.Written != 0 || o.DiskBytes != 0 {
+		t.Fatalf("memory-limited capture left state behind: %+v", o)
 	}
 }
 
 func TestDiskLimitDropsRecordBeforeWriting(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
-	cfg.ArchiveFormat, cfg.DiskLimitBytes, cfg.SealBytes = "jsonl", 1, 1
+	cfg.DiskLimitBytes, cfg.SealBytes = 1, 1
 	manager.Configure(cfg)
 	ctx := manager.Begin(context.Background(), 12, 9)
 	sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 	Finish(ctx)
-	waitUntil(t, func() bool { return manager.Stats().Dropped["disk_limit"] == 1 })
-	if stats := manager.Stats(); stats.SpoolBytes != 0 || stats.OpenRecords != 0 || len(manager.Batches()) != 0 {
-		t.Fatalf("disk-limited record was written: %+v", stats)
+	waitUntil(t, func() bool { return manager.Overview().Dropped["disk_limit"] == 1 })
+	if o := manager.Overview(); o.DiskBytes != 0 || o.Written != 0 || len(spoolLines(t, manager)) != 0 {
+		t.Fatalf("disk-limited record was written: %+v", o)
 	}
 }
 
 func TestConfiguredSealSizeSealsFiles(t *testing.T) {
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
-	cfg.ArchiveFormat, cfg.SealBytes = "jsonl", 1
+	cfg.SealBytes = 1
 	manager.Configure(cfg)
 	for range 2 {
 		ctx := manager.Begin(context.Background(), 12, 9)
 		sendAttempt(ctx, "gemini", "gemini-4-carbon", "{}", "{}")
 		Finish(ctx)
 	}
-	waitUntil(t, func() bool { return len(manager.Batches()) == 2 })
-	if stats := manager.Stats(); stats.OpenRecords != 0 || stats.Saved != 2 {
-		t.Fatalf("records were not sealed at the configured size: %+v", stats)
+	waitWritten(t, manager, 2)
+	if files := modelFiles(t, manager.Overview(), "gemini-4-carbon"); files.Writing != nil || len(files.Pending) != 2 {
+		t.Fatalf("records were not sealed at the configured size: %+v", files)
 	}
 }
 
@@ -82,7 +82,6 @@ func TestJSONLDeliveryMemoryLimitCountsEncodedLine(t *testing.T) {
 
 	probe := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
-	cfg.ArchiveFormat = "jsonl"
 	cfg.MemoryLimitBytes = 50 << 20
 	probe.Configure(cfg)
 	ctx := probe.Begin(context.Background(), 12, 9)
@@ -98,12 +97,12 @@ func TestJSONLDeliveryMemoryLimitCountsEncodedLine(t *testing.T) {
 	if estimate := estimateDeliveryBytes(attempt); estimate < int64(len(line)) {
 		t.Fatalf("delivery estimate %d is below encoded line size %d", estimate, len(line))
 	}
-	reserved := probe.Stats().MemoryBytes
+	reserved := probe.memory.Load()
 	if reserved == 0 {
 		t.Fatal("expected capture to reserve stream bytes")
 	}
 	Finish(ctx)
-	waitUntil(t, func() bool { return probe.Stats().MemoryBytes == 0 })
+	waitUntil(t, func() bool { return probe.memory.Load() == 0 })
 
 	// Capture fits, but its pre-encode reservation beside the raw payloads must
 	// trip the memory budget before assembly starts.
@@ -117,9 +116,9 @@ func TestJSONLDeliveryMemoryLimitCountsEncodedLine(t *testing.T) {
 	attempt.Response([]byte(body))
 	attempt.End(200, "closed")
 	Finish(ctx)
-	waitUntil(t, func() bool { return manager.Stats().Dropped["memory_limit"] == 1 })
-	if stats := manager.Stats(); stats.Saved != 0 || stats.OpenRecords != 0 || stats.MemoryBytes != 0 || len(manager.Batches()) != 0 {
-		t.Fatalf("encoded delivery bypassed memory limit: %+v batches=%d", stats, len(manager.Batches()))
+	waitUntil(t, func() bool { return manager.Overview().Dropped["memory_limit"] == 1 })
+	if o := manager.Overview(); o.Written != 0 || o.MemoryBytes != 0 || o.DiskBytes != 0 {
+		t.Fatalf("encoded delivery bypassed memory limit: %+v", o)
 	}
 }
 

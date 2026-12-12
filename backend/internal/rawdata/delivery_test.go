@@ -14,7 +14,6 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 	const gemini = "gemini-4-carbon"
 	manager := testManager(t, t.TempDir(), nil)
 	cfg := testConfig()
-	cfg.ArchiveFormat = "jsonl"
 	cfg.ModelAllowlist = []string{gpt, claude, gemini}
 	manager.Configure(cfg)
 
@@ -70,6 +69,7 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 		},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
+			before := manager.written.Load()
 			ctx := manager.Begin(t.Context(), 12, 9)
 			wantRequestID := session(ctx).record.RequestID
 			ObserveClientSession(ctx, nil, tc.session)
@@ -85,53 +85,43 @@ func TestJSONLCaptureWritesDeliveryObjects(t *testing.T) {
 			success.Response([]byte("data: " + strings.Join(tc.events, "\r\n\r\ndata: ") + "\r\n\r\n"))
 			success.End(200, "closed")
 			Finish(ctx)
-			waitUntil(t, func() bool { return manager.Stats().OpenRecords == 1 })
-			require.True(t, manager.Flush(t.Context()))
-			batches := manager.Batches()
-			for _, batch := range batches {
-				if batch.Models[tc.model]+batch.Models[tc.provider+":"+tc.model] != 1 {
+			waitUntil(t, func() bool { return manager.written.Load() == before+1 })
+			lines := spoolLines(t, manager)[tc.model]
+			require.Len(t, lines, 1)
+			var row map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(lines[0], &row))
+			require.Len(t, row, 6+boolInt(tc.session != ""))
+			require.JSONEq(t, `"`+wantRequestID+`"`, string(row["request_id"]))
+			require.JSONEq(t, tc.request, string(row["request"]))
+			require.JSONEq(t, `200`, string(row["status_code"]))
+			var response map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(row["response"], &response))
+			require.Len(t, response, 2)
+			require.JSONEq(t, tc.want, string(response["response_data"]))
+			if tc.provider == "openai" {
+				require.Equal(t, tc.want, string(response["response_data"]))
+			}
+			var streamEvents []deliveryStreamEvent
+			require.NoError(t, json.Unmarshal(response["stream_events"], &streamEvents))
+			require.Len(t, streamEvents, len(tc.events))
+			for i, event := range tc.events {
+				require.Empty(t, streamEvents[i].Event)
+				if event == "[DONE]" {
+					require.Equal(t, `"[DONE]"`, string(streamEvents[i].Data))
 					continue
 				}
-				file, err := manager.OpenBatch(batch.ID)
-				require.NoError(t, err)
-				defer func() { _ = file.Close() }()
-				var row map[string]json.RawMessage
-				require.NoError(t, json.NewDecoder(file).Decode(&row))
-				require.Len(t, row, 6+boolInt(tc.session != ""))
-				require.JSONEq(t, `"`+wantRequestID+`"`, string(row["request_id"]))
-				require.JSONEq(t, tc.request, string(row["request"]))
-				require.JSONEq(t, `200`, string(row["status_code"]))
-				var response map[string]json.RawMessage
-				require.NoError(t, json.Unmarshal(row["response"], &response))
-				require.Len(t, response, 2)
-				require.JSONEq(t, tc.want, string(response["response_data"]))
-				if tc.provider == "openai" {
-					require.Equal(t, tc.want, string(response["response_data"]))
-				}
-				var streamEvents []deliveryStreamEvent
-				require.NoError(t, json.Unmarshal(response["stream_events"], &streamEvents))
-				require.Len(t, streamEvents, len(tc.events))
-				for i, event := range tc.events {
-					require.Empty(t, streamEvents[i].Event)
-					if event == "[DONE]" {
-						require.Equal(t, `"[DONE]"`, string(streamEvents[i].Data))
-						continue
-					}
-					require.JSONEq(t, event, string(streamEvents[i].Data))
-				}
-				if tc.session == "" {
-					require.NotContains(t, row, "session_id")
-				} else {
-					require.JSONEq(t, `"`+tc.session+`"`, string(row["session_id"]))
-				}
-				if tc.effort == "" {
-					require.Equal(t, "null", string(row["reasoning_effort"]))
-				} else {
-					require.JSONEq(t, `"`+tc.effort+`"`, string(row["reasoning_effort"]))
-				}
-				return
+				require.JSONEq(t, event, string(streamEvents[i].Data))
 			}
-			t.Fatal("no batch for the selected upstream model")
+			if tc.session == "" {
+				require.NotContains(t, row, "session_id")
+			} else {
+				require.JSONEq(t, `"`+tc.session+`"`, string(row["session_id"]))
+			}
+			if tc.effort == "" {
+				require.Equal(t, "null", string(row["reasoning_effort"]))
+			} else {
+				require.JSONEq(t, `"`+tc.effort+`"`, string(row["reasoning_effort"]))
+			}
 		})
 	}
 }

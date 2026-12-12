@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -22,19 +23,27 @@ import (
 const (
 	rawdataSettingKey           = "gateway_rawdata_v1"
 	rawdataConfigLock     int64 = 0x5241574441544131
+	rawdataLockSQL              = "SELECT pg_advisory_xact_lock($1)"
 	rawdataReloadInterval       = 5 * time.Second
 	rawdataStaleAfter           = 15 * time.Second
+	rawdataS3TestTimeout        = 12 * time.Second
+	rawdataMaxModelBytes        = 192
 )
 
 var (
 	errRawdataUnavailable      = infraerrors.ServiceUnavailable("RAWDATA_UNAVAILABLE", "Rawdata 配置暂不可用")
 	errRawdataConflict         = infraerrors.Conflict("RAWDATA_CONFIG_CONFLICT", "Rawdata 配置已经更新，请重新加载")
 	errRawdataS3Invalid        = infraerrors.BadRequest("RAWDATA_S3_INVALID", "S3 配置无效，请检查目标及凭据")
+	errRawdataS3Required       = infraerrors.BadRequest("RAWDATA_S3_REQUIRED", "开启采集前请先配置 S3 存储桶")
 	errRawdataS3Test           = infraerrors.BadRequest("RAWDATA_S3_TEST_FAILED", "S3 测试失败，请检查网络和目标前缀的写入权限")
 	ErrRawdataS3Forbidden      = errors.New("rawdata s3 permission denied")
 	ErrRawdataS3ObjectNotFound = errors.New("rawdata s3 object not found")
-	errRawdataS3NotEnabled     = infraerrors.BadRequest("RAWDATA_S3_NOT_ENABLED", "当前未启用 S3 存储模式")
+	errRawdataS3NotEnabled     = infraerrors.BadRequest("RAWDATA_S3_NOT_ENABLED", "尚未配置 S3 存储桶")
 	errRawdataS3DeleteDenied   = infraerrors.Forbidden("RAWDATA_S3_DELETE_FORBIDDEN", "当前 S3 凭据缺少删除权限")
+	errRawdataFileNotFound     = infraerrors.NotFound("RAWDATA_FILE_NOT_FOUND", "当前节点没有该采集文件")
+	errRawdataUploadPaused     = infraerrors.Conflict("RAWDATA_UPLOAD_PAUSED", "上传已暂停，恢复上传后再试")
+	errRawdataUploadNoBucket   = infraerrors.ServiceUnavailable("RAWDATA_UPLOAD_UNAVAILABLE", "当前节点没有可用的存储桶，或最新配置尚未生效")
+	errRawdataUploadFailed     = infraerrors.ServiceUnavailable("RAWDATA_UPLOAD_FAILED", "暂时无法上传该采集文件")
 )
 
 type RawdataS3Config struct {
@@ -48,43 +57,43 @@ type RawdataS3Config struct {
 	SecretAccessKeyConfigured bool   `json:"secret_access_key_configured"`
 }
 
-type RawdataConfigView struct {
-	Version        int64           `json:"version"`
-	Enabled        bool            `json:"enabled"`
-	GroupIDs       []int64         `json:"group_ids"`
-	UserScope      string          `json:"user_scope"`
-	UserIDs        []int64         `json:"user_ids"`
-	ModelAllowlist []string        `json:"model_allowlist"`
-	RecordsPerFile int             `json:"records_per_file"`
-	ArchiveFormat  string          `json:"archive_format"`
-	RetentionHours int             `json:"retention_hours"`
-	LocalQuotaGiB  int             `json:"local_quota_gib"`
-	MemoryLimitGB  int             `json:"memory_limit_gb"`
-	DiskLimitGB    int             `json:"disk_limit_gb"`
-	SealSizeGB     int             `json:"seal_size_gb"`
-	PauseUpload    bool            `json:"pause_upload"`
-	StorageMode    string          `json:"storage_mode"`
-	S3             RawdataS3Config `json:"s3"`
+func (cfg RawdataS3Config) empty() bool {
+	return strings.TrimSpace(cfg.Endpoint+cfg.Region+cfg.Bucket+cfg.Prefix+cfg.AccessKeyID+cfg.SecretAccessKey) == ""
 }
 
+// RawdataConfigView is the configuration as the settings API shows it. S3 is
+// nil when no S3 target has been configured.
+type RawdataConfigView struct {
+	Version         int64            `json:"version"`
+	Enabled         bool             `json:"enabled"`
+	PauseUpload     bool             `json:"pause_upload"`
+	GroupIDs        []int64          `json:"group_ids"`
+	ExcludedUserIDs []int64          `json:"excluded_user_ids"`
+	ModelAllowlist  []string         `json:"model_allowlist"`
+	MemoryLimitGB   int              `json:"memory_limit_gb"`
+	DiskLimitGB     int              `json:"disk_limit_gb"`
+	SealSizeGB      int              `json:"seal_size_gb"`
+	S3              *RawdataS3Config `json:"s3"`
+}
+
+// RawdataUpdateRequest replaces the configuration except pause_upload, which
+// only PUT /upload-pause changes. A missing limit keeps the stored value.
 type RawdataUpdateRequest struct {
 	ExpectedVersion      int64            `json:"expected_version"`
 	Enabled              bool             `json:"enabled"`
 	GroupIDs             []int64          `json:"group_ids"`
-	UserScope            string           `json:"user_scope"`
-	UserIDs              []int64          `json:"user_ids"`
+	ExcludedUserIDs      []int64          `json:"excluded_user_ids"`
 	ModelAllowlist       []string         `json:"model_allowlist"`
-	RecordsPerFile       int              `json:"records_per_file"`
-	ArchiveFormat        string           `json:"archive_format"`
-	RetentionHours       int              `json:"retention_hours"`
-	LocalQuotaGiB        *int             `json:"local_quota_gib"`
 	MemoryLimitGB        *int             `json:"memory_limit_gb"`
 	DiskLimitGB          *int             `json:"disk_limit_gb"`
 	SealSizeGB           *int             `json:"seal_size_gb"`
-	PauseUpload          bool             `json:"pause_upload"`
-	StorageMode          string           `json:"storage_mode"`
 	S3                   *RawdataS3Config `json:"s3"`
 	ClearSecretAccessKey bool             `json:"clear_secret_access_key"`
+}
+
+type RawdataPauseRequest struct {
+	ExpectedVersion int64 `json:"expected_version"`
+	Paused          bool  `json:"paused"`
 }
 
 type RawdataTestS3Request struct {
@@ -92,28 +101,28 @@ type RawdataTestS3Request struct {
 	S3              RawdataS3Config `json:"s3"`
 }
 
-// RawdataS3Capabilities 描述当前 S3 凭据探测到的列举与删除能力，用于控制前端远端列表与删除按钮可用态。
+// RawdataS3Capabilities 描述当前 S3 凭据的写入、列举与删除能力，用于控制前端远端列表与删除按钮可用态。
 type RawdataS3Capabilities struct {
 	Checked   bool `json:"checked"`
+	CanWrite  bool `json:"can_write"`
 	CanList   bool `json:"can_list"`
 	CanDelete bool `json:"can_delete"`
 }
 
-// RawdataS3Object 描述当前 S3 前缀下可管理的一个 Rawdata 批次对象。
+// RawdataS3Object 描述当前 S3 前缀下可管理的一个 Rawdata 文件。Date 与 Model 从对象键解析，旧版单文件对象为空。
 type RawdataS3Object struct {
 	Key          string    `json:"key"`
 	Filename     string    `json:"filename"`
+	Date         string    `json:"date"`
+	Model        string    `json:"model"`
 	Bytes        int64     `json:"bytes"`
 	LastModified time.Time `json:"last_modified"`
 }
 
-// RawdataBatchDeleteResult 汇总本地及可选 S3 联动批量删除结果。
-type RawdataBatchDeleteResult struct {
-	DeletedIDs     []string               `json:"deleted_ids"`
-	S3Deleted      []string               `json:"s3_deleted"`
-	Failed         map[string]string      `json:"failed,omitempty"`
-	S3Failed       map[string]string      `json:"s3_failed,omitempty"`
-	S3Capabilities *RawdataS3Capabilities `json:"s3_capabilities,omitempty"`
+type RawdataS3ListResult struct {
+	Objects        []RawdataS3Object     `json:"objects"`
+	Truncated      bool                  `json:"truncated"`
+	S3Capabilities RawdataS3Capabilities `json:"s3_capabilities"`
 }
 
 // RawdataS3DeleteResult 汇总 S3 远端批量删除结果。
@@ -123,19 +132,22 @@ type RawdataS3DeleteResult struct {
 	S3Capabilities RawdataS3Capabilities `json:"s3_capabilities"`
 }
 
-type RawdataStatus struct {
-	Node           string                 `json:"node"`
-	Ready          bool                   `json:"ready"`
-	ActiveVersion  int64                  `json:"active_version"`
-	Stats          rawdata.Stats          `json:"stats"`
-	S3Capabilities *RawdataS3Capabilities `json:"s3_capabilities,omitempty"`
+// RawdataOverview is this node's capture state and local files.
+type RawdataOverview struct {
+	Node string `json:"node"`
+	rawdata.Overview
+	Bucket         string                 `json:"bucket"`
+	Prefix         string                 `json:"prefix"`
+	S3Capabilities *RawdataS3Capabilities `json:"s3_capabilities"`
 }
 
 type RawdataObjectStore interface {
 	Upload(context.Context, string, string, string) error
 	Test(context.Context) (RawdataS3Capabilities, error)
 	ProbeCapabilities(context.Context) RawdataS3Capabilities
-	List(context.Context, int) ([]RawdataS3Object, error)
+	// List returns the newest objects under the store prefix plus under,
+	// filtered by keep when set, and whether more matching objects exist.
+	List(ctx context.Context, under string, limit int, keep func(rel string) bool) ([]RawdataS3Object, bool, error)
 	DownloadURL(context.Context, string) (string, error)
 	Delete(context.Context, string) error
 	Close()
@@ -148,9 +160,39 @@ type RawdataConfigNotifications interface {
 	Subscribe(context.Context) <-chan int64
 }
 
+// rawdataStoredConfig is the JSON stored in settings.gateway_rawdata_v1.
 type rawdataStoredConfig struct {
-	RawdataConfigView
-	SecretCiphertext string `json:"secret_ciphertext,omitempty"`
+	Version          int64           `json:"version"`
+	Enabled          bool            `json:"enabled"`
+	PauseUpload      bool            `json:"pause_upload"`
+	GroupIDs         []int64         `json:"group_ids"`
+	ExcludedUserIDs  []int64         `json:"excluded_user_ids"`
+	ModelAllowlist   []string        `json:"model_allowlist"`
+	MemoryLimitGB    int             `json:"memory_limit_gb"`
+	DiskLimitGB      int             `json:"disk_limit_gb"`
+	SealSizeGB       int             `json:"seal_size_gb"`
+	S3               RawdataS3Config `json:"s3"`
+	SecretCiphertext string          `json:"secret_ciphertext,omitempty"`
+	// The user scope of earlier versions ("all", "selected" or "excluded" with
+	// user_ids). Only read: migrateUserScope rewrites it into ExcludedUserIDs
+	// once, and it is never written again. Other keys of earlier versions
+	// (storage_mode, archive_format, ...) are ignored when read.
+	LegacyUserScope string  `json:"user_scope,omitempty"`
+	LegacyUserIDs   []int64 `json:"user_ids,omitempty"`
+}
+
+func (cfg rawdataStoredConfig) needsMigration() bool {
+	return cfg.LegacyUserScope != ""
+}
+
+// encodeRawdataConfig is the stored form of cfg. It holds only the current
+// keys; the user scope of earlier versions is never written.
+func encodeRawdataConfig(cfg rawdataStoredConfig) ([]byte, error) {
+	if cfg.ExcludedUserIDs == nil {
+		cfg.ExcludedUserIDs = []int64{}
+	}
+	cfg.LegacyUserScope, cfg.LegacyUserIDs = "", nil
+	return json.Marshal(cfg)
 }
 
 type RawdataControl struct {
@@ -169,11 +211,15 @@ type RawdataControl struct {
 	expectedVersion int64
 	appliedVersion  int64
 	destination     string
+	s3              RawdataS3Config
 	store           RawdataObjectStore
 	s3Caps          RawdataS3Capabilities
 	s3CapsVersion   int64
-	cancel          context.CancelFunc
-	done            chan struct{}
+	// s3CanWrite is whether the applied target passed a write test: enabling
+	// capture on it required one.
+	s3CanWrite bool
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func NewRawdataControl(db *sql.DB, notifications RawdataConfigNotifications, encryptor SecretEncryptor, durableSecretKey bool, dir func() string, node string, factory RawdataStoreFactory) *RawdataControl {
@@ -184,6 +230,8 @@ func NewRawdataControl(db *sql.DB, notifications RawdataConfigNotifications, enc
 	}
 }
 
+// Start opens the spool and loads the configuration. The first load migrates
+// a stored user scope of an earlier version into the exclusion list.
 func (s *RawdataControl) Start(ctx context.Context) {
 	ctx, s.cancel = context.WithCancel(ctx)
 	go s.run(ctx)
@@ -224,17 +272,40 @@ func (s *RawdataControl) run(ctx context.Context) {
 	s.watch(ctx)
 }
 
-func (s *RawdataControl) Status(ctx context.Context) RawdataStatus {
-	s.mu.RLock()
-	version := s.appliedVersion
-	s.mu.RUnlock()
-	status := RawdataStatus{Node: s.node, ActiveVersion: version}
-	if manager := s.Manager(); manager != nil {
-		status.Stats = manager.Stats()
-		status.Ready = status.Stats.Ready && !s.disabled
+func (s *RawdataControl) Manager() *rawdata.Manager {
+	return s.manager.Load()
+}
+
+// Overview reports this node's capture state, counters and local files.
+func (s *RawdataControl) Overview(ctx context.Context) RawdataOverview {
+	out := RawdataOverview{Node: s.node, Overview: s.Manager().Overview()}
+	if s.disabled {
+		out.Ready, out.Capturing = false, false
 	}
-	status.S3Capabilities = s.ensureS3Capabilities(ctx)
-	return status
+	s.mu.RLock()
+	if s.store != nil {
+		out.Bucket, out.Prefix = s.s3.Bucket, s.s3.Prefix
+	}
+	s.mu.RUnlock()
+	out.S3Capabilities = s.ensureS3Capabilities(ctx)
+	return out
+}
+
+// UploadFile uploads one local file next; an open file is sealed first.
+func (s *RawdataControl) UploadFile(id string) error {
+	err := s.Manager().RequestUpload(id)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, os.ErrNotExist):
+		return errRawdataFileNotFound
+	case errors.Is(err, rawdata.ErrUploadPaused):
+		return errRawdataUploadPaused
+	case errors.Is(err, rawdata.ErrUploadUnavailable):
+		return errRawdataUploadNoBucket
+	default:
+		return errRawdataUploadFailed
+	}
 }
 
 // ensureS3Capabilities 按当前生效配置版本缓存探测 S3 的列举与删除权限（不写入任何对象）。
@@ -249,8 +320,7 @@ func (s *RawdataControl) ensureS3Capabilities(ctx context.Context) *RawdataS3Cap
 		return nil
 	}
 	if caps.Checked && capsVersion == version {
-		cp := caps
-		return &cp
+		return &caps
 	}
 	s.s3ProbeMu.Lock()
 	defer s.s3ProbeMu.Unlock()
@@ -264,133 +334,85 @@ func (s *RawdataControl) ensureS3Capabilities(ctx context.Context) *RawdataS3Cap
 		return nil
 	}
 	if caps.Checked && capsVersion == version {
-		cp := caps
-		return &cp
+		return &caps
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	probed := store.ProbeCapabilities(probeCtx)
 	s.mu.Lock()
 	if s.appliedVersion == version && s.store == store {
+		probed.CanWrite = s.s3CanWrite
 		s.s3Caps = probed
 		s.s3CapsVersion = version
 	}
 	s.mu.Unlock()
-	cp := probed
-	return &cp
+	return &probed
 }
 
-// BatchDeleteLocal 批量删除本机已封存批次；当 deleteS3 为 true 且已上传至当前 S3 目标时联动删除远端对象。
-func (s *RawdataControl) BatchDeleteLocal(ctx context.Context, ids []string, deleteS3 bool) RawdataBatchDeleteResult {
-	res := RawdataBatchDeleteResult{
-		DeletedIDs: make([]string, 0, len(ids)),
-		S3Deleted:  make([]string, 0),
+// rememberS3Capabilities keeps the result of the write test Save ran for the
+// configuration it applied.
+func (s *RawdataControl) rememberS3Capabilities(version int64, caps RawdataS3Capabilities) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.appliedVersion == version && s.store != nil {
+		s.s3Caps, s.s3CapsVersion, s.s3CanWrite = caps, version, caps.CanWrite
 	}
-	manager := s.Manager()
-	if manager == nil {
-		res.Failed = map[string]string{"*": "本地采集存储暂不可用"}
-		return res
-	}
-	s.mu.RLock()
-	store := s.store
-	destination := s.destination
-	version := s.appliedVersion
-	s.mu.RUnlock()
-
-	var caps *RawdataS3Capabilities
-	if deleteS3 && store != nil {
-		caps = s.ensureS3Capabilities(ctx)
-	}
-
-	seen := make(map[string]struct{}, len(ids))
-	for _, rawID := range ids {
-		id := strings.TrimSpace(rawID)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-
-		batch, exists := manager.Batch(id)
-		if err := manager.DeleteBatch(id); err != nil {
-			if res.Failed == nil {
-				res.Failed = make(map[string]string)
-			}
-			if errors.Is(err, rawdata.ErrBatchInUse) {
-				res.Failed[id] = "批次正在下载或上传中，请稍后重试"
-			} else {
-				res.Failed[id] = "批次不存在或删除失败"
-			}
-			continue
-		}
-		res.DeletedIDs = append(res.DeletedIDs, id)
-
-		// 若勾选同时删除 S3 且该批次已上传至当前 S3 目标，联动清理远端对象
-		if deleteS3 && exists && store != nil && batch.Status == "uploaded" && batch.Destination == destination && batch.Filename != "" {
-			if caps != nil && !caps.CanDelete {
-				if res.S3Failed == nil {
-					res.S3Failed = make(map[string]string)
-				}
-				res.S3Failed[batch.Filename] = "当前 S3 凭据缺少删除权限"
-				continue
-			}
-			delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := store.Delete(delCtx, batch.RemoteName())
-			cancel()
-			if err != nil {
-				if res.S3Failed == nil {
-					res.S3Failed = make(map[string]string)
-				}
-				if errors.Is(err, ErrRawdataS3Forbidden) {
-					s.markS3DeleteForbidden(version, store)
-					if caps != nil {
-						caps.CanDelete = false
-					}
-					res.S3Failed[batch.Filename] = "当前 S3 凭据缺少删除权限"
-				} else {
-					res.S3Failed[batch.Filename] = "S3 删除失败"
-				}
-				continue
-			}
-			res.S3Deleted = append(res.S3Deleted, batch.Filename)
-		}
-	}
-	if store != nil {
-		res.S3Capabilities = s.ensureS3Capabilities(ctx)
-	}
-	return res
 }
 
-// ListS3Objects 列举当前 S3 前缀下的 Rawdata 文件，并同步返回探测权限。
-func (s *RawdataControl) ListS3Objects(ctx context.Context, limit int) ([]RawdataS3Object, RawdataS3Capabilities, error) {
+// ListS3Objects lists the current bucket, optionally only one day or one
+// model, and returns the probed permissions with it.
+func (s *RawdataControl) ListS3Objects(ctx context.Context, date, model string, limit int) (RawdataS3ListResult, error) {
+	if date != "" {
+		if _, err := time.Parse(time.DateOnly, date); err != nil {
+			return RawdataS3ListResult{}, infraerrors.BadRequest("RAWDATA_S3_FILTER_INVALID", "日期格式应为 YYYY-MM-DD")
+		}
+	}
+	if len(model) > rawdataMaxModelBytes {
+		return RawdataS3ListResult{}, infraerrors.BadRequest("RAWDATA_S3_FILTER_INVALID", "模型名称过长")
+	}
 	s.mu.RLock()
 	store := s.store
 	version := s.appliedVersion
 	s.mu.RUnlock()
 	if store == nil {
-		return nil, RawdataS3Capabilities{}, errRawdataS3NotEnabled
+		return RawdataS3ListResult{}, errRawdataS3NotEnabled
 	}
 	caps := s.ensureS3Capabilities(ctx)
 	if caps == nil {
-		return nil, RawdataS3Capabilities{}, errRawdataS3NotEnabled
+		return RawdataS3ListResult{}, errRawdataS3NotEnabled
 	}
+	res := RawdataS3ListResult{Objects: []RawdataS3Object{}, S3Capabilities: *caps}
 	if !caps.CanList {
-		return []RawdataS3Object{}, *caps, nil
+		return res, nil
+	}
+	under := ""
+	var keep func(string) bool
+	switch {
+	case date != "":
+		under = rawdata.ObjectPrefix(date, model)
+	case model != "":
+		// Without a date the model folder sits under every day folder.
+		keep = func(rel string) bool {
+			day, _ := rawdata.ParseObjectKey(rel)
+			return day != "" && strings.HasPrefix(rel, rawdata.ObjectPrefix(day, model))
+		}
 	}
 	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	items, err := store.List(listCtx, limit)
+	items, truncated, err := store.List(listCtx, under, limit, keep)
 	if err != nil {
 		if errors.Is(err, ErrRawdataS3Forbidden) {
 			s.markS3ListForbidden(version, store)
-			caps.CanList = false
-			return []RawdataS3Object{}, *caps, nil
+			res.S3Capabilities.CanList = false
+			return res, nil
 		}
-		return nil, *caps, errRawdataUnavailable
+		return RawdataS3ListResult{}, errRawdataUnavailable
 	}
-	return items, *caps, nil
+	if items != nil {
+		res.Objects = items
+	}
+	res.Truncated = truncated
+	return res, nil
 }
 
 func (s *RawdataControl) S3DownloadURL(ctx context.Context, filename string) (string, error) {
@@ -491,14 +513,6 @@ func (s *RawdataControl) markS3ListForbidden(version int64, store RawdataObjectS
 	s.mu.Unlock()
 }
 
-func (s *RawdataControl) Manager() *rawdata.Manager {
-	return s.manager.Load()
-}
-
-func (s *RawdataControl) Node() string {
-	return s.node
-}
-
 func (s *RawdataControl) Config(ctx context.Context) (RawdataConfigView, error) {
 	stored, err := loadRawdataConfig(ctx, s.db)
 	if err != nil {
@@ -507,15 +521,12 @@ func (s *RawdataControl) Config(ctx context.Context) (RawdataConfigView, error) 
 	return stored.public(), nil
 }
 
+// Save replaces the configuration. When capture ends up enabled and it is
+// being switched on or its S3 target or credentials change, the target must
+// pass the write test first.
 func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (RawdataConfigView, error) {
 	if req.ExpectedVersion < 1 {
 		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_VERSION_REQUIRED", "请提供配置版本")
-	}
-	if req.StorageMode != "local" && req.StorageMode != "s3" {
-		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "请选择本地存储或 S3")
-	}
-	if req.LocalQuotaGiB != nil && (*req.LocalQuotaGiB < 1 || *req.LocalQuotaGiB > rawdata.MaxLocalQuotaGiB) {
-		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "本地暂存配额须为 1 至 "+strconv.Itoa(rawdata.MaxLocalQuotaGiB)+" GiB")
 	}
 	for _, limit := range []struct {
 		value *int
@@ -530,8 +541,8 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 			return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", limit.name+"须为 1 至 "+strconv.Itoa(limit.max)+" GB")
 		}
 	}
-	if req.ClearSecretAccessKey && (req.StorageMode != "local" || (req.S3 != nil && req.S3.SecretAccessKey != "")) {
-		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_S3_CLEAR_REQUIRES_LOCAL", "切换到本地存储后才能清除 S3 密钥")
+	if req.ClearSecretAccessKey && (req.Enabled || (req.S3 != nil && req.S3.SecretAccessKey != "")) {
+		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_S3_CLEAR_REQUIRES_DISABLED", "关闭采集后才能清除 S3 密钥")
 	}
 	if req.Enabled {
 		if s.disabled {
@@ -541,37 +552,48 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 			return RawdataConfigView{}, infraerrors.ServiceUnavailable("RAWDATA_CAPTURE_NOT_READY", "本地采集存储暂不可用")
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return RawdataConfigView{}, errRawdataUnavailable
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", rawdataConfigLock); err != nil {
-		return RawdataConfigView{}, errRawdataUnavailable
-	}
-	current, err := loadRawdataConfig(ctx, tx)
+	// Build and test outside the lock, so a slow S3 test does not block other
+	// writers. The version check under the lock proves nothing changed since.
+	current, err := loadRawdataConfig(ctx, s.db)
 	if err != nil {
 		return RawdataConfigView{}, errRawdataUnavailable
 	}
 	if current.Version != req.ExpectedVersion {
 		return RawdataConfigView{}, errRawdataConflict
 	}
+	next, err := s.buildConfig(current, req)
+	if err != nil {
+		return RawdataConfigView{}, err
+	}
+	var tested *RawdataS3Capabilities
+	if next.Enabled && (!current.Enabled || next.uploadTarget() != current.uploadTarget()) {
+		caps, err := s.testS3(ctx, next.S3, next.SecretCiphertext)
+		if err != nil {
+			return RawdataConfigView{}, err
+		}
+		tested = &caps
+	}
+	saved, err := s.commitConfig(ctx, req.ExpectedVersion, func(tx *sql.Tx, _ rawdataStoredConfig) (rawdataStoredConfig, error) {
+		if next.Enabled {
+			if err := validateRawdataGroups(ctx, tx, next.GroupIDs); err != nil {
+				return rawdataStoredConfig{}, err
+			}
+		}
+		return next, nil
+	})
+	if err != nil {
+		return RawdataConfigView{}, err
+	}
+	if tested != nil {
+		s.rememberS3Capabilities(saved.Version, *tested)
+	}
+	return saved.public(), nil
+}
+
+func (s *RawdataControl) buildConfig(current rawdataStoredConfig, req RawdataUpdateRequest) (rawdataStoredConfig, error) {
 	next := current
-	next.Version++
-	next.Enabled = req.Enabled
-	next.GroupIDs = req.GroupIDs
-	if req.UserScope != "" && req.UserScope != current.UserScope {
-		next.UserScope = req.UserScope
-		next.UserIDs = nil
-	}
-	if req.UserIDs != nil {
-		next.UserIDs = req.UserIDs
-	}
-	next.ModelAllowlist = req.ModelAllowlist
-	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = req.RecordsPerFile, "jsonl", req.RetentionHours
-	if req.LocalQuotaGiB != nil {
-		next.LocalQuotaGiB = *req.LocalQuotaGiB
-	}
+	next.LegacyUserScope, next.LegacyUserIDs = "", nil
+	next.Enabled, next.GroupIDs, next.ExcludedUserIDs, next.ModelAllowlist = req.Enabled, req.GroupIDs, req.ExcludedUserIDs, req.ModelAllowlist
 	if req.MemoryLimitGB != nil {
 		next.MemoryLimitGB = *req.MemoryLimitGB
 	}
@@ -582,54 +604,199 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 		next.SealSizeGB = *req.SealSizeGB
 	}
 	if next.DiskLimitGB < next.SealSizeGB {
-		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "采集磁盘上限不能小于自动封存大小")
+		return rawdataStoredConfig{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "采集磁盘上限不能小于自动封存大小")
 	}
-	next.PauseUpload, next.StorageMode = req.PauseUpload, req.StorageMode
-	if req.ClearSecretAccessKey {
+	switch {
+	case req.ClearSecretAccessKey:
 		next.SecretCiphertext = ""
-	} else if req.S3 != nil && (req.StorageMode == "s3" || req.S3.SecretAccessKey != "") {
-		next.S3, next.SecretCiphertext, err = s.prepareS3(current, *req.S3)
-		if err != nil {
-			return RawdataConfigView{}, err
+		if req.S3 != nil {
+			cfg := normalizeRawdataS3(*req.S3)
+			if !cfg.empty() && !validRawdataS3(cfg) {
+				return rawdataStoredConfig{}, errRawdataS3Invalid
+			}
+			cfg.SecretAccessKey, cfg.SecretAccessKeyConfigured = "", false
+			next.S3 = cfg
+		}
+	case req.S3 == nil:
+		// Keep the stored target.
+	case req.S3.empty():
+		if current.SecretCiphertext != "" {
+			return rawdataStoredConfig{}, errRawdataS3Invalid
+		}
+		next.S3 = RawdataS3Config{}
+	default:
+		var err error
+		if next.S3, next.SecretCiphertext, err = s.prepareS3(current, *req.S3); err != nil {
+			return rawdataStoredConfig{}, err
 		}
 	}
-	if next.StorageMode == "s3" && next.SecretCiphertext == "" {
-		return RawdataConfigView{}, errRawdataS3Invalid
+	if next.Enabled && next.SecretCiphertext == "" {
+		return rawdataStoredConfig{}, errRawdataS3Required
 	}
 	runtime, err := rawdata.NormalizeConfig(next.runtime())
 	if err != nil {
-		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", err.Error())
+		return rawdataStoredConfig{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", err.Error())
 	}
-	runtime.GroupIDs, runtime.UserIDs = uniqueRawdataIDs(runtime.GroupIDs), uniqueRawdataIDs(runtime.UserIDs)
-	if runtime.Enabled {
-		if err := validateRawdataScope(ctx, tx, runtime); err != nil {
-			return RawdataConfigView{}, err
-		}
-	}
-	next.GroupIDs, next.UserIDs, next.UserScope = runtime.GroupIDs, runtime.UserIDs, runtime.UserScope
+	next.GroupIDs = uniqueRawdataIDs(runtime.GroupIDs)
+	next.ExcludedUserIDs = uniqueRawdataIDs(runtime.ExcludedUserIDs)
 	next.ModelAllowlist = runtime.ModelAllowlist
-	next.RecordsPerFile, next.ArchiveFormat, next.RetentionHours = runtime.RecordsPerFile, runtime.ArchiveFormat, runtime.RetentionHours
-	body, err := json.Marshal(next)
+	return next, nil
+}
+
+// UpdatePause pauses or resumes uploads on every node. Writing continues.
+func (s *RawdataControl) UpdatePause(ctx context.Context, req RawdataPauseRequest) (RawdataConfigView, error) {
+	if req.ExpectedVersion < 1 {
+		return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_VERSION_REQUIRED", "请提供配置版本")
+	}
+	saved, err := s.commitConfig(ctx, req.ExpectedVersion, func(_ *sql.Tx, current rawdataStoredConfig) (rawdataStoredConfig, error) {
+		current.PauseUpload = req.Paused
+		return current, nil
+	})
 	if err != nil {
-		return RawdataConfigView{}, errRawdataUnavailable
+		return RawdataConfigView{}, err
+	}
+	return saved.public(), nil
+}
+
+// commitConfig stores the configuration build makes from the current one,
+// under the advisory lock and the version check, then applies and publishes
+// it. A configuration still carrying an earlier user scope is migrated first
+// and the caller gets a conflict, so that it reloads the migrated form.
+func (s *RawdataControl) commitConfig(ctx context.Context, expected int64, build func(*sql.Tx, rawdataStoredConfig) (rawdataStoredConfig, error)) (rawdataStoredConfig, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return rawdataStoredConfig{}, errRawdataUnavailable
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, rawdataLockSQL, rawdataConfigLock); err != nil {
+		return rawdataStoredConfig{}, errRawdataUnavailable
+	}
+	current, err := loadRawdataConfig(ctx, tx)
+	if err != nil {
+		return rawdataStoredConfig{}, errRawdataUnavailable
+	}
+	if current.needsMigration() {
+		if err := s.migrateLocked(ctx, tx, current); err != nil {
+			return rawdataStoredConfig{}, errRawdataUnavailable
+		}
+		return rawdataStoredConfig{}, errRawdataConflict
+	}
+	if current.Version != expected {
+		return rawdataStoredConfig{}, errRawdataConflict
+	}
+	next, err := build(tx, current)
+	if err != nil {
+		return rawdataStoredConfig{}, err
+	}
+	next.Version = current.Version + 1
+	if err := writeRawdataConfig(ctx, tx, next); err != nil {
+		return rawdataStoredConfig{}, errRawdataUnavailable
+	}
+	s.published(ctx, next)
+	return next, nil
+}
+
+func writeRawdataConfig(ctx context.Context, tx *sql.Tx, cfg rawdataStoredConfig) error {
+	body, err := encodeRawdataConfig(cfg)
+	if err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, NOW())
 		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
 	`, rawdataSettingKey, string(body)); err != nil {
-		return RawdataConfigView{}, errRawdataUnavailable
+		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return RawdataConfigView{}, errRawdataUnavailable
-	}
-	s.observeVersion(next.Version)
+	return tx.Commit()
+}
+
+// published applies a committed configuration on this node and tells the others.
+func (s *RawdataControl) published(ctx context.Context, cfg rawdataStoredConfig) {
+	s.observeVersion(cfg.Version)
 	reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	s.apply(reloadCtx, next)
+	s.apply(reloadCtx, cfg)
 	if s.notifications != nil {
-		_ = s.notifications.Publish(reloadCtx, next.Version)
+		_ = s.notifications.Publish(reloadCtx, cfg.Version)
 	}
-	return next.public(), nil
+}
+
+// migrateUserScope rewrites a stored user scope of an earlier version into the
+// exclusion list, once, under the configuration lock.
+func (s *RawdataControl) migrateUserScope(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, rawdataLockSQL, rawdataConfigLock); err != nil {
+		return err
+	}
+	current, err := loadRawdataConfig(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !current.needsMigration() {
+		return nil
+	}
+	return s.migrateLocked(ctx, tx, current)
+}
+
+func (s *RawdataControl) migrateLocked(ctx context.Context, tx *sql.Tx, current rawdataStoredConfig) error {
+	next, err := migratedUserScope(ctx, tx, current)
+	if err != nil {
+		return err
+	}
+	if err := writeRawdataConfig(ctx, tx, next); err != nil {
+		return err
+	}
+	slog.Info("rawdata user scope migrated to an exclusion list", "user_scope", current.LegacyUserScope,
+		"excluded_users", len(next.ExcludedUserIDs), "enabled", next.Enabled, "config_version", next.Version)
+	s.published(ctx, next)
+	return nil
+}
+
+// migratedUserScope turns "selected" (an include list) into the exclusion of
+// every other non-deleted user, "excluded" into its own list and "all" into an
+// empty exclusion list.
+func migratedUserScope(ctx context.Context, tx *sql.Tx, cfg rawdataStoredConfig) (rawdataStoredConfig, error) {
+	next := cfg
+	next.Version++
+	next.LegacyUserScope, next.LegacyUserIDs = "", nil
+	switch cfg.LegacyUserScope {
+	case "selected":
+		included := append([]int64{}, cfg.LegacyUserIDs...)
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM users WHERE deleted_at IS NULL AND NOT (id = ANY($1)) ORDER BY id`, pq.Array(included))
+		if err != nil {
+			return cfg, err
+		}
+		defer func() { _ = rows.Close() }()
+		excluded := []int64{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return cfg, err
+			}
+			excluded = append(excluded, id)
+		}
+		if err := rows.Err(); err != nil {
+			return cfg, err
+		}
+		next.ExcludedUserIDs = excluded
+		if len(excluded) > rawdata.MaxExcludedUsers {
+			// Too many users to exclude one by one. Stop capturing rather than
+			// capture users the old include list left out.
+			next.Enabled, next.ExcludedUserIDs = false, nil
+		}
+	case "excluded":
+		next.ExcludedUserIDs = uniqueRawdataIDs(append([]int64{}, cfg.LegacyUserIDs...))
+		if len(next.ExcludedUserIDs) > rawdata.MaxExcludedUsers {
+			next.Enabled, next.ExcludedUserIDs = false, nil
+		}
+	default:
+		next.ExcludedUserIDs = nil
+	}
+	return next, nil
 }
 
 func (s *RawdataControl) TestS3(ctx context.Context, req RawdataTestS3Request) (RawdataS3Capabilities, error) {
@@ -644,7 +811,12 @@ func (s *RawdataControl) TestS3(ctx context.Context, req RawdataTestS3Request) (
 	if err != nil {
 		return RawdataS3Capabilities{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	return s.testS3(ctx, cfg, ciphertext)
+}
+
+// testS3 writes and removes a probe object. Passing it proves write access.
+func (s *RawdataControl) testS3(ctx context.Context, cfg RawdataS3Config, ciphertext string) (RawdataS3Capabilities, error) {
+	ctx, cancel := context.WithTimeout(ctx, rawdataS3TestTimeout)
 	defer cancel()
 	store, err := s.openStore(ctx, cfg, ciphertext)
 	if err != nil {
@@ -655,6 +827,7 @@ func (s *RawdataControl) TestS3(ctx context.Context, req RawdataTestS3Request) (
 	if err != nil {
 		return RawdataS3Capabilities{}, errRawdataS3Test
 	}
+	caps.Checked, caps.CanWrite = true, true
 	return caps, nil
 }
 
@@ -698,15 +871,14 @@ type rawdataConfigQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// loadRawdataConfig reads the stored configuration. Capture needs S3, so a
+// configuration without an S3 secret loads as not enabled.
 func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataStoredConfig, error) {
-	cfg := rawdataStoredConfig{RawdataConfigView: RawdataConfigView{
-		Version: 1, UserScope: rawdata.UserScopeAll, RecordsPerFile: 100, ArchiveFormat: "jsonl", RetentionHours: 24, StorageMode: "local",
-		LocalQuotaGiB: rawdata.DefaultLocalQuotaGiB,
-	}}
-	cfg.applyLimitDefaults()
+	cfg := rawdataStoredConfig{Version: 1}
 	var body string
 	err := db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = $1", rawdataSettingKey).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
+		cfg.applyLimitDefaults()
 		return cfg, nil
 	}
 	if err != nil {
@@ -715,13 +887,12 @@ func loadRawdataConfig(ctx context.Context, db rawdataConfigQuerier) (rawdataSto
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		return cfg, err
 	}
-	cfg.ArchiveFormat = "jsonl"
-	if cfg.LocalQuotaGiB == 0 {
-		cfg.LocalQuotaGiB = rawdata.DefaultLocalQuotaGiB
-	}
 	cfg.applyLimitDefaults()
 	cfg.S3.SecretAccessKey = ""
 	cfg.S3.SecretAccessKeyConfigured = false
+	if cfg.SecretCiphertext == "" {
+		cfg.Enabled = false
+	}
 	return cfg, nil
 }
 
@@ -753,53 +924,65 @@ func uniqueRawdataIDs(ids []int64) []int64 {
 	return unique
 }
 
-func validateRawdataScope(ctx context.Context, tx *sql.Tx, cfg rawdata.Config) error {
-	userIDs := []int64{}
-	if cfg.UserScope == rawdata.UserScopeSelected || cfg.UserScope == rawdata.UserScopeExcluded {
-		userIDs = cfg.UserIDs
-	}
-	var groupCount, userCount int
-	err := tx.QueryRowContext(ctx, `
-		SELECT
-			(SELECT COUNT(*) FROM groups WHERE id = ANY($1) AND deleted_at IS NULL),
-			(SELECT COUNT(*) FROM users WHERE id = ANY($2) AND deleted_at IS NULL)
-	`, pq.Array(cfg.GroupIDs), pq.Array(userIDs)).Scan(&groupCount, &userCount)
+// validateRawdataGroups requires every selected group to exist. Excluded users
+// are not checked: excluding a user that was deleted since is harmless.
+func validateRawdataGroups(ctx context.Context, tx *sql.Tx, groupIDs []int64) error {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM groups WHERE id = ANY($1) AND deleted_at IS NULL`,
+		pq.Array(append([]int64{}, groupIDs...))).Scan(&count)
 	if err != nil {
 		return errRawdataUnavailable
 	}
-	if groupCount != len(cfg.GroupIDs) || userCount != len(userIDs) {
-		return infraerrors.BadRequest("RAWDATA_SCOPE_NOT_FOUND", "部分分组或用户已不存在，请重新选择")
+	if count != len(groupIDs) {
+		return infraerrors.BadRequest("RAWDATA_SCOPE_NOT_FOUND", "部分分组已不存在，请重新选择")
 	}
 	return nil
 }
 
 func (cfg rawdataStoredConfig) public() RawdataConfigView {
-	view := cfg.RawdataConfigView
-	view.ArchiveFormat = "jsonl"
-	view.GroupIDs = append([]int64{}, view.GroupIDs...)
-	view.UserIDs = append([]int64{}, view.UserIDs...)
-	view.ModelAllowlist = append([]string{}, view.ModelAllowlist...)
-	view.S3.SecretAccessKey = ""
-	view.S3.SecretAccessKeyConfigured = cfg.SecretCiphertext != ""
+	view := RawdataConfigView{
+		Version: cfg.Version, Enabled: cfg.Enabled, PauseUpload: cfg.PauseUpload,
+		GroupIDs:        append([]int64{}, cfg.GroupIDs...),
+		ExcludedUserIDs: append([]int64{}, cfg.ExcludedUserIDs...),
+		ModelAllowlist:  append([]string{}, cfg.ModelAllowlist...),
+		MemoryLimitGB:   cfg.MemoryLimitGB, DiskLimitGB: cfg.DiskLimitGB, SealSizeGB: cfg.SealSizeGB,
+	}
+	if cfg.SecretCiphertext != "" || !cfg.S3.empty() {
+		s3 := cfg.S3
+		s3.SecretAccessKey = ""
+		s3.SecretAccessKeyConfigured = cfg.SecretCiphertext != ""
+		view.S3 = &s3
+	}
 	return view
 }
 
 func (cfg rawdataStoredConfig) runtime() rawdata.Config {
-	runtime := rawdata.Config{
-		Version: cfg.Version, Enabled: cfg.Enabled, GroupIDs: cfg.GroupIDs, UserScope: cfg.UserScope,
-		UserIDs: cfg.UserIDs, ModelAllowlist: cfg.ModelAllowlist, RecordsPerFile: cfg.RecordsPerFile,
-		ArchiveFormat: "jsonl", RetentionHours: cfg.RetentionHours,
-		PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
+	return rawdata.Config{
+		Version: cfg.Version,
+		// A user scope of an earlier version that is not migrated yet must not
+		// capture anyone: its users are not in ExcludedUserIDs yet.
+		Enabled:  cfg.Enabled && cfg.SecretCiphertext != "" && !cfg.needsMigration(),
+		GroupIDs: cfg.GroupIDs, ExcludedUserIDs: cfg.ExcludedUserIDs, ModelAllowlist: cfg.ModelAllowlist,
+		Destination: cfg.uploadTarget(), PauseUpload: cfg.PauseUpload, StaleAfter: rawdataStaleAfter,
 		MemoryLimitBytes: int64(cfg.MemoryLimitGB) * rawdata.BytesPerGB,
 		DiskLimitBytes:   int64(cfg.DiskLimitGB) * rawdata.BytesPerGB,
 		SealBytes:        int64(cfg.SealSizeGB) * rawdata.BytesPerGB,
 	}
-	if cfg.StorageMode == "s3" {
-		runtime.Destination = cfg.S3.destination()
-	}
-	return runtime
 }
 
+// uploadTarget identifies where sealed files go: the S3 target and its
+// credentials, "" without S3. A change of either cancels the in-flight upload
+// and restarts every pending file from zero.
+func (cfg rawdataStoredConfig) uploadTarget() string {
+	if cfg.SecretCiphertext == "" {
+		return ""
+	}
+	content, _ := json.Marshal([]string{cfg.S3.destination(), cfg.S3.AccessKeyID, cfg.SecretCiphertext})
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// destination identifies the S3 location, independent of the credentials.
 func (cfg RawdataS3Config) destination() string {
 	fields := []string{cfg.Endpoint, cfg.Region, cfg.Bucket, cfg.Prefix, strconv.FormatBool(cfg.ForcePathStyle)}
 	content, _ := json.Marshal(fields)
@@ -834,8 +1017,7 @@ func (s *RawdataControl) apply(ctx context.Context, cfg rawdataStoredConfig) {
 		return
 	}
 	if s.disabled {
-		runtime.Enabled = false
-		runtime.PauseUpload = true
+		runtime.Enabled, runtime.PauseUpload, runtime.Destination = false, true, ""
 	}
 	// An unchanged revision only refreshes the local policy's lease.
 	if cfg.Version == s.appliedVersion {
@@ -843,23 +1025,19 @@ func (s *RawdataControl) apply(ctx context.Context, cfg rawdataStoredConfig) {
 		return
 	}
 	var next RawdataObjectStore
-	destination := ""
-	if cfg.StorageMode == "s3" && cfg.SecretCiphertext != "" && !s.disabled {
+	if runtime.Destination != "" {
 		next, err = s.openStore(ctx, cfg.S3, cfg.SecretCiphertext)
-		if err != nil && runtime.Destination != "" {
+		if err != nil {
+			// Retried at the next reload; nothing is captured meanwhile.
 			manager.Suspend()
 			return
-		}
-		if next != nil {
-			destination = cfg.S3.destination()
 		}
 	}
 	if s.store != nil {
 		s.store.Close()
 	}
-	s.store, s.destination = next, destination
-	s.s3Caps = RawdataS3Capabilities{}
-	s.s3CapsVersion = 0
+	s.store, s.destination, s.s3 = next, runtime.Destination, cfg.S3
+	s.s3Caps, s.s3CapsVersion, s.s3CanWrite = RawdataS3Capabilities{}, 0, cfg.Enabled
 	s.appliedVersion = cfg.Version
 	manager.Configure(runtime)
 }
@@ -871,6 +1049,13 @@ func (s *RawdataControl) reload(ctx context.Context) {
 	if err != nil {
 		// The active policy's lease expires if the database remains unavailable.
 		return
+	}
+	if cfg.needsMigration() {
+		if err := s.migrateUserScope(ctx); err != nil {
+			slog.Warn("rawdata user scope migration failed; retrying at the next reload", "error", err)
+		} else if cfg, err = loadRawdataConfig(ctx, s.db); err != nil {
+			return
+		}
 	}
 	s.apply(ctx, cfg)
 }

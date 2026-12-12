@@ -3,13 +3,17 @@ package rawdata
 import (
 	"bufio"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,6 +22,11 @@ var archiveZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 func captureDate(t time.Time) string {
 	return t.In(archiveZone).Format(time.DateOnly)
 }
+
+// dayShift moves the current capture day forward; tests use it to cross midnight.
+var dayShift atomic.Int64
+
+func today() string { return captureDate(time.Now().Add(time.Duration(dayShift.Load()))) }
 
 func modelSegment(model string) string {
 	out := make([]byte, 0, len(model))
@@ -35,6 +44,44 @@ func modelSegment(model string) string {
 		name = name[:100] + "~H" + hex.EncodeToString(hash[:16])
 	}
 	return name
+}
+
+// ObjectPrefix is the key prefix, relative to the store prefix, of one day's
+// files, or of one model's files that day when model is not empty.
+func ObjectPrefix(day, model string) string {
+	if model == "" {
+		return day + "/"
+	}
+	return day + "/" + modelSegment(model) + "/"
+}
+
+// ParseObjectKey returns the day and model of a JSONL object key relative to
+// the store prefix; legacy single-file keys have neither. A model name that
+// was shortened to a hash is returned in its shortened form.
+func ParseObjectKey(rel string) (day, model string) {
+	day, rest, ok := strings.Cut(rel, "/")
+	if !ok {
+		return "", ""
+	}
+	segment, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return "", ""
+	}
+	if strings.Contains(segment, "~H") {
+		return day, segment
+	}
+	out := make([]byte, 0, len(segment))
+	for i := 0; i < len(segment); i++ {
+		if segment[i] == '~' && i+2 < len(segment) {
+			if value, err := strconv.ParseUint(segment[i+1:i+3], 16, 8); err == nil {
+				out = append(out, byte(value))
+				i += 2
+				continue
+			}
+		}
+		out = append(out, segment[i])
+	}
+	return day, string(out)
 }
 
 func jsonlNames(model, day string, created time.Time, id string) (string, string) {
@@ -60,92 +107,120 @@ func validJSONLBatch(b Batch, id string) bool {
 	return false
 }
 
-// Recover completed records from a partial JSONL file. The private metadata
-// is durably written before the first record. A partial final line is discarded.
-func (s *spool) recoverJSONL(id string) error {
+// recoverJSONL cuts a partial JSONL file to its complete lines. A file of
+// today is returned so writing continues; a file of an earlier day is sealed
+// and left for loading. The private metadata is durably written before the
+// first record, and the sha256 state comes from the same single read.
+func (s *spool) recoverJSONL(id, today string) (*batchWriter, error) {
 	dir := filepath.Join(s.dir, id+".partial")
 	meta, err := os.Open(filepath.Join(dir, "partial.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return os.RemoveAll(dir) // legacy, unsealed archive
+		return nil, os.RemoveAll(dir) // legacy, unsealed JSON or ZIP archive
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var record manifest
 	err = json.NewDecoder(io.LimitReader(meta, 256<<10)).Decode(&record)
 	_ = meta.Close()
 	if err != nil || !validJSONLBatch(record.Batch, id) {
-		return errors.New("invalid partial JSONL manifest")
+		return nil, errors.New("invalid partial JSONL manifest")
 	}
-	info, err := os.Lstat(filepath.Join(dir, record.Filename))
+	path := filepath.Join(dir, record.Filename)
+	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return errors.New("invalid partial JSONL file")
+		return nil, errors.New("invalid partial JSONL file")
 	}
-	file, err := os.OpenFile(filepath.Join(dir, record.Filename), os.O_RDWR, 0600)
+	file, err := os.OpenFile(path, os.O_RDWR, 0600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = file.Close() }()
-	reader := bufio.NewReaderSize(file, 64<<10)
-	var offset, complete int64
-	var lines int
-	for {
-		part, readErr := reader.ReadSlice('\n')
-		offset += int64(len(part))
-		if readErr == nil {
-			complete = offset
-			lines++
-			continue
+	keep := false
+	defer func() {
+		if !keep {
+			_ = file.Close()
 		}
-		if errors.Is(readErr, bufio.ErrBufferFull) {
-			continue
-		}
-		if !errors.Is(readErr, io.EOF) {
-			return readErr
-		}
-		break
+	}()
+	complete, lines, digest, err := hashCompleteLines(file)
+	if err != nil {
+		return nil, err
 	}
 	if complete == 0 {
-		return os.RemoveAll(dir)
+		return nil, os.RemoveAll(dir)
 	}
 	if err := file.Truncate(complete); err != nil {
-		return err
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	digest := sha256.New()
-	if n, err := io.Copy(digest, file); err != nil || n != complete {
-		return errors.New("partial JSONL checksum failed")
+		return nil, err
 	}
 	if err := file.Sync(); err != nil {
-		return err
+		return nil, err
 	}
-	record.Bytes, record.Records, record.Checksum = complete, lines, hex.EncodeToString(digest.Sum(nil))
-	record.SealedAt = time.Now().UTC()
-	for model := range record.Models {
-		record.Models[model] = lines
+	model := record.model()
+	record.Records = lines
+	record.Models[model] = lines
+	if record.DataDate == today {
+		if _, err := file.Seek(0, io.SeekEnd); err != nil {
+			return nil, err
+		}
+		writer := &batchWriter{manifest: record, spool: s, model: model, dir: dir, file: file, size: complete, digest: digest}
+		writer.updateOpenUsage()
+		keep = true
+		return writer, nil
 	}
+	record.Bytes, record.Checksum, record.SealedAt = complete, hex.EncodeToString(digest.Sum(nil)), time.Now().UTC()
 	body, err := json.Marshal(record)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Replace any interrupted final manifest only after the recovered file is durable.
-	tmp := filepath.Join(dir, "recover.manifest")
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := writeSynced(tmp, body); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, filepath.Join(dir, "manifest.json")); err != nil {
-		return err
-	}
-	if err := syncFolder(dir); err != nil {
-		return err
+	if err := replaceSynced(dir, "manifest.json", body); err != nil {
+		return nil, err
 	}
 	if err := os.Rename(dir, filepath.Join(s.dir, id)); err != nil {
-		return err
+		return nil, err
 	}
-	return syncFolder(s.dir)
+	return nil, syncFolder(s.dir)
+}
+
+// hashCompleteLines reads r once and returns the length, line count and
+// sha256 state of its complete lines. A line longer than the read buffer is
+// hashed as it arrives; the state saved before it is restored if the line
+// turns out to be the incomplete tail.
+func hashCompleteLines(r io.Reader) (int64, int, hash.Hash, error) {
+	digest := sha256.New()
+	marshaler, canSave := digest.(encoding.BinaryMarshaler)
+	unmarshaler, canRestore := digest.(encoding.BinaryUnmarshaler)
+	if !canSave || !canRestore {
+		return 0, 0, nil, errors.New("sha256 state is not serializable")
+	}
+	reader := bufio.NewReaderSize(r, 64<<10)
+	var offset, complete int64
+	var lines int
+	var lineStart []byte
+	for {
+		part, err := reader.ReadSlice('\n')
+		switch {
+		case err == nil:
+			_, _ = digest.Write(part)
+			offset += int64(len(part))
+			complete, lineStart = offset, nil
+			lines++
+		case errors.Is(err, bufio.ErrBufferFull):
+			if lineStart == nil {
+				if lineStart, err = marshaler.MarshalBinary(); err != nil {
+					return 0, 0, nil, err
+				}
+			}
+			_, _ = digest.Write(part)
+			offset += int64(len(part))
+		case errors.Is(err, io.EOF):
+			if lineStart != nil {
+				if err := unmarshaler.UnmarshalBinary(lineStart); err != nil {
+					return 0, 0, nil, err
+				}
+			}
+			return complete, lines, digest, nil
+		default:
+			return 0, 0, nil, err
+		}
+	}
 }

@@ -23,9 +23,6 @@ func RegisterAdminRoutes(
 ) {
 	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源。
 	v1.GET("/plugin-ui/:token/*path", h.Admin.Plugin.ServeUIAsset)
-	if h.Admin.Rawdata != nil {
-		v1.GET("/rawdata-download/:grant", h.Admin.Rawdata.BrowserDownload)
-	}
 
 	admin := v1.Group("/admin")
 	admin.Use(gin.HandlerFunc(adminAuth))
@@ -651,15 +648,10 @@ func registerRawdataRoutes(settings *gin.RouterGroup, handler *adminhandler.Rawd
 	group := settings.Group("/rawdata", adminhandler.RequireRawdataAdminSession)
 	group.GET("/config", handler.GetConfig)
 	group.PUT("/config", gin.HandlerFunc(stepUpAuth), handler.UpdateConfig)
+	group.PUT("/upload-pause", gin.HandlerFunc(stepUpAuth), handler.UpdatePause)
 	group.POST("/storage/test", gin.HandlerFunc(stepUpAuth), handler.TestS3)
-	group.GET("/status", handler.Status)
-	group.GET("/batches", handler.Batches)
-	group.POST("/batches/flush", gin.HandlerFunc(stepUpAuth), handler.FlushBatch)
-	group.POST("/batches/delete", gin.HandlerFunc(stepUpAuth), handler.BatchDeleteBatches)
-	group.POST("/batches/:id/upload", gin.HandlerFunc(stepUpAuth), handler.UploadBatch)
-	group.GET("/batches/:id/download", gin.HandlerFunc(stepUpAuth), handler.Download)
-	group.POST("/batches/:id/download-grant", gin.HandlerFunc(stepUpAuth), handler.PrepareBrowserDownload)
-	group.DELETE("/batches/:id", gin.HandlerFunc(stepUpAuth), handler.DeleteBatch)
+	group.GET("/overview", handler.Overview)
+	group.POST("/files/:id/upload", gin.HandlerFunc(stepUpAuth), handler.UploadFile)
 	group.GET("/s3/objects", handler.ListS3Objects)
 	group.POST("/s3/objects/download", gin.HandlerFunc(stepUpAuth), handler.PrepareS3Download)
 	group.POST("/s3/objects/delete", gin.HandlerFunc(stepUpAuth), handler.DeleteS3Objects)

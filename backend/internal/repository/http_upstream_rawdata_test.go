@@ -2,11 +2,13 @@ package repository
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -17,11 +19,12 @@ import (
 )
 
 func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
-	manager := rawdata.New(filepath.Join(t.TempDir(), "spool"), nil)
+	spool := filepath.Join(t.TempDir(), "spool")
+	manager := rawdata.New(spool, nil)
 	t.Cleanup(manager.Close)
 	manager.Configure(rawdata.Config{
 		Version: 1, Enabled: true, GroupIDs: []int64{42},
-		ModelAllowlist: []string{"gpt-6.2-sol"}, RecordsPerFile: 2, ArchiveFormat: "json",
+		ModelAllowlist: []string{"gpt-6.2-sol"},
 	})
 	const requestJSON = "{ \"model\" : \"gpt-6.2-sol\", \"input\": \"测试\" }\n"
 	const responseJSON = "{\n  \"id\": \"call_123\", \"value\": 2.70\n}"
@@ -70,36 +73,32 @@ func TestRawdataHTTPPreservesEntityAndSSEEarlyClose(t *testing.T) {
 		rawdata.Finish(ctx)
 	}
 
-	require.Eventually(t, func() bool { return len(manager.Batches()) == 1 }, 2*time.Second, 10*time.Millisecond)
-	file, err := manager.OpenBatch(manager.Batches()[0].ID)
-	require.NoError(t, err)
-	defer func() { _ = file.Close() }()
-	var batch []struct {
-		CaptureID       string  `json:"capture_id"`
-		RequestID       string  `json:"request_id"`
-		ClientRequestID *string `json:"client_request_id"`
-		Attempts        []struct {
-			Request    string
-			Response   string
-			Completion string
-		}
+	require.Eventually(t, func() bool { return manager.Overview().Written == 2 }, 2*time.Second, 10*time.Millisecond)
+	require.Empty(t, manager.Overview().Dropped)
+	type httpRecord struct {
+		RequestID string          `json:"request_id"`
+		Request   json.RawMessage `json:"request"`
+		Response  struct {
+			Data         json.RawMessage `json:"response_data"`
+			StreamEvents []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"stream_events"`
+		} `json:"response"`
 	}
-	require.NoError(t, json.NewDecoder(file).Decode(&batch))
-	require.Len(t, batch, 2)
-	require.NotEmpty(t, batch[0].CaptureID)
-	require.Regexp(t, "^[0-9a-f]{32}$", batch[0].RequestID)
-	require.Nil(t, batch[0].ClientRequestID)
-	require.Regexp(t, "^[0-9a-f]{32}$", batch[1].RequestID)
-	require.NotEqual(t, batch[0].RequestID, batch[1].RequestID)
-	require.Nil(t, batch[1].ClientRequestID)
-	require.Len(t, batch[0].Attempts, 1)
-	require.Len(t, batch[1].Attempts, 1)
-	require.Equal(t, requestJSON, batch[0].Attempts[0].Request)
-	require.Equal(t, requestJSON, batch[1].Attempts[0].Request)
-	require.Equal(t, responseJSON, batch[0].Attempts[0].Response)
-	require.Equal(t, sse, batch[1].Attempts[0].Response)
-	require.Equal(t, "eof", batch[0].Attempts[0].Completion)
-	require.Equal(t, "protocol_terminal", batch[1].Attempts[0].Completion)
+	lines := rawdataSpoolLines(t, spool)
+	require.Len(t, lines, 2)
+	records := make([]httpRecord, len(lines))
+	for i, line := range lines {
+		require.NoError(t, json.Unmarshal(line, &records[i]))
+		require.Regexp(t, "^[0-9a-f]{32}$", records[i].RequestID)
+		require.JSONEq(t, requestJSON, string(records[i].Request))
+	}
+	require.NotEqual(t, records[0].RequestID, records[1].RequestID)
+	require.JSONEq(t, responseJSON, string(records[0].Response.Data))
+	require.Empty(t, records[0].Response.StreamEvents)
+	// The stream is complete at its terminal event although upstream keeps the connection open.
+	require.Len(t, records[1].Response.StreamEvents, 1)
+	require.JSONEq(t, `{"type":"response.completed","response":{"usage":{"input_tokens":3}}}`, string(records[1].Response.StreamEvents[0].Data))
 }
 
 func TestRawdataHTTPRejectsUnsentExpectBody(t *testing.T) {
@@ -130,6 +129,25 @@ func TestRawdataHTTPRejectsUnsentExpectBody(t *testing.T) {
 	require.Equal(t, `{"error":"early rejection"}`, string(body))
 	rawdata.Finish(ctx)
 
-	require.Eventually(t, func() bool { return manager.Stats().Dropped["incomplete"] == 1 }, 2*time.Second, 10*time.Millisecond)
-	require.Empty(t, manager.Batches())
+	require.Eventually(t, func() bool { return manager.Overview().Dropped["incomplete"] == 1 }, 2*time.Second, 10*time.Millisecond)
+	require.Zero(t, manager.Overview().Written)
+}
+
+// rawdataSpoolLines returns the records of every open and sealed JSONL file
+// in the spool directory.
+func rawdataSpoolLines(t *testing.T, spool string) [][]byte {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(spool, "*", "*.jsonl"))
+	require.NoError(t, err)
+	var lines [][]byte
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for _, line := range bytes.Split(body, []byte("\n")) {
+			if len(line) > 0 {
+				lines = append(lines, line)
+			}
+		}
+	}
+	return lines
 }
