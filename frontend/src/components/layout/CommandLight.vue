@@ -209,22 +209,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKey))
   width: min(560px, 100%);
   overflow: hidden;
   border-radius: 18px;
-  background: #fff;
-  box-shadow: 0 24px 60px rgba(18, 21, 55, 0.18);
+  border: 1px solid var(--oxa-border);
+  background: var(--oxa-modal);
+  box-shadow: var(--oxa-shadow-modal);
 }
 
 .milo-light-input {
   width: 100%;
   border: 0;
-  border-bottom: 1px solid #f0f0f2;
+  border-bottom: 1px solid var(--oxa-border);
+  background: transparent;
   padding: 16px 18px;
   font-size: 15px;
-  color: #121537;
+  color: var(--oxa-ink);
   outline: none;
 }
 
 .milo-light-input::placeholder {
-  color: #a2a5b5;
+  color: var(--oxa-caption);
 }
 
 .milo-light-list {
@@ -253,14 +255,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKey))
 .milo-light-path {
   flex-shrink: 0;
   font-size: 12px;
-  color: #a2a5b5;
+  color: var(--oxa-caption);
 }
 
 .milo-light-empty {
   padding: 22px 18px;
   text-align: center;
   font-size: 13px;
-  color: #5f6276;
+  color: var(--oxa-text-2);
 }
 </style>
 
@@ -275,13 +277,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKey))
 }
 
 .dark .milo-light-panel {
-  background: #181b21;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: var(--oxa-modal);
 }
 
 .dark .milo-light-input {
-  color: #fff;
+  color: var(--oxa-ink);
   background: transparent;
-  border-bottom-color: #272b33;
+  border-bottom-color: var(--oxa-border);
 }
 
 .dark .milo-light-row {

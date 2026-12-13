@@ -35,21 +35,21 @@ export function oxaChartColor(index: number): string {
 
 export function oxaChartAxisColors(isDark: boolean) {
   return {
-    ink: isDark ? '#ffffff' : '#121537',
-    text: isDark ? '#a2a5b5' : '#656b82',
-    grid: isDark ? '#3a3b4b' : '#edeef6',
-    sliceBorder: isDark ? '#151520' : '#ffffff',
+    ink: isDark ? '#f5f7fc' : '#121537',
+    text: isDark ? '#9aa2bc' : '#646b82',
+    grid: isDark ? '#464b63' : '#e5eaf2',
+    sliceBorder: isDark ? '#161825' : '#ffffff',
   }
 }
 
-/** OxaPay 统一悬浮 Tooltip 配置（白底柔影深墨字 / 深色 #12121c 微描边亮白字） */
+/** OxaPay 统一悬浮 Tooltip 配置（白底柔影深墨字 / 深色浮层 #202438 亮边高对比） */
 export function oxaChartTooltip(isDark: boolean) {
   return {
-    backgroundColor: isDark ? '#12121c' : '#ffffff',
-    titleColor: isDark ? '#ffffff' : '#121537',
-    bodyColor: isDark ? '#d5dbe6' : '#5f6276',
-    footerColor: isDark ? '#a2a5b5' : '#7f8297',
-    borderColor: isDark ? '#2b2c36' : '#ebedf1',
+    backgroundColor: isDark ? '#202438' : '#ffffff',
+    titleColor: isDark ? '#f5f7fc' : '#121537',
+    bodyColor: isDark ? '#d5dbe6' : '#52586e',
+    footerColor: isDark ? '#9aa2bc' : '#646b82',
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : '#cfd6e4',
     borderWidth: 1,
     cornerRadius: 10,
     padding: 12,
@@ -76,7 +76,7 @@ export function oxaChartTooltip(isDark: boolean) {
 /** OxaPay 统一方形图例标签配置（对齐原版 3px 微圆角小方块） */
 export function oxaChartLegendLabels(isDark: boolean) {
   return {
-    color: isDark ? '#d5dbe6' : '#5f6276',
+    color: isDark ? '#d5dbe6' : '#52586e',
     usePointStyle: true,
     pointStyle: 'rectRounded' as const,
     boxWidth: 10,

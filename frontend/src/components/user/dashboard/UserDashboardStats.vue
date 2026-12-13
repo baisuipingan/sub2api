@@ -71,7 +71,7 @@
   </div>
 
   <!-- Row 3: Per-platform breakdown（对齐 OxaPay 扁平嵌套卡与克制细进度条） -->
-  <div v-if="!isSimple && platformCards.length > 0" class="card oxa-panel oxa-slot-platforms">
+  <div v-if="!isSimple && !hidePlatformBreakdown && platformCards.length > 0" class="card oxa-panel oxa-slot-platforms">
     <div class="mb-4 flex items-center justify-between">
       <h3 class="text-[16px] font-semibold text-[#121537] dark:text-white">{{ t('dashboard.platformBreakdown') }}</h3>
       <span class="text-xs text-[#7f8297]">
@@ -120,7 +120,7 @@
 
         <!-- Quota 区：仅当 quota 配置存在、非 __other__ 且至少有一个窗口配了 limit 时显示 -->
         <div v-if="hasAnyLimit(item.quota) && !item.isOther" class="mt-3 space-y-1.5 border-t border-[#e5e6ee] pt-2.5 dark:border-[#2b2c36]">
-          <p class="text-[11px] font-medium text-[#a2a5b5] dark:text-[#7f8297]">
+          <p class="text-[11px] font-medium text-[color:var(--oxa-caption)]">
             {{ t('dashboard.platformQuota.title') }}
           </p>
           <template v-for="w in (['daily', 'weekly', 'monthly'] as const)" :key="w">
@@ -150,7 +150,7 @@
                     :style="{ width: calcPercent((quotaVal(item.quota, `${w}_usage_usd`) as number) ?? 0, quotaVal(item.quota, `${w}_limit_usd`) as number) + '%' }"
                   />
                 </div>
-                <p v-if="quotaVal(item.quota, `${w}_window_resets_at`)" class="text-[10px] text-[#a2a5b5] dark:text-[#7f8297]">
+                <p v-if="quotaVal(item.quota, `${w}_window_resets_at`)" class="text-[10px] text-[color:var(--oxa-caption)]">
                   {{ t('dashboard.platformQuota.resetsAt', { time: formatResetTime(quotaVal(item.quota, `${w}_window_resets_at`) as string) }) }}
                 </p>
               </template>
@@ -184,6 +184,8 @@ const props = defineProps<{
   balance: number
   isSimple: boolean
   platformQuotas?: PlatformQuotaItem[] | null
+  /** 首页预览等紧凑场景下可隐藏底部分平台拆分卡片 */
+  hidePlatformBreakdown?: boolean
 }>()
 const { t } = useI18n()
 

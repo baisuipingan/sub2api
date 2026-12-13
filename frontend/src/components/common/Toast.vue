@@ -17,7 +17,7 @@
           v-for="toast in toasts"
           :key="toast.id"
           :class="[
-            'pointer-events-auto min-w-[320px] max-w-md overflow-hidden rounded-[12px] border border-[#f0f0f2] bg-white shadow-dropdown dark:border-[#2b2c36] dark:bg-[#12121c]',
+            'pointer-events-auto min-w-[320px] max-w-md overflow-hidden rounded-[12px] border border-[var(--oxa-border)] bg-[var(--oxa-popover)] shadow-[var(--oxa-shadow-popover)]',
             'border-l-[3px]',
             getBorderColor(toast.type)
           ]"
@@ -36,15 +36,15 @@
 
               <!-- Content -->
               <div class="min-w-0 flex-1">
-                <p v-if="toast.title" class="text-sm font-semibold text-[#121537] dark:text-white">
+                <p v-if="toast.title" class="text-sm font-semibold text-[color:var(--oxa-ink)]">
                   {{ toast.title }}
                 </p>
                 <p
                   :class="[
                     'text-sm leading-relaxed',
                     toast.title
-                      ? 'mt-1 text-[#5f6276] dark:text-[#a2a5b5]'
-                      : 'text-[#121537] dark:text-white'
+                      ? 'mt-1 text-[color:var(--oxa-text-2)]'
+                      : 'text-[color:var(--oxa-ink)]'
                   ]"
                 >
                   {{ toast.message }}
@@ -54,7 +54,7 @@
               <!-- Close button -->
               <button
                 @click="removeToast(toast.id)"
-                class="-m-1 flex-shrink-0 rounded-full p-1 text-[#a2a5b5] transition-colors hover:bg-[#f7f9fc] hover:text-[#121537] dark:text-[#7f8297] dark:hover:bg-[#1e1e2c] dark:hover:text-white"
+                class="-m-1 flex-shrink-0 rounded-full p-1 text-[color:var(--oxa-caption)] transition-colors hover:bg-[var(--oxa-hover)] hover:text-[color:var(--oxa-ink)]"
                 aria-label="Close notification"
               >
                 <Icon name="x" size="sm" />
@@ -63,7 +63,7 @@
           </div>
 
           <!-- Progress bar -->
-          <div v-if="toast.duration" class="h-[3px] bg-[#f0f0f2] dark:bg-[#1e1e2c]">
+          <div v-if="toast.duration" class="h-[3px] bg-[var(--oxa-border)]">
             <div
               :class="['h-full toast-progress', getProgressBarColor(toast.type)]"
               :style="{ animationDuration: `${toast.duration}ms` }"

@@ -105,13 +105,13 @@
   align-items: center !important;
   justify-content: space-between !important; /* Push Left and Right apart */
   padding: 16px 24px !important;
-  background-color: #f9fafb !important;
-  border-top: 1px solid #f3f4f6 !important;
+  background-color: var(--oxa-well) !important;
+  border-top: 1px solid var(--oxa-border) !important;
   margin: 0 !important;
 }
 .dark .theme-tour-popover .driver-popover-footer {
-  background-color: #0f172a !important;
-  border-top-color: #1e293b !important;
+  background-color: var(--oxa-well) !important;
+  border-top-color: var(--oxa-border) !important;
 }
 
 /* Left Container: Progress + Shortcuts */
@@ -197,11 +197,11 @@
 }
 
 .theme-tour-popover .driver-popover-next-btn {
-  background-color: #14b8a6 !important;
+  background-color: #1a34c2 !important;
   color: #ffffff !important;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
+  box-shadow: 0 1px 2px 0 rgba(18, 21, 55, 0.08) !important;
 }
-.theme-tour-popover .driver-popover-next-btn:hover { background-color: #0d9488 !important; }
+.theme-tour-popover .driver-popover-next-btn:hover { background-color: #162ca3 !important; }
 
 .theme-tour-popover .driver-popover-prev-btn {
   background-color: white !important;

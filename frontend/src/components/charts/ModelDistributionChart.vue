@@ -69,7 +69,7 @@
                     @click.stop="toggleBreakdown('model', model.model)"
                   >
                     <span class="h-2.5 w-2.5 shrink-0 rounded-[3px]" :style="{ backgroundColor: oxaChartColor(idx) }" aria-hidden="true" />
-                    <Icon :name="expandedKey === `model-${model.model}` ? 'chevronDown' : 'chevronRight'" size="xs" class="text-[#a2a5b5]" aria-hidden="true" />
+                    <Icon :name="expandedKey === `model-${model.model}` ? 'chevronDown' : 'chevronRight'" size="xs" class="text-[color:var(--oxa-caption)]" aria-hidden="true" />
                     <span class="truncate">{{ model.model }}</span>
                   </button>
                   <span v-else class="inline-flex items-center gap-2">
@@ -89,7 +89,7 @@
                 <td v-if="showAccountCost" class="py-2 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
                   {{ formatCost(model.account_cost) }}
                 </td>
-                <td class="py-2 text-right tabular-nums text-[#a2a5b5] dark:text-[#7f8297]">
+                <td class="py-2 text-right tabular-nums text-[color:var(--oxa-caption)]">
                   {{ formatCost(model.cost) }}
                 </td>
               </tr>
@@ -155,7 +155,7 @@
                     :style="{ backgroundColor: item.isOther ? '#94a3b8' : oxaChartColor(index) }"
                     aria-hidden="true"
                   />
-                  <span class="shrink-0 text-[11px] font-semibold tabular-nums text-[#a2a5b5] dark:text-[#7f8297]">
+                  <span class="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--oxa-caption)]">
                     {{ item.isOther ? 'Σ' : `#${index + 1}` }}
                   </span>
                   <button

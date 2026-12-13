@@ -13576,11 +13576,11 @@ watch(
 
 /* ============ 系统设置 Tab 导航 ============ */
 .settings-tabs-shell {
-  @apply sticky z-20 -mx-1 rounded-2xl border border-white/80 bg-white/90 p-1.5 backdrop-blur-xl;
+  @apply sticky z-20 -mx-1 rounded-2xl border border-[rgba(18,21,55,0.09)] bg-white/[0.92] p-1.5 backdrop-blur-xl;
   top: 4.75rem;
   box-shadow:
-    0 12px 28px rgb(15 23 42 / 0.07),
-    0 1px 0 rgb(255 255 255 / 0.9) inset;
+    0 1px 2px rgba(18, 21, 55, 0.04),
+    0 8px 24px -4px rgba(18, 21, 55, 0.08);
 }
 
 .settings-tabs-scroll {
@@ -13631,10 +13631,10 @@ watch(
 }
 
 .settings-tab-active {
-  @apply border-primary-200/80 bg-white text-primary-700 shadow-sm dark:border-primary-400/30 dark:bg-dark-700/95 dark:text-primary-200;
+  @apply border-[#1a34c2]/20 bg-[#eef3ff]/75 text-[#1a34c2] shadow-sm dark:border-primary-400/30 dark:bg-dark-700/95 dark:text-primary-200;
   box-shadow:
-    0 8px 18px rgb(15 23 42 / 0.08),
-    0 1px 0 rgb(255 255 255 / 0.92) inset;
+    0 4px 12px rgba(26, 52, 194, 0.08),
+    0 1px 0 rgba(255, 255, 255, 0.92) inset;
 }
 
 .settings-tab-active::before {
@@ -13649,7 +13649,7 @@ watch(
   height: 2px;
   border-radius: 9999px;
   content: "";
-  background: linear-gradient(90deg, #14b8a6, #0ea5e9);
+  background: linear-gradient(90deg, #1a34c2, #3478f6);
 }
 
 .settings-tab-icon {
@@ -13671,10 +13671,10 @@ watch(
 
 /* ============ 系统设置 保存浮标 ============ */
 .settings-save-dock {
-  @apply sticky bottom-3 z-20 ml-auto flex w-fit items-center rounded-full border border-white/80 bg-white/90 p-1.5 backdrop-blur-xl;
+  @apply sticky bottom-3 z-20 ml-auto flex w-fit items-center rounded-full border border-[rgba(18,21,55,0.1)] bg-white/95 p-1.5 backdrop-blur-xl;
   box-shadow:
-    0 10px 26px rgb(15 23 42 / 0.12),
-    0 1px 0 rgb(255 255 255 / 0.9) inset;
+    0 1px 3px rgba(18, 21, 55, 0.08),
+    0 10px 24px -4px rgba(18, 21, 55, 0.14);
 }
 </style>
 
@@ -13683,28 +13683,28 @@ watch(
    because Vue's scoped-CSS compiler was dropping the `:global(.dark) ...`
    rules in the production build, leaving inactive tabs unreadable on dark. */
 .dark .settings-tabs-shell {
-  border-color: rgb(51 65 85 / 0.65);
-  background: rgb(15 23 42 / 0.86);
+  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(22, 24, 38, 0.88);
   box-shadow:
-    0 16px 36px rgb(0 0 0 / 0.28),
-    0 1px 0 rgb(255 255 255 / 0.06) inset;
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 16px 36px rgba(0, 0, 0, 0.42);
 }
 
 .dark .settings-tab::before {
-  background: linear-gradient(135deg, rgb(30 41 59 / 0.9), rgb(51 65 85 / 0.62));
+  background: linear-gradient(135deg, rgba(32, 36, 56, 0.92), rgba(44, 49, 76, 0.72));
 }
 
 .dark .settings-tab-active {
   box-shadow:
-    0 12px 26px rgb(0 0 0 / 0.22),
-    0 1px 0 rgb(255 255 255 / 0.08) inset;
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 12px 26px rgba(0, 0, 0, 0.35);
 }
 
 .dark .settings-save-dock {
-  border-color: rgb(51 65 85 / 0.65);
-  background: rgb(15 23 42 / 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(24, 27, 43, 0.9);
   box-shadow:
-    0 14px 32px rgb(0 0 0 / 0.34),
-    0 1px 0 rgb(255 255 255 / 0.06) inset;
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 14px 32px rgba(0, 0, 0, 0.48);
 }
 </style>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   THEME_STORAGE_KEY,
+  THEME_SWITCHING_CLASS,
   cycleThemePreference,
   initTheme,
   normalizeThemePreference,
@@ -158,5 +159,25 @@ describe('useTheme', () => {
     expect(themePreference.value).toBe('system')
     expect(isDark.value).toBe(false)
     expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
+  it('明暗主题实际切换时短暂挂载 theme-switching 冻结锁，并在帧回调后自动移除', () => {
+    vi.useFakeTimers()
+    try {
+      createMatchMediaMock(false)
+      initTheme()
+      expect(document.documentElement.classList.contains(THEME_SWITCHING_CLASS)).toBe(false)
+
+      // 切换到深色时应立即同步加上冻结类，保证各组件原子切色
+      setThemePreference('dark')
+      expect(document.documentElement.classList.contains('dark')).toBe(true)
+      expect(document.documentElement.classList.contains(THEME_SWITCHING_CLASS)).toBe(true)
+
+      // 双帧动画回调结束后自动清除冻结类，不阻塞正常交互动画
+      vi.runAllTimers()
+      expect(document.documentElement.classList.contains(THEME_SWITCHING_CLASS)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

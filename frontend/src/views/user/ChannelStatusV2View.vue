@@ -7,7 +7,7 @@
         v-if="platformTabs.length > 0"
         role="tablist"
         aria-label="平台分类筛选"
-        class="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-gray-200/70 bg-gray-100/90 p-1 text-xs dark:border-[#2c2f44] dark:bg-[#161826]"
+        class="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[var(--oxa-border-ctrl)] bg-white p-1 text-xs dark:border-[#2c2f44] dark:bg-[#161826]"
       >
         <button
           type="button"
@@ -16,8 +16,8 @@
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-all"
           :class="
             selectedPlatform === null
-              ? 'bg-white font-semibold text-gray-900 shadow-sm dark:bg-[#272b3f] dark:text-white'
-              : 'font-medium text-gray-500 hover:text-gray-800 dark:text-[#9096b0] dark:hover:text-white'
+              ? 'bg-[var(--oxa-well)] font-semibold text-[#121537] shadow-[inset_0_0_0_1px_var(--oxa-well-border)] dark:bg-[#272b3f] dark:text-white dark:shadow-sm'
+              : 'font-medium text-[color:var(--oxa-caption)] hover:text-[#121537] dark:text-[#9096b0] dark:hover:text-white'
           "
           @click="selectPlatform(null)"
         >
@@ -32,8 +32,8 @@
           class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-all"
           :class="
             selectedPlatform === tab.platform
-              ? 'bg-white font-semibold text-gray-900 shadow-sm dark:bg-[#272b3f] dark:text-white'
-              : 'font-medium text-gray-500 hover:text-gray-800 dark:text-[#9096b0] dark:hover:text-white'
+              ? 'bg-[var(--oxa-well)] font-semibold text-[#121537] shadow-[inset_0_0_0_1px_var(--oxa-well-border)] dark:bg-[#272b3f] dark:text-white dark:shadow-sm'
+              : 'font-medium text-[color:var(--oxa-caption)] hover:text-[#121537] dark:text-[#9096b0] dark:hover:text-white'
           "
           @click="selectPlatform(tab.platform)"
         >
@@ -48,7 +48,7 @@
         <div
           role="tablist"
           :aria-label="t('channelMonitorV2.timeRange')"
-          class="inline-flex items-center rounded-xl border border-gray-200/70 bg-gray-100/90 p-1 text-xs dark:border-[#2c2f44] dark:bg-[#161826]"
+          class="inline-flex items-center rounded-xl border border-[var(--oxa-border-ctrl)] bg-white p-1 text-xs dark:border-[#2c2f44] dark:bg-[#161826]"
         >
           <button
             v-for="rangeOption in RANGE_OPTIONS"
@@ -59,8 +59,8 @@
             class="rounded-lg px-3 py-1.5 transition-all"
             :class="
               selectedRange === rangeOption
-                ? 'bg-white font-semibold text-gray-900 shadow-sm dark:bg-[#272b3f] dark:text-white'
-                : 'font-medium text-gray-500 hover:text-gray-800 dark:text-[#9096b0] dark:hover:text-white'
+                ? 'bg-[var(--oxa-well)] font-semibold text-[#121537] shadow-[inset_0_0_0_1px_var(--oxa-well-border)] dark:bg-[#272b3f] dark:text-white dark:shadow-sm'
+                : 'font-medium text-[color:var(--oxa-caption)] hover:text-[#121537] dark:text-[#9096b0] dark:hover:text-white'
             "
             @click="selectRange(rangeOption)"
           >
@@ -98,7 +98,7 @@
       <div
         v-for="i in 4"
         :key="i"
-        class="h-[138px] animate-pulse rounded-[14px] border border-[#e5e7ef] bg-white p-4 dark:border-[#2c2f44] dark:bg-[#1e2030]"
+        class="h-[138px] animate-pulse rounded-[14px] bg-white p-4 shadow-[var(--oxa-shadow-card)] dark:border dark:border-[#2c2f44] dark:bg-[#1e2030] dark:shadow-none"
       />
     </div>
 
@@ -118,18 +118,18 @@
       >
         <!-- 平台大区块头（带彩色官方品牌 Logo） -->
         <div
-          class="flex items-center justify-between border-b border-gray-200/75 pb-2.5 dark:border-[#2a2d42]"
+          class="flex items-center justify-between border-b border-[var(--oxa-border-head)] pb-2.5 dark:border-[#2a2d42]"
         >
           <div class="flex items-center gap-2.5">
             <span
-              class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200/80 bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] dark:border-[#30344c] dark:bg-[#23263a]"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--oxa-border)] bg-white shadow-[0_1px_2px_rgba(18,21,55,0.04)] dark:border-[#30344c] dark:bg-[#23263a]"
             >
               <ProviderIcon :provider="block.platform" colored :size="16" />
             </span>
             <h2 class="text-[15px] font-semibold tracking-[-0.01em] text-[#171923] dark:text-[#f2f4fb]">
               {{ block.label }}
             </h2>
-            <span class="text-[12px] text-[#8c93aa] dark:text-[#767c96]">
+            <span class="text-[12px] text-[color:var(--oxa-caption)] dark:text-[#767c96]">
               {{ block.groups.length }} 个渠道
             </span>
           </div>
@@ -151,7 +151,7 @@
               <article
                 v-for="card in section.cards"
                 :key="card.cardKey"
-                class="krill-status-card rounded-[14px] border border-[#e5e7ef] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.03)] transition-colors hover:border-[#d5dae8] dark:border-[#2c2f44] dark:bg-[#1e2030] dark:hover:border-[#3c415e]"
+                class="krill-status-card rounded-[14px] bg-white p-4 transition-shadow duration-150"
               >
                 <!-- 卡片顶栏：左侧彩色官方平台 Logo + 模型名，右侧等权平分可用率百分比 -->
                 <div class="mb-3 flex items-center justify-between gap-3">
@@ -186,7 +186,7 @@
 
                 <!-- 左右时间边界 -->
                 <div
-                  class="mt-1.5 flex items-center justify-between text-[11px] text-[#9aa0b8] dark:text-[#6f7590]"
+                  class="mt-1.5 flex items-center justify-between text-[11px] text-[color:var(--oxa-caption)] dark:text-[#6f7590]"
                 >
                   <span>{{ t(`channelMonitorV2.statusPage.axisStart.${selectedRange}`) }}</span>
                   <span>{{ t('channelMonitorV2.statusPage.axisEnd') }}</span>
@@ -195,10 +195,10 @@
                 <!-- 底部核心指标行（直接沿用最后一条健康记录） -->
                 <div
                   v-if="card.isImage"
-                  class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#f1f3f8] pt-2.5 text-[12px] dark:border-[#292c40]"
+                  class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[var(--oxa-border)] pt-2.5 text-[12px] dark:border-[#292c40]"
                 >
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                    <span class="text-[color:var(--oxa-caption)] dark:text-[#7f859f]">
                       {{ t('channelMonitorV2.statusPage.metrics.avgImageSpeed') }}
                     </span>
                     <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
@@ -206,7 +206,7 @@
                     </span>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                    <span class="text-[color:var(--oxa-caption)] dark:text-[#7f859f]">
                       {{ t('channelMonitorV2.statusPage.metrics.availability') }}
                     </span>
                     <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
@@ -216,10 +216,10 @@
                 </div>
                 <div
                   v-else
-                  class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#f1f3f8] pt-2.5 text-[12px] dark:border-[#292c40]"
+                  class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[var(--oxa-border)] pt-2.5 text-[12px] dark:border-[#292c40]"
                 >
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                    <span class="text-[color:var(--oxa-caption)] dark:text-[#7f859f]">
                       {{ t('channelMonitorV2.statusPage.metrics.ttftP90') }}
                     </span>
                     <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
@@ -227,7 +227,7 @@
                     </span>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                    <span class="text-[color:var(--oxa-caption)] dark:text-[#7f859f]">
                       {{ t('channelMonitorV2.statusPage.metrics.avgThroughput') }}
                     </span>
                     <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
@@ -235,7 +235,7 @@
                     </span>
                   </div>
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[#888fa6] dark:text-[#7f859f]">
+                    <span class="text-[color:var(--oxa-caption)] dark:text-[#7f859f]">
                       {{ t('channelMonitorV2.statusPage.metrics.cacheRate') }}
                     </span>
                     <span class="font-mono font-medium tabular-nums text-[#202433] dark:text-[#e5e8f2]">
@@ -853,6 +853,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* 协调日夜双模式与全站卡片一致的光学丝线和阴影，旧版对比模式下由全局样式接管回退 */
+.krill-status-card {
+  box-shadow: var(--oxa-shadow-card);
+}
+
+.dark .krill-status-card {
+  background-color: var(--oxa-card);
+  border-color: transparent;
+  box-shadow: var(--oxa-shadow-card);
+}
+
 .krill-bars-grid {
   display: grid;
   grid-template-columns: repeat(var(--bar-count, 48), minmax(0, 1fr));

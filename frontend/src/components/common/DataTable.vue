@@ -166,7 +166,7 @@
           </th>
         </tr>
       </thead>
-      <tbody class="table-body divide-y divide-[#eef1f6] bg-transparent dark:divide-[#2c3140]">
+      <tbody class="table-body divide-y divide-[color:var(--oxa-border)] bg-transparent dark:divide-[color:var(--oxa-border)]">
         <!-- Loading skeleton -->
         <tr v-if="loading" v-for="i in 5" :key="i">
           <td v-if="selectable" class="w-11 min-w-11 px-3 py-4">
@@ -213,9 +213,9 @@
             :data-row-id="resolveRowKey(item.row, item.index)"
             :data-index="item.index"
             :ref="item.measure ? measureElement : undefined"
-            class="transition-colors duration-150 hover:bg-[#f0f2f7] dark:hover:bg-[#242536]"
+            class="transition-colors duration-150 hover:bg-[var(--oxa-hover)] dark:hover:bg-[var(--oxa-hover)]"
             :class="{
-              'is-zebra-row bg-[#f7f9fc] dark:bg-[#1e1e2c]': item.index % 2 === 1,
+              'is-zebra-row bg-[var(--oxa-well)] dark:bg-[var(--oxa-well)]': item.index % 2 === 1,
               'cursor-pointer': clickableRows,
               'bg-primary-50/40 dark:bg-primary-900/15': selectable && isRowSelected(item.row, item.index)
             }"
@@ -968,11 +968,11 @@ defineExpose({
   position: sticky;
   top: 0;
   z-index: 200;
-  background-color: #fff;
+  background-color: var(--oxa-table-head);
 }
 
 .dark .table-wrapper .table-header {
-  background-color: #151520;
+  background-color: var(--oxa-table-head);
 }
 
 /* 表体保持在表头下方 */
@@ -986,11 +986,11 @@ defineExpose({
   position: sticky;
   top: 0;
   z-index: 210;
-  background-color: #fff;
+  background-color: var(--oxa-table-head);
 }
 
 .dark .sticky-header-cell {
-  background-color: #151520;
+  background-color: var(--oxa-table-head);
 }
 
 /* Sticky 列基础样式 */
@@ -1026,28 +1026,28 @@ defineExpose({
 
 /* 表体 sticky 列背景（与 OxaPay 斑马纹及 hover 严格同色，消除深色双色接缝） */
 tbody .sticky-col {
-  background-color: #ffffff;
+  background-color: var(--oxa-card);
 }
 
 .dark tbody .sticky-col {
-  background-color: #151520;
+  background-color: var(--oxa-card);
 }
 
 tbody tr.is-zebra-row .sticky-col {
-  background-color: #f7f9fc;
+  background-color: var(--oxa-well);
 }
 
 .dark tbody tr.is-zebra-row .sticky-col {
-  background-color: #1e1e2c;
+  background-color: var(--oxa-well);
 }
 
 /* hover 状态保持与主行完全一致 */
 tbody tr:hover .sticky-col {
-  background-color: #f0f2f7;
+  background-color: var(--oxa-hover);
 }
 
 .dark tbody tr:hover .sticky-col {
-  background-color: #242536;
+  background-color: var(--oxa-hover);
 }
 
 /* 阴影只在可滚动时显示 */
