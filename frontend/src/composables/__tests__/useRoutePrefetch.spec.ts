@@ -4,7 +4,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { RouteLocationNormalized, Router, RouteRecordNormalized } from 'vue-router'
 
-import { useRoutePrefetch, _adminPrefetchMap, _userPrefetchMap } from '../useRoutePrefetch'
+import {
+  useRoutePrefetch,
+  _adminPrefetchMap,
+  _userPrefetchMap,
+  registerRoutePrefetchRouter,
+  prefetchRoutePath,
+  _resetGlobalRoutePrefetch
+} from '../useRoutePrefetch'
 
 // Mock 路由对象
 const createMockRoute = (path: string): RouteLocationNormalized => ({
@@ -63,6 +70,7 @@ describe('useRoutePrefetch', () => {
   })
 
   afterEach(() => {
+    _resetGlobalRoutePrefetch()
     vi.restoreAllMocks()
     // 恢复原始函数
     window.requestIdleCallback = originalRequestIdleCallback
@@ -239,6 +247,96 @@ describe('useRoutePrefetch', () => {
 
       // 没有 router，无法获取组件，所以不会预加载
       expect(prefetchedRoutes.value.size).toBe(0)
+    })
+  })
+
+  describe('prefetchPath 与 warmPaths 增强能力', () => {
+    it('prefetchPath 应该对同一路径去重并在失败后允许重试', async () => {
+      let attempt = 0
+      const unstableImporter = vi.fn().mockImplementation(() => {
+        attempt += 1
+        if (attempt === 1) {
+          return Promise.reject(new Error('network glitch'))
+        }
+        return Promise.resolve({ default: {} })
+      })
+      const customRouter = {
+        getRoutes: () => [{ path: '/admin/tickets', components: { default: unstableImporter } }]
+      } as unknown as Router
+
+      const { prefetchPath } = useRoutePrefetch(customRouter)
+
+      // 首次失败不会抛出异常
+      await prefetchPath('/admin/tickets')
+      expect(unstableImporter).toHaveBeenCalledTimes(1)
+
+      // 失败后允许再次重试
+      await prefetchPath('/admin/tickets?tab=all')
+      expect(unstableImporter).toHaveBeenCalledTimes(2)
+
+      // 成功后再次调用应去重命中缓存
+      await prefetchPath('/admin/tickets')
+      expect(unstableImporter).toHaveBeenCalledTimes(2)
+    })
+
+    it('warmPaths 应该在浏览器空闲时按并发上限分批预热路由', async () => {
+      const importerA = vi.fn().mockResolvedValue({ default: {} })
+      const importerB = vi.fn().mockResolvedValue({ default: {} })
+      const importerC = vi.fn().mockResolvedValue({ default: {} })
+      const batchRouter = {
+        getRoutes: () => [
+          { path: '/admin/tickets', components: { default: importerA } },
+          { path: '/admin/settings', components: { default: importerB } },
+          { path: '/admin/usage', components: { default: importerC } }
+        ]
+      } as unknown as Router
+
+      const { warmPaths } = useRoutePrefetch(batchRouter)
+      warmPaths(['/admin/tickets', '/admin/settings', '/admin/usage', '/admin/tickets'], { concurrency: 2 })
+
+      await new Promise((resolve) => setTimeout(resolve, 80))
+
+      expect(importerA).toHaveBeenCalledTimes(1)
+      expect(importerB).toHaveBeenCalledTimes(1)
+      expect(importerC).toHaveBeenCalledTimes(1)
+    })
+
+    it('saveData 开启时 warmPaths 应跳过后台预热', async () => {
+      const importer = vi.fn().mockResolvedValue({ default: {} })
+      const customRouter = {
+        getRoutes: () => [{ path: '/admin/tickets', components: { default: importer } }]
+      } as unknown as Router
+
+      const originalConnection = (navigator as Navigator & { connection?: unknown }).connection
+      Object.defineProperty(navigator, 'connection', {
+        configurable: true,
+        value: { saveData: true }
+      })
+
+      try {
+        const { warmPaths } = useRoutePrefetch(customRouter)
+        warmPaths(['/admin/tickets'])
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(importer).not.toHaveBeenCalled()
+      } finally {
+        Object.defineProperty(navigator, 'connection', {
+          configurable: true,
+          value: originalConnection
+        })
+      }
+    })
+
+    it('全局 registerRoutePrefetchRouter 与 prefetchRoutePath 桥接应正常触发预加载', async () => {
+      const importer = vi.fn().mockResolvedValue({ default: {} })
+      const customRouter = {
+        getRoutes: () => [{ path: '/admin/tickets', components: { default: importer } }]
+      } as unknown as Router
+
+      registerRoutePrefetchRouter(customRouter)
+      prefetchRoutePath('/admin/tickets')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(importer).toHaveBeenCalledTimes(1)
     })
   })
 })

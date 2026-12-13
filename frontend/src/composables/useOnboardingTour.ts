@@ -1,6 +1,5 @@
 import { onMounted, onUnmounted, nextTick } from 'vue'
-import { driver, type Driver, type DriveStep } from 'driver.js'
-import 'driver.js/dist/driver.css'
+import type { Driver, DriveStep } from 'driver.js'
 import { useAuthStore as useUserStore } from '@/stores/auth'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useI18n } from 'vue-i18n'
@@ -109,6 +108,12 @@ export function useOnboardingTour(options: OnboardingOptions) {
     if (driverInstance) {
       driverInstance.destroy()
     }
+
+    // 仅在真正启动新手引导时按需加载 driver.js 与其 CSS，避免污染全站首屏预加载
+    const [{ driver }] = await Promise.all([
+      import('driver.js'),
+      import('driver.js/dist/driver.css')
+    ])
 
     // 创建新的 driver 实例并存储到 store
     driverInstance = driver({

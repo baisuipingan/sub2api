@@ -4175,7 +4175,7 @@
 
     <!-- Group Rate Multipliers Modal -->
     <GroupRateMultipliersModal
-      :show="showRateMultipliersModal"
+      :show="rateMultipliersModal.visible.value"
       :group="rateMultipliersGroup"
       @close="showRateMultipliersModal = false"
       @success="loadGroups"
@@ -4183,7 +4183,7 @@
 
     <!-- Group RPM Overrides Modal -->
     <GroupRPMOverridesModal
-      :show="showRPMOverridesModal"
+      :show="rpmOverridesModal.visible.value"
       :group="rpmOverridesGroup"
       @close="showRPMOverridesModal = false"
       @success="loadGroups"
@@ -4228,8 +4228,7 @@ import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
-import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
-import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import { useLazyModal } from "@/composables/useLazyModal";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4776,6 +4775,11 @@ const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);
 const showRPMOverridesModal = ref(false);
 const rpmOverridesGroup = ref<AdminGroup | null>(null);
+// 仅在点击费率/RPM 配置弹窗时才按需加载，减少 GroupsView 首屏体积（保留原标签兼容 stubs）
+const rateMultipliersModal = useLazyModal(showRateMultipliersModal, () => import("@/components/admin/group/GroupRateMultipliersModal.vue"), "GroupRateMultipliersModal");
+const rpmOverridesModal = useLazyModal(showRPMOverridesModal, () => import("@/components/admin/group/GroupRPMOverridesModal.vue"), "GroupRPMOverridesModal");
+const GroupRateMultipliersModal = rateMultipliersModal.Modal;
+const GroupRPMOverridesModal = rpmOverridesModal.Modal;
 const sortableGroups = ref<AdminGroup[]>([]);
 type ConcreteGroupPlatform = Exclude<GroupPlatform, "composite">;
 type CompositeRouteFormState = {

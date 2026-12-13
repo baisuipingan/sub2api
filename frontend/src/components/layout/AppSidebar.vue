@@ -30,6 +30,9 @@
       <router-link
         :to="homePath"
         class="sidebar-logo flex h-[39px] w-[39px] items-center justify-center overflow-hidden bg-transparent"
+        @pointerenter="prefetchRoutePath(homePath)"
+        @pointerdown="prefetchRoutePath(homePath)"
+        @focus="prefetchRoutePath(homePath)"
         @click="handleMenuItemClick(homePath)"
       >
         <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
@@ -38,6 +41,9 @@
         <router-link
           :to="homePath"
           class="sidebar-brand-title text-[0.94rem] font-medium text-[#121537] dark:text-white"
+          @pointerenter="prefetchRoutePath(homePath)"
+          @pointerdown="prefetchRoutePath(homePath)"
+          @focus="prefetchRoutePath(homePath)"
           @click="handleMenuItemClick(homePath)"
         >
           {{ siteName }}
@@ -75,6 +81,8 @@
                 :aria-label="sidebarCollapsed ? item.label : undefined"
                 :title="sidebarCollapsed ? item.label : undefined"
                 :aria-expanded="sidebarCollapsed ? undefined : isGroupExpanded(item)"
+                @pointerenter="prefetchGroupChildren(item)"
+                @focus="prefetchGroupChildren(item)"
                 @click="handleGroupClick(item)"
               >
                 <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
@@ -92,7 +100,13 @@
                   :key="child.path"
                   :to="child.path"
                   class="sidebar-link min-h-[32px] rounded-lg px-2.5 py-1 text-[13px]"
-                  :class="{ 'sidebar-link-active': isActive(child.path) }"
+                  :class="{
+                    'sidebar-link-active': isActive(child.path),
+                    'sidebar-link-pending': isPending(child.path)
+                  }"
+                  @pointerenter="prefetchRoutePath(child.path)"
+                  @pointerdown="prefetchRoutePath(child.path)"
+                  @focus="prefetchRoutePath(child.path)"
                   @click="handleMenuItemClick(child.path)"
                 >
                   <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
@@ -136,6 +150,8 @@
                 :aria-label="sidebarCollapsed ? item.label : undefined"
                 :title="sidebarCollapsed ? item.label : undefined"
                 :aria-expanded="sidebarCollapsed ? undefined : isGroupExpanded(item)"
+                @pointerenter="prefetchGroupChildren(item)"
+                @focus="prefetchGroupChildren(item)"
                 @click="handleGroupClick(item)"
               >
                 <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
@@ -154,7 +170,13 @@
                   :key="child.path"
                   :to="child.path"
                   class="sidebar-link min-h-[32px] rounded-lg px-2.5 py-1 text-[13px]"
-                  :class="{ 'sidebar-link-active': route.path === child.path }"
+                  :class="{
+                    'sidebar-link-active': activeNavPath === child.path,
+                    'sidebar-link-pending': isPending(child.path)
+                  }"
+                  @pointerenter="prefetchRoutePath(child.path)"
+                  @pointerdown="prefetchRoutePath(child.path)"
+                  @focus="prefetchRoutePath(child.path)"
                   @click="handleMenuItemClick(child.path)"
                 >
                   <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
@@ -167,7 +189,11 @@
               v-else
               :to="item.path"
               class="sidebar-link"
-              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+              :class="{
+                'sidebar-link-active': isActive(item.path),
+                'sidebar-link-pending': isPending(item.path),
+                'sidebar-link-collapsed': sidebarCollapsed
+              }"
               :aria-label="sidebarCollapsed ? item.label : undefined"
               :title="sidebarCollapsed ? item.label : undefined"
               :id="
@@ -179,6 +205,9 @@
                       ? 'sidebar-wallet'
                       : undefined
               "
+              @pointerenter="prefetchRoutePath(item.path)"
+              @pointerdown="prefetchRoutePath(item.path)"
+              @focus="prefetchRoutePath(item.path)"
               @click="handleMenuItemClick(item.path)"
             >
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
@@ -202,10 +231,17 @@
             :key="item.path"
             :to="item.path"
             class="sidebar-link"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :class="{
+              'sidebar-link-active': isActive(item.path),
+              'sidebar-link-pending': isPending(item.path),
+              'sidebar-link-collapsed': sidebarCollapsed
+            }"
             :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
+            @pointerenter="prefetchRoutePath(item.path)"
+            @pointerdown="prefetchRoutePath(item.path)"
+            @focus="prefetchRoutePath(item.path)"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
@@ -224,10 +260,17 @@
             :key="item.path"
             :to="item.path"
             class="sidebar-link"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :class="{
+              'sidebar-link-active': isActive(item.path),
+              'sidebar-link-pending': isPending(item.path),
+              'sidebar-link-collapsed': sidebarCollapsed
+            }"
             :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
+            @pointerenter="prefetchRoutePath(item.path)"
+            @pointerdown="prefetchRoutePath(item.path)"
+            @focus="prefetchRoutePath(item.path)"
             @click="handleMenuItemClick(item.path)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
@@ -301,6 +344,8 @@ import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
+import { cancelWarmRoutePaths, prefetchRoutePath, warmRoutePaths } from '@/composables/useRoutePrefetch'
 import { appSidebarId } from './shell'
 
 interface NavItem {
@@ -353,6 +398,8 @@ const onboardingStore = useOnboardingStore()
 const adminSettingsStore = useAdminSettingsStore()
 const workbenchStore = useWorkbenchStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+const navigationLoading = useNavigationLoadingState()
+const activeNavPath = computed(() => navigationLoading.pendingPath.value || route.path)
 
 const desktopQuery = window.matchMedia('(min-width: 1024px)')
 const desktopViewport = ref(desktopQuery.matches)
@@ -814,9 +861,19 @@ function handleMenuItemClick(itemPath: string) {
   }
 }
 
+function matchesNavPath(currentPath: string, targetPath: string): boolean {
+  if (targetPath === '/admin/workbench') return currentPath === targetPath
+  return currentPath === targetPath || currentPath.startsWith(targetPath + '/')
+}
+
 function isActive(path: string): boolean {
-  if (path === '/admin/workbench') return route.path === path
-  return route.path === path || route.path.startsWith(path + '/')
+  return matchesNavPath(activeNavPath.value, path)
+}
+
+function isPending(path: string): boolean {
+  const pending = navigationLoading.pendingPath.value
+  if (!navigationLoading.isLoading.value || !pending) return false
+  return matchesNavPath(pending, path) && !matchesNavPath(route.path, path)
 }
 
 function isGroupActive(item: NavItem): boolean {
@@ -871,6 +928,75 @@ watch(
   { immediate: true }
 )
 
+function prefetchGroupChildren(item: NavItem) {
+  if (!item.children) return
+  for (const child of item.children) {
+    prefetchRoutePath(child.path)
+  }
+}
+
+// 预热优先级权重：高频菜单最先预热，重型低频监控页垫底，避免阻塞首批路由
+const WARMUP_PRIORITY_WEIGHTS: Record<string, number> = {
+  '/admin/dashboard': 1,
+  '/admin/accounts': 2,
+  '/admin/users': 3,
+  '/admin/groups': 4,
+  '/admin/usage': 5,
+  '/admin/tickets': 6,
+  '/admin/settings': 7,
+  '/admin/rawdata': 8,
+  '/dashboard': 11,
+  '/keys': 12,
+  '/usage': 13,
+  '/tickets': 14,
+  '/available-channels': 15,
+  '/monitor': 16,
+  '/admin/ops': 999
+}
+
+// 收集当前控制台可见菜单路径（排除当前页与动态 /custom/ 路由）并按优先级排序用于空闲分批预热
+const warmableSidebarPaths = computed(() => {
+  if (workspace.value.area !== 'console' || !authStore.user?.id) return []
+  const paths: string[] = []
+  const collect = (items: NavItem[]) => {
+    for (const item of items) {
+      if (item.children?.length) {
+        collect(item.children)
+      } else if (item.path && !item.path.startsWith('/custom/') && item.path !== route.path) {
+        paths.push(item.path)
+      }
+    }
+  }
+  if (isAdmin.value) {
+    collect(adminNavItems.value)
+    if (!authStore.isSimpleMode) collect(personalNavItems.value)
+  } else if (!appStore.backendModeEnabled) {
+    collect(userNavItems.value)
+  }
+  return paths.sort((a, b) => (WARMUP_PRIORITY_WEIGHTS[a] ?? 100) - (WARMUP_PRIORITY_WEIGHTS[b] ?? 100))
+})
+
+let warmupTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleSidebarWarmup() {
+  if (warmupTimer !== null) {
+    clearTimeout(warmupTimer)
+    warmupTimer = null
+  }
+  const targets = warmableSidebarPaths.value
+  if (targets.length === 0) return
+  // 延迟至首屏接口稳定后再在浏览器空闲时间分批预热（自适应并发）
+  warmupTimer = setTimeout(() => {
+    warmupTimer = null
+    warmRoutePaths(targets)
+  }, 1200)
+}
+
+watch(
+  () => `${workspace.value.area}:${authStore.user?.id ?? ''}:${isAdmin.value}:${warmableSidebarPaths.value.join('|')}`,
+  () => scheduleSidebarWarmup()
+)
+
 onMounted(() => {
   desktopQuery.addEventListener('change', onDesktopViewportChange)
   document.addEventListener('keydown', handleMobileKey)
@@ -879,11 +1005,17 @@ onMounted(() => {
     adminSettingsStore.fetch()
   }
   void restoreSidebarScroll(scrollKey.value)
+  scheduleSidebarWarmup()
 })
 
 onBeforeUnmount(() => {
   desktopQuery.removeEventListener('change', onDesktopViewportChange)
   document.removeEventListener('keydown', handleMobileKey)
+  if (warmupTimer !== null) {
+    clearTimeout(warmupTimer)
+    warmupTimer = null
+  }
+  cancelWarmRoutePaths()
   closeMobile(false)
   saveSidebarScroll()
 })

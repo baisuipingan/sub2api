@@ -1612,6 +1612,17 @@
     color: #79a6ff;
   }
 
+  /* 冷路由 chunk 下载超过防闪烁阈值时，给乐观高亮图标提供轻微呼吸反馈 */
+  @keyframes oxa-nav-pending {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+
+  .sidebar-link-pending svg,
+  .sidebar-link-pending .sidebar-svg-icon {
+    animation: oxa-nav-pending 0.9s ease-in-out infinite;
+  }
+
   .sidebar-section {
     display: flex;
     flex-direction: column;
@@ -2961,19 +2972,25 @@
   position: relative;
   z-index: 1;
   display: inline-flex;
-  flex: 1 1 0;
+  /* 默认按选项文案自然宽度排版，避免不等宽选项被强行均分导致文字重叠 */
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 0;
   border: 0;
   background: transparent;
-  padding: 0 10px;
+  padding: 0 12px;
   color: var(--oxa-caption);
   font-size: 14px;
   font-weight: 400;
   line-height: 20px;
   white-space: nowrap;
+}
+
+.oxa-seg2.is-block .oxa-seg2-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 10px;
 }
 
 .oxa-seg2-btn[aria-selected='true'] {

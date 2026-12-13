@@ -15,6 +15,8 @@ import { ref, readonly, computed } from 'vue'
 export function useNavigationLoading() {
   // 内部加载状态
   const _isLoading = ref(false)
+  // 正在跳转中的目标路径（用于侧边栏 0ms 乐观高亮）
+  const _pendingPath = ref<string | null>(null)
 
   // 导航开始时间（用于防闪烁计算）
   let navigationStartTime: number | null = null
@@ -41,9 +43,10 @@ export function useNavigationLoading() {
   /**
    * 导航开始时调用
    */
-  const startNavigation = (): void => {
+  const startNavigation = (targetPath?: string): void => {
     navigationStartTime = Date.now()
     _isLoading.value = true
+    _pendingPath.value = targetPath ?? null
 
     // 延迟显示加载指示器，实现防闪烁
     clearTimer()
@@ -61,6 +64,7 @@ export function useNavigationLoading() {
     clearTimer()
     _isLoading.value = false
     shouldShowLoading.value = false
+    _pendingPath.value = null
     navigationStartTime = null
   }
 
@@ -70,7 +74,8 @@ export function useNavigationLoading() {
   const cancelNavigation = (): void => {
     clearTimer()
     // 保持加载状态，因为新的导航会立即开始
-    // 但重置导航开始时间
+    // 但重置导航开始时间并清空挂起路径
+    _pendingPath.value = null
     navigationStartTime = null
   }
 
@@ -81,6 +86,7 @@ export function useNavigationLoading() {
     clearTimer()
     _isLoading.value = false
     shouldShowLoading.value = false
+    _pendingPath.value = null
     navigationStartTime = null
   }
 
@@ -100,9 +106,13 @@ export function useNavigationLoading() {
   // 内部加载状态（用于测试，不考虑防闪烁）
   const isNavigating = readonly(_isLoading)
 
+  // 正在跳转的目标路径（只读）
+  const pendingPath = readonly(_pendingPath)
+
   return {
     isLoading,
     isNavigating,
+    pendingPath,
     startNavigation,
     endNavigation,
     cancelNavigation,

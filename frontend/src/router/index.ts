@@ -9,7 +9,7 @@ import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
-import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
+import { registerRoutePrefetchRouter, type useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
@@ -811,10 +811,9 @@ const router = createRouter({
  */
 let authInitialized = false
 
-// 初始化导航加载状态和预加载
+// 初始化导航加载状态与共享路由预加载控制器
 const navigationLoading = useNavigationLoadingState()
-// 延迟初始化预加载，传入 router 实例
-let routePrefetch: ReturnType<typeof useRoutePrefetch> | null = null
+const routePrefetch: ReturnType<typeof useRoutePrefetch> = registerRoutePrefetchRouter(router)
 const BACKEND_MODE_ALLOWED_PATHS = ['/login', '/key-usage', '/setup', '/payment/result', '/payment/airwallex', '/legal']
 const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/callback',
@@ -844,8 +843,8 @@ function isBackendModePublicRouteAllowed(path: string, hasPendingAuthSession: bo
 }
 
 router.beforeEach(async (to, _from, next) => {
-  // 开始导航加载状态
-  navigationLoading.startNavigation()
+  // 开始导航加载状态，记录目标路径以驱动侧边栏 0ms 乐观高亮
+  navigationLoading.startNavigation(to.path)
 
   const authStore = useAuthStore()
 
@@ -1050,10 +1049,6 @@ router.afterEach((to) => {
   // 结束导航加载状态
   navigationLoading.endNavigation()
 
-  // 懒初始化预加载（首次导航时创建，传入 router 实例）
-  if (!routePrefetch) {
-    routePrefetch = useRoutePrefetch(router)
-  }
   // 触发路由预加载（在浏览器空闲时执行）
   routePrefetch.triggerPrefetch(to)
 })
@@ -1063,6 +1058,7 @@ router.afterEach((to) => {
  * Handles dynamic import failures caused by deployment updates
  */
 router.onError((error) => {
+  navigationLoading.endNavigation()
   console.error('Router error:', error)
 
   // Check if this is a dynamic import failure (chunk loading error)

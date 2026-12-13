@@ -4,7 +4,7 @@
     :class="[`is-${size}`, block ? 'is-block' : '']"
     :role="control === 'radio' ? 'radiogroup' : 'tablist'"
   >
-    <div class="oxa-seg2-track">
+    <div ref="trackRef" class="oxa-seg2-track">
       <div class="oxa-seg2-pill" :style="pillStyle" aria-hidden="true"></div>
       <button
         v-for="(option, optionIndex) in options"
@@ -26,7 +26,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 export interface SegmentOption {
   value: string
@@ -48,12 +48,80 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
+const trackRef = ref<HTMLElement | null>(null)
+const measuredPill = ref<{ left: number; width: number } | null>(null)
+
 const activeIndex = computed(() => {
   const found = props.options.findIndex((option) => option.value === props.modelValue)
   return found < 0 ? 0 : found
 })
 
+// 按激活按钮真实占位测量滑块坐标；block 模式或无有效布局宽高（如 jsdom/SSR）时回退等分公式
+function updatePill() {
+  if (props.block) {
+    measuredPill.value = null
+    return
+  }
+  const track = trackRef.value
+  if (!track) {
+    measuredPill.value = null
+    return
+  }
+  const buttons = track.querySelectorAll<HTMLButtonElement>('.oxa-seg2-btn')
+  const activeBtn = buttons[activeIndex.value]
+  if (activeBtn && activeBtn.offsetWidth > 0) {
+    measuredPill.value = {
+      left: activeBtn.offsetLeft,
+      width: activeBtn.offsetWidth,
+    }
+  } else {
+    measuredPill.value = null
+  }
+}
+
+let resizeObserver: ResizeObserver | null = null
+let disposed = false
+
+onMounted(() => {
+  void nextTick(updatePill)
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (!disposed) updatePill()
+    })
+  }
+  if (typeof ResizeObserver !== 'undefined' && trackRef.value) {
+    resizeObserver = new ResizeObserver(() => {
+      updatePill()
+    })
+    resizeObserver.observe(trackRef.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
+
+watch(
+  [
+    activeIndex,
+    () => props.block,
+    () => props.size,
+    () => props.options.map((o) => `${o.value}:${o.label}`).join('\0'),
+  ],
+  () => {
+    void nextTick(updatePill)
+  }
+)
+
 const pillStyle = computed(() => {
+  if (!props.block && measuredPill.value) {
+    return {
+      width: `${measuredPill.value.width}px`,
+      left: `${measuredPill.value.left}px`,
+    }
+  }
   const count = Math.max(props.options.length, 1)
   return {
     width: `calc(100% / ${count})`,

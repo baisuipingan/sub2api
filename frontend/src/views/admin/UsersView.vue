@@ -768,26 +768,26 @@
       @confirm="confirmBulkDelete"
       @cancel="bulkDeleteIds = []"
     />
-    <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="loadUsers" />
-    <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
+    <UserCreateModal :show="createModal.visible.value" @close="showCreateModal = false" @success="loadUsers" />
+    <UserEditModal :show="editModal.visible.value" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
     <BulkEditUserModal
-      :show="showBulkEditModal"
+      :show="bulkEditModal.visible.value"
       :selected-ids="selectedIds"
       @close="showBulkEditModal = false"
       @success="handleBulkLimitsSuccess"
     />
     <UserPlatformQuotaModal
-      :show="showPlatformQuotaModal"
+      :show="platformQuotaModal.visible.value"
       :user="platformQuotaUser"
       @close="closePlatformQuotaModal"
       @success="loadUsers"
     />
-    <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
-    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
-    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
-    <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
-    <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
-    <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
+    <UserApiKeysModal :show="apiKeysModal.visible.value" :user="viewingUser" @close="closeApiKeysModal" />
+    <UserAllowedGroupsModal :show="allowedGroupsModal.visible.value" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
+    <UserBalanceModal :show="balanceModal.visible.value" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
+    <UserBalanceHistoryModal :show="balanceHistoryModal.visible.value" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
+    <GroupReplaceModal :show="groupReplaceModal.visible.value" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
+    <UserAttributesConfigModal :show="attributesModal.visible.value" @close="handleAttributesModalClose" />
   
 </template>
 
@@ -815,20 +815,11 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
 import { buildApiKeyGroupFilterOptions } from './apiKeyGroupFilterOptions'
-import UserAttributesConfigModal from '@/components/user/UserAttributesConfigModal.vue'
+import { useLazyModal } from '@/composables/useLazyModal'
 import UserConcurrencyCell from '@/components/user/UserConcurrencyCell.vue'
 import PlatformUsageBreakdown from '@/components/user/PlatformUsageBreakdown.vue'
 import PlatformCostCell from '@/components/user/PlatformCostCell.vue'
 import UserPlatformQuotaCell from '@/components/user/UserPlatformQuotaCell.vue'
-import UserCreateModal from '@/components/admin/user/UserCreateModal.vue'
-import UserEditModal from '@/components/admin/user/UserEditModal.vue'
-import BulkEditUserModal from '@/components/admin/user/BulkEditUserModal.vue'
-import UserPlatformQuotaModal from '@/components/admin/user/UserPlatformQuotaModal.vue'
-import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
-import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
-import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
-import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
-import GroupReplaceModal from '@/components/admin/user/GroupReplaceModal.vue'
 
 const appStore = useAppStore()
 
@@ -1521,6 +1512,29 @@ const balanceOperation = ref<'add' | 'subtract'>('add')
 // Balance History modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
+
+// 将用户管理页的 10 个重型弹窗全部改为门控按需异步加载（兼容测试 stubs 且未打开不请求 chunk）
+const createModal = useLazyModal(showCreateModal, () => import('@/components/admin/user/UserCreateModal.vue'), 'UserCreateModal')
+const editModal = useLazyModal(showEditModal, () => import('@/components/admin/user/UserEditModal.vue'), 'UserEditModal')
+const bulkEditModal = useLazyModal(showBulkEditModal, () => import('@/components/admin/user/BulkEditUserModal.vue'), 'BulkEditUserModal')
+const platformQuotaModal = useLazyModal(showPlatformQuotaModal, () => import('@/components/admin/user/UserPlatformQuotaModal.vue'), 'UserPlatformQuotaModal')
+const apiKeysModal = useLazyModal(showApiKeysModal, () => import('@/components/admin/user/UserApiKeysModal.vue'), 'UserApiKeysModal')
+const allowedGroupsModal = useLazyModal(showAllowedGroupsModal, () => import('@/components/admin/user/UserAllowedGroupsModal.vue'), 'UserAllowedGroupsModal')
+const balanceModal = useLazyModal(showBalanceModal, () => import('@/components/admin/user/UserBalanceModal.vue'), 'UserBalanceModal')
+const balanceHistoryModal = useLazyModal(showBalanceHistoryModal, () => import('@/components/admin/user/UserBalanceHistoryModal.vue'), 'UserBalanceHistoryModal')
+const groupReplaceModal = useLazyModal(showGroupReplaceModal, () => import('@/components/admin/user/GroupReplaceModal.vue'), 'GroupReplaceModal')
+const attributesModal = useLazyModal(showAttributesModal, () => import('@/components/user/UserAttributesConfigModal.vue'), 'UserAttributesConfigModal')
+
+const UserCreateModal = createModal.Modal
+const UserEditModal = editModal.Modal
+const BulkEditUserModal = bulkEditModal.Modal
+const UserPlatformQuotaModal = platformQuotaModal.Modal
+const UserApiKeysModal = apiKeysModal.Modal
+const UserAllowedGroupsModal = allowedGroupsModal.Modal
+const UserBalanceModal = balanceModal.Modal
+const UserBalanceHistoryModal = balanceHistoryModal.Modal
+const GroupReplaceModal = groupReplaceModal.Modal
+const UserAttributesConfigModal = attributesModal.Modal
 
 // 计算剩余天数
 const getDaysRemaining = (expiresAt: string): number => {

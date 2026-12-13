@@ -467,17 +467,17 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
-    <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
-    <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
-    <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
+    <CreateAccountModal :show="createModal.visible.value" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
+    <EditAccountModal :show="editModal.visible.value" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <ReAuthAccountModal :show="reAuthModal.visible.value" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
+    <AccountTestModal :show="testModal.visible.value" :account="testingAcc" @close="closeTestModal" />
+    <AccountStatsModal :show="statsModal.visible.value" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
-    <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
-    <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
+    <SyncFromCrsModal :show="syncModal.visible.value" @close="showSync = false" @synced="reload" />
+    <ImportDataModal :show="importDataModal.visible.value" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
-      :show="showBulkEdit"
+      :show="bulkEditModal.visible.value"
       :account-ids="selIds"
       :selected-platforms="selPlatforms"
       :selected-types="selTypes"
@@ -487,7 +487,7 @@
       @close="showBulkEdit = false"
       @updated="handleBulkUpdated"
     />
-    <TempUnschedStatusModal :show="showTempUnsched" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
+    <TempUnschedStatusModal :show="tempUnschedModal.visible.value" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.accounts.deleteAccount')" :message="t('admin.accounts.deleteConfirm', { name: deletingAcc?.name })" :confirm-text="t('common.delete')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
     <ConfirmDialog :show="showCreateShadowDialog" :title="t('admin.accounts.createSparkShadow')" :message="t('admin.accounts.createSparkShadowConfirm', { name: creatingShadowAcc?.name })" @confirm="confirmCreateSparkShadow" @cancel="showCreateShadowDialog = false" />
     <ConfirmDialog :show="showExportDataDialog" :title="t('admin.accounts.dataExport')" :message="t('admin.accounts.dataExportConfirmMessage')" :confirm-text="t('admin.accounts.dataExportConfirm')" :cancel-text="t('common.cancel')" @confirm="handleExportData" @cancel="showExportDataDialog = false">
@@ -496,8 +496,8 @@
         <span>{{ t('admin.accounts.dataExportIncludeProxies') }}</span>
       </label>
     </ConfirmDialog>
-    <ErrorPassthroughRulesModal :show="showErrorPassthrough" @close="showErrorPassthrough = false" />
-    <TLSFingerprintProfilesModal :show="showTLSFingerprintProfiles" @close="showTLSFingerprintProfiles = false" />
+    <ErrorPassthroughRulesModal :show="errorPassthroughModal.visible.value" @close="showErrorPassthrough = false" />
+    <TLSFingerprintProfilesModal :show="tlsFingerprintProfilesModal.visible.value" @close="showTLSFingerprintProfiles = false" />
     <TotpStepUpDialog :controller="accountExportStepUp" />
   
 </template>
@@ -514,21 +514,17 @@ import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
+import { useLazyModal } from '@/composables/useLazyModal'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
-import ImportDataModal from '@/components/admin/account/ImportDataModal.vue'
-import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vue'
-import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
-import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.vue'
 import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
@@ -540,8 +536,6 @@ import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCel
 import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
-import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRulesModal.vue'
-import TLSFingerprintProfilesModal from '@/components/admin/TLSFingerprintProfilesModal.vue'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
@@ -621,6 +615,31 @@ const showTest = ref(false)
 const showStats = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
+
+// 11 个重型管理端弹窗改用门控按需异步加载（兼容测试 stubs 且未打开时不发起 chunk 请求）
+const createModal = useLazyModal(showCreate, () => import('@/components/account/CreateAccountModal.vue'), 'CreateAccountModal', ['show', 'proxies', 'groups'])
+const editModal = useLazyModal(showEdit, () => import('@/components/account/EditAccountModal.vue'), 'EditAccountModal')
+const reAuthModal = useLazyModal(showReAuth, () => import('@/components/admin/account/ReAuthAccountModal.vue'), 'ReAuthAccountModal')
+const testModal = useLazyModal(showTest, () => import('@/components/admin/account/AccountTestModal.vue'), 'AccountTestModal')
+const statsModal = useLazyModal(showStats, () => import('@/components/admin/account/AccountStatsModal.vue'), 'AccountStatsModal')
+const syncModal = useLazyModal(showSync, () => import('@/components/account/SyncFromCrsModal.vue'), 'SyncFromCrsModal')
+const importDataModal = useLazyModal(showImportData, () => import('@/components/admin/account/ImportDataModal.vue'), 'ImportDataModal')
+const bulkEditModal = useLazyModal(showBulkEdit, () => import('@/components/account/BulkEditAccountModal.vue'), 'BulkEditAccountModal')
+const tempUnschedModal = useLazyModal(showTempUnsched, () => import('@/components/account/TempUnschedStatusModal.vue'), 'TempUnschedStatusModal')
+const errorPassthroughModal = useLazyModal(showErrorPassthrough, () => import('@/components/admin/ErrorPassthroughRulesModal.vue'), 'ErrorPassthroughRulesModal')
+const tlsFingerprintProfilesModal = useLazyModal(showTLSFingerprintProfiles, () => import('@/components/admin/TLSFingerprintProfilesModal.vue'), 'TLSFingerprintProfilesModal')
+
+const CreateAccountModal = createModal.Modal
+const EditAccountModal = editModal.Modal
+const ReAuthAccountModal = reAuthModal.Modal
+const AccountTestModal = testModal.Modal
+const AccountStatsModal = statsModal.Modal
+const SyncFromCrsModal = syncModal.Modal
+const ImportDataModal = importDataModal.Modal
+const BulkEditAccountModal = bulkEditModal.Modal
+const TempUnschedStatusModal = tempUnschedModal.Modal
+const ErrorPassthroughRulesModal = errorPassthroughModal.Modal
+const TLSFingerprintProfilesModal = tlsFingerprintProfilesModal.Modal
 
 // Proxy account counts change whenever accounts are created, deleted, imported
 // or rebound, so reload them each time a proxy-picking dialog opens. Only a

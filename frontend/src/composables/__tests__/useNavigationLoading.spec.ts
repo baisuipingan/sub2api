@@ -173,4 +173,30 @@ describe('useNavigationLoading', () => {
       expect(ANTI_FLICKER_DELAY).toBe(100)
     })
   })
+
+  describe('pendingPath 乐观目标路径', () => {
+    it('应记录并在结束、取消或重置时清空目标路径', () => {
+      const { pendingPath, startNavigation, endNavigation, cancelNavigation, resetState } = useNavigationLoading()
+
+      expect(pendingPath.value).toBeNull()
+
+      startNavigation('/admin/tickets')
+      expect(pendingPath.value).toBe('/admin/tickets')
+
+      cancelNavigation()
+      expect(pendingPath.value).toBeNull()
+
+      startNavigation('/admin/accounts')
+      expect(pendingPath.value).toBe('/admin/accounts')
+
+      endNavigation()
+      expect(pendingPath.value).toBeNull()
+
+      startNavigation('/admin/settings')
+      expect(pendingPath.value).toBe('/admin/settings')
+
+      resetState()
+      expect(pendingPath.value).toBeNull()
+    })
+  })
 })

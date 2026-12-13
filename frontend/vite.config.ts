@@ -125,8 +125,13 @@ export default defineConfig(({ mode }) => {
             }
 
             // UI 工具库（较大，单独分离）
-            if (id.includes('/@vueuse/') || id.includes('/xlsx/')) {
+            if (id.includes('/@vueuse/')) {
               return 'vendor-ui'
+            }
+
+            // Excel 导出库（仅在 UsageView 导出时按需加载）
+            if (id.includes('/xlsx/')) {
+              return 'vendor-xlsx'
             }
 
             // 图表库
@@ -142,6 +147,53 @@ export default defineConfig(({ mode }) => {
             // Stripe 仅在支付流程中按需加载，避免进入首页公共依赖。
             if (id.includes('/@stripe/stripe-js/')) {
               return 'vendor-stripe'
+            }
+
+            // Airwallex 支付 SDK 按需分包，不进入全站预加载
+            if (id.includes('/@airwallex/')) {
+              return 'vendor-airwallex'
+            }
+
+            // 文档预览组件库（仅工作台文件预览按需加载）
+            if (id.includes('/docx-preview/') || id.includes('/jszip/')) {
+              return 'vendor-docx'
+            }
+
+            // 二维码生成仅支付/2FA弹窗使用
+            if (id.includes('/qrcode/')) {
+              return 'vendor-qrcode'
+            }
+
+            // Markdown 解析库按需分包
+            if (id.includes('/marked/')) {
+              return 'vendor-markdown'
+            }
+
+            // 新手引导库与样式按需加载
+            if (id.includes('/driver.js/')) {
+              return 'vendor-tour'
+            }
+
+            // 虚拟滚动库
+            if (id.includes('/@tanstack/')) {
+              return 'vendor-virtual'
+            }
+
+            // 拖拽排序库
+            if (id.includes('/vue-draggable-plus/') || id.includes('/sortablejs/')) {
+              return 'vendor-draggable'
+            }
+
+            // 原生工作台与本地代码/压缩运行时库
+            if (
+              id.includes('/@earendil-works/') ||
+              id.includes('/openai/') ||
+              id.includes('/fflate/') ||
+              id.includes('/parse5/') ||
+              id.includes('/esbuild-wasm/') ||
+              id.includes('/quickjs-wasi/')
+            ) {
+              return 'vendor-workbench'
             }
 
             // 其他小型第三方库合并
