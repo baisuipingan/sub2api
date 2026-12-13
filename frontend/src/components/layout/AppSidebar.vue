@@ -67,7 +67,7 @@
             <template v-if="item.children?.length">
               <button
                 type="button"
-                class="sidebar-link mb-1"
+                class="sidebar-link"
                 :class="{
                   'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
                   'sidebar-link-collapsed': sidebarCollapsed
@@ -86,12 +86,12 @@
                   />
                 </span>
               </button>
-              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-2 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600">
+              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-[19px] space-y-0.5 border-l border-[var(--oxa-border)] pl-2.5">
                 <router-link
                   v-for="child in item.children"
                   :key="child.path"
                   :to="child.path"
-                  class="sidebar-link mb-0.5 py-1.5 text-sm"
+                  class="sidebar-link min-h-[32px] rounded-lg px-2.5 py-1 text-[13px]"
                   :class="{ 'sidebar-link-active': isActive(child.path) }"
                   @click="handleMenuItemClick(child.path)"
                 >
@@ -128,7 +128,7 @@
             <template v-if="item.children?.length">
               <button
                 type="button"
-                class="sidebar-link mb-1"
+                class="sidebar-link"
                 :class="{
                   'sidebar-link-active': isGroupActive(item) && !isGroupExpanded(item),
                   'sidebar-link-collapsed': sidebarCollapsed
@@ -148,12 +148,12 @@
                 </span>
               </button>
               <!-- Children -->
-              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-4 border-l border-gray-200 pl-2 dark:border-dark-600">
+              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-[19px] space-y-0.5 border-l border-[var(--oxa-border)] pl-2.5">
                 <router-link
                   v-for="child in item.children"
                   :key="child.path"
                   :to="child.path"
-                  class="sidebar-link mb-0.5 py-1.5 text-sm"
+                  class="sidebar-link min-h-[32px] rounded-lg px-2.5 py-1 text-[13px]"
                   :class="{ 'sidebar-link-active': route.path === child.path }"
                   @click="handleMenuItemClick(child.path)"
                 >
@@ -166,7 +166,7 @@
             <router-link
               v-else
               :to="item.path"
-              class="sidebar-link mb-1"
+              class="sidebar-link"
               :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
               :aria-label="sidebarCollapsed ? item.label : undefined"
               :title="sidebarCollapsed ? item.label : undefined"
@@ -201,7 +201,7 @@
             v-for="item in personalNavItems"
             :key="item.path"
             :to="item.path"
-            class="sidebar-link mb-1"
+            class="sidebar-link"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
             :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
@@ -223,7 +223,7 @@
             v-for="item in userNavItems"
             :key="item.path"
             :to="item.path"
-            class="sidebar-link mb-1"
+            class="sidebar-link"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
             :aria-label="sidebarCollapsed ? item.label : undefined"
             :title="sidebarCollapsed ? item.label : undefined"
@@ -934,11 +934,13 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 
 .sidebar-link-collapsed {
   align-self: center;
-  width: auto;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 10px;
   justify-content: center;
   gap: 0;
-  margin-right: 0;
-  margin-left: 0;
+  margin-inline: auto;
   padding-inline: 0;
 }
 
@@ -1046,25 +1048,16 @@ function onDesktopViewportChange(event: MediaQueryListEvent) {
 
 .wb-admin-section {
   flex: 0 0 auto;
-  gap: 4px;
+  gap: 3px;
   margin-bottom: 2px;
 }
 
 .wb-admin-section .sidebar-link:not(.sidebar-link-collapsed) {
   width: 100%;
-  min-height: 36px;
+  min-height: 35px;
   margin: 0;
-  padding: 0 10px;
-  border-radius: 10px;
+  padding: 0 11px;
+  border-radius: 9px;
   gap: 11px;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-.wb-admin-section .sidebar-link:not(.sidebar-link-collapsed):hover {
-  background: #f4f6fa;
-}
-
-.dark .wb-admin-section .sidebar-link:not(.sidebar-link-collapsed):hover {
-  background: #262633;
 }
 </style>

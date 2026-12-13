@@ -1535,55 +1535,71 @@
 
   .sidebar-nav {
     @apply flex flex-1 flex-col overflow-y-auto overflow-x-hidden;
-    margin-top: 28px;
-    margin-bottom: 36px;
-    gap: 24px;
-    padding: 0;
+    margin-top: 18px;
+    margin-bottom: 14px;
+    gap: 16px;
+    padding: 2px 0;
     overscroll-behavior: contain;
   }
 
   .sidebar-link {
     @apply flex items-center overflow-hidden;
-    min-height: 22px;
-    margin-right: 18px;
-    margin-left: 18px;
-    gap: 14px;
-    border-radius: 0;
+    width: 100%;
+    min-height: 36px;
+    margin-right: 0;
+    margin-left: 0;
+    gap: 11px;
+    border-radius: 9px;
     background: transparent;
-    padding: 0;
-    font-size: 0.94rem;
+    padding: 0 11px;
+    font-size: 0.875rem;
     font-weight: 500;
     line-height: 1.25rem;
-    color: #5f6276;
-    transition: color 0.15s ease;
+    color: #52586e;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease,
+      box-shadow 150ms ease,
+      transform 90ms ease;
   }
 
   .sidebar-link:hover {
-    background: transparent;
+    background: rgba(18, 21, 55, 0.048);
     color: #1a34c2;
   }
 
+  .sidebar-link:active {
+    background: rgba(18, 21, 55, 0.085);
+    transform: scale(0.985);
+  }
+
   .dark .sidebar-link {
-    color: #a4abc4;
+    color: #9da6bf;
   }
 
   .dark .sidebar-link:hover {
-    background: transparent;
-    color: #fff;
+    background: rgba(255, 255, 255, 0.055);
+    color: #f4f6fc;
+  }
+
+  .dark .sidebar-link:active {
+    background: rgba(255, 255, 255, 0.095);
   }
 
   .sidebar-link-active,
   .sidebar-link-active:hover {
-    background: transparent;
+    background: #dde4f2;
     color: #1a34c2;
-    box-shadow: none;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(26, 52, 194, 0.10);
   }
 
   .dark .sidebar-link-active,
   .dark .sidebar-link-active:hover {
-    background: transparent;
-    color: #fff;
-    box-shadow: none;
+    background: rgba(52, 120, 246, 0.16);
+    color: #79a6ff;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.22);
   }
 
   .sidebar-link-active svg,
@@ -1593,23 +1609,23 @@
 
   .dark .sidebar-link-active svg,
   .dark .sidebar-link-active .sidebar-svg-icon {
-    color: #fff;
+    color: #79a6ff;
   }
 
   .sidebar-section {
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 3px;
     margin-bottom: 0;
   }
 
   .sidebar-section-title {
-    margin: 0 18px;
+    margin: 2px 11px 4px;
     padding: 0;
-    font-size: 0.94rem;
-    font-weight: 500;
-    line-height: 1.25rem;
-    letter-spacing: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1rem;
+    letter-spacing: 0.03em;
     text-transform: none;
     color: var(--oxa-caption);
   }
@@ -1629,9 +1645,14 @@
     @apply hidden;
   }
 
-  /* 侧栏链接折叠：居中图标，去掉左右内边距 */
+  /* 侧栏链接折叠：居中 40x40 圆角方块，保留点击底面反馈 */
   .sidebar-link-collapsed {
     @apply justify-center gap-0;
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    margin-inline: auto;
+    border-radius: 10px;
     padding-left: 0;
     padding-right: 0;
   }
@@ -2501,10 +2522,8 @@
 }
 
 .area-switch-btn.is-current {
-  color: #121537;
+  color: #1a34c2;
   font-weight: 600;
-  --oxa-ico-main: #1a34c2;
-  --oxa-ico-soft: #9fb5f7;
 }
 
 .area-switch-btn:not(.is-current):hover .oxa-duo {
@@ -2526,10 +2545,8 @@
 }
 
 .dark .area-switch-btn.is-current {
-  color: #fff;
-  font-weight: 500;
-  --oxa-ico-main: #5d87ff;
-  --oxa-ico-soft: #c7d7ff;
+  color: #79a6ff;
+  font-weight: 600;
 }
 
 .sidebar {
@@ -2588,16 +2605,17 @@
 .sidebar-foot {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   margin-top: auto;
-  padding-top: 20px;
+  border-top: 1px solid var(--oxa-border);
+  padding-top: 16px;
 }
 
 .sidebar-balance {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 0 18px;
+  margin: 0 6px;
 }
 
 .sidebar-balance-row {
@@ -2785,7 +2803,7 @@
 }
 
 .sidebar-foot .account-menu {
-  margin: 0 18px;
+  margin: 0 6px;
 }
 
 .sidebar-foot .account-menu-collapsed {
@@ -4238,17 +4256,19 @@
 }
 
 .sidebar-link .oxa-duo {
-  width: 21px;
-  height: 21px;
-  flex: 0 0 21px;
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
 }
 
+.area-switch-btn.is-current .oxa-duo,
 .sidebar-link:hover .oxa-duo,
 .sidebar-link-active .oxa-duo {
   --oxa-ico-main: #1a34c2;
   --oxa-ico-soft: #9fb5f7;
 }
 
+.dark .area-switch-btn.is-current .oxa-duo,
 .dark .sidebar-link:hover .oxa-duo,
 .dark .sidebar-link-active .oxa-duo {
   --oxa-ico-main: #5d87ff;

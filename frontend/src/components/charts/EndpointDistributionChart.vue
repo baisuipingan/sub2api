@@ -114,15 +114,13 @@
                   {{ formatCost(item.cost) }}
                 </td>
               </tr>
-              <tr v-if="expandedKey === item.endpoint">
-                <td :colspan="showAccountCost ? 6 : 5" class="p-0">
-                  <UserBreakdownSubTable
-                    :items="breakdownItems"
-                    :loading="breakdownLoading"
-                    :show-account-cost="showAccountCost"
-                  />
-                </td>
-              </tr>
+              <UserBreakdownSubTable
+                v-if="expandedKey === item.endpoint"
+                inline-rows
+                :items="breakdownItems"
+                :loading="breakdownLoading"
+                :show-account-cost="showAccountCost"
+              />
             </template>
           </tbody>
         </table>

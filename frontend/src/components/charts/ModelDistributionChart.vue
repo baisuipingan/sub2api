@@ -93,18 +93,22 @@
                   {{ formatCost(model.cost) }}
                 </td>
               </tr>
-              <tr v-if="expandedKey === `model-${model.model}`">
-                <td :colspan="distributionColspan" class="p-0">
-                  <p v-if="breakdownError" class="py-2 text-center text-xs text-red-700 dark:text-red-400" role="alert">
-                    {{ t('admin.dashboard.failedToLoad') }}
-                  </p>
-                  <UserBreakdownSubTable v-else
-                    :items="breakdownItems"
-                    :loading="breakdownLoading"
-                    :show-account-cost="showAccountCost"
-                  />
-                </td>
-              </tr>
+              <template v-if="expandedKey === `model-${model.model}`">
+                <tr v-if="breakdownError">
+                  <td :colspan="distributionColspan" class="p-0">
+                    <p class="py-2 text-center text-xs text-red-700 dark:text-red-400" role="alert">
+                      {{ t('admin.dashboard.failedToLoad') }}
+                    </p>
+                  </td>
+                </tr>
+                <UserBreakdownSubTable
+                  v-else
+                  inline-rows
+                  :items="breakdownItems"
+                  :loading="breakdownLoading"
+                  :show-account-cost="showAccountCost"
+                />
+              </template>
             </template>
           </tbody>
         </table>
