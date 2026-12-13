@@ -1,22 +1,35 @@
 <template>
   <div class="space-y-5">
     <!-- 页头(独立形态下展示标题;后台形态 AppHeader 已有页面标题) -->
-    <div v-if="!embedded">
-      <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-3xl">{{ t('modelPlaza.title') }}</h1>
-      <p class="mt-1.5 text-sm text-gray-500 dark:text-dark-400">{{ t('modelPlaza.description') }}</p>
+    <div v-if="!embedded" class="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+      <div>
+        <h1 class="text-2xl font-semibold tracking-tight text-[#121537] dark:text-white sm:text-3xl">
+          {{ t('modelPlaza.title') }}
+        </h1>
+        <p class="mt-1.5 text-sm text-[var(--oxa-caption)]">
+          {{ t('modelPlaza.description') }}
+        </p>
+      </div>
+      <div
+        v-if="!loading && !error && totalGroupsCount > 0"
+        class="inline-flex shrink-0 items-center gap-2 self-start rounded-xl border border-[var(--oxa-border)] bg-[var(--oxa-card)] px-3.5 py-2 text-xs font-medium tabular-nums text-[var(--oxa-caption)] shadow-[var(--oxa-shadow-card)] sm:self-auto"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-[#1a34c2] dark:bg-[#60a5fa]"></span>
+        <span>{{ t('modelPlaza.statsSummary', { groups: totalGroupsCount, models: totalModelsCount }) }}</span>
+      </div>
     </div>
 
     <!-- 全局价格说明(管理员配置,Markdown) -->
     <div
       v-if="descriptionHtml"
-      class="plaza-description rounded-2xl border border-gray-100 bg-white px-5 py-4 text-sm shadow-card dark:border-dark-700/50 dark:bg-dark-800/50"
+      class="plaza-description rounded-2xl border border-[var(--oxa-border)] bg-[var(--oxa-card)] px-5 py-4 text-sm shadow-[var(--oxa-shadow-card)]"
       v-html="descriptionHtml"
     ></div>
 
     <!-- 未登录提示 -->
     <p
       v-if="!isAuthenticated"
-      class="flex items-center gap-1.5 text-xs text-gray-400 dark:text-dark-500"
+      class="flex items-center gap-1.5 text-xs text-[var(--oxa-caption)]"
     >
       <Icon name="infoCircle" size="xs" class="h-3.5 w-3.5" />
       {{ t('modelPlaza.anonymousHint') }}
@@ -24,7 +37,7 @@
 
     <!-- 加载/错误/空 -->
     <div v-if="loading" class="flex min-h-[240px] items-center justify-center">
-      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 dark:border-primary-400/25 dark:border-t-primary-400"></div>
+      <div class="h-8 w-8 animate-spin rounded-full border-2 border-[#1a34c2]/25 border-t-[#1a34c2] dark:border-[#3478f6]/25 dark:border-t-[#3478f6]"></div>
     </div>
     <div
       v-else-if="error"
@@ -33,20 +46,22 @@
       {{ t('modelPlaza.loadFailed') }}
     </div>
     <template v-else>
-      <!-- 筛选区:平台 → 分组 → 倍率 -->
-      <PlazaFilterBar
-        :platforms="platforms"
-        :groups="groupOptions"
-        :rates="rates"
-        :platform="selectedPlatform"
-        :group-id="selectedGroupId"
-        :rate="selectedRate"
-        :search="searchQuery"
-        @update:platform="selectedPlatform = $event"
-        @update:group-id="selectedGroupId = $event"
-        @update:rate="selectedRate = $event"
-        @update:search="searchQuery = $event"
-      />
+      <!-- 筛选区放在统一的 OxaPay 卡片容器内，与全站控制台/管理台筛选规范完全对齐 -->
+      <div class="rounded-2xl border border-[var(--oxa-border)] bg-[var(--oxa-card)] p-4 shadow-[var(--oxa-shadow-card)] sm:p-5">
+        <PlazaFilterBar
+          :platforms="platforms"
+          :groups="groupOptions"
+          :rates="rates"
+          :platform="selectedPlatform"
+          :group-id="selectedGroupId"
+          :rate="selectedRate"
+          :search="searchQuery"
+          @update:platform="selectedPlatform = $event"
+          @update:group-id="selectedGroupId = $event"
+          @update:rate="selectedRate = $event"
+          @update:search="searchQuery = $event"
+        />
+      </div>
 
       <!-- 分组分节的模型清单(默认按生效倍率升序) -->
       <div v-if="filteredGroups.length > 0" class="space-y-5">
@@ -54,7 +69,7 @@
       </div>
       <div
         v-else
-        class="rounded-2xl border border-dashed border-gray-300 px-5 py-12 text-center text-sm text-gray-500 dark:border-dark-600 dark:text-dark-400"
+        class="rounded-2xl border border-dashed border-[var(--oxa-border-ctrl)] bg-[var(--oxa-card)] px-5 py-12 text-center text-sm text-[var(--oxa-caption)]"
       >
         {{ searchActive ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}
       </div>
@@ -91,6 +106,11 @@ const selectedRate = ref<number | 'all'>('all')
 const searchQuery = ref('')
 
 const searchActive = computed(() => searchQuery.value.trim() !== '')
+
+const totalGroupsCount = computed(() => (props.response?.groups ?? []).length)
+const totalModelsCount = computed(() =>
+  (props.response?.groups ?? []).reduce((sum, g) => sum + (g.models?.length ?? 0), 0),
+)
 
 const descriptionHtml = computed(() => {
   const md = props.response?.description?.trim()

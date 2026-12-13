@@ -111,7 +111,261 @@ export default {
       button: 'Sign Up Free'
     },
     footer: {
-      allRightsReserved: 'All rights reserved.'
+      allRightsReserved: 'All rights reserved.',
+      keyUsage: 'Key Usage',
+      contact: 'Support'
+    },
+    // New landing homepage copy
+    nav: {
+      keyUsage: 'Key Usage',
+      providers: 'Models',
+      capabilities: 'Architecture',
+      register: 'Sign Up'
+    },
+    hero: {
+      badge: 'Unified AI API Gateway',
+      exploreModels: 'Explore Models',
+      queryKeyUsage: 'Check Key Usage',
+      protocolsLabel: 'Protocols',
+      protocolsValue: 'OpenAI · Anthropic · Gemini',
+      routingLabel: 'Resilience',
+      routingValue: 'Multi-Pool · Sticky Session',
+      billingLabel: 'Billing',
+      billingValue: 'Pay-as-you-go · Live Metrics'
+    },
+    playground: {
+      title: 'Drop-in Integration',
+      copy: 'Copy',
+      copied: 'Copied',
+      tabs: {
+        claudeCode: 'Claude Code',
+        openai: 'OpenAI SDK',
+        anthropic: 'Anthropic',
+        curl: 'cURL'
+      },
+      statusReady: 'Gateway Ready',
+      traceRoute: 'Auto-Routed Pool',
+      traceSticky: 'Sticky Session'
+    },
+    ecosystem: {
+      eyebrow: 'Model Ecosystem',
+      title: 'One Standard Endpoint, Every Leading Model',
+      subtitle: 'Natively compatible with official SDKs and coding agents. Switch models with a single parameter.',
+      viewAllModels: 'Browse all models in Model Plaza',
+      protocols: {
+        anthropic: 'Claude · Messages API',
+        openai: 'GPT · Responses & Chat',
+        gemini: 'Gemini · Native & OpenAI',
+        grok: 'xAI · OpenAI Compatible',
+        deepseek: 'Reasoning & Chat',
+        kimi: 'Long Context · Moonshot',
+        zhipu: 'GLM Series',
+        minimax: 'Multimodal & Chat'
+      }
+    },
+    bento: {
+      eyebrow: 'Core Architecture',
+      title: 'Engineered for Production Workloads',
+      subtitle: 'Reliable, observable, and cost-controlled AI gateway infrastructure for solo builders and teams.',
+      gateway: {
+        tag: 'Unified Protocol Gateway',
+        title: 'Zero Code Rewrite Across Ecosystems',
+        desc: 'One API key serves native OpenAI, Anthropic, and Gemini protocols — ready for Claude Code, Codex, Cursor, and custom apps.',
+        flowClients: 'Clients & Agents',
+        flowGateway: 'Unified Gateway',
+        flowUpstreams: 'Multi-Provider'
+      },
+      pool: {
+        tag: 'High-Availability Pool',
+        title: 'Smart Pooling & Auto-Failover',
+        desc: 'Sticky session affinity maximizes prompt cache hit rates while failing over automatically on upstream throttling.',
+        nodeActive: 'Active',
+        nodeStandby: 'Standby',
+        stickyBadge: 'Prompt Cache Affinity'
+      },
+      billing: {
+        tag: 'Precision Billing',
+        title: 'Per-Token Telemetry & Quotas',
+        desc: 'Separate accounting for input, output, and prompt cache tokens with per-key quotas and self-service usage lookup.',
+        cacheHit: 'Cache Hit',
+        costPerReq: 'Avg Cost',
+        quotaSafe: 'Quota Enforced'
+      },
+      quickstart: {
+        tag: 'Quick Start',
+        title: 'Three Steps to Your First Request',
+        desc: 'Create an API key in the console, swap your Base URL, and start shipping in seconds.',
+        step1Title: 'Create Key',
+        step1Desc: 'Generate an API key in the console with optional quota limits.',
+        step2Title: 'Point Base URL',
+        step2Desc: 'Set your SDK or coding agent Base URL to this gateway.',
+        step3Title: 'Observe & Scale',
+        step3Desc: 'Inspect token usage, latency, and cache hit rates in real time.'
+      }
+    },
+    bottomCta: {
+      title: 'Ready to Unify Your AI Infrastructure?',
+      subtitle: 'Open the console to create your API key, or inspect all supported models and pricing in the Model Plaza.'
+    },
+    // OxaPay-inspired flagship homepage copy
+    flagship: {
+      nav: {
+        home: 'Home',
+        models: 'Supported Models',
+        solutions: 'Solutions',
+        developers: 'Developers',
+        faq: 'FAQs'
+      },
+      hero: {
+        line1: 'Unified AI model gateway',
+        prefix: 'built for',
+        words: {
+          w1: 'Developers',
+          w2: 'Coding Agents',
+          w3: 'Enterprises',
+          w4: 'AI Products'
+        },
+        subcopy: 'Access every leading AI model through one standard endpoint with ultra-low latency and transparent pay-as-you-go billing.',
+        ctaPrimary: 'Get Started',
+        ctaSecondary: 'Sign In',
+        ctaConsole: 'Open Console',
+        ctaPlaza: 'Explore Models'
+      },
+      mockup: {
+        modeConsole: 'Console',
+        modeWorkbench: 'Workbench',
+        navDashboard: 'Dashboard',
+        navUsage: 'Usage Logs',
+        navKeys: 'API Keys',
+        navModels: 'Model Plaza',
+        navWorkbench: 'AI Workbench',
+        navBilling: 'Top Up',
+        welcomeTitle: 'Gateway Overview',
+        welcomeSub: 'All upstream clusters operational · Low-latency routing active',
+        todayReq: 'Today Requests',
+        todayTokens: 'Today Tokens',
+        cacheRate: 'Cache Hit Rate',
+        avgLatency: 'Avg TTFT',
+        trendTitle: '14-Day Request Volume',
+        trendFilter: 'Daily',
+        portfolioTitle: 'Account Balance',
+        portfolioSub: 'Pay-as-you-go · Live quotas & telemetry',
+        currentBalance: 'Available Balance',
+        recharge: 'Top Up',
+        createKey: 'New Key',
+        activeModels: 'Active Models',
+        liveStatus: 'Operational'
+      },
+      marquee: {
+        link: 'Check all supported models and pricing'
+      },
+      narrative: {
+        title: 'A Scalable AI Model Gateway Built for Production',
+        lead: 'We abstract away fragmented API keys, protocol mismatches, and upstream throttling behind one resilient gateway.',
+        tail: 'Whether powering Claude Code, Codex, Cursor, or enterprise products, a single key unlocks frontier models with millisecond failover.'
+      },
+      why: {
+        title: 'Why Teams Build on Our Gateway',
+        lead: 'From daily coding workflows to millions of production tokens, ',
+        tail: 'engineered for reliability, visibility, and total cost control.',
+        items: {
+          unified: {
+            title: 'Native Multi-Protocol',
+            desc: 'Full compatibility with OpenAI, Anthropic, and Gemini native endpoints from a single unified key.'
+          },
+          failover: {
+            title: 'Instant Pool Failover',
+            desc: 'Continuous health probing routes seamlessly around upstream rate limits and transient errors.'
+          },
+          cache: {
+            title: 'Prompt Cache Affinity',
+            desc: 'Sticky session routing pins multi-turn conversations to maximize prompt cache hit ratios and lower cost.'
+          },
+          billing: {
+            title: 'Per-Token Transparency',
+            desc: 'Granular telemetry breaks down input, output, and cached tokens with exact per-request cost tracking.'
+          },
+          agents: {
+            title: 'Coding Agent Ready',
+            desc: 'Zero-buffer SSE streaming tuned specifically for Claude Code, Codex, Cursor, and Cline workflows.'
+          },
+          quota: {
+            title: 'Granular Key Quotas',
+            desc: 'Assign independent spending caps, expirations, and model groups to every API key you issue.'
+          },
+          observability: {
+            title: 'Real-Time Telemetry',
+            desc: 'Inspect model distribution, latency trends, and consumption breakdowns right from the console.'
+          },
+          workbench: {
+            title: 'Built-in AI Workbench',
+            desc: 'Switch seamlessly from API infrastructure to an integrated multi-model chat workbench inside the same account.'
+          }
+        }
+      },
+      sticky: {
+        ch1Title: 'One Key, Full Control',
+        ch1Desc: 'Issue scoped API keys in seconds with independent group routing and spending caps per project or teammate, keeping credentials unified and manageable.',
+        ch1CardTitle: 'API Key Ready',
+        ch1CardSub: 'Authorized for OpenAI, Anthropic & Gemini protocols',
+        ch1CardBtn: 'Start Integrating',
+        ch2Title: 'Drop-In Developer Experience',
+        ch2Desc: '100% compatible with official SDKs. Keep your existing codebase — just swap Base URL and API key to route across Claude Code, OpenAI SDK, and cURL.',
+        ch3Title: 'Sticky Sessions & Resilient Pooling',
+        ch3Desc: 'Keep multi-turn sessions pinned for maximum prompt cache hits while automatically failing over around upstream throttling without breaking active streams.',
+        ch3Badge: 'All Protocols · Zero Rewrite',
+        keysMock: {
+          searchPlaceholder: 'Search API keys...',
+          colName: 'Name',
+          colGroup: 'Group',
+          colToday: 'Today',
+          row1Name: 'Claude Code Prod',
+          row2Name: 'Codex / GPT Dev',
+          row3Name: 'DeepSeek Automation'
+        }
+      },
+      showcase: {
+        headingDark: 'One ',
+        headingBlue: 'More Thing',
+        subtitle: 'Beyond raw API proxying — model pricing discovery, an integrated AI workbench, and granular platform quotas all under one unified design.',
+        card1Title: 'Transparent Model Plaza Pricing',
+        card1Desc: 'Inspect discounted effective pricing alongside official rates and prompt cache multipliers at a glance.',
+        card1Paid: 'Paid $/1M',
+        card1Official: 'Official',
+        card1Link: 'Browse all models in Model Plaza',
+        card2Title: 'Built-in AI Workbench',
+        card2Desc: 'Switch seamlessly between Console and Workbench with multi-model chat, web search, and reasoning depth controls.',
+        card2UserMsg: 'Identify the root cause of elevated TTFT in these gateway logs',
+        card2AssistantHint: '3s · Upstream cluster isolated',
+        card2InputPlaceholder: 'Send a follow-up or switch model...',
+        card2WebSearch: 'Web Search',
+        card2Effort: 'High',
+        card3Title: 'Per-Platform Quotas & Guardrails',
+        card3Desc: 'Track spending separately for Anthropic and OpenAI with configurable daily, weekly, and monthly limits.',
+        card3DailyLimit: 'Daily',
+        card3MonthlyLimit: 'Monthly',
+        bottomCardTitle: 'Enterprise-Grade Routing',
+        bottomCardDesc: 'Continuous health checks, zero-buffer SSE streaming, and full audit logs built for 24/7 engineering teams.',
+        statement1: 'Engineered for ',
+        statement2: 'Speed & Scale'
+      },
+      faq: {
+        title: 'FAQs',
+        q1: 'Which protocols and coding tools are supported?',
+        a1: 'The gateway natively supports OpenAI (Chat Completions & Responses), Anthropic Messages, and Gemini APIs. It works out of the box with Claude Code, Codex, Cursor, Cline, and official SDKs.',
+        q2: 'How do I migrate from official provider APIs?',
+        a2: 'No code rewrite is required. Create an API key in your console, point your Base URL to this gateway, and replace your API key to start routing immediately.',
+        q3: 'How are prompt cache hits tracked and billed?',
+        a3: 'Sticky session routing pins active threads to the same upstream slot to boost prompt cache hits, with separate transparent accounting for input, output, and cached tokens.',
+        q4: 'How does the gateway prevent rate-limit disruptions?',
+        a4: 'Upstream requests are balanced across multi-account pools with automatic health probing and instant failover whenever an account approaches throttling.'
+      },
+      footer: {
+        blurb: 'High-performance unified AI model gateway engineered for developers and teams.',
+        colProduct: 'Platform',
+        colResources: 'Resources',
+        colAccount: 'Account'
+      }
     }
   },
 

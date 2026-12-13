@@ -11,13 +11,13 @@
         <col class="w-[14%]" />
         <col class="w-[8%]" />
       </colgroup>
-      <thead>
+      <thead class="bg-[var(--oxa-table-head)]">
         <tr
-          class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
+          class="text-xs font-semibold uppercase tracking-wider text-[var(--oxa-caption)]"
         >
           <th
             rowspan="2"
-            class="border-r border-gray-100 py-2.5 pl-5 pr-4 text-left align-middle dark:border-dark-700/60"
+            class="border-r border-[var(--oxa-border)] py-2.5 pl-5 pr-4 text-left align-middle"
           >
             {{ t('modelPlaza.table.model') }}
           </th>
@@ -29,27 +29,27 @@
           </th>
           <th
             colspan="3"
-            class="border-l border-gray-100 pt-2 text-center dark:border-dark-700/60"
+            class="border-l border-[var(--oxa-border)] pt-2 text-center"
           >
-            <div class="border-b border-gray-200 pb-2 text-gray-400 dark:border-dark-600 dark:text-dark-500">
+            <div class="border-b border-[var(--oxa-border)] pb-2 text-[var(--oxa-caption)]">
               {{ t('modelPlaza.table.officialPrice') }}
-              <span class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.unitPerMillion') }}</span>
+              <span class="ml-1 normal-case font-normal text-[var(--oxa-caption)]">{{ t('modelPlaza.table.unitPerMillion') }}</span>
             </div>
           </th>
           <th
             rowspan="2"
-            class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle dark:border-dark-700/60"
+            class="border-l border-[var(--oxa-border)] py-2.5 pl-3 pr-5 text-right align-middle"
           >
             {{ t('modelPlaza.table.rate') }}
           </th>
         </tr>
         <tr
-          class="border-b border-gray-200 text-left text-[11px] font-medium uppercase leading-4 tracking-wide text-gray-400 dark:border-dark-700 dark:text-dark-500"
+          class="border-b border-[var(--oxa-border)] text-left text-[11px] font-medium uppercase leading-4 tracking-wide text-[var(--oxa-caption)]"
         >
           <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
           <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
           <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
-          <th class="border-l border-gray-100 px-3 py-2 font-medium dark:border-dark-700/60">
+          <th class="border-l border-[var(--oxa-border)] px-3 py-2 font-medium">
             {{ t('modelPlaza.table.input') }}
           </th>
           <th class="px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
@@ -60,10 +60,10 @@
         <tr
           v-for="{ model: m, period, key } in rows"
           :key="key"
-          class="border-b border-gray-100 transition-colors last:border-b-0 hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/50"
+          class="border-b border-[var(--oxa-border)] transition-colors last:border-b-0 hover:bg-[var(--oxa-well)]"
         >
           <!-- 模型名 + 非 token 计费模式徽章;分时时段行额外标注时段 -->
-          <td class="border-r border-gray-100 py-2.5 pl-5 pr-4 align-middle dark:border-dark-700/60">
+          <td class="border-r border-[var(--oxa-border)] py-2.5 pl-5 pr-4 align-middle">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="inline-flex min-w-0 items-center gap-1">
                 <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{{ m.name }}</span>
@@ -227,7 +227,7 @@
 
           <!-- 官方价格(参考价,不乘倍率;官方有阶梯时每档一行) -->
           <td
-            class="border-l border-gray-100 px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400"
+            class="border-l border-[var(--oxa-border)] px-3 py-2.5 align-middle font-mono text-xs text-[var(--oxa-caption)]"
           >
             <template v-if="officialIntervals(m).length">
               <div
@@ -303,7 +303,7 @@
 
           <!-- 折扣倍率(分时时段行展示 生效倍率×时段倍率;生图独立倍率行展示独立倍率;专属倍率划线展示原倍率) -->
           <td
-            class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle font-mono text-xs dark:border-dark-700/60"
+            class="border-l border-[var(--oxa-border)] py-2.5 pl-3 pr-5 text-right align-middle font-mono text-xs"
           >
             <span
               v-if="period"
@@ -585,17 +585,17 @@ function trimZero(n: number): string {
 </script>
 
 <style scoped>
-/* 实付分区配色统一从 --plaza-accent(平台主色)派生,新增平台无需扩展样式 */
+/* 实付分区配色克制收敛：极淡背景 + 清晰标题线，彻底消除花哨大色块感 */
 .plaza-pricing-table {
-  --pz-title: color-mix(in srgb, var(--plaza-accent) 88%, black);
-  --pz-bg: color-mix(in srgb, var(--plaza-accent) 7%, transparent);
-  --pz-bg-hover: color-mix(in srgb, var(--plaza-accent) 13%, transparent);
+  --pz-title: color-mix(in srgb, var(--plaza-accent) 85%, black);
+  --pz-bg: color-mix(in srgb, var(--plaza-accent) 3.5%, transparent);
+  --pz-bg-hover: color-mix(in srgb, var(--plaza-accent) 7.5%, transparent);
 }
 
 .dark .plaza-pricing-table {
-  --pz-title: color-mix(in srgb, var(--plaza-accent) 70%, white);
-  --pz-bg: color-mix(in srgb, var(--plaza-accent) 6%, transparent);
-  --pz-bg-hover: color-mix(in srgb, var(--plaza-accent) 10%, transparent);
+  --pz-title: color-mix(in srgb, var(--plaza-accent) 75%, white);
+  --pz-bg: color-mix(in srgb, var(--plaza-accent) 4.5%, transparent);
+  --pz-bg-hover: color-mix(in srgb, var(--plaza-accent) 8.5%, transparent);
 }
 
 .pz-bg,

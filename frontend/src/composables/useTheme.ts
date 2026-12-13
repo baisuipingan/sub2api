@@ -7,6 +7,7 @@ export type ThemePreference = 'system' | 'light' | 'dark'
 export type ThemeIconName = 'monitor' | 'sun' | 'moon'
 
 export const THEME_STORAGE_KEY = 'theme'
+export const THEME_SWITCHING_CLASS = 'theme-switching'
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)'
 
@@ -17,6 +18,9 @@ let initialized = false
 let mediaQueryList: MediaQueryList | null = null
 let mediaListener: ((event: MediaQueryListEvent) => void) | null = null
 let storageListener: ((event: StorageEvent) => void) | null = null
+let switchRaf1: number | null = null
+let switchRaf2: number | null = null
+let switchTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
  * 规范化主题偏好值：
@@ -90,11 +94,59 @@ function getSystemPrefersDark(): boolean {
   return window.matchMedia(DARK_MEDIA_QUERY).matches
 }
 
+function clearThemeSwitchLock(): void {
+  if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    if (switchRaf1 !== null) window.cancelAnimationFrame(switchRaf1)
+    if (switchRaf2 !== null) window.cancelAnimationFrame(switchRaf2)
+  }
+  if (switchTimer !== null) clearTimeout(switchTimer)
+  switchRaf1 = null
+  switchRaf2 = null
+  switchTimer = null
+}
+
+/**
+ * 冻结全站 CSS transition 并原子执行主题类切换，
+ * 确保主干、表格行、按钮与浮层在同一合成帧完成切色，避免黑白交错闪烁。
+ */
+export function runWithThemeTransitionFreeze(apply: () => void): void {
+  if (typeof document === 'undefined') {
+    apply()
+    return
+  }
+  const root = document.documentElement
+  clearThemeSwitchLock()
+  root.classList.add(THEME_SWITCHING_CLASS)
+  apply()
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    // 强制在禁用了 transition 的当前帧完成样式重算
+    void window.getComputedStyle(root).opacity
+  }
+  const unlock = () => {
+    switchRaf1 = null
+    switchRaf2 = null
+    switchTimer = null
+    root.classList.remove(THEME_SWITCHING_CLASS)
+  }
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    switchRaf1 = window.requestAnimationFrame(() => {
+      switchRaf1 = null
+      switchRaf2 = window.requestAnimationFrame(unlock)
+    })
+  } else {
+    switchTimer = setTimeout(unlock, 0)
+  }
+}
+
 function applyResolvedTheme(preference: ThemePreference): void {
   const dark = preference === 'dark' || (preference === 'system' && getSystemPrefersDark())
   isDark.value = dark
   if (typeof document !== 'undefined') {
-    document.documentElement.classList.toggle('dark', dark)
+    const root = document.documentElement
+    if (root.classList.contains('dark') === dark) return
+    runWithThemeTransitionFreeze(() => {
+      root.classList.toggle('dark', dark)
+    })
   }
 }
 
@@ -192,6 +244,10 @@ export function useTheme() {
 /** 仅供单元测试在用例间重置模块单例与监听器 */
 export function resetThemeForTesting(): void {
   detachListeners()
+  clearThemeSwitchLock()
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove(THEME_SWITCHING_CLASS)
+  }
   initialized = false
   themePreference.value = 'system'
   isDark.value = false

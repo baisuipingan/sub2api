@@ -524,8 +524,8 @@ onUnmounted(() => {
 
 <style scoped>
 .select-trigger {
-  --select-border: #d5dbe6;
-  --select-hover-border: #c5cedd;
+  --select-border: var(--oxa-border-ctrl);
+  --select-hover-border: var(--oxa-border-ctrl-hover);
   --select-focus-border: #3478f6;
   --select-focus-shadow: rgba(52, 120, 246, 0.2);
   display: flex;
@@ -546,9 +546,9 @@ onUnmounted(() => {
 }
 
 .dark .select-trigger {
-  --select-border: #3a4050;
-  --select-hover-border: #4a5164;
-  background: #1e1e2c;
+  --select-border: var(--oxa-border-ctrl);
+  --select-hover-border: var(--oxa-border-ctrl-hover);
+  background: var(--oxa-well);
   color: #f4f6fa;
 }
 
@@ -594,31 +594,31 @@ onUnmounted(() => {
   @apply w-max min-w-[200px];
   background-color: #ffffff;
   border-radius: 12px;
-  border: 1px solid #f0f0f2;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.09);
+  border: 1px solid var(--oxa-border);
+  box-shadow: var(--oxa-shadow-popover);
   @apply overflow-hidden;
   pointer-events: auto !important;
 }
 
 .dark .select-dropdown-portal {
-  background-color: #12121c;
-  border-color: #2b2c36;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  background-color: var(--oxa-popover);
+  border-color: var(--oxa-border);
+  box-shadow: var(--oxa-shadow-popover);
 }
 
 .select-dropdown-portal .select-search {
   @apply flex items-center gap-2 px-3 py-2;
-  border-bottom: 1px solid #f0f0f2;
+  border-bottom: 1px solid var(--oxa-border);
 }
 
 .dark .select-dropdown-portal .select-search {
-  border-bottom-color: #2b2c36;
+  border-bottom-color: var(--oxa-border);
 }
 
 .select-dropdown-portal .select-search-input {
   @apply flex-1 bg-transparent text-sm;
   @apply text-[#121537] dark:text-white;
-  @apply placeholder:text-[#a2a5b5] dark:placeholder:text-[#7f8297];
+  @apply placeholder:text-[color:var(--oxa-caption)];
   @apply focus:outline-none;
 }
 
@@ -631,7 +631,7 @@ onUnmounted(() => {
   @apply rounded-lg px-3 py-2 text-sm;
   @apply text-[#121537] dark:text-[#d5dbe6];
   @apply cursor-pointer transition-colors duration-150;
-  @apply hover:bg-[#f7f9fc] dark:hover:bg-[#1e1e2c];
+  @apply hover:bg-[#f7f9fc] dark:hover:bg-[var(--oxa-hover)];
   pointer-events: auto !important;
 }
 
@@ -647,7 +647,7 @@ onUnmounted(() => {
 }
 
 .select-dropdown-portal .select-option-focused {
-  @apply bg-[#f7f9fc] dark:bg-[#1e1e2c];
+  @apply bg-[#f7f9fc] dark:bg-[var(--oxa-hover)];
 }
 
 .select-dropdown-portal .select-option-disabled {
@@ -658,7 +658,7 @@ onUnmounted(() => {
   @apply cursor-default select-none rounded-none;
   @apply bg-transparent px-3 py-1.5;
   @apply text-[11px] font-semibold uppercase tracking-wider;
-  @apply text-[#a2a5b5] dark:text-[#7f8297];
+  @apply text-[color:var(--oxa-caption)];
 }
 
 .select-dropdown-portal .select-option-group:hover {
@@ -671,7 +671,7 @@ onUnmounted(() => {
 
 .select-dropdown-portal .select-empty {
   @apply px-4 py-8 text-center text-sm;
-  @apply text-[#a2a5b5] dark:text-[#7f8297];
+  @apply text-[color:var(--oxa-caption)];
 }
 
 .select-dropdown-enter-active,

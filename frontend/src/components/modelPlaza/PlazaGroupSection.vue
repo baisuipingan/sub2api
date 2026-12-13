@@ -1,10 +1,16 @@
 <template>
   <section
-    class="overflow-hidden rounded-2xl border bg-white shadow-card dark:bg-dark-800/50"
-    :class="[platformBorderStrongClass(group.platform)]"
+    class="overflow-hidden rounded-2xl bg-[var(--oxa-card)] shadow-[var(--oxa-shadow-card)]"
   >
-    <!-- 分组头部:名称/平台/倍率徽章/专属/订阅徽章 + 描述 -->
-    <header class="border-b border-gray-100 px-5 py-4 dark:border-dark-700/60">
+    <!-- 分组头部：采用控制台统一的 --oxa-table-head 表头表面 + 左侧微细品牌色点缀 -->
+    <header
+      class="relative border-b border-[var(--oxa-border)] bg-[var(--oxa-table-head)] px-5 py-4"
+    >
+      <span
+        class="absolute inset-y-0 left-0 w-[3px]"
+        :style="{ backgroundColor: accentColor }"
+        aria-hidden="true"
+      ></span>
       <div class="flex flex-wrap items-center gap-2">
         <GroupBadge
           :name="group.name"
@@ -81,7 +87,7 @@ import GroupBadge from '@/components/common/GroupBadge.vue'
 import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
 import type { GroupPlatform, SubscriptionType } from '@/types'
-import { platformBorderStrongClass } from '@/utils/platformColors'
+import { platformAccentColor } from '@/utils/platformColors'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { useAppStore } from '@/stores/app'
 
@@ -91,6 +97,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const accentColor = computed(() => platformAccentColor(props.group.platform))
 
 /** 高峰窗口描述(含倍率与服务器时区标注);分组未启用高峰为空串。 */
 const peakWindow = computed(() => {

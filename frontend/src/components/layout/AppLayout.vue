@@ -1,6 +1,6 @@
 <template>
   <div
-    class="min-h-screen bg-[#F9FAFB] text-[#121537] dark:bg-black dark:text-white"
+    class="min-h-screen bg-[var(--oxa-bg)] text-[color:var(--oxa-ink)]"
     :class="{ 'h-dvh overflow-hidden': immersive }"
   >
     <AppSidebar @personal-workbench-access="personalWorkbenchAccess = $event" />

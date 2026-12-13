@@ -8,7 +8,7 @@
         :key="action.path"
         type="button"
         class="oxa-list-row"
-        @click="router.push(action.path)"
+        @click="handleAction(action.path)"
       >
         <span class="qa-tile-icon">
           <Icon :name="action.icon" size="sm" :stroke-width="1.9" />
@@ -30,9 +30,20 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 
+const props = withDefaults(defineProps<{
+  /** 首页预览模式：不发起权限接口请求，点击仍指向真实页面 */
+  previewMode?: boolean
+}>(), {
+  previewMode: false,
+})
+
 const router = useRouter()
 const { t } = useI18n()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
+
+function handleAction(path: string) {
+  void router?.push(path)
+}
 
 interface QuickAction {
   path: string
@@ -81,6 +92,8 @@ const actions = computed<QuickAction[]>(() => {
 })
 
 onMounted(() => {
-  void refreshBatchImageAccess()
+  if (!props.previewMode) {
+    void refreshBatchImageAccess()
+  }
 })
 </script>

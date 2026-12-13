@@ -352,7 +352,7 @@ onUnmounted(() => {
 .date-picker-trigger {
   @apply flex items-center gap-2;
   @apply rounded-lg px-3 py-2 text-sm;
-  border: 1px solid #d5dbe6;
+  border: 1px solid var(--oxa-border-ctrl);
   background: #fff;
   color: #5c6278;
   @apply transition-all duration-200;
@@ -361,19 +361,19 @@ onUnmounted(() => {
 }
 
 .date-picker-trigger:hover {
-  border-color: #c5cedd;
+  border-color: var(--oxa-border-ctrl-hover);
   background: #f4f6fa;
 }
 
 .dark .date-picker-trigger {
-  border-color: #3a4050;
-  background: #1e1e2c;
-  color: #c5cad6;
+  border-color: var(--oxa-border-ctrl);
+  background: var(--oxa-well);
+  color: #d5dbe6;
 }
 
 .dark .date-picker-trigger:hover {
-  border-color: #4a5164;
-  background: #262633;
+  border-color: var(--oxa-border-ctrl-hover);
+  background: var(--oxa-hover);
 }
 
 .date-picker-trigger-open {
@@ -387,7 +387,7 @@ onUnmounted(() => {
 }
 
 .date-picker-icon {
-  @apply text-[#a2a5b5] dark:text-[#7f8297];
+  @apply text-[color:var(--oxa-caption)];
 }
 
 .date-picker-value {
@@ -395,23 +395,23 @@ onUnmounted(() => {
 }
 
 .date-picker-chevron {
-  @apply text-[#a2a5b5] dark:text-[#7f8297];
+  @apply text-[color:var(--oxa-caption)];
 }
 
 .date-picker-dropdown {
   @apply absolute z-[100] mt-2;
   background-color: #ffffff;
   border-radius: 12px;
-  border: 1px solid #f0f0f2;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.09);
+  border: 1px solid var(--oxa-border);
+  box-shadow: var(--oxa-shadow-popover);
   @apply overflow-hidden;
   width: min(320px, calc(100vw - 32px));
 }
 
 .dark .date-picker-dropdown {
-  background-color: #12121c;
-  border-color: #2b2c36;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  background-color: var(--oxa-popover);
+  border-color: var(--oxa-border);
+  box-shadow: var(--oxa-shadow-popover);
 }
 
 .date-picker-presets {
@@ -420,9 +420,13 @@ onUnmounted(() => {
 
 .date-picker-preset {
   @apply rounded-[7px] px-3 py-1.5 text-xs font-medium;
-  @apply text-[#5f6276] dark:text-[#a2a5b5];
-  @apply hover:bg-[#f7f9fc] hover:text-[#121537] dark:hover:bg-[#1e1e2c] dark:hover:text-white;
+  color: var(--oxa-text-2);
   @apply transition-colors duration-150;
+}
+
+.date-picker-preset:hover {
+  background-color: var(--oxa-hover);
+  color: var(--oxa-ink);
 }
 
 .date-picker-preset-active {
@@ -436,7 +440,7 @@ onUnmounted(() => {
 }
 
 .date-picker-divider {
-  @apply border-t border-[#f0f0f2] dark:border-[#2b2c36];
+  border-top: 1px solid var(--oxa-border);
 }
 
 .date-picker-custom {
@@ -448,14 +452,15 @@ onUnmounted(() => {
 }
 
 .date-picker-label {
-  @apply mb-1 block text-xs font-medium text-[#5f6276] dark:text-[#7f8297];
+  @apply mb-1 block text-xs font-medium;
+  color: var(--oxa-caption);
 }
 
 .date-picker-input {
   @apply w-full rounded-[8px] px-2.5 py-1.5 text-sm;
-  @apply bg-[#f7f9fc] dark:bg-[#1e1e2c];
-  @apply border border-[#ebedf1] dark:border-[#323347];
-  @apply text-[#121537] dark:text-white;
+  background-color: var(--oxa-well);
+  border: 1px solid var(--oxa-border-ctrl);
+  color: var(--oxa-ink);
   @apply focus:border-[#4b90f1] focus:outline-none focus:ring-2 focus:ring-[#4b90f1]/25;
 }
 

@@ -21,7 +21,7 @@
               v-if="showCloseButton"
               type="button"
               @click="emit('close')"
-              :class="variant === 'filter' ? 'oxa-filter-x' : 'flex h-8 w-8 items-center justify-center rounded-full bg-[#f9fafb] text-[#5f6276] transition-colors hover:bg-[#ebedf1] hover:text-[#121537] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4b90f1]/40 dark:bg-[#151520] dark:text-[#a2a5b5] dark:hover:bg-[#262636] dark:hover:text-white'"
+              :class="variant === 'filter' ? 'oxa-filter-x' : 'flex h-8 w-8 items-center justify-center rounded-full border border-[var(--oxa-border)] bg-[var(--oxa-well)] text-[#5f6276] transition-colors hover:bg-[var(--oxa-hover)] hover:text-[#121537] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4b90f1]/40 dark:border-[var(--oxa-border-ctrl)] dark:bg-[var(--oxa-well)] dark:text-[#bcc2d6] dark:hover:bg-[var(--oxa-hover)] dark:hover:text-white'"
               :aria-label="closeLabel"
             >
               <Icon name="x" size="sm" />

@@ -1,9 +1,9 @@
 <template>
-  <div class="bg-[#f7f9fc] dark:bg-[#1e1e2c]">
+  <div class="bg-[var(--oxa-well)]">
     <div v-if="loading" class="flex items-center justify-center py-3">
       <LoadingSpinner />
     </div>
-    <div v-else-if="items.length === 0" class="py-2 text-center text-xs text-[#a2a5b5] dark:text-[#7f8297]">
+    <div v-else-if="items.length === 0" class="py-2 text-center text-xs text-[color:var(--oxa-caption)]">
       {{ t('admin.dashboard.noDataAvailable') }}
     </div>
     <div v-else class="overflow-x-auto">
@@ -39,7 +39,7 @@
             <td v-if="showAccountCost" class="py-1.5 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
               {{ formatCost(user.account_cost) }}
             </td>
-            <td class="py-1.5 pr-3 text-right tabular-nums text-[#a2a5b5] dark:text-[#7f8297]">
+            <td class="py-1.5 pr-3 text-right tabular-nums text-[color:var(--oxa-caption)]">
               {{ formatCost(user.cost) }}
             </td>
           </tr>

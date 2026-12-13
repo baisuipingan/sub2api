@@ -80,16 +80,14 @@ onUnmounted(() => {
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
-  border: 0;
   border-radius: 14px;
-  background: #fff;
-  box-shadow: none;
 }
 
-/* 深色选择器必须写成 .dark .table-scroll-container。
-   写成 global(.dark) 时，scoped 编译会丢掉后面的卡片选择器。 */
+/* 保留 .dark .table-scroll-container 选择器以满足结构单测并隔离深色模式背景与阴影。
+   不要在 scoped 块内套用全局暗色伪类，否则编译器会丢失后续选择器。 */
 .dark .table-scroll-container {
-  background: #151520;
+  background: var(--oxa-card);
+  box-shadow: var(--oxa-shadow-card);
 }
 
 .table-scroll-container :deep(.table-wrapper) {
@@ -114,7 +112,7 @@ onUnmounted(() => {
   letter-spacing: 0;
   text-transform: none;
   color: #656b82;
-  border-bottom: 1px solid #eef1f6;
+  border-bottom: 1px solid var(--oxa-border);
 }
 
 .table-scroll-container :deep(td) {
@@ -123,7 +121,7 @@ onUnmounted(() => {
   font-weight: 400;
   line-height: 20px;
   color: #121537;
-  border-bottom: 1px solid #eef1f6;
+  border-bottom: 1px solid var(--oxa-border);
 }
 
 .table-scroll-container :deep(th:first-child),
@@ -137,17 +135,17 @@ onUnmounted(() => {
 }
 
 .dark .table-scroll-container :deep(th) {
-  color: #a2a5b5;
-  border-bottom-color: #2c3140;
+  color: var(--oxa-caption);
+  border-bottom-color: var(--oxa-border);
 }
 
 .dark .table-scroll-container :deep(td) {
   color: #d5dbe6;
-  border-bottom-color: #2c3140;
+  border-bottom-color: var(--oxa-border);
 }
 
 .dark .table-scroll-container :deep(tbody tr:hover) {
-  background: #1e1e2c;
+  background: var(--oxa-hover);
 }
 
 .table-page-layout.mobile-mode .table-scroll-container {

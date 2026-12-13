@@ -1,7 +1,7 @@
 <template>
   <div class="relative w-full">
     <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-      <Icon name="search" size="md" class="text-[#a2a5b5] dark:text-[#7f8297]" />
+      <Icon name="search" size="md" class="text-[color:var(--oxa-caption)]" />
     </div>
     <input
       v-model="searchValue"
@@ -13,7 +13,7 @@
     <button
       v-if="searchValue"
       type="button"
-      class="absolute inset-y-0 right-0 flex items-center pr-3 text-[#a2a5b5] transition-colors hover:text-[#121537] dark:text-[#7f8297] dark:hover:text-white"
+      class="absolute inset-y-0 right-0 flex items-center pr-3 text-[color:var(--oxa-caption)] transition-colors hover:text-[color:var(--oxa-ink)]"
       aria-label="清空搜索"
       @click="clearSearch"
     >

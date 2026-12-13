@@ -80,12 +80,17 @@ import { formatUSD } from '@/utils/format'
 import { resolveRechargeTarget } from '@/utils/rechargeTarget'
 import Icon from '@/components/icons/Icon.vue'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   todayCost?: number
   todayRequests?: number
+  /** 首页预览模式：使用传入的演示金额展示，按钮保持真实跳转 */
+  previewMode?: boolean
+  previewBalance?: number
+  previewFrozen?: number
 }>(), {
   todayCost: 0,
   todayRequests: 0,
+  previewMode: false,
 })
 
 const { t } = useI18n()
@@ -101,8 +106,12 @@ const hidden = ref(false)
 const detailsButton = ref<HTMLButtonElement | null>(null)
 const backButton = ref<HTMLButtonElement | null>(null)
 
-const balance = computed(() => Number(authStore.user?.balance || 0))
-const frozen = computed(() => Number(authStore.user?.frozen_balance || 0))
+const balance = computed(() =>
+  props.previewBalance !== undefined ? Number(props.previewBalance) : Number(authStore.user?.balance || 0),
+)
+const frozen = computed(() =>
+  props.previewFrozen !== undefined ? Number(props.previewFrozen) : Number(authStore.user?.frozen_balance || 0),
+)
 const total = computed(() => balance.value + frozen.value)
 const note = computed(() => frozen.value > 0
   ? `${t('dashboard.frozenBalance')} ${hidden.value ? '********' : formatUSD(frozen.value, 2)}`
@@ -130,11 +139,11 @@ const goToPurchase = () => {
     window.open(target.url, '_blank', 'noopener,noreferrer')
     return
   }
-  router.push(target.path)
+  router?.push(target.path)
 }
 
-const goToRedeem = () => router.push('/redeem')
-const goWorkbench = () => router.push('/workbench')
+const goToRedeem = () => router?.push('/redeem')
+const goWorkbench = () => router?.push('/workbench')
 </script>
 
 <style scoped>
