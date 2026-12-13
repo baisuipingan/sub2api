@@ -9,7 +9,7 @@ import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
-import { registerRoutePrefetchRouter, type useRoutePrefetch } from '@/composables/useRoutePrefetch'
+import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
@@ -811,9 +811,9 @@ const router = createRouter({
  */
 let authInitialized = false
 
-// 初始化导航加载状态与共享路由预加载控制器
+// 初始化导航加载状态与共享路由预加载控制器（仅通过 useRoutePrefetch 导出以兼容既有路由单测部分 mock）
 const navigationLoading = useNavigationLoadingState()
-const routePrefetch: ReturnType<typeof useRoutePrefetch> = registerRoutePrefetchRouter(router)
+const routePrefetch = useRoutePrefetch(router, { shared: true })
 const BACKEND_MODE_ALLOWED_PATHS = ['/login', '/key-usage', '/setup', '/payment/result', '/payment/airwallex', '/legal']
 const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/callback',

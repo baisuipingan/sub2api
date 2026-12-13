@@ -96,11 +96,9 @@ const cancelScheduledCallback = (handle: IdleCallbackHandle): void => {
 }
 
 /**
- * 路由预加载组合式函数
- *
- * @param router - Vue Router 实例，用于获取路由组件
+ * 内部预加载控制器构造函数（抽离以避免 useRoutePrefetch 与全局单例间类型自引用）
  */
-export function useRoutePrefetch(router?: Router) {
+function createRoutePrefetch(router?: Router) {
   // 当前挂起的邻接预加载任务句柄
   const pendingPrefetchHandle = ref<IdleCallbackHandle | null>(null)
   // 当前挂起的空闲分批预热任务句柄与代际标记（用于安全取消链式批次）
@@ -330,15 +328,28 @@ export function useRoutePrefetch(router?: Router) {
 }
 
 // 模块级全局预加载实例，供路由守卫与侧边栏组件共享去重缓存
-let globalRoutePrefetch: ReturnType<typeof useRoutePrefetch> | null = null
+let globalRoutePrefetch: ReturnType<typeof createRoutePrefetch> | null = null
+
+/**
+ * 路由预加载组合式函数
+ *
+ * @param router - Vue Router 实例，用于获取路由组件
+ * @param options - 可选配置；`shared: true` 时注册为跨组件共享的全局预加载实例
+ */
+export function useRoutePrefetch(router?: Router, options?: { shared?: boolean }) {
+  const instance = createRoutePrefetch(router)
+  if (options?.shared) {
+    globalRoutePrefetch?.resetPrefetchState()
+    globalRoutePrefetch = instance
+  }
+  return instance
+}
 
 /**
  * 注册全局 Router 实例，初始化跨组件共享的路由预加载控制器
  */
-export function registerRoutePrefetchRouter(router: Router): ReturnType<typeof useRoutePrefetch> {
-  globalRoutePrefetch?.resetPrefetchState()
-  globalRoutePrefetch = useRoutePrefetch(router)
-  return globalRoutePrefetch
+export function registerRoutePrefetchRouter(router: Router) {
+  return useRoutePrefetch(router, { shared: true })
 }
 
 /**
