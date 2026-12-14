@@ -9,7 +9,13 @@ import (
 func TestObjectKeyPrefixAndParse(t *testing.T) {
 	created := time.Date(2026, 12, 11, 4, 5, 6, 0, time.UTC)
 	for _, model := range []string{"gpt-6.2-astra", "openai:gpt-x", "vendor/model@v1", strings.Repeat("m:", 90)} {
-		_, key := jsonlNames(model, "2026-12-11", created, "id")
+		name, key := jsonlNames(model, "2026-12-11", created, "uuid-should-not-appear")
+		if strings.Contains(name, "uuid-should-not-appear") || strings.Contains(key, "uuid-should-not-appear") {
+			t.Fatalf("generated JSONL filename/key must not contain batch UUID: %q / %q", name, key)
+		}
+		if !strings.HasSuffix(name, "-2026-12-11-120506.jsonl") {
+			t.Fatalf("unexpected filename timestamp format: %q", name)
+		}
 		if !strings.HasPrefix(key, ObjectPrefix("2026-12-11", model)) || !strings.HasPrefix(key, ObjectPrefix("2026-12-11", "")) {
 			t.Fatalf("key %q is not under the prefixes of %q", key, model)
 		}

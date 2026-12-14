@@ -47,6 +47,13 @@ type Batch struct {
 
 func (b Batch) RemoteName() string {
 	if b.ObjectKey != "" {
+		// 兼容升级前落盘的带 UUID 旧批次：恢复后上传对象存储时自动去掉 "-<uuid>" 后缀，统一交付无 UUID 路径。
+		if b.ID != "" {
+			suffix := "-" + b.ID + ".jsonl"
+			if strings.HasSuffix(b.ObjectKey, suffix) {
+				return strings.TrimSuffix(b.ObjectKey, suffix) + ".jsonl"
+			}
+		}
 		return b.ObjectKey
 	}
 	return b.Filename
@@ -89,7 +96,8 @@ type spool struct {
 	bytes              int64 // sealed files and removals in progress
 	openSize           int64
 	open               map[string]openFile
-	recovered          []*batchWriter // same-day open files found at startup
+	lastCreated        map[string]time.Time // 按日期与模型记录最近一次创建时间戳（精确到秒），防止无 UUID 时同秒建包撞名
+	recovered          []*batchWriter       // same-day open files found at startup
 	fault              atomic.Bool
 }
 
@@ -115,7 +123,7 @@ func openSpool(dir string) (*spool, error) {
 	s := &spool{
 		dir: dir, lock: lock, items: make(map[string]Batch),
 		refs: make(map[string]int), tombstones: make(map[string]int64),
-		open: make(map[string]openFile),
+		open: make(map[string]openFile), lastCreated: make(map[string]time.Time),
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
@@ -149,6 +157,7 @@ func openSpool(dir string) (*spool, error) {
 			}
 			if writer != nil {
 				s.recovered = append(s.recovered, writer)
+				s.observeCreated(writer.DataDate, writer.model, writer.CreatedAt)
 				continue
 			}
 			if _, err := os.Stat(filepath.Join(dir, id)); errors.Is(err, os.ErrNotExist) {
@@ -167,6 +176,9 @@ func openSpool(dir string) (*spool, error) {
 		}
 		s.items[id] = entry
 		s.bytes += entry.Bytes
+		if model := entry.model(); model != "" && entry.DataDate != "" {
+			s.observeCreated(entry.DataDate, model, entry.CreatedAt)
+		}
 	}
 	s.cleanup()
 	return s, nil
@@ -405,9 +417,36 @@ func (b *batchWriter) fits(size, limit int64) bool {
 	return size <= limit-b.size
 }
 
+// observeCreated 记录恢复出的已有文件时间戳（按秒对齐），供新建无 UUID 文件时避开撞秒。
+func (s *spool) observeCreated(day, model string, created time.Time) {
+	if day == "" || model == "" || created.IsZero() {
+		return
+	}
+	key := day + "\x00" + modelSegment(model)
+	sec := created.UTC().Truncate(time.Second)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if prev, ok := s.lastCreated[key]; !ok || sec.After(prev) {
+		s.lastCreated[key] = sec
+	}
+}
+
+// nextCreatedTimestamp 为同日期同模型分配互不重叠（精确到秒）的创建时间，避免无 UUID 文件在同秒连续封存时覆盖远端对象。
+func (s *spool) nextCreatedTimestamp(model, day string) time.Time {
+	key := day + "\x00" + modelSegment(model)
+	now := time.Now().UTC().Truncate(time.Second)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if prev, ok := s.lastCreated[key]; ok && !now.After(prev) {
+		now = prev.Add(time.Second)
+	}
+	s.lastCreated[key] = now
+	return now
+}
+
 func (s *spool) create(cfg Config, model, day string) (*batchWriter, error) {
 	id := uuid.NewString()
-	now := time.Now().UTC()
+	now := s.nextCreatedTimestamp(model, day)
 	b := &batchWriter{spool: s, model: model, dir: filepath.Join(s.dir, id+".partial"), digest: sha256.New()}
 	b.manifest = manifest{Batch: Batch{ID: id, DataDate: day, CreatedAt: now,
 		Models: map[string]int{model: 0}, Status: "pending"}, Version: cfg.Version}

@@ -84,7 +84,15 @@ func ParseObjectKey(rel string) (day, model string) {
 	return day, string(out)
 }
 
-func jsonlNames(model, day string, created time.Time, id string) (string, string) {
+// jsonlNames 生成新版无 UUID 的本地文件名与 S3 对象键（格式：<date>/<model>/<model>-<date>-<HHMMSS>.jsonl）。
+func jsonlNames(model, day string, created time.Time, _ string) (string, string) {
+	segment := modelSegment(model)
+	name := segment + "-" + day + "-" + created.In(archiveZone).Format("150405") + ".jsonl"
+	return name, day + "/" + segment + "/" + name
+}
+
+// legacyJSONLNames 生成历史带 UUID 后缀的文件名与对象键，仅用于启动恢复升级前已在写的本地半成品与待上传批次。
+func legacyJSONLNames(model, day string, created time.Time, id string) (string, string) {
 	segment := modelSegment(model)
 	name := segment + "-" + day + "-" + created.In(archiveZone).Format("150405") + "-" + id + ".jsonl"
 	return name, day + "/" + segment + "/" + name
@@ -102,7 +110,11 @@ func validJSONLBatch(b Batch, id string) bool {
 			return false
 		}
 		name, key := jsonlNames(model, b.DataDate, b.CreatedAt, id)
-		return b.Filename == name && b.ObjectKey == key
+		if b.Filename == name && b.ObjectKey == key {
+			return true
+		}
+		legacyName, legacyKey := legacyJSONLNames(model, b.DataDate, b.CreatedAt, id)
+		return b.Filename == legacyName && b.ObjectKey == legacyKey
 	}
 	return false
 }

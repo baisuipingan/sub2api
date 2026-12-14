@@ -290,7 +290,9 @@ func TestLegacySpoolFilesRecoverAndUpload(t *testing.T) {
 	writeLegacyBatch(t, dir, jsonID, jsonID+".json", "", "", map[string]int{testModel: 1, "gemini-4-carbon": 1}, "[{},{}]\n", created, "")
 	writeLegacyBatch(t, dir, zipID, zipID+".zip", "", "", map[string]int{"gemini-4-carbon": 1}, "PK\x03\x04legacy", created.Add(time.Second), "bucket-old")
 	day := captureDate(created)
-	name, key := jsonlNames(testModel, day, created.Add(2*time.Second), jsonlID)
+	// 模拟升级前遗留在本地磁盘的带 UUID 旧批次文件，重启后应无损恢复且上传时自动去掉 UUID 后缀。
+	name, key := legacyJSONLNames(testModel, day, created.Add(2*time.Second), jsonlID)
+	_, wantKey := jsonlNames(testModel, day, created.Add(2*time.Second), jsonlID)
 	writeLegacyBatch(t, dir, jsonlID, name, key, day, map[string]int{testModel: 1}, "{}\n", created.Add(2*time.Second), "bucket-old")
 
 	store := newRecordingStore(nil)
@@ -322,11 +324,34 @@ func TestLegacySpoolFilesRecoverAndUpload(t *testing.T) {
 		return len(store.snapshot()) == 3
 	})
 	calls := store.snapshot()
-	for i, want := range []string{jsonID + ".json", zipID + ".zip", key} {
+	for i, want := range []string{jsonID + ".json", zipID + ".zip", wantKey} {
 		require.Equal(t, "bucket-new", calls[i].destination)
 		require.Equal(t, want, calls[i].filename)
 	}
 	require.Zero(t, manager.Overview().DiskBytes)
+}
+
+// 验证同一秒连续封存同一模型的多个文件时，文件名中的秒数自动顺延，避免无 UUID 场景下相互覆盖。
+func TestSameSecondSealAllocatesUniqueTimestampedFilenames(t *testing.T) {
+	line := probeLineSize(t)
+	store := newRecordingStore(nil)
+	manager := testManager(t, t.TempDir(), store.upload)
+	cfg := testConfig()
+	cfg.Destination = "bucket-a"
+	cfg.SealBytes = line + line/2
+	manager.Configure(cfg)
+
+	for range 3 {
+		captureOne(manager, "openai", "gpt-6-astra")
+	}
+	waitUntil(t, func() bool { return len(store.snapshot()) == 2 })
+	calls := store.snapshot()
+	require.NotEqual(t, calls[0].filename, calls[1].filename)
+	// 新格式下文件名只含日期与 HHMMSS 时间戳，末尾不含 36 位 UUID 段。
+	for _, call := range calls {
+		base := filepath.Base(call.filename)
+		require.Regexp(t, `^`+modelSegment(testModel)+`-\d{4}-\d{2}-\d{2}-\d{6}\.jsonl$`, base)
+	}
 }
 
 func TestOverviewListsEveryAllowlistedModel(t *testing.T) {
