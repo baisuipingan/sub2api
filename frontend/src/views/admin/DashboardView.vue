@@ -56,57 +56,85 @@
             </section>
           </OxaFilterDialog>
 
-          <!-- 第一排：4 张独立等高核心 KPI 卡（标签在上 → 大数字居中 → 副文在下） -->
+          <!-- 第一排：4 张独立等高核心 KPI 卡（一卡一维度：请求 / 吞吐 / 消费 / 性能） -->
           <section class="oxa-admin-kpis" :aria-label="t('admin.dashboard.title')">
             <article class="card oxa-admin-kpi">
               <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.todayRequests') }}</p>
               <strong class="oxa-admin-kpi-value">{{ formatNumber(stats.today_requests) }}</strong>
-              <span class="oxa-admin-kpi-sub">{{ t('common.total') }} {{ formatNumber(stats.total_requests) }}</span>
+              <span class="oxa-admin-kpi-sub">
+                <span>{{ t('common.total') }}</span>
+                <span class="oxa-val-strong">{{ formatNumber(stats.total_requests) }}</span>
+              </span>
             </article>
-            <article class="card oxa-admin-kpi">
+            <article class="card oxa-admin-kpi" :title="todayTokenDetailTitle">
               <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.todayTokens') }}</p>
               <strong class="oxa-admin-kpi-value">{{ formatTokens(stats.today_tokens) }}</strong>
-              <span class="oxa-admin-kpi-sub">{{ t('admin.dashboard.actual') }} {{ formatCost(stats.today_actual_cost) }}</span>
+              <span class="oxa-admin-kpi-sub">
+                <span>{{ t('common.total') }} <span class="oxa-val-strong">{{ formatTokens(stats.total_tokens) }}</span></span>
+                <span v-if="todayCacheHitRate !== null" class="oxa-kpi-pill is-info">
+                  {{ t('admin.dashboard.cacheHitRate') }} {{ todayCacheHitRate }}%
+                </span>
+              </span>
             </article>
-            <article class="card oxa-admin-kpi">
-              <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.totalTokens') }}</p>
-              <strong class="oxa-admin-kpi-value">{{ formatTokens(stats.total_tokens) }}</strong>
-              <span class="oxa-admin-kpi-sub">{{ t('admin.dashboard.actual') }} {{ formatCost(stats.total_actual_cost) }}</span>
+            <article class="card oxa-admin-kpi" :title="todayCostDetailTitle">
+              <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.todayCost') }}</p>
+              <strong class="oxa-admin-kpi-value is-cost">{{ formatCost(stats.today_actual_cost) }}</strong>
+              <span class="oxa-admin-kpi-sub">
+                <span>
+                  {{ t('admin.dashboard.accountCost') }}
+                  <span :class="isTodayCostInverted ? 'oxa-val-danger font-medium' : 'oxa-val-account-cost font-medium'">
+                    {{ formatCost(stats.today_account_cost) }}
+                  </span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{{ t('common.total') }} <span class="oxa-val-strong">{{ formatCost(stats.total_actual_cost) }}</span></span>
+              </span>
             </article>
             <article class="card oxa-admin-kpi">
               <p class="oxa-admin-kpi-label">{{ t('admin.dashboard.performance') }}</p>
               <strong class="oxa-admin-kpi-value">{{ formatTokens(stats.rpm) }} <span>RPM</span> / {{ formatTokens(stats.tpm) }} <span>TPM</span></strong>
-              <span class="oxa-admin-kpi-sub">{{ t('admin.dashboard.avgResponse') }} {{ formatDuration(stats.average_duration_ms) }}</span>
+              <span class="oxa-admin-kpi-sub">
+                <span>{{ t('admin.dashboard.avgResponse') }}</span>
+                <span class="oxa-kpi-pill" :class="latencyHealthTone">{{ formatDuration(stats.average_duration_ms) }}</span>
+              </span>
             </article>
           </section>
 
-          <!-- 轻量基础设施资产条（单行 4 格，清晰承载密钥/账号/用户/活跃数） -->
+          <!-- 轻量基础设施资产条（单行 4 格，对称状态徽章与异常可见） -->
           <section class="card oxa-admin-asset-strip">
             <div class="oxa-admin-asset-cell">
               <span class="oxa-admin-asset-label">{{ t('admin.dashboard.apiKeys') }}</span>
               <span class="oxa-admin-asset-val">
                 {{ formatNumber(stats.total_api_keys) }}
-                <small class="is-good">{{ formatNumber(stats.active_api_keys) }} {{ t('common.active') }}</small>
+                <span class="oxa-kpi-pill is-good">{{ formatNumber(stats.active_api_keys) }} {{ t('common.active') }}</span>
               </span>
             </div>
             <div class="oxa-admin-asset-cell">
               <span class="oxa-admin-asset-label">{{ t('admin.dashboard.accounts') }}</span>
               <span class="oxa-admin-asset-val">
                 {{ formatNumber(stats.total_accounts) }}
-                <small class="is-good">{{ formatNumber(stats.normal_accounts) }} {{ t('common.active') }}</small>
+                <span class="oxa-kpi-pill is-good">{{ formatNumber(stats.normal_accounts) }} {{ t('common.active') }}</span>
+                <span v-if="abnormalAccountsCount > 0" class="oxa-kpi-pill is-danger">
+                  {{ t('admin.dashboard.abnormalShort', { count: formatNumber(abnormalAccountsCount) }) }}
+                </span>
               </span>
             </div>
             <div class="oxa-admin-asset-cell">
               <span class="oxa-admin-asset-label">{{ t('admin.dashboard.users') }}</span>
               <span class="oxa-admin-asset-val">
                 {{ formatNumber(stats.total_users) }}
-                <small>+{{ formatNumber(stats.today_new_users) }}</small>
+                <span class="oxa-kpi-pill" :class="toFiniteNumber(stats.today_new_users) > 0 ? 'is-good' : 'is-neutral'">
+                  {{ t('admin.dashboard.todayNewShort', { count: formatNumber(stats.today_new_users) }) }}
+                </span>
               </span>
             </div>
             <div class="oxa-admin-asset-cell">
               <span class="oxa-admin-asset-label">{{ t('admin.dashboard.activeUsers') }}</span>
               <span class="oxa-admin-asset-val">
                 {{ formatNumber(stats.active_users) }}
+                <span class="oxa-kpi-pill is-info">
+                  {{ t('admin.dashboard.hourlyActiveShort', { count: formatNumber(stats.hourly_active_users) }) }}
+                </span>
               </span>
             </div>
           </section>
@@ -206,7 +234,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import ChartFrame from '@/components/charts/ChartFrame.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useIsDark } from '@/composables/useIsDark'
-import { formatCompactUSD as formatCompact } from '@/utils/format'
+import { formatCompactUSD as formatCompact, resolveLatencyHealthClass } from '@/utils/format'
 import { categoryTimeTicks, timeAxisTitle } from '@/utils/chartTimeAxis'
 
 import {
@@ -465,6 +493,49 @@ const formatDuration = (ms: number): string => {
   }
   return `${Math.round(ms)}ms`
 }
+
+// 顶部 KPI 卡辅助计算（命中率、异常账号数、成本倒挂预警、耗时健康色）
+const latencyHealthTone = computed(() => resolveLatencyHealthClass(stats.value?.average_duration_ms))
+
+const todayCacheHitRate = computed<number | null>(() => {
+  const s = stats.value
+  if (!s) return null
+  const input = toFiniteNumber(s.today_input_tokens)
+  const cacheRead = toFiniteNumber(s.today_cache_read_tokens)
+  const denom = input + cacheRead
+  if (denom <= 0) return null
+  return Math.round((cacheRead / denom) * 100)
+})
+
+const abnormalAccountsCount = computed<number>(() => {
+  const s = stats.value
+  if (!s) return 0
+  return (
+    toFiniteNumber(s.error_accounts) +
+    toFiniteNumber(s.ratelimit_accounts) +
+    toFiniteNumber(s.overload_accounts)
+  )
+})
+
+const isTodayCostInverted = computed<boolean>(() => {
+  const s = stats.value
+  if (!s) return false
+  const actual = toFiniteNumber(s.today_actual_cost)
+  const account = toFiniteNumber(s.today_account_cost)
+  return account > 0 && actual < account
+})
+
+const todayTokenDetailTitle = computed<string>(() => {
+  const s = stats.value
+  if (!s) return ''
+  return `${t('admin.dashboard.input')} ${formatTokens(s.today_input_tokens)} · ${t('admin.dashboard.output')} ${formatTokens(s.today_output_tokens)} · ${t('admin.dashboard.cacheToday')} ${formatTokens(toFiniteNumber(s.today_cache_creation_tokens) + toFiniteNumber(s.today_cache_read_tokens))}`
+})
+
+const todayCostDetailTitle = computed<string>(() => {
+  const s = stats.value
+  if (!s) return ''
+  return `${t('admin.dashboard.standard')} ${formatCost(s.today_cost)} · ${t('common.total')} ${t('admin.dashboard.accountCost')} ${formatCost(s.total_account_cost)} / ${t('admin.dashboard.standard')} ${formatCost(s.total_cost)}`
+})
 
 const goToUserUsage = (item: UserSpendingRankingItem) => {
   void router.push({

@@ -467,3 +467,26 @@ export function formatRelativeWithDateTime(date: string | Date | null | undefine
 
   return `${relativeTime} · ${dateTime}`
 }
+
+export type LatencyHealthTone = 'is-good' | 'is-warn' | 'is-danger' | 'is-neutral'
+
+/**
+ * 根据大模型网关平均耗时（毫秒）返回微胶囊健康色类名：
+ * 15s 内属大模型流式正常响应区间保持中性，15s~30s 琥珀提示，>=30s 珊瑚红告警
+ */
+export function resolveLatencyHealthClass(ms: number | null | undefined): LatencyHealthTone {
+  const value = Number(ms)
+  if (!Number.isFinite(value) || value < 15000) return 'is-neutral'
+  if (value < 30000) return 'is-warn'
+  return 'is-danger'
+}
+
+/**
+ * 根据耗时返回纯数字文字着色类名（仅偏慢或异常时着色，正常态保持默认主字色）
+ */
+export function resolveLatencyTextClass(ms: number | null | undefined): string {
+  const tone = resolveLatencyHealthClass(ms)
+  if (tone === 'is-warn') return 'oxa-val-warn'
+  if (tone === 'is-danger') return 'oxa-val-danger'
+  return ''
+}

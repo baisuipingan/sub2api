@@ -31,10 +31,10 @@
         <td class="py-1.5 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
           {{ formatTokens(user.total_tokens) }}
         </td>
-        <td class="py-1.5 text-right font-medium tabular-nums text-[#121537] dark:text-white">
+        <td class="oxa-val-cost py-1.5 text-right font-medium tabular-nums">
           {{ formatCost(user.actual_cost) }}
         </td>
-        <td v-if="showAccountCost" class="py-1.5 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
+        <td v-if="showAccountCost" class="oxa-val-account-cost py-1.5 text-right tabular-nums">
           {{ formatCost(user.account_cost) }}
         </td>
         <td class="py-1.5 text-right tabular-nums text-[color:var(--oxa-caption)]">
@@ -79,10 +79,10 @@
             <td class="py-1.5 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
               {{ formatTokens(user.total_tokens) }}
             </td>
-            <td class="py-1.5 text-right font-medium tabular-nums text-[#121537] dark:text-white">
+            <td class="oxa-val-cost py-1.5 text-right font-medium tabular-nums">
               {{ formatCost(user.actual_cost) }}
             </td>
-            <td v-if="showAccountCost" class="py-1.5 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
+            <td v-if="showAccountCost" class="oxa-val-account-cost py-1.5 text-right tabular-nums">
               {{ formatCost(user.account_cost) }}
             </td>
             <td class="py-1.5 pr-3 text-right tabular-nums text-[color:var(--oxa-caption)]">

@@ -83,10 +83,10 @@
                 <td class="py-2 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
                   {{ formatTokens(model.total_tokens) }}
                 </td>
-                <td class="py-2 text-right font-medium tabular-nums text-[#121537] dark:text-white">
+                <td class="oxa-val-cost py-2 text-right font-medium tabular-nums">
                   {{ formatCost(model.actual_cost) }}
                 </td>
-                <td v-if="showAccountCost" class="py-2 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
+                <td v-if="showAccountCost" class="oxa-val-account-cost py-2 text-right tabular-nums">
                   {{ formatCost(model.account_cost) }}
                 </td>
                 <td class="py-2 text-right tabular-nums text-[color:var(--oxa-caption)]">
@@ -180,7 +180,7 @@
               <td class="py-2 text-right tabular-nums text-[#5f6276] dark:text-[#a2a5b5]">
                 {{ formatTokens(item.tokens) }}
               </td>
-              <td class="py-2 text-right font-medium tabular-nums text-[#121537] dark:text-white">
+              <td class="oxa-val-cost py-2 text-right font-medium tabular-nums">
                 {{ formatCost(item.actual_cost) }}
               </td>
             </tr>

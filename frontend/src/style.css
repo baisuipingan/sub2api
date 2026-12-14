@@ -35,6 +35,27 @@
     --oxa-text-3: #646b82;
     --oxa-caption: #646b82;
     --oxa-success-text: #15804e;
+    --oxa-metric-blue: #1a34c2;
+    --oxa-metric-indigo: #5b5ce6;
+    --oxa-metric-cost: #047857;
+    --oxa-metric-account-cost: #c26a0a;
+    --oxa-metric-warn: #d97706;
+    --oxa-metric-danger: #dc2626;
+    --oxa-pill-good-bg: rgba(5, 150, 105, 0.10);
+    --oxa-pill-good-border: rgba(5, 150, 105, 0.22);
+    --oxa-pill-good-text: #047857;
+    --oxa-pill-warn-bg: rgba(217, 119, 6, 0.10);
+    --oxa-pill-warn-border: rgba(217, 119, 6, 0.24);
+    --oxa-pill-warn-text: #b45309;
+    --oxa-pill-danger-bg: rgba(220, 38, 38, 0.09);
+    --oxa-pill-danger-border: rgba(220, 38, 38, 0.22);
+    --oxa-pill-danger-text: #b91c1c;
+    --oxa-pill-info-bg: rgba(26, 52, 194, 0.08);
+    --oxa-pill-info-border: rgba(26, 52, 194, 0.18);
+    --oxa-pill-info-text: #1a34c2;
+    --oxa-pill-neutral-bg: rgba(100, 107, 130, 0.09);
+    --oxa-pill-neutral-border: rgba(100, 107, 130, 0.18);
+    --oxa-pill-neutral-text: var(--oxa-text-2);
     --oxa-border: #e5eaf2;
     --oxa-border-head: #dfe5f0;
     --oxa-border-ctrl: #cfd6e4;
@@ -94,6 +115,27 @@
     --oxa-text-3: #a2a9c2;
     --oxa-caption: #9aa2bc;
     --oxa-success-text: #4ad68c;
+    --oxa-metric-blue: #6b8eff;
+    --oxa-metric-indigo: #8b8dff;
+    --oxa-metric-cost: #34d399;
+    --oxa-metric-account-cost: #fbbf24;
+    --oxa-metric-warn: #f59e0b;
+    --oxa-metric-danger: #f87171;
+    --oxa-pill-good-bg: rgba(52, 211, 153, 0.14);
+    --oxa-pill-good-border: rgba(52, 211, 153, 0.28);
+    --oxa-pill-good-text: #34d399;
+    --oxa-pill-warn-bg: rgba(245, 158, 11, 0.15);
+    --oxa-pill-warn-border: rgba(245, 158, 11, 0.30);
+    --oxa-pill-warn-text: #fbbf24;
+    --oxa-pill-danger-bg: rgba(248, 113, 113, 0.15);
+    --oxa-pill-danger-border: rgba(248, 113, 113, 0.30);
+    --oxa-pill-danger-text: #f87171;
+    --oxa-pill-info-bg: rgba(107, 142, 255, 0.15);
+    --oxa-pill-info-border: rgba(107, 142, 255, 0.28);
+    --oxa-pill-info-text: #8eaaff;
+    --oxa-pill-neutral-bg: rgba(162, 169, 194, 0.12);
+    --oxa-pill-neutral-border: rgba(162, 169, 194, 0.20);
+    --oxa-pill-neutral-text: var(--oxa-text-2);
     --oxa-border: rgba(255, 255, 255, 0.11);
     --oxa-border-head: rgba(255, 255, 255, 0.15);
     --oxa-border-ctrl: #454b66;
@@ -962,6 +1004,21 @@
 
   .oxa-metric .is-good {
     color: var(--oxa-success-text);
+  }
+
+  .oxa-metric strong.oxa-val-cost,
+  .dark .oxa-metric strong.oxa-val-cost {
+    color: var(--oxa-metric-cost);
+  }
+
+  .oxa-metric strong.oxa-val-warn,
+  .dark .oxa-metric strong.oxa-val-warn {
+    color: var(--oxa-metric-warn);
+  }
+
+  .oxa-metric strong.oxa-val-danger,
+  .dark .oxa-metric strong.oxa-val-danger {
+    color: var(--oxa-metric-danger);
   }
 
   .oxa-assets-title {
@@ -3651,6 +3708,76 @@
   margin: 0 2px;
 }
 
+.oxa-admin-kpi-value.is-cost {
+  color: var(--oxa-metric-cost);
+}
+
+/* 统计微胶囊与财务语义文本（全站 Dashboard / Usage 共用） */
+.oxa-kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.oxa-kpi-pill.is-good {
+  background: var(--oxa-pill-good-bg);
+  border-color: var(--oxa-pill-good-border);
+  color: var(--oxa-pill-good-text);
+}
+
+.oxa-kpi-pill.is-warn {
+  background: var(--oxa-pill-warn-bg);
+  border-color: var(--oxa-pill-warn-border);
+  color: var(--oxa-pill-warn-text);
+}
+
+.oxa-kpi-pill.is-danger {
+  background: var(--oxa-pill-danger-bg);
+  border-color: var(--oxa-pill-danger-border);
+  color: var(--oxa-pill-danger-text);
+}
+
+.oxa-kpi-pill.is-info {
+  background: var(--oxa-pill-info-bg);
+  border-color: var(--oxa-pill-info-border);
+  color: var(--oxa-pill-info-text);
+}
+
+.oxa-kpi-pill.is-neutral {
+  background: var(--oxa-pill-neutral-bg);
+  border-color: var(--oxa-pill-neutral-border);
+  color: var(--oxa-pill-neutral-text);
+}
+
+.oxa-val-cost {
+  color: var(--oxa-metric-cost);
+}
+
+.oxa-val-account-cost {
+  color: var(--oxa-metric-account-cost);
+}
+
+.oxa-val-warn {
+  color: var(--oxa-metric-warn);
+}
+
+.oxa-val-danger {
+  color: var(--oxa-metric-danger);
+}
+
+.oxa-val-strong {
+  color: var(--oxa-text-2);
+  font-weight: 500;
+}
+
 .oxa-admin-kpi-sub {
   display: flex;
   align-items: center;
@@ -3976,18 +4103,31 @@
   color: var(--oxa-ink);
 }
 
-/* 总消费与其余核心汇总数字保持同等金融稳重感，去掉突兀的刺眼绿大字 */
+/* 总消费采用沉稳金融翡翠绿，与下方模型成本三色保持一致 */
 .oxa-usage-stat.is-cost strong {
-  color: var(--oxa-ink);
+  color: var(--oxa-metric-cost);
 }
 
 .oxa-usage-stat .is-strike {
   text-decoration: line-through;
 }
 
-.dark .oxa-usage-stat strong,
-.dark .oxa-usage-stat.is-cost strong {
+.dark .oxa-usage-stat strong {
   color: #fff;
+}
+
+.dark .oxa-usage-stat.is-cost strong {
+  color: var(--oxa-metric-cost);
+}
+
+.oxa-usage-stat strong.oxa-val-warn,
+.dark .oxa-usage-stat strong.oxa-val-warn {
+  color: var(--oxa-metric-warn);
+}
+
+.oxa-usage-stat strong.oxa-val-danger,
+.dark .oxa-usage-stat strong.oxa-val-danger {
+  color: var(--oxa-metric-danger);
 }
 
 .oxa-usage-charts {

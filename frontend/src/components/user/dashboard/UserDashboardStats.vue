@@ -14,7 +14,7 @@
       <div class="oxa-metric">
         <dd>
           <strong>{{ stats?.total_api_keys || 0 }}</strong>
-          <small class="is-good">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</small>
+          <span class="oxa-kpi-pill is-good mt-0.5">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</span>
         </dd>
         <dt>{{ t('dashboard.apiKeys') }}</dt>
       </div>
@@ -27,7 +27,7 @@
       </div>
       <div class="oxa-metric">
         <dd>
-          <strong :title="t('dashboard.actual')">{{ formatCost(stats?.today_actual_cost || 0) }}</strong>
+          <strong class="oxa-val-cost" :title="t('dashboard.actual')">{{ formatCost(stats?.today_actual_cost || 0) }}</strong>
           <small :title="t('dashboard.standard')">{{ t('common.total') }} {{ formatCost(stats?.total_actual_cost || 0) }}</small>
         </dd>
         <dt>{{ t('dashboard.todayCost') }}</dt>
@@ -64,7 +64,7 @@
         <dt>{{ t('dashboard.performance') }}</dt>
       </div>
       <div class="oxa-metric">
-        <dd><strong>{{ formatDuration(stats?.average_duration_ms || 0) }}</strong></dd>
+        <dd><strong :class="latencyTextClass">{{ formatDuration(stats?.average_duration_ms || 0) }}</strong></dd>
         <dt>{{ t('dashboard.avgResponse') }}</dt>
       </div>
     </dl>
@@ -165,7 +165,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatUSD } from '@/utils/format'
+import { formatUSD, resolveLatencyTextClass } from '@/utils/format'
 import type { PlatformDashboardStats, UserDashboardStats as UserStatsType } from '@/api/usage'
 import type { PlatformQuotaItem } from '@/types'
 
@@ -188,6 +188,7 @@ const props = defineProps<{
   hidePlatformBreakdown?: boolean
 }>()
 const { t } = useI18n()
+const latencyTextClass = computed(() => resolveLatencyTextClass(props.stats?.average_duration_ms))
 
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',

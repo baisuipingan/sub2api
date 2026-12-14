@@ -78,6 +78,7 @@ const createDashboardStats = (): DashboardStats => ({
   total_tokens: 0,
   total_cost: 0,
   total_actual_cost: 0,
+  total_account_cost: 0,
   today_requests: 0,
   today_input_tokens: 0,
   today_output_tokens: 0,
@@ -86,6 +87,7 @@ const createDashboardStats = (): DashboardStats => ({
   today_tokens: 0,
   today_cost: 0,
   today_actual_cost: 0,
+  today_account_cost: 0,
   average_duration_ms: 0,
   uptime: 0,
   rpm: 0,
@@ -200,5 +202,90 @@ describe('admin DashboardView', () => {
       end_date: formatLocalDate(now),
       granularity: 'hour'
     }))
+  })
+
+  it('renders dedicated todayCost card with account cost, cache hit pill, latency health tone, and abnormal account badge', async () => {
+    getSnapshotV2.mockResolvedValueOnce({
+      stats: {
+        ...createDashboardStats(),
+        today_requests: 8682,
+        total_requests: 250658,
+        today_tokens: 491010000,
+        total_tokens: 16460000000,
+        today_input_tokens: 20000000,
+        today_cache_read_tokens: 80000000,
+        today_actual_cost: 34.95,
+        today_account_cost: 28.12,
+        total_actual_cost: 488.61,
+        average_duration_ms: 10370,
+        total_accounts: 50,
+        normal_accounts: 48,
+        error_accounts: 2,
+        total_users: 469,
+        today_new_users: 15,
+        active_users: 12,
+        hourly_active_users: 5
+      },
+      trend: [],
+      models: []
+    })
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          Icon: true,
+          DateRangePicker: true,
+          Select: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+    await flushPromises()
+
+    const kpiText = wrapper.get('.oxa-admin-kpis').text()
+    expect(kpiText).toContain('admin.dashboard.todayCost')
+    expect(kpiText).toContain('$34.95')
+    expect(kpiText).toContain('$28.12')
+    expect(kpiText).toContain('80%')
+    expect(wrapper.get('.oxa-admin-kpi-value.is-cost').text()).toBe('$34.95')
+    expect(wrapper.find('.oxa-admin-kpis .oxa-kpi-pill.is-neutral').text()).toContain('10.37s')
+
+    const stripText = wrapper.get('.oxa-admin-asset-strip').text()
+    expect(stripText).toContain('admin.dashboard.abnormalShort')
+    expect(stripText).toContain('admin.dashboard.todayNewShort')
+    expect(stripText).toContain('admin.dashboard.hourlyActiveShort')
+  })
+
+  it('marks average response as danger when latency exceeds 30s', async () => {
+    getSnapshotV2.mockResolvedValueOnce({
+      stats: {
+        ...createDashboardStats(),
+        average_duration_ms: 32500
+      },
+      trend: [],
+      models: []
+    })
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          Icon: true,
+          DateRangePicker: true,
+          Select: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.oxa-admin-kpis .oxa-kpi-pill.is-danger').text()).toContain('32.50s')
   })
 })

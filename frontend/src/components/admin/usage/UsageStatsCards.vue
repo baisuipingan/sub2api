@@ -34,7 +34,10 @@
       <strong>{{ formatUSD(stats?.total_actual_cost || 0, 4) }}</strong>
       <small>
         <template v-if="showAccountCost && totalAccountCost != null">
-          <span>{{ t('usage.accountCost') }} {{ formatUSD(totalAccountCost, 4) }}</span>
+          <span>
+            {{ t('usage.accountCost') }}
+            <span class="oxa-val-account-cost font-medium">{{ formatUSD(totalAccountCost, 4) }}</span>
+          </span>
           <span> · </span>
         </template>
         <span>
@@ -45,7 +48,7 @@
     </article>
     <article class="card oxa-usage-stat">
       <p>{{ t('usage.avgDuration') }}</p>
-      <strong>{{ formatDuration(stats?.average_duration_ms || 0) }}</strong>
+      <strong :class="latencyTextClass">{{ formatDuration(stats?.average_duration_ms || 0) }}</strong>
     </article>
   </div>
 </template>
@@ -56,7 +59,7 @@ import { useI18n } from 'vue-i18n'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { UsageStatsResponse } from '@/types'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
-import { formatUSD } from '@/utils/format'
+import { formatUSD, resolveLatencyTextClass } from '@/utils/format'
 
 const props = withDefaults(defineProps<{
   stats: (AdminUsageStatsResponse | UsageStatsResponse) | null
@@ -75,6 +78,7 @@ const totalAccountCost = computed(() => {
 })
 const showAccountCost = computed(() => props.showAccountCost)
 const strikeStandardCost = computed(() => props.strikeStandardCost)
+const latencyTextClass = computed(() => resolveLatencyTextClass(props.stats?.average_duration_ms))
 
 const formatDuration = (ms: number) =>
   ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(2)}s`
