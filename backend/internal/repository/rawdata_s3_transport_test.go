@@ -32,7 +32,8 @@ func TestRawdataS3StoreUsesHTTP1PerPartConnections(t *testing.T) {
 		UploadConcurrency: 6,
 	})
 	require.NoError(t, err)
-	customS3 := customStore.(*rawdataS3Store)
+	customS3, ok := customStore.(*rawdataS3Store)
+	require.True(t, ok)
 	require.Equal(t, 6, customS3.concurrency)
 	require.Equal(t, 6, customS3.transport.MaxIdleConnsPerHost)
 	require.GreaterOrEqual(t, customS3.transport.MaxIdleConns, 6)
