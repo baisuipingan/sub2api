@@ -55,6 +55,8 @@ type RawdataS3Config struct {
 	AccessKeyID               string `json:"access_key_id"`
 	SecretAccessKey           string `json:"secret_access_key,omitempty"`
 	SecretAccessKeyConfigured bool   `json:"secret_access_key_configured"`
+	// UploadConcurrency 仅在构造对象存储客户端时透传生效并发度，不参与 S3 凭据序列化与目标指纹计算。
+	UploadConcurrency int `json:"-"`
 }
 
 func (cfg RawdataS3Config) empty() bool {
@@ -64,16 +66,17 @@ func (cfg RawdataS3Config) empty() bool {
 // RawdataConfigView is the configuration as the settings API shows it. S3 is
 // nil when no S3 target has been configured.
 type RawdataConfigView struct {
-	Version         int64            `json:"version"`
-	Enabled         bool             `json:"enabled"`
-	PauseUpload     bool             `json:"pause_upload"`
-	GroupIDs        []int64          `json:"group_ids"`
-	ExcludedUserIDs []int64          `json:"excluded_user_ids"`
-	ModelAllowlist  []string         `json:"model_allowlist"`
-	MemoryLimitGB   int              `json:"memory_limit_gb"`
-	DiskLimitGB     int              `json:"disk_limit_gb"`
-	SealSizeGB      int              `json:"seal_size_gb"`
-	S3              *RawdataS3Config `json:"s3"`
+	Version           int64            `json:"version"`
+	Enabled           bool             `json:"enabled"`
+	PauseUpload       bool             `json:"pause_upload"`
+	GroupIDs          []int64          `json:"group_ids"`
+	ExcludedUserIDs   []int64          `json:"excluded_user_ids"`
+	ModelAllowlist    []string         `json:"model_allowlist"`
+	MemoryLimitGB     int              `json:"memory_limit_gb"`
+	DiskLimitGB       int              `json:"disk_limit_gb"`
+	SealSizeGB        int              `json:"seal_size_gb"`
+	UploadConcurrency int              `json:"upload_concurrency"`
+	S3                *RawdataS3Config `json:"s3"`
 }
 
 // RawdataUpdateRequest replaces the configuration except pause_upload, which
@@ -87,6 +90,7 @@ type RawdataUpdateRequest struct {
 	MemoryLimitGB        *int             `json:"memory_limit_gb"`
 	DiskLimitGB          *int             `json:"disk_limit_gb"`
 	SealSizeGB           *int             `json:"seal_size_gb"`
+	UploadConcurrency    *int             `json:"upload_concurrency"`
 	S3                   *RawdataS3Config `json:"s3"`
 	ClearSecretAccessKey bool             `json:"clear_secret_access_key"`
 }
@@ -162,17 +166,18 @@ type RawdataConfigNotifications interface {
 
 // rawdataStoredConfig is the JSON stored in settings.gateway_rawdata_v1.
 type rawdataStoredConfig struct {
-	Version          int64           `json:"version"`
-	Enabled          bool            `json:"enabled"`
-	PauseUpload      bool            `json:"pause_upload"`
-	GroupIDs         []int64         `json:"group_ids"`
-	ExcludedUserIDs  []int64         `json:"excluded_user_ids"`
-	ModelAllowlist   []string        `json:"model_allowlist"`
-	MemoryLimitGB    int             `json:"memory_limit_gb"`
-	DiskLimitGB      int             `json:"disk_limit_gb"`
-	SealSizeGB       int             `json:"seal_size_gb"`
-	S3               RawdataS3Config `json:"s3"`
-	SecretCiphertext string          `json:"secret_ciphertext,omitempty"`
+	Version           int64           `json:"version"`
+	Enabled           bool            `json:"enabled"`
+	PauseUpload       bool            `json:"pause_upload"`
+	GroupIDs          []int64         `json:"group_ids"`
+	ExcludedUserIDs   []int64         `json:"excluded_user_ids"`
+	ModelAllowlist    []string        `json:"model_allowlist"`
+	MemoryLimitGB     int             `json:"memory_limit_gb"`
+	DiskLimitGB       int             `json:"disk_limit_gb"`
+	SealSizeGB        int             `json:"seal_size_gb"`
+	UploadConcurrency int             `json:"upload_concurrency"`
+	S3                RawdataS3Config `json:"s3"`
+	SecretCiphertext  string          `json:"secret_ciphertext,omitempty"`
 	// The user scope of earlier versions ("all", "selected" or "excluded" with
 	// user_ids). Only read: migrateUserScope rewrites it into ExcludedUserIDs
 	// once, and it is never written again. Other keys of earlier versions
@@ -532,13 +537,15 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 		value *int
 		max   int
 		name  string
+		unit  string
 	}{
-		{req.MemoryLimitGB, rawdata.MaxMemoryLimitGB, "采集内存上限"},
-		{req.DiskLimitGB, rawdata.MaxDiskLimitGB, "采集磁盘上限"},
-		{req.SealSizeGB, rawdata.MaxSealSizeGB, "自动封存大小"},
+		{req.MemoryLimitGB, rawdata.MaxMemoryLimitGB, "采集内存上限", " GB"},
+		{req.DiskLimitGB, rawdata.MaxDiskLimitGB, "采集磁盘上限", " GB"},
+		{req.SealSizeGB, rawdata.MaxSealSizeGB, "自动封存大小", " GB"},
+		{req.UploadConcurrency, rawdata.MaxUploadConcurrency, "上传并发数", ""},
 	} {
 		if limit.value != nil && (*limit.value < 1 || *limit.value > limit.max) {
-			return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", limit.name+"须为 1 至 "+strconv.Itoa(limit.max)+" GB")
+			return RawdataConfigView{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", limit.name+"须为 1 至 "+strconv.Itoa(limit.max)+limit.unit)
 		}
 	}
 	if req.ClearSecretAccessKey && (req.Enabled || (req.S3 != nil && req.S3.SecretAccessKey != "")) {
@@ -602,6 +609,9 @@ func (s *RawdataControl) buildConfig(current rawdataStoredConfig, req RawdataUpd
 	}
 	if req.SealSizeGB != nil {
 		next.SealSizeGB = *req.SealSizeGB
+	}
+	if req.UploadConcurrency != nil {
+		next.UploadConcurrency = *req.UploadConcurrency
 	}
 	if next.DiskLimitGB < next.SealSizeGB {
 		return rawdataStoredConfig{}, infraerrors.BadRequest("RAWDATA_CONFIG_INVALID", "采集磁盘上限不能小于自动封存大小")
@@ -907,6 +917,9 @@ func (cfg *rawdataStoredConfig) applyLimitDefaults() {
 	if cfg.SealSizeGB == 0 {
 		cfg.SealSizeGB = rawdata.DefaultSealSizeGB
 	}
+	if cfg.UploadConcurrency == 0 {
+		cfg.UploadConcurrency = rawdata.DefaultUploadConcurrency
+	}
 }
 
 func uniqueRawdataIDs(ids []int64) []int64 {
@@ -942,10 +955,13 @@ func validateRawdataGroups(ctx context.Context, tx *sql.Tx, groupIDs []int64) er
 func (cfg rawdataStoredConfig) public() RawdataConfigView {
 	view := RawdataConfigView{
 		Version: cfg.Version, Enabled: cfg.Enabled, PauseUpload: cfg.PauseUpload,
-		GroupIDs:        append([]int64{}, cfg.GroupIDs...),
-		ExcludedUserIDs: append([]int64{}, cfg.ExcludedUserIDs...),
-		ModelAllowlist:  append([]string{}, cfg.ModelAllowlist...),
-		MemoryLimitGB:   cfg.MemoryLimitGB, DiskLimitGB: cfg.DiskLimitGB, SealSizeGB: cfg.SealSizeGB,
+		GroupIDs:          append([]int64{}, cfg.GroupIDs...),
+		ExcludedUserIDs:   append([]int64{}, cfg.ExcludedUserIDs...),
+		ModelAllowlist:    append([]string{}, cfg.ModelAllowlist...),
+		MemoryLimitGB:     cfg.MemoryLimitGB,
+		DiskLimitGB:       cfg.DiskLimitGB,
+		SealSizeGB:        cfg.SealSizeGB,
+		UploadConcurrency: cfg.UploadConcurrency,
 	}
 	if cfg.SecretCiphertext != "" || !cfg.S3.empty() {
 		s3 := cfg.S3
@@ -1026,7 +1042,9 @@ func (s *RawdataControl) apply(ctx context.Context, cfg rawdataStoredConfig) {
 	}
 	var next RawdataObjectStore
 	if runtime.Destination != "" {
-		next, err = s.openStore(ctx, cfg.S3, cfg.SecretCiphertext)
+		s3Cfg := cfg.S3
+		s3Cfg.UploadConcurrency = cfg.UploadConcurrency
+		next, err = s.openStore(ctx, s3Cfg, cfg.SecretCiphertext)
 		if err != nil {
 			// Retried at the next reload; nothing is captured meanwhile.
 			manager.Suspend()

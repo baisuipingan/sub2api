@@ -147,7 +147,17 @@
                   <div class="tabular-nums">{{ progressFor(file)!.text }}</div>
                   <div class="tabular-nums">{{ progressFor(file)!.speed }}</div>
                 </div>
-                <div v-if="file.error" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ uploadErrorText(file.error) }}</div>
+                <div
+                  v-if="file.error"
+                  class="mt-1 text-xs"
+                  :class="file.state === 'uploading' ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400'"
+                >
+                  {{
+                    file.state === 'uploading'
+                      ? t('admin.settings.rawdata.data.retryingAfterError', { reason: uploadErrorText(file.error) })
+                      : uploadErrorText(file.error)
+                  }}
+                </div>
                 <div v-if="file.next_retry_at && file.state === 'retry_wait'" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
                   {{ t('admin.settings.rawdata.data.nextRetry', { time: formatDateTime(file.next_retry_at) }) }}
                 </div>
@@ -321,6 +331,11 @@ function stateBadgeClass(state: RawdataFileState) {
 }
 
 function uploadErrorText(code: string) {
+  // 解析动态 HTTP 状态码错误（如 s3_upload_http_503），避免笼统展示"上传失败"
+  const httpMatch = /^s3_upload_http_(\d+)$/.exec(code)
+  if (httpMatch) {
+    return t('admin.settings.rawdata.data.uploadErrors.s3_upload_http', { status: httpMatch[1] })
+  }
   const key = `admin.settings.rawdata.data.uploadErrors.${code}`
   return te(key) ? t(key) : code
 }

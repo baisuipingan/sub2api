@@ -112,6 +112,7 @@ func TestRawdataConfigVersionAndWriteOnlySecret(t *testing.T) {
 	require.Equal(t, 5, defaults.MemoryLimitGB)
 	require.Equal(t, 30, defaults.DiskLimitGB)
 	require.Equal(t, 10, defaults.SealSizeGB)
+	require.Equal(t, 2, defaults.UploadConcurrency)
 
 	s3 := RawdataS3Config{Endpoint: "https://archive.example", AccessKeyID: "writer", Bucket: "rawdata-archive", SecretAccessKey: "canary"}
 	req := RawdataUpdateRequest{
@@ -303,11 +304,12 @@ func TestRawdataUpdatePauseKeepsTheRest(t *testing.T) {
 
 func TestRawdataRejectsOutOfRangeCaptureLimits(t *testing.T) {
 	control := &RawdataControl{}
-	zero, hugeDisk, bigSeal, hugeMemory := 0, rawdata.MaxDiskLimitGB+1, rawdata.MaxSealSizeGB+1, rawdata.MaxMemoryLimitGB+1
+	zero, hugeDisk, bigSeal, hugeMemory, bigConcurrency := 0, rawdata.MaxDiskLimitGB+1, rawdata.MaxSealSizeGB+1, rawdata.MaxMemoryLimitGB+1, rawdata.MaxUploadConcurrency+1
 	for _, req := range []RawdataUpdateRequest{
 		{MemoryLimitGB: &zero}, {MemoryLimitGB: &hugeMemory},
 		{DiskLimitGB: &zero}, {DiskLimitGB: &hugeDisk},
 		{SealSizeGB: &zero}, {SealSizeGB: &bigSeal},
+		{UploadConcurrency: &zero}, {UploadConcurrency: &bigConcurrency},
 	} {
 		req.ExpectedVersion = 1
 		_, err := control.Save(t.Context(), req)
@@ -525,4 +527,40 @@ func TestRawdataS3ListFiltersByDateAndModel(t *testing.T) {
 
 	_, err = control.ListS3Objects(t.Context(), "12/10/2026", "", 10)
 	require.Equal(t, "RAWDATA_S3_FILTER_INVALID", infraerrors.Reason(err))
+}
+
+// 验证调整上传并发数不改变 S3 目标指纹、无需重测存储桶，且提交后立即按新并发度重建存储客户端。
+func TestRawdataUploadConcurrencyPassesToStoreWithoutReTest(t *testing.T) {
+	store := &fakeRawdataStore{caps: RawdataS3Capabilities{CanWrite: true}}
+	var seenConcurrency int
+	var factoryCalls int
+	control, mock := newRawdataTestControl(t, store)
+	baseFactory := control.factory
+	control.factory = func(ctx context.Context, cfg RawdataS3Config) (RawdataObjectStore, error) {
+		factoryCalls++
+		seenConcurrency = cfg.UploadConcurrency
+		return baseFactory(ctx, cfg)
+	}
+
+	stored := `{"version":3,"enabled":true,"group_ids":[1],"model_allowlist":["gpt-6-astra"],"secret_ciphertext":"encrypted:sec","s3":{"endpoint":"https://s3.example","region":"auto","bucket":"bkt","access_key_id":"ak"}}`
+	expectRawdataRead(mock, stored)
+	expectRawdataLockedRead(mock, stored)
+	expectRawdataGroups(mock, "{1}", 1)
+	expectRawdataWrite(mock, func(next rawdataStoredConfig) bool {
+		return next.Version == 4 && next.UploadConcurrency == 5 && next.SecretCiphertext == "encrypted:sec"
+	})
+
+	concurrency := 5
+	saved, err := control.Save(t.Context(), RawdataUpdateRequest{
+		ExpectedVersion:   3,
+		Enabled:           true,
+		GroupIDs:          []int64{1},
+		ModelAllowlist:    []string{"gpt-6-astra"},
+		UploadConcurrency: &concurrency,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 5, saved.UploadConcurrency)
+	require.Equal(t, 0, store.tests, "仅调整上传并发数不应触发重新测试 S3")
+	require.Equal(t, 1, factoryCalls, "保存后应仅通过 apply 重建一次对象存储客户端")
+	require.Equal(t, 5, seenConcurrency)
 }

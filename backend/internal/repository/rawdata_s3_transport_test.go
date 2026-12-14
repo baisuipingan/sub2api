@@ -23,4 +23,17 @@ func TestRawdataS3StoreUsesHTTP1PerPartConnections(t *testing.T) {
 	require.Empty(t, transport.TLSNextProto)
 	require.Equal(t, rawdataS3PartConcurrency, transport.MaxIdleConnsPerHost)
 	require.GreaterOrEqual(t, transport.MaxIdleConns, rawdataS3PartConcurrency)
+	require.Equal(t, rawdataS3PartConcurrency, s3Store.concurrency)
+
+	// 验证自定义并发度会同步生效到连接池和分片并发上限。
+	customStore, err := NewRawdataS3Store(t.Context(), service.RawdataS3Config{
+		Endpoint: "https://s3.example.com", Region: "us-east-1", Bucket: "bucket",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+		UploadConcurrency: 6,
+	})
+	require.NoError(t, err)
+	customS3 := customStore.(*rawdataS3Store)
+	require.Equal(t, 6, customS3.concurrency)
+	require.Equal(t, 6, customS3.transport.MaxIdleConnsPerHost)
+	require.GreaterOrEqual(t, customS3.transport.MaxIdleConns, 6)
 }

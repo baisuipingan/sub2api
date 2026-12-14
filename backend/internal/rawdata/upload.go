@@ -24,6 +24,39 @@ var (
 	errUploadInterrupted = errors.New("rawdata upload interrupted")
 )
 
+// UploadFailureError 携带面向日志与管理台展示的稳定上传错误码（如 s3_upload_http_503、s3_upload_timeout）。
+type UploadFailureError struct {
+	Code string
+	Err  error
+}
+
+// Error 返回底层错误信息或错误码字符串。
+func (e *UploadFailureError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Code
+}
+
+// Unwrap 返回被包装的原始错误。
+func (e *UploadFailureError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// NewUploadFailureError 构造携带稳定错误码的上传失败错误；若 code 为空则直接返回原始错误。
+func NewUploadFailureError(code string, err error) error {
+	if code == "" {
+		return err
+	}
+	return &UploadFailureError{Code: code, Err: err}
+}
+
 // UploadProgress describes the file this node is uploading right now.
 type UploadProgress struct {
 	FileID         string    `json:"file_id"`
@@ -35,10 +68,16 @@ type UploadProgress struct {
 }
 
 type uploadProgressKey struct{}
+type uploadResumedKey struct{}
 
 // WithUploadProgress returns a context whose upload reports per-part progress to report.
 func WithUploadProgress(ctx context.Context, report func(part int, sent int64)) context.Context {
 	return context.WithValue(ctx, uploadProgressKey{}, report)
+}
+
+// WithUploadResumed 为上下文注入断点续传已跳过分片的基线回调，使总进度包含历史分片但不虚高实时速率。
+func WithUploadResumed(ctx context.Context, report func(part int, sent int64)) context.Context {
+	return context.WithValue(ctx, uploadResumedKey{}, report)
 }
 
 // ReportUploadProgress records how many bytes of one part of the current
@@ -48,6 +87,15 @@ func ReportUploadProgress(ctx context.Context, part int, sent int64) {
 	if report, ok := ctx.Value(uploadProgressKey{}).(func(int, int64)); ok && report != nil {
 		report(part, sent)
 	}
+}
+
+// ReportUploadResumed 上报断点续传时无需重传的已完成分片大小；若未注册续传回调，则退化为常规进度上报。
+func ReportUploadResumed(ctx context.Context, part int, sent int64) {
+	if report, ok := ctx.Value(uploadResumedKey{}).(func(int, int64)); ok && report != nil {
+		report(part, sent)
+		return
+	}
+	ReportUploadProgress(ctx, part, sent)
 }
 
 const (
@@ -78,6 +126,19 @@ func newUploadProgress(fileID string, total int64, manual bool) *uploadProgress 
 	now := time.Now()
 	return &uploadProgress{fileID: fileID, manual: manual, total: total, started: now,
 		parts: make(map[int]int64), samples: []progressSample{{at: now}}}
+}
+
+// seed 记录断点续传中已存在于远端的分片字节基线，同时抬升采样基线以保证实测速率仅统计本轮新上传字节。
+func (p *uploadProgress) seed(part int, sent int64) {
+	sent = max(sent, 0)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delta := sent - p.parts[part]
+	p.sent += delta
+	p.parts[part] = sent
+	for i := range p.samples {
+		p.samples[i].sent += delta
+	}
 }
 
 func (p *uploadProgress) set(part int, sent int64) {
@@ -297,7 +358,8 @@ func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
 		return nil
 	}
 	progress := newUploadProgress(id, batch.Bytes, manual)
-	base, cancel := context.WithCancelCause(WithUploadProgress(m.ctx, progress.set))
+	progressCtx := WithUploadResumed(WithUploadProgress(m.ctx, progress.set), progress.seed)
+	base, cancel := context.WithCancelCause(progressCtx)
 	// Large multipart uploads need enough time on slower uplinks.
 	ctx, stop := context.WithTimeout(base, 6*time.Hour)
 	defer stop()
@@ -327,6 +389,7 @@ func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
 			return err
 		}
 		reason := "upload_failed"
+		var failureErr *UploadFailureError
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			reason = "deadline"
@@ -334,6 +397,8 @@ func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
 			reason = "store_rejected"
 		case errors.Is(ctx.Err(), context.Canceled):
 			reason = "cancelled"
+		case errors.As(err, &failureErr) && failureErr.Code != "":
+			reason = failureErr.Code
 		}
 		slog.Warn("rawdata.upload_failed", "file_id", id, "bytes", batch.Bytes, "manual", manual,
 			"duration_ms", time.Since(started).Milliseconds(), "reason", reason)

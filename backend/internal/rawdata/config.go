@@ -11,12 +11,14 @@ import (
 const BytesPerGB int64 = 1_000_000_000
 
 const (
-	DefaultMemoryLimitGB = 5
-	DefaultDiskLimitGB   = 30
-	DefaultSealSizeGB    = 10
-	MaxMemoryLimitGB     = 1024
-	MaxDiskLimitGB       = 100_000
-	MaxSealSizeGB        = 10
+	DefaultMemoryLimitGB     = 5
+	DefaultDiskLimitGB       = 30
+	DefaultSealSizeGB        = 10
+	DefaultUploadConcurrency = 2
+	MaxMemoryLimitGB         = 1024
+	MaxDiskLimitGB           = 100_000
+	MaxSealSizeGB            = 10
+	MaxUploadConcurrency     = 8
 
 	MaxGroups        = 1000
 	MaxExcludedUsers = 100_000

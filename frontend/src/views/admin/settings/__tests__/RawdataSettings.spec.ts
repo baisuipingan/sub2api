@@ -77,6 +77,7 @@ function makeConfig(overrides: Partial<RawdataConfig> = {}): RawdataConfig {
     memory_limit_gb: 5,
     disk_limit_gb: 30,
     seal_size_gb: 10,
+    upload_concurrency: 2,
     s3: { ...savedS3 },
     ...overrides,
   }
@@ -516,6 +517,7 @@ describe('RawdataSettings config tab', () => {
       memory_limit_gb: 8,
       disk_limit_gb: 30,
       seal_size_gb: 10,
+      upload_concurrency: 2,
       s3: {
         endpoint: 'https://objects.example.invalid',
         region: 'auto',
@@ -696,5 +698,61 @@ describe('RawdataSettings user picker', () => {
     await wrapper.get('[data-testid="rawdata-save"]').trigger('click')
     await flushPromises()
     expect(mocks.updateConfig.mock.calls[0][0].excluded_user_ids).toEqual([7])
+  })
+
+  it('shows a non-alarming resuming hint while uploading after a previous HTTP 503 failure, and renders explicit HTTP status when waiting', async () => {
+    const resumingFile = localFile({
+      id: 'p1',
+      filename: 'gpt-6-astra/2026-12-14/part-resume.jsonl',
+      bytes: 10e9,
+      state: 'uploading',
+      error: 's3_upload_http_503',
+    })
+    const retryWaitFile = localFile({
+      id: 'p2',
+      filename: 'gpt-6-astra/2026-12-14/part-wait.jsonl',
+      bytes: 10e9,
+      state: 'retry_wait',
+      error: 's3_upload_http_503',
+      next_retry_at: '2026-12-14T12:00:00Z',
+    })
+    mocks.getOverview.mockResolvedValue(
+      makeOverview({
+        upload: progress,
+        last_upload_error: 's3_upload_http_503',
+        models: [{ model: 'gpt-6-astra', writing: writingFile, pending: [resumingFile, retryWaitFile] }],
+      }),
+    )
+
+    const wrapper = mountSettings('data')
+    await flushPromises()
+
+    const pendingRows = wrapper.findAll('[data-testid="rawdata-pending"]')
+    expect(pendingRows).toHaveLength(2)
+    expect(pendingRows[0].text()).toContain('Previous attempt failed (Bucket returned HTTP 503), resuming')
+    expect(pendingRows[1].text()).toContain('Bucket returned HTTP 503')
+  })
+
+  it('allows tuning upload concurrency within 1-8 without re-testing S3 and validates bounds', async () => {
+    mocks.getConfig.mockResolvedValue(makeConfig({ enabled: true, upload_concurrency: 2 }))
+    mocks.updateConfig.mockResolvedValue(makeConfig({ version: 4, enabled: true, upload_concurrency: 4 }))
+    const wrapper = mountSettings('config')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="rawdata-limits-toggle"]').trigger('click')
+    const concurrencyInput = wrapper.get('#rawdata-upload-concurrency')
+
+    // 超出范围 1-8 应阻止保存并提示范围校验错误
+    await concurrencyInput.setValue(9)
+    expect(wrapper.get('[data-testid="rawdata-validation"]').text()).toContain('1 to 8')
+    expect(wrapper.get('[data-testid="rawdata-save"]').attributes('disabled')).toBeDefined()
+
+    // 调整为合法值 4 时无需重测 S3 即可直接保存
+    await concurrencyInput.setValue(4)
+    expect(wrapper.find('[data-testid="rawdata-validation"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="rawdata-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.updateConfig.mock.calls[0][0].upload_concurrency).toBe(4)
   })
 })

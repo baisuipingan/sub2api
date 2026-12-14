@@ -25,6 +25,7 @@ export interface RawdataConfig {
   memory_limit_gb: number
   disk_limit_gb: number
   seal_size_gb: number
+  upload_concurrency: number
   s3: RawdataS3Config | null
 }
 
@@ -37,6 +38,7 @@ export interface RawdataConfigUpdate {
   memory_limit_gb: number
   disk_limit_gb: number
   seal_size_gb: number
+  upload_concurrency: number
   s3: RawdataS3Input
   clear_secret_access_key?: boolean
 }

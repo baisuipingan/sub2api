@@ -182,12 +182,12 @@
           <span class="min-w-0">
             <span class="block text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.settings.rawdata.config.limits') }}</span>
             <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.settings.rawdata.config.limitsSummary', { memory: draft.memory_limit_gb, disk: draft.disk_limit_gb, seal: draft.seal_size_gb }) }}
+              {{ t('admin.settings.rawdata.config.limitsSummary', { memory: draft.memory_limit_gb, disk: draft.disk_limit_gb, seal: draft.seal_size_gb, concurrency: draft.upload_concurrency }) }}
             </span>
           </span>
           <span class="text-gray-400 transition-transform dark:text-gray-500" :class="{ 'rotate-180': limitsOpen }" aria-hidden="true">▾</span>
         </button>
-        <div v-show="limitsOpen" id="rawdata-limits" class="mt-4 grid gap-4 md:grid-cols-3">
+        <div v-show="limitsOpen" id="rawdata-limits" class="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <div v-for="field in limitFields" :key="field.key">
             <label :for="`rawdata-${field.id}`" class="input-label">{{ t(field.label) }}</label>
             <input
@@ -277,7 +277,7 @@ const emit = defineEmits<{
 }>()
 
 // 与后端 rawdata 包的默认值和上限保持一致
-const LIMIT_DEFAULTS = { memory_limit_gb: 5, disk_limit_gb: 30, seal_size_gb: 10 } as const
+const LIMIT_DEFAULTS = { memory_limit_gb: 5, disk_limit_gb: 30, seal_size_gb: 10, upload_concurrency: 2 } as const
 const CHIP_LIMIT = 30
 
 const { t } = useI18n()
@@ -299,6 +299,7 @@ const draft = reactive({
   memory_limit_gb: LIMIT_DEFAULTS.memory_limit_gb as number,
   disk_limit_gb: LIMIT_DEFAULTS.disk_limit_gb as number,
   seal_size_gb: LIMIT_DEFAULTS.seal_size_gb as number,
+  upload_concurrency: LIMIT_DEFAULTS.upload_concurrency as number,
 })
 const s3Form = reactive({
   endpoint: '',
@@ -333,6 +334,7 @@ const limitFields = [
   { key: 'memory_limit_gb', id: 'memory-limit', label: 'admin.settings.rawdata.config.memoryLimit', hint: 'admin.settings.rawdata.config.memoryLimitHint', max: 1024 },
   { key: 'disk_limit_gb', id: 'disk-limit', label: 'admin.settings.rawdata.config.diskLimit', hint: 'admin.settings.rawdata.config.diskLimitHint', max: 100_000 },
   { key: 'seal_size_gb', id: 'seal-size', label: 'admin.settings.rawdata.config.sealSize', hint: 'admin.settings.rawdata.config.sealSizeHint', max: 10 },
+  { key: 'upload_concurrency', id: 'upload-concurrency', label: 'admin.settings.rawdata.config.uploadConcurrency', hint: 'admin.settings.rawdata.config.uploadConcurrencyHint', max: 8 },
 ] as const
 
 /** 提交给后端的存储桶参数；密钥留空时不带该字段，表示保留已存密钥 */
@@ -428,6 +430,7 @@ function applyConfig(value: RawdataConfig) {
   draft.memory_limit_gb = value.memory_limit_gb ?? LIMIT_DEFAULTS.memory_limit_gb
   draft.disk_limit_gb = value.disk_limit_gb ?? LIMIT_DEFAULTS.disk_limit_gb
   draft.seal_size_gb = value.seal_size_gb ?? LIMIT_DEFAULTS.seal_size_gb
+  draft.upload_concurrency = value.upload_concurrency ?? LIMIT_DEFAULTS.upload_concurrency
   for (const key of S3_TEXT_KEYS) s3Form[key] = value.s3?.[key] ?? ''
   s3Form.force_path_style = value.s3?.force_path_style ?? false
   s3Form.secret_access_key = ''
@@ -516,6 +519,7 @@ async function save() {
     memory_limit_gb: draft.memory_limit_gb,
     disk_limit_gb: draft.disk_limit_gb,
     seal_size_gb: draft.seal_size_gb,
+    upload_concurrency: draft.upload_concurrency,
     s3: storageInput(),
   }
   try {

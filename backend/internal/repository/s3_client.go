@@ -20,6 +20,8 @@ type s3ClientParams struct {
 	ForcePathStyle           bool
 	HTTPClient               aws.HTTPClient
 	IgnoreConfiguredEndpoint bool
+	// Retryer 可选覆盖默认 S3 重试器（如大文件分片上传需启用自适应限流退避）。
+	Retryer func() aws.Retryer
 }
 
 // newS3Client 构造一个 S3 兼容客户端，兼容 AWS S3 / Cloudflare R2 / 阿里云 OSS / MinIO。
@@ -40,6 +42,9 @@ func newS3Client(ctx context.Context, p s3ClientParams) (*s3.Client, error) {
 	}
 	if p.HTTPClient != nil {
 		loadOptions = append(loadOptions, awsconfig.WithHTTPClient(p.HTTPClient))
+	}
+	if p.Retryer != nil {
+		loadOptions = append(loadOptions, awsconfig.WithRetryer(p.Retryer))
 	}
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
 	if err != nil {

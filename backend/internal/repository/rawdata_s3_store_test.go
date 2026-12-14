@@ -146,17 +146,21 @@ func TestRawdataS3DownloadSignsOnlyReadableArchive(t *testing.T) {
 }
 
 func TestRawdataS3MultipartJSONL(t *testing.T) {
+	require.EqualValues(t, 64<<20, rawdataS3PartSize)
+	require.Equal(t, 2, rawdataS3PartConcurrency)
+
 	const filename = "2026-12-08/gpt-6.2-sol/082251-uuid.jsonl"
+	const testPartSize = 8 << 20
 	filePath := filepath.Join(t.TempDir(), "large.jsonl")
 	file, err := os.Create(filePath)
 	require.NoError(t, err)
 	// Keep more parts than the concurrency limit so the test proves the limit is reached.
-	const size = max(int64(rawdataS3MultipartThreshold), int64(rawdataS3PartConcurrency+1)*rawdataS3PartSize) + 31
+	const size = max(int64(rawdataS3MultipartThreshold), int64(rawdataS3PartConcurrency+1)*testPartSize) + 31
 	require.NoError(t, file.Truncate(size))
 	// Use a sparse fixture with distinct markers in every part, including
 	// the final short part, to catch incorrect section offsets.
-	for offset := int64(0); offset < size; offset += rawdataS3PartSize {
-		_, err := file.WriteAt([]byte{byte(offset/rawdataS3PartSize + 1)}, offset)
+	for offset := int64(0); offset < size; offset += testPartSize {
+		_, err := file.WriteAt([]byte{byte(offset/testPartSize + 1)}, offset)
 		require.NoError(t, err)
 	}
 	expectedHash := sha256.New()
@@ -215,7 +219,7 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 						_, _ = fmt.Fprint(w, "<Error><Code>AccessDenied</Code></Error>")
 						return
 					}
-					offset := int64(part-1) * rawdataS3PartSize
+					offset := int64(part-1) * testPartSize
 					hash := sha256.New()
 					n, err := io.Copy(hash, r.Body)
 					if fail && err != nil {
@@ -223,7 +227,7 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 						return
 					}
 					require.NoError(t, err)
-					require.Equal(t, min(int64(rawdataS3PartSize), size-offset), n)
+					require.Equal(t, min(int64(testPartSize), size-offset), n)
 					partHashes[part] = [32]byte(hash.Sum(nil))
 					w.Header().Set("ETag", fmt.Sprintf("\"etag-%d\"", part))
 					w.WriteHeader(http.StatusOK)
@@ -253,7 +257,7 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 				ForcePathStyle: true, HTTPClient: server.Client(),
 			})
 			require.NoError(t, err)
-			store := &rawdataS3Store{client: client, bucket: "bucket", prefix: "raw"}
+			store := &rawdataS3Store{client: client, bucket: "bucket", prefix: "raw", partSize: testPartSize}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			err = store.Upload(ctx, filename, filePath, checksum)
@@ -265,22 +269,26 @@ func TestRawdataS3MultipartJSONL(t *testing.T) {
 				require.Contains(t, parts, 2)
 				require.False(t, completed)
 				require.True(t, aborted)
+				_, statErr := os.Stat(filePath + rawdataS3CheckpointSuffix)
+				require.ErrorIs(t, statErr, os.ErrNotExist)
 			} else {
 				require.NoError(t, err)
 				slices.Sort(parts)
-				wantParts := make([]int, (size-1)/rawdataS3PartSize+1)
+				wantParts := make([]int, (size-1)/testPartSize+1)
 				for i := range wantParts {
 					wantParts[i] = i + 1
 				}
 				require.Equal(t, wantParts, parts)
 				for _, part := range parts {
-					offset := int64(part-1) * rawdataS3PartSize
-					expected := make([]byte, min(int64(rawdataS3PartSize), size-offset))
+					offset := int64(part-1) * testPartSize
+					expected := make([]byte, min(int64(testPartSize), size-offset))
 					expected[0] = byte(part)
 					require.Equal(t, sha256.Sum256(expected), partHashes[part])
 				}
 				require.True(t, completed)
 				require.False(t, aborted)
+				_, statErr := os.Stat(filePath + rawdataS3CheckpointSuffix)
+				require.ErrorIs(t, statErr, os.ErrNotExist)
 			}
 		})
 	}
@@ -467,4 +475,214 @@ func TestRawdataS3UploadRetryClassification(t *testing.T) {
 		}
 		require.Equal(t, tc.rejected, rawdataS3UploadRejected(err), tc.code)
 	}
+}
+
+// 验证大文件分片上传遇到 HTTP 503 时保留远端任务与本地断点，续传时通过 ListParts 跳过已传分片。
+func TestRawdataS3MultipartResumesAfter503(t *testing.T) {
+	const filename = "2026-12-14/gpt-6-astra/resume.jsonl"
+	const partSize = int64(16 << 20)
+	const size = int64(rawdataS3MultipartThreshold) + (4 << 20) // 68 MiB -> 5 parts at 16 MiB
+	filePath := filepath.Join(t.TempDir(), "resume.jsonl")
+	f, err := os.Create(filePath)
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(size))
+	require.NoError(t, f.Close())
+
+	var mu sync.Mutex
+	failPart3 := true
+	createCalls := 0
+	abortCalls := 0
+	uploaded := make(map[int]int64)
+	putCallsByPart := make(map[int]int)
+	var completedParts []int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			createCalls++
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprintf(w, "<InitiateMultipartUploadResult><UploadId>up-%d</UploadId></InitiateMultipartUploadResult>", createCalls)
+		case r.Method == http.MethodGet && q.Has("uploadId"):
+			w.Header().Set("Content-Type", "application/xml")
+			var partsXML string
+			for num, sz := range uploaded {
+				partsXML += fmt.Sprintf(`<Part><PartNumber>%d</PartNumber><ETag>"etag-%d"</ETag><Size>%d</Size></Part>`, num, num, sz)
+			}
+			_, _ = fmt.Fprintf(w, "<ListPartsResult><IsTruncated>false</IsTruncated>%s</ListPartsResult>", partsXML)
+		case r.Method == http.MethodPut:
+			partNum, convErr := strconv.Atoi(q.Get("partNumber"))
+			require.NoError(t, convErr)
+			putCallsByPart[partNum]++
+			n, _ := io.Copy(io.Discard, r.Body)
+			if failPart3 && partNum == 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = fmt.Fprint(w, "<Error><Code>SlowDown</Code></Error>")
+				return
+			}
+			uploaded[partNum] = n
+			w.Header().Set("ETag", fmt.Sprintf("\"etag-%d\"", partNum))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && q.Has("uploadId"):
+			var req struct {
+				Parts []struct {
+					Number int `xml:"PartNumber"`
+				} `xml:"Part"`
+			}
+			require.NoError(t, xml.NewDecoder(r.Body).Decode(&req))
+			for _, p := range req.Parts {
+				completedParts = append(completedParts, p.Number)
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprint(w, "<CompleteMultipartUploadResult><ETag>done</ETag></CompleteMultipartUploadResult>")
+		case r.Method == http.MethodDelete && q.Has("uploadId"):
+			abortCalls++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	client, err := newS3Client(t.Context(), s3ClientParams{
+		Endpoint: server.URL, Region: "auto", AccessKeyID: "test", SecretAccessKey: "test",
+		ForcePathStyle: true, HTTPClient: server.Client(),
+	})
+	require.NoError(t, err)
+
+	// 使用并发=1 确保分片 1、2 在分片 3 之前完成上传并落盘。
+	store := &rawdataS3Store{
+		client: client, endpoint: server.URL, bucket: "bucket", prefix: "raw",
+		partSize: partSize, concurrency: 1,
+	}
+
+	err = store.Upload(t.Context(), filename, filePath, "sum-1")
+	var failErr *rawdata.UploadFailureError
+	require.ErrorAs(t, err, &failErr)
+	require.Equal(t, "s3_upload_http_503", failErr.Code)
+
+	mu.Lock()
+	require.Equal(t, 1, createCalls)
+	require.Equal(t, 0, abortCalls, "503 失败不得 Abort 已传分片")
+	require.Equal(t, 1, putCallsByPart[1])
+	require.Equal(t, 1, putCallsByPart[2])
+	mu.Unlock()
+
+	cp, cpErr := loadMultipartCheckpoint(filePath + rawdataS3CheckpointSuffix)
+	require.NoError(t, cpErr)
+	require.Equal(t, "up-1", cp.UploadID)
+	require.Equal(t, "\"etag-1\"", cp.Parts[1])
+	require.Equal(t, "\"etag-2\"", cp.Parts[2])
+
+	// 恢复 S3 后二次调用 Upload，应通过 ListParts 跳过分片 1、2 且复用 up-1 完成合并。
+	mu.Lock()
+	failPart3 = false
+	mu.Unlock()
+	var resumed []int
+	ctx := rawdata.WithUploadResumed(t.Context(), func(part int, sent int64) {
+		resumed = append(resumed, part+1)
+	})
+	require.NoError(t, store.Upload(ctx, filename, filePath, "sum-1"))
+
+	mu.Lock()
+	require.Equal(t, 1, createCalls, "断点命中应复用原 UploadId")
+	require.Equal(t, 1, putCallsByPart[1], "分片 1 不得重复上传")
+	require.Equal(t, 1, putCallsByPart[2], "分片 2 不得重复上传")
+	require.Equal(t, []int{1, 2, 3, 4, 5}, completedParts)
+	mu.Unlock()
+	require.ElementsMatch(t, []int{1, 2}, resumed)
+	_, statErr := os.Stat(filePath + rawdataS3CheckpointSuffix)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+// 验证只写凭据（ListParts 返回 403）和断点过期（NoSuchUpload 404）均能正确处理。
+func TestRawdataS3MultipartCheckpointFallbacks(t *testing.T) {
+	const filename = "2026-12-14/gpt-6-astra/fallback.jsonl"
+	const partSize = int64(32 << 20)
+	const size = int64(rawdataS3MultipartThreshold) + (4 << 20) // 68 MiB -> 3 parts at 32 MiB
+	filePath := filepath.Join(t.TempDir(), "fallback.jsonl")
+	f, err := os.Create(filePath)
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(size))
+	require.NoError(t, f.Close())
+
+	var mu sync.Mutex
+	listStatus := http.StatusForbidden
+	createCalls := 0
+	var putParts []int
+	var lastUploadID string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			createCalls++
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprintf(w, "<InitiateMultipartUploadResult><UploadId>up-new-%d</UploadId></InitiateMultipartUploadResult>", createCalls)
+		case r.Method == http.MethodGet && q.Has("uploadId"):
+			w.WriteHeader(listStatus)
+			if listStatus == http.StatusNotFound {
+				_, _ = fmt.Fprint(w, "<Error><Code>NoSuchUpload</Code></Error>")
+			} else {
+				_, _ = fmt.Fprint(w, "<Error><Code>AccessDenied</Code></Error>")
+			}
+		case r.Method == http.MethodPut:
+			partNum, _ := strconv.Atoi(q.Get("partNumber"))
+			putParts = append(putParts, partNum)
+			lastUploadID = q.Get("uploadId")
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("ETag", fmt.Sprintf("\"etag-%d\"", partNum))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && q.Has("uploadId"):
+			lastUploadID = q.Get("uploadId")
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprint(w, "<CompleteMultipartUploadResult><ETag>done</ETag></CompleteMultipartUploadResult>")
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+
+	client, err := newS3Client(t.Context(), s3ClientParams{
+		Endpoint: server.URL, Region: "auto", AccessKeyID: "test", SecretAccessKey: "test",
+		ForcePathStyle: true, HTTPClient: server.Client(),
+	})
+	require.NoError(t, err)
+	store := &rawdataS3Store{
+		client: client, endpoint: server.URL, bucket: "bucket", prefix: "raw", partSize: partSize,
+	}
+
+	// 场景 A：仅写权限（ListParts 返 403），依据本地记录的 Parts 跳过分片 1、2。
+	require.NoError(t, saveMultipartCheckpoint(filePath+rawdataS3CheckpointSuffix, &rawdataMultipartCheckpoint{
+		Endpoint: server.URL, Bucket: "bucket", Key: "raw/" + filename,
+		Checksum: "sum-2", Size: size, PartSize: partSize, UploadID: "up-saved",
+		Parts: map[int]string{1: "\"etag-1\"", 2: "\"etag-2\""},
+	}))
+	require.NoError(t, store.Upload(t.Context(), filename, filePath, "sum-2"))
+	mu.Lock()
+	require.Equal(t, 0, createCalls)
+	require.Equal(t, []int{3}, putParts)
+	require.Equal(t, "up-saved", lastUploadID)
+	putParts = nil
+	listStatus = http.StatusNotFound
+	mu.Unlock()
+
+	// 场景 B：服务端分片已过期（NoSuchUpload 404），应删除旧断点并重建 UploadId 上传全部分片。
+	require.NoError(t, saveMultipartCheckpoint(filePath+rawdataS3CheckpointSuffix, &rawdataMultipartCheckpoint{
+		Endpoint: server.URL, Bucket: "bucket", Key: "raw/" + filename,
+		Checksum: "sum-2", Size: size, PartSize: partSize, UploadID: "up-expired",
+		Parts: map[int]string{1: "\"etag-1\""},
+	}))
+	require.NoError(t, store.Upload(t.Context(), filename, filePath, "sum-2"))
+	mu.Lock()
+	require.Equal(t, 1, createCalls)
+	slices.Sort(putParts)
+	require.Equal(t, []int{1, 2, 3}, putParts)
+	require.Equal(t, "up-new-1", lastUploadID)
+	mu.Unlock()
 }
