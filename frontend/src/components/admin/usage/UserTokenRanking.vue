@@ -50,7 +50,7 @@
             v-for="(item, index) in items"
             v-else
             :key="item.user_id"
-            class="cursor-pointer transition-colors hover:bg-[#f0f2f7] dark:hover:bg-[#242536]"
+            class="cursor-pointer hover:bg-[#f0f2f7] dark:hover:bg-[#242536]"
             :class="{ 'bg-[#f7f9fc] dark:bg-[#1e1e2c]': index % 2 === 1 }"
             :title="t('admin.usage.tokenRanking.rowHint')"
             @click="$emit('select-user', item.user_id, item.email)"

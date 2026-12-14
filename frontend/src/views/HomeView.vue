@@ -426,7 +426,7 @@
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-[var(--oxa-border)]">
-                    <tr v-for="keyRow in previewKeyRows" :key="keyRow.name" class="transition-colors hover:bg-[var(--oxa-well)]">
+                    <tr v-for="keyRow in previewKeyRows" :key="keyRow.name" class="hover:bg-[var(--oxa-well)]">
                       <td class="px-5 py-3.5">
                         <div class="flex items-center gap-2 font-semibold text-[#121537] dark:text-white">
                           <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"></span>

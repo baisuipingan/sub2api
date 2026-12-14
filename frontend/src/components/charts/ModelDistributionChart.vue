@@ -52,7 +52,7 @@
           <tbody>
             <template v-for="(model, idx) in displayModelStats" :key="model.model">
               <tr
-                class="border-t border-[#f0f0f2] transition-colors dark:border-[#1e1e2c]"
+                class="border-t border-[#f0f0f2] dark:border-[#1e1e2c]"
                 :class="enableBreakdown ? 'cursor-pointer hover:bg-[#f7f9fc] dark:hover:bg-[#1e1e2c]' : ''"
                 @click="enableBreakdown && toggleBreakdown('model', model.model)"
               >
@@ -146,7 +146,7 @@
             <tr
               v-for="(item, index) in rankingDisplayItems"
               :key="item.isOther ? 'others' : `${item.user_id}-${index}`"
-              class="border-t border-[#f0f0f2] transition-colors dark:border-[#1e1e2c]"
+              class="border-t border-[#f0f0f2] dark:border-[#1e1e2c]"
               :class="item.isOther
                 ? 'bg-[#f7f9fc]/70 dark:bg-[#1e1e2c]/50'
                 : 'cursor-pointer hover:bg-[#f7f9fc] dark:hover:bg-[#1e1e2c]'"

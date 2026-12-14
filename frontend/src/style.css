@@ -1190,10 +1190,6 @@
     border-bottom: 0;
   }
 
-  .table tbody tr {
-    @apply transition-colors duration-150;
-  }
-
   .table tbody tr:nth-child(even) {
     background-color: var(--oxa-well);
   }

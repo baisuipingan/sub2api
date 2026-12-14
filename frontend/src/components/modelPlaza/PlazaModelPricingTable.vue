@@ -60,7 +60,7 @@
         <tr
           v-for="{ model: m, period, key } in rows"
           :key="key"
-          class="border-b border-[var(--oxa-border)] transition-colors last:border-b-0 hover:bg-[var(--oxa-well)]"
+          class="border-b border-[var(--oxa-border)] last:border-b-0 hover:bg-[var(--oxa-well)]"
         >
           <!-- 模型名 + 非 token 计费模式徽章;分时时段行额外标注时段 -->
           <td class="border-r border-[var(--oxa-border)] py-2.5 pl-5 pr-4 align-middle">

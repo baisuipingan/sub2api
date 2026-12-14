@@ -213,11 +213,11 @@
             :data-row-id="resolveRowKey(item.row, item.index)"
             :data-index="item.index"
             :ref="item.measure ? measureElement : undefined"
-            class="transition-colors duration-150 hover:bg-[var(--oxa-hover)] dark:hover:bg-[var(--oxa-hover)]"
+            class="hover:bg-[var(--oxa-hover)] dark:hover:bg-[var(--oxa-hover)]"
             :class="{
               'is-zebra-row bg-[var(--oxa-well)] dark:bg-[var(--oxa-well)]': item.index % 2 === 1,
               'cursor-pointer': clickableRows,
-              'bg-primary-50/40 dark:bg-primary-900/15': selectable && isRowSelected(item.row, item.index)
+              'is-selected-row bg-primary-50/40 dark:bg-primary-900/15': selectable && isRowSelected(item.row, item.index)
             }"
             @click="clickableRows && emit('rowClick', item.row)"
           >
@@ -1039,6 +1039,15 @@ tbody tr.is-zebra-row .sticky-col {
 
 .dark tbody tr.is-zebra-row .sticky-col {
   background-color: var(--oxa-well);
+}
+
+/* 勾选选中行时固定列同步着色（实体色防横向滚动透底） */
+tbody tr.is-selected-row .sticky-col {
+  background-color: #f3f7ff;
+}
+
+.dark tbody tr.is-selected-row .sticky-col {
+  background-color: #1e2640;
 }
 
 /* hover 状态保持与主行完全一致 */
