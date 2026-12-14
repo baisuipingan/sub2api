@@ -353,3 +353,26 @@ func TestSettingService_GetPublicSettings_MCPEnabledFollowsExplicitPublicURL(t *
 		require.Contains(t, string(encoded), fmt.Sprintf(`"mcp_enabled":%t`, tc.want))
 	}
 }
+
+// 验证 SSR 注入载荷包含站点副标题与联系方式的多语言映射，保证前端无需额外请求即可按当前语言本地化。
+func TestSettingService_GetPublicSettingsForInjection_IncludesSubtitleAndContactI18n(t *testing.T) {
+	repo := &settingPublicRepoStub{
+		values: map[string]string{
+			SettingKeySiteSubtitle:     "让每一次连接，都找到更好的路径",
+			SettingKeySiteSubtitleI18n: `{"en":"A better route for every connection"}`,
+			SettingKeyContactInfo:      "联系客服：support@zh",
+			SettingKeyContactInfoI18n:  `{"en":"Support: support@en"}`,
+		},
+	}
+	svc := NewSettingService(repo, &config.Config{})
+
+	raw, err := svc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	payload, ok := raw.(*PublicSettingsInjectionPayload)
+	require.True(t, ok)
+
+	require.Equal(t, "让每一次连接，都找到更好的路径", payload.SiteSubtitle)
+	require.Equal(t, "A better route for every connection", payload.SiteSubtitleI18n["en"])
+	require.Equal(t, "联系客服：support@zh", payload.ContactInfo)
+	require.Equal(t, "Support: support@en", payload.ContactInfoI18n["en"])
+}

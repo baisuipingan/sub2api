@@ -139,7 +139,7 @@ async function readMCPResponse(response: Response, sse: boolean, id: number) {
 
 async function initialize(connection: NativeMCPConnection, signal?: AbortSignal) {
   const initialized = await postMCP(connection, 'initialize', {
-    protocolVersion: versions[0], capabilities: {}, clientInfo: { name: 'HaHaCode Workspace', version: '1.0.0' },
+    protocolVersion: versions[0], capabilities: {}, clientInfo: { name: 'AI Workbench', version: '1.0.0' },
   }, signal)
   if (typeof initialized?.protocolVersion !== 'string' || !versions.includes(initialized.protocolVersion)) {
     throw new Error('连接器使用了不受支持的 MCP 协议版本。')

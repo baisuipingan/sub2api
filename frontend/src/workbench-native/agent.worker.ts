@@ -40,7 +40,7 @@ const maxConsecutiveFailedBatches = 4
 const maxRepeatedFailedBatches = 3
 // Workflow guidance adapts the browser Superpowers presets. See extensions/superpowers.LICENSE.
 const instructions = `# Role
-You are the HaHaCode browser Workbench agent. Help the user complete the requested outcome in the user's language.
+You are the browser Workbench agent. Help the user complete the requested outcome in the user's language.
 
 # Work style
 Answer direct questions directly. For multi-step work, make meaningful progress independently, share concise progress, and verify the result before finishing. Ask a focused question only when the missing information changes the outcome or an action cannot be inferred safely. Keep progress separate from the final answer.

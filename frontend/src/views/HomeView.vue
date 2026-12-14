@@ -260,7 +260,7 @@
 
         <!-- Hero 真实系统控制台全景（固定 1520px 桌面画布按容器宽度等比例整体缩放） -->
         <div class="mx-auto mt-10 max-w-[1340px] sm:mt-12">
-          <HomeDashboardShowcase :site-name="siteName" :site-logo="siteLogo" />
+          <HomeDashboardShowcase :site-name="siteName" :site-logo="siteLogo" :api-base-url="apiBaseUrl" />
         </div>
       </div>
     </section>
@@ -602,7 +602,7 @@
             </div>
           </div>
 
-          <!-- 卡 2：真实 HaHa Code 内置 AI 工作台切片 -->
+          <!-- 卡 2：真实内置 AI 工作台切片 -->
           <div class="flex flex-col justify-between rounded-3xl bg-[#EEF1F6] p-6 sm:p-7 dark:bg-[#151826]">
             <div class="flex flex-col justify-between rounded-2xl border border-[var(--oxa-border)] bg-[var(--oxa-card)] p-4 shadow-[var(--oxa-shadow-card)]">
               <div class="space-y-3">
@@ -1014,9 +1014,9 @@ const previewKeyRows: Array<{
   rate: number
   todayCost: string
 }> = [
-  { name: 'home.flagship.sticky.keysMock.row1Name', maskedKey: 'sk-haha-9f4c••••e82a', groupName: 'home.flagship.sticky.keysMock.row1Group', platform: 'anthropic', rate: 0.08, todayCost: '$6.4200' },
-  { name: 'home.flagship.sticky.keysMock.row2Name', maskedKey: 'sk-haha-3b18••••7c10', groupName: 'home.flagship.sticky.keysMock.row2Group', platform: 'openai', rate: 0.23, todayCost: '$4.1850' },
-  { name: 'home.flagship.sticky.keysMock.row3Name', maskedKey: 'sk-haha-7d2a••••5f91', groupName: 'home.flagship.sticky.keysMock.row3Group', platform: 'deepseek', rate: 0.44, todayCost: '$2.2550' },
+  { name: 'home.flagship.sticky.keysMock.row1Name', maskedKey: 'sk-9f4c2a••••e82a', groupName: 'home.flagship.sticky.keysMock.row1Group', platform: 'anthropic', rate: 0.08, todayCost: '$6.4200' },
+  { name: 'home.flagship.sticky.keysMock.row2Name', maskedKey: 'sk-3b18d4••••7c10', groupName: 'home.flagship.sticky.keysMock.row2Group', platform: 'openai', rate: 0.23, todayCost: '$4.1850' },
+  { name: 'home.flagship.sticky.keysMock.row3Name', maskedKey: 'sk-7d2a9e••••5f91', groupName: 'home.flagship.sticky.keysMock.row3Group', platform: 'deepseek', rate: 0.44, todayCost: '$2.2550' },
 ]
 
 const previewPlazaRows = [

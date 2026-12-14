@@ -13,14 +13,13 @@
         <!-- 左栏：真实 AppSidebar 结构复刻（固定在 860px 内，保证左下角余额与头像完整可见） -->
         <aside class="flex h-full min-h-0 flex-col justify-between overflow-hidden border-r border-[var(--oxa-border)] bg-[var(--oxa-sidebar-bg)] p-4">
           <div>
-            <!-- 站点标识与动态版本号 -->
-            <div class="flex items-center gap-2.5 px-1.5 py-1">
-              <div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--oxa-card)] p-1 shadow-sm ring-1 ring-black/5 dark:ring-white/10">
+            <!-- 站点标识（对齐普通用户侧真实侧边栏，不显示版本号） -->
+            <div class="flex items-center gap-2.5 px-1.5 py-1.5">
+              <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--oxa-card)] p-1 shadow-sm ring-1 ring-black/5 dark:ring-white/10">
                 <img :src="siteLogo || '/logo.svg'" alt="" class="h-full w-full object-contain" />
               </div>
-              <div class="min-w-0">
-                <div class="truncate text-sm font-bold text-[#121537] dark:text-white">{{ siteName }}</div>
-                <div class="font-mono text-[10px] text-[var(--oxa-caption)]">{{ displayVersion }}</div>
+              <div class="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[#121537] dark:text-white">
+                {{ siteName }}
               </div>
             </div>
 
@@ -76,7 +75,7 @@
               <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#1a34c2]/10 text-[11px] font-bold text-[#1a34c2] dark:bg-[#3478f6]/20 dark:text-[#60A5FA]">
                 D
               </span>
-              <span class="truncate text-[11px] text-[var(--oxa-caption)]">dev@hahacode.com</span>
+              <span class="truncate text-[11px] text-[var(--oxa-caption)]">{{ demoUserEmail }}</span>
             </div>
           </div>
         </aside>
@@ -164,24 +163,70 @@ import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardR
 import UserDashboardWallet from '@/components/user/dashboard/UserDashboardWallet.vue'
 import UserDashboardQuickActions from '@/components/user/dashboard/UserDashboardQuickActions.vue'
 import { personalWorkbenchAccessKey } from '@/components/layout/shell'
-import { useAppStore } from '@/stores/app'
 import type { UserDashboardStats as UserDashboardStatsType } from '@/api/usage'
 import type { ModelStat, TrendDataPoint, UsageLog } from '@/types'
 
-defineProps<{
+const props = defineProps<{
   siteName: string
   siteLogo: string
+  apiBaseUrl?: string
 }>()
 
-const { t } = useI18n()
-const appStore = useAppStore()
+// 校验并清理非本地占位主机名（去掉 www. / api. 前缀，排除 localhost、example.com 和纯 IP 地址）
+function normalizeShowcaseDomain(host: string | undefined): string {
+  if (!host) return ''
+  const cleaned = host.trim().toLowerCase().replace(/^www\.|^api\./, '')
+  if (
+    !cleaned ||
+    cleaned === 'localhost' ||
+    cleaned === 'example.com' ||
+    cleaned.endsWith('.localhost') ||
+    cleaned.endsWith('.example.com') ||
+    cleaned.includes(':') ||
+    cleaned.includes('[') ||
+    /^[\d.]+$/.test(cleaned)
+  ) {
+    return ''
+  }
+  return cleaned
+}
 
-// 动态读取站点版本号，未配置时回退默认展示
-const displayVersion = computed(() => {
-  const ver = (appStore.cachedPublicSettings?.version || '').trim()
-  if (!ver) return 'v0.2.29'
-  return ver.startsWith('v') ? ver : `v${ver}`
+// 动态推导展示用登录账号邮箱，避免多站点复用代码时硬编码单一站点域名
+const demoUserEmail = computed(() => {
+  // 1. 优先使用当前浏览器访问域名
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    const hostDomain = normalizeShowcaseDomain(window.location.hostname)
+    if (hostDomain) {
+      return `dev@${hostDomain}`
+    }
+  }
+
+  // 2. 其次解析后台配置的 API Base URL 域名
+  if (props.apiBaseUrl) {
+    try {
+      const apiDomain = normalizeShowcaseDomain(new URL(props.apiBaseUrl).hostname)
+      if (apiDomain) {
+        return `dev@${apiDomain}`
+      }
+    } catch {
+      // 非完整 URL 时跳过解析，继续尝试站点名称推导
+    }
+  }
+
+  // 3. 再将英文站点名称转为合法小写域名（如 MiloRouter -> milorouter.com）
+  const slug = (props.siteName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+  if (slug) {
+    return `dev@${slug}.com`
+  }
+
+  // 4. 以上均不可用（如本地开发 + 纯中文站点名）时回退通用中性域名
+  return 'dev@example.com'
 })
+
+const { t } = useI18n()
 
 // 固定 16:9 桌面设计画布 1520x860，按外层实际宽度等比例整体缩放
 const VIRTUAL_WIDTH = 1520

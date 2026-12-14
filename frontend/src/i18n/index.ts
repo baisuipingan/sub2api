@@ -188,6 +188,8 @@ export async function setLocale(locale: string): Promise<void> {
   const { useAdminSettingsStore } = await import('@/stores/adminSettings')
   const route = router.currentRoute.value
   const appStore = useAppStore()
+  // 切换语言后同步重新本地化公开配置中的动态文案（站点副标题、联系方式、自定义菜单等）
+  appStore.relocalizePublicSettings(locale)
   const authStore = useAuthStore()
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [

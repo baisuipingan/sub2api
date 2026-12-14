@@ -209,3 +209,43 @@ func TestSettingHandler_GetPublicSiteLogo(t *testing.T) {
 	rEmpty.ServeHTTP(recEmpty, httptest.NewRequest(http.MethodGet, "/api/v1/settings/public/logo/anything.png", nil))
 	require.Equal(t, http.StatusNotFound, recEmpty.Code)
 }
+
+// 验证公开配置接口在指定 Accept-Language 时同时返回本地化正文与原始 *_i18n 映射。
+func TestSettingHandler_GetPublicSettings_ExposesSubtitleAndContactI18n(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	h := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{
+		values: map[string]string{
+			service.SettingKeySiteSubtitle:     "让每一次连接，都找到更好的路径",
+			service.SettingKeySiteSubtitleI18n: `{"en":"A better route for every connection"}`,
+			service.SettingKeyContactInfo:      "联系客服：support@zh",
+			service.SettingKeyContactInfoI18n:  `{"en":"Support: support@en"}`,
+		},
+	}, &config.Config{}), "test-version")
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	c.Request = req
+
+	h.GetPublicSettings(c)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			SiteSubtitle     string            `json:"site_subtitle"`
+			SiteSubtitleI18n map[string]string `json:"site_subtitle_i18n"`
+			ContactInfo      string            `json:"contact_info"`
+			ContactInfoI18n  map[string]string `json:"contact_info_i18n"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.Equal(t, 0, resp.Code)
+	require.Equal(t, "A better route for every connection", resp.Data.SiteSubtitle)
+	require.Equal(t, "A better route for every connection", resp.Data.SiteSubtitleI18n["en"])
+	require.Equal(t, "Support: support@en", resp.Data.ContactInfo)
+	require.Equal(t, "Support: support@en", resp.Data.ContactInfoI18n["en"])
+}

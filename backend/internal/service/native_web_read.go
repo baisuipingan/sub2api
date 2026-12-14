@@ -259,7 +259,7 @@ func readPublicWebPageWithClient(ctx context.Context, raw string, client *http.C
 	if err != nil {
 		return workbenchWebPage{}, errWorkbenchWebReadURLInvalid
 	}
-	req.Header.Set("User-Agent", "HaHaCode-Workbench/1.0")
+	req.Header.Set("User-Agent", "AI-Workbench/1.0")
 	req.Header.Set("Accept", "text/html,text/plain")
 	resp, err := client.Do(req)
 	if err != nil {

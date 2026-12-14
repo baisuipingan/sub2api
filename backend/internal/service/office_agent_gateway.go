@@ -262,7 +262,7 @@ func (s *OfficeAgentService) invokeOfficeGateway(ctx context.Context, lease Offi
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", "sub2api-office-agent-pilot")
 	if lease.Run.BrowserDriven {
-		request.Header.Set("User-Agent", "HaHaCode-Workbench/1.0")
+		request.Header.Set("User-Agent", "AI-Workbench/1.0")
 		request.Header.Set("session_id", lease.Run.ConversationID)
 	}
 	if protocol == workbenchProtocolAnthropic {

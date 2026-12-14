@@ -5,7 +5,14 @@
 
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { Toast, ToastType, PublicSettings } from '@/types'
+import type {
+  Toast,
+  ToastType,
+  PublicSettings,
+  LocalizedString,
+  LoginAgreementLocaleText,
+  LoginAgreementI18n,
+} from '@/types'
 import { i18n } from '@/i18n'
 import {
   checkUpdates as checkUpdatesAPI,
@@ -13,6 +20,91 @@ import {
   type ReleaseInfo
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+
+// 根据语言标记解析多语言译文：先精确匹配（忽略大小写），再按主语言前缀（如 en-US -> en）回退到原始默认值
+function resolveLocalizedValue(
+  i18nMap: LocalizedString | undefined,
+  fallback: string,
+  locale: string,
+): string {
+  if (!i18nMap || typeof i18nMap !== 'object') {
+    return fallback
+  }
+  const normalized = locale.trim().toLowerCase()
+  const base = normalized.split('-')[0]
+  const candidates = normalized && base && base !== normalized ? [normalized, base] : [normalized || base]
+  for (const cand of candidates) {
+    if (!cand) continue
+    for (const [k, v] of Object.entries(i18nMap)) {
+      if (k.trim().toLowerCase() === cand && typeof v === 'string' && v.trim() !== '') {
+        return v
+      }
+    }
+  }
+  return fallback
+}
+
+// 解析登录协议单文档的多语言对象
+function resolveAgreementLocaleEntry(
+  i18nMap: LoginAgreementI18n | undefined,
+  locale: string,
+): LoginAgreementLocaleText | undefined {
+  if (!i18nMap || typeof i18nMap !== 'object') {
+    return undefined
+  }
+  const normalized = locale.trim().toLowerCase()
+  const base = normalized.split('-')[0]
+  const candidates = normalized && base && base !== normalized ? [normalized, base] : [normalized || base]
+  for (const cand of candidates) {
+    if (!cand) continue
+    for (const [k, v] of Object.entries(i18nMap)) {
+      if (k.trim().toLowerCase() === cand && v && typeof v === 'object') {
+        return v
+      }
+    }
+  }
+  return undefined
+}
+
+// 按目标语言本地化公开配置中的所有动态文案字段，返回新对象而不破坏原始 raw 数据
+function localizePublicSettings(raw: PublicSettings, locale: string): PublicSettings {
+  const localized: PublicSettings = {
+    ...raw,
+    site_subtitle: resolveLocalizedValue(raw.site_subtitle_i18n, raw.site_subtitle || '', locale),
+    contact_info: resolveLocalizedValue(raw.contact_info_i18n, raw.contact_info || '', locale),
+  }
+
+  if (Array.isArray(raw.custom_menu_items)) {
+    localized.custom_menu_items = raw.custom_menu_items.map((item) => ({
+      ...item,
+      label: resolveLocalizedValue(item.i18n, item.label, locale),
+    }))
+  }
+
+  if (Array.isArray(raw.media_bar_items)) {
+    localized.media_bar_items = raw.media_bar_items.map((item) => ({
+      ...item,
+      label: resolveLocalizedValue(item.i18n, item.label, locale),
+    }))
+  }
+
+  if (Array.isArray(raw.login_agreement_documents)) {
+    localized.login_agreement_documents = raw.login_agreement_documents.map((doc) => {
+      const entry = resolveAgreementLocaleEntry(doc.i18n, locale)
+      if (!entry) return { ...doc }
+      return {
+        ...doc,
+        title: typeof entry.title === 'string' && entry.title.trim() !== '' ? entry.title : doc.title,
+        content_md:
+          typeof entry.content_md === 'string' && entry.content_md.trim() !== ''
+            ? entry.content_md
+            : doc.content_md,
+      }
+    })
+  }
+
+  return localized
+}
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -33,6 +125,9 @@ export const useAppStore = defineStore('app', () => {
   const apiBaseUrl = ref<string>('')
   const docUrl = ref<string>('')
   const cachedPublicSettings = ref<PublicSettings | null>(null)
+  // 保存未本地化前的原始公开配置及来源，确保反复切换语言不丢失默认语言原文
+  const rawPublicSettings = ref<PublicSettings | null>(null)
+  const rawPublicSettingsSource = ref<'injected' | 'api' | null>(null)
   let publicSettingsRequest: Promise<PublicSettings | null> | null = null
 
   // Version cache state
@@ -298,19 +393,24 @@ export const useAppStore = defineStore('app', () => {
   // ==================== Public Settings Management ====================
 
   /**
-   * Apply settings to store state (internal helper to avoid code duplication)
+   * 将公开配置应用到 store 状态，并按当前界面语言即时本地化动态字段
    */
-  function applySettings(config: PublicSettings): void {
+  function applySettings(config: PublicSettings, source: 'injected' | 'api' = 'api'): void {
+    // 保留未按语言覆盖前的原始结构到 window.__APP_CONFIG__ 与 rawPublicSettings
+    rawPublicSettings.value = config
+    rawPublicSettingsSource.value = source
     if (typeof window !== 'undefined') {
       window.__APP_CONFIG__ = { ...config }
     }
-    cachedPublicSettings.value = config
-    siteName.value = config.site_name || 'Sub2API'
-    siteLogo.value = config.site_logo || ''
-    siteVersion.value = config.version || ''
-    contactInfo.value = config.contact_info || ''
-    apiBaseUrl.value = config.api_base_url || ''
-    docUrl.value = config.doc_url || ''
+    const currentLocale = String(i18n.global.locale.value || 'en')
+    const localized = localizePublicSettings(config, currentLocale)
+    cachedPublicSettings.value = localized
+    siteName.value = localized.site_name || 'Sub2API'
+    siteLogo.value = localized.site_logo || ''
+    siteVersion.value = localized.version || ''
+    contactInfo.value = localized.contact_info || ''
+    apiBaseUrl.value = localized.api_base_url || ''
+    docUrl.value = localized.doc_url || ''
     publicSettingsLoaded.value = true
   }
 
@@ -327,8 +427,8 @@ export const useAppStore = defineStore('app', () => {
 
     // Check for injected config from server (eliminates flash)
     if (!publicSettingsLoaded.value && !force && window.__APP_CONFIG__) {
-      applySettings(window.__APP_CONFIG__)
-      return Promise.resolve(window.__APP_CONFIG__)
+      applySettings(window.__APP_CONFIG__, 'injected')
+      return Promise.resolve(cachedPublicSettings.value ? { ...cachedPublicSettings.value } : null)
     }
 
     // Return cached data if available and not forcing refresh
@@ -409,8 +509,8 @@ export const useAppStore = defineStore('app', () => {
 
     const request = apiRequest
       .then((data) => {
-        applySettings(data)
-        return data
+        applySettings(data, 'api')
+        return cachedPublicSettings.value ? { ...cachedPublicSettings.value } : data
       })
       .catch((error) => {
         console.error('Failed to fetch public settings:', error)
@@ -433,6 +533,24 @@ export const useAppStore = defineStore('app', () => {
   function clearPublicSettingsCache(): void {
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
+    rawPublicSettings.value = null
+    rawPublicSettingsSource.value = null
+  }
+
+  /**
+   * 根据目标语言重新本地化已加载的公开配置；若配置来自 API 响应（非 SSR 注入），在后台静默拉取最新译文
+   */
+  function relocalizePublicSettings(locale?: string): void {
+    if (!rawPublicSettings.value) {
+      return
+    }
+    const targetLocale = locale || String(i18n.global.locale.value || 'en')
+    const localized = localizePublicSettings(rawPublicSettings.value, targetLocale)
+    cachedPublicSettings.value = localized
+    contactInfo.value = localized.contact_info || ''
+    if (rawPublicSettingsSource.value === 'api') {
+      void fetchPublicSettings(true)
+    }
   }
 
   /**
@@ -442,7 +560,7 @@ export const useAppStore = defineStore('app', () => {
    */
   function initFromInjectedConfig(): boolean {
     if (window.__APP_CONFIG__) {
-      applySettings(window.__APP_CONFIG__)
+      applySettings(window.__APP_CONFIG__, 'injected')
       return true
     }
     return false
@@ -507,6 +625,7 @@ export const useAppStore = defineStore('app', () => {
     // Public settings actions
     fetchPublicSettings,
     clearPublicSettingsCache,
-    initFromInjectedConfig
+    initFromInjectedConfig,
+    relocalizePublicSettings
   }
 })

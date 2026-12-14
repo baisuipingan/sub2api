@@ -256,10 +256,13 @@ export interface PublicSettings {
   site_name: string
   site_logo: string
   site_subtitle: string
+  // 站点副标题与联系方式的多语言译文映射，供前端按当前语言实时本地化
+  site_subtitle_i18n?: LocalizedString
   api_base_url: string
   recharge_link_mode?: 'internal' | 'custom'
   recharge_custom_url?: string
   contact_info: string
+  contact_info_i18n?: LocalizedString
   doc_url: string
   home_content: string
   compact_home_enabled: boolean
