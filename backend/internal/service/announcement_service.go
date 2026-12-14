@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
@@ -36,6 +37,7 @@ func NewAnnouncementService(
 type CreateAnnouncementInput struct {
 	Title       string
 	Content     string
+	I18n        domain.AnnouncementI18n
 	Status      string
 	NotifyMode  string
 	DisplayMode string
@@ -48,6 +50,7 @@ type CreateAnnouncementInput struct {
 type UpdateAnnouncementInput struct {
 	Title       *string
 	Content     *string
+	I18n        *domain.AnnouncementI18n
 	Status      *string
 	NotifyMode  *string
 	DisplayMode *string
@@ -123,9 +126,15 @@ func (s *AnnouncementService) Create(ctx context.Context, input *CreateAnnouncem
 	if !isValidAnnouncementDisplayMode(displayMode) {
 		return nil, ErrAnnouncementInvalidDisplayMode
 	}
+	i18n, err := domain.NormalizeAnnouncementI18n(input.I18n)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_ANNOUNCEMENT_I18N", err.Error())
+	}
+
 	a := &Announcement{
 		Title:       title,
 		Content:     content,
+		I18n:        i18n,
 		Status:      status,
 		NotifyMode:  notifyMode,
 		DisplayMode: displayMode,
@@ -172,6 +181,13 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 			return nil, ErrAnnouncementContentRequired
 		}
 		a.Content = content
+	}
+	if input.I18n != nil {
+		i18n, err := domain.NormalizeAnnouncementI18n(*input.I18n)
+		if err != nil {
+			return nil, infraerrors.BadRequest("INVALID_ANNOUNCEMENT_I18N", err.Error())
+		}
+		a.I18n = i18n
 	}
 	if input.Status != nil {
 		status := strings.TrimSpace(*input.Status)

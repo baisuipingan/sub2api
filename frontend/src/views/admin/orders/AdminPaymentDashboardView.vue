@@ -119,18 +119,29 @@ function hasTopUsers(usersByCurrency: Record<string, TopUserPaymentStats[]>): bo
 }
 
 function formatMoney(currency: string, amount: number): string {
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
+  } catch {
+    return `${currency} ${Number.isFinite(amount) ? amount.toFixed(2) : '0.00'}`
+  }
 }
 
+let dashboardLoadSeq = 0
+
 async function loadDashboard() {
+  const seq = ++dashboardLoadSeq
   loading.value = true
   try {
     const res = await adminPaymentAPI.getDashboard(days.value)
+    if (seq !== dashboardLoadSeq) return
     stats.value = res.data
   } catch (err: unknown) {
+    if (seq !== dashboardLoadSeq) return
     appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
   } finally {
-    loading.value = false
+    if (seq === dashboardLoadSeq) {
+      loading.value = false
+    }
   }
 }
 

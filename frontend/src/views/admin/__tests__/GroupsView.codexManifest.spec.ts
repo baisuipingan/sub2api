@@ -260,6 +260,7 @@ describe("GroupsView Codex manifest binding", () => {
       .find((button) => button.text().includes("common.edit"));
     expect(editButton).toBeTruthy();
     await editButton!.trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     expect(wrapper.get('[data-testid="codex-manifest-value"]').text()).toBe(

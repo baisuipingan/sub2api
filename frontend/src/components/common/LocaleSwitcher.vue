@@ -80,6 +80,13 @@ async function selectLocale(code: string) {
   try {
     await setLocale(code)
     isOpen.value = false
+    // 若当前地址带 ?lang= 参数，切换后需先剥离旧参数，防止重载时被 URL 强制覆盖
+    const nextUrl = new URL(window.location.href)
+    if (nextUrl.searchParams.has('lang')) {
+      nextUrl.searchParams.delete('lang')
+      window.location.replace(nextUrl.toString())
+      return
+    }
     // 分组名称等内容由后端按请求语言返回，整页刷新让已加载的数据换成新语言
     window.location.reload()
   } finally {
@@ -93,12 +100,21 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 
+/** 无论焦点在触发按钮还是菜单内部选项上，按下 Escape 键均可关闭语言菜单 */
+function handleDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && isOpen.value) {
+    isOpen.value = false
+  }
+}
+
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
+  document.addEventListener('keydown', handleDocumentKeydown)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleClickOutside)
+  document.removeEventListener('keydown', handleDocumentKeydown)
 })
 </script>
 

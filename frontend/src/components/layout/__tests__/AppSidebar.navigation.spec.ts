@@ -40,6 +40,9 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => app }))
+vi.mock('@/stores/adminSettings', () => ({ useAdminSettingsStore: () => adminSettings }))
+vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ isCurrentStep: () => false }) }))
+vi.mock('@/stores/tickets', () => ({ useTicketStore: () => ticketCounts }))
 vi.mock('@/api/workbenchChat', () => ({ workbenchChatApi: { status: getStatus } }))
 vi.mock('@/workbench-native/workspace', () => ({
   openNativeWorkspace: vi.fn().mockResolvedValue({
@@ -64,6 +67,11 @@ vi.mock('@/composables/useBatchImageAccess', () => ({
   useBatchImageAccess: () => ({ canUseBatchImage: ref(false), refreshBatchImageAccess: vi.fn() }),
 }))
 
+async function settleAsyncComponents() {
+  await vi.dynamicImportSettled()
+  await flushPromises()
+}
+
 async function setup(path: string) {
   const component = { template: '<div />' }
   const router = createRouter({ history: createMemoryHistory(), routes: withWorkspaceMeta([
@@ -78,7 +86,7 @@ async function setup(path: string) {
     global: { plugins: [router, createPinia()], stubs: { VersionBadge: true } },
   })
   wrapper = sidebar
-  await flushPromises()
+  await settleAsyncComponents()
   return { sidebar, router }
 }
 
@@ -92,6 +100,7 @@ describe('workspace sidebar navigation', () => {
     auth.isAdmin = true
     auth.isSimpleMode = false
     ticketCounts.userUnreadCount = 0
+    ticketCounts.adminUnreadCount = 0
     getStatus.mockReset().mockResolvedValue({ browser_native_enabled: true, files_enabled: true })
     desktopQuery = Object.assign(new EventTarget(), { matches: true })
     vi.stubGlobal('matchMedia', (query: string) => query.includes('1024px') ? desktopQuery : { matches: false })
@@ -107,7 +116,7 @@ describe('workspace sidebar navigation', () => {
   it('将工作台管理收拢为顶部可折叠分组，并在个人对话页默认折叠', async () => {
     const { sidebar, router } = await setup('/admin/dashboard')
     await sidebar.get('.user-area-switcher a[aria-label="nav.workbench"]').trigger('click')
-    await flushPromises()
+    await settleAsyncComponents()
     expect(router.currentRoute.value.path).toBe('/admin/workbench')
 
     // 在管理路由下，「工作台管理」分组自动展开
@@ -123,7 +132,7 @@ describe('workspace sidebar navigation', () => {
 
     // 点击新建对话进入个人对话页后，管理分组默认折叠，释放纵向空间
     await sidebar.get('button.wb-new-chat-btn').trigger('click')
-    await flushPromises()
+    await settleAsyncComponents()
     expect(router.currentRoute.value.path).toBe('/workbench/native')
     expect(sidebar.get('.wb-admin-section button.sidebar-link').attributes('aria-expanded')).toBe('false')
     expect(sidebar.find('a[href="/admin/workbench"]').exists()).toBe(false)
@@ -133,7 +142,7 @@ describe('workspace sidebar navigation', () => {
     auth.isAdmin = false
     const { sidebar, router } = await setup('/usage?period=month')
     await sidebar.get('.user-area-switcher a[aria-label="nav.workbench"]').trigger('click')
-    await flushPromises()
+    await settleAsyncComponents()
     expect(router.currentRoute.value.path).toBe('/workbench/native')
     expect(sidebar.find('.wb-admin-section').exists()).toBe(false)
     expect(sidebar.find('a[href^="/admin/workbench"]').exists()).toBe(false)
@@ -150,7 +159,7 @@ describe('workspace sidebar navigation', () => {
     const { sidebar } = await setup('/admin/workbench/settings')
     getStatus.mockResolvedValue({ browser_native_enabled: false, files_enabled: true })
     app.cachedPublicSettings = { custom_menu_items: [] }
-    await flushPromises()
+    await settleAsyncComponents()
     expect(sidebar.find('button.wb-new-chat-btn').exists()).toBe(false)
     expect(sidebar.find('a[href="/workbench/files"]').exists()).toBe(true)
     expect(sidebar.find('.sidebar-nav a[href="/admin/workbench/settings"]').exists()).toBe(true)
@@ -211,5 +220,46 @@ describe('workspace sidebar navigation', () => {
     expect(menu.get('a[href="/tickets"]').text()).toContain('3')
     expect(menu.get('a[href="/keys"]').text()).toContain('nav.apiKeys')
     expect(menu.find('a[href*="github.com"]').exists()).toBe(false)
+  })
+
+  it('管理员控制台使用 B+C 分组收口并保留高频直达入口与双端菜单隔离', async () => {
+    const { sidebar } = await setup('/admin/dashboard')
+    const buttonsText = sidebar.findAll('.sidebar-nav button.sidebar-link').map(b => b.text())
+
+    expect(buttonsText.some(t => t.includes('nav.channelAndNodes'))).toBe(true)
+    expect(buttonsText.some(t => t.includes('nav.promotionsAndAffiliate'))).toBe(true)
+    expect(buttonsText.some(t => t.includes('nav.messagesAndTickets'))).toBe(true)
+    expect(buttonsText.some(t => t.includes('nav.dataAndAudit'))).toBe(true)
+
+    // 高频与新手引导锚点保留一级直达
+    expect(sidebar.get('#sidebar-channel-manage').attributes('href')).toBe('/admin/accounts')
+    expect(sidebar.get('#sidebar-group-manage').attributes('href')).toBe('/admin/groups')
+    expect(sidebar.get('a[href="/admin/usage"]').exists()).toBe(true)
+
+    // 我的账户个人菜单独立展示，与管理员区通过分隔线隔离
+    expect(sidebar.find('.sidebar-section-divider').exists()).toBe(true)
+    expect(sidebar.get('a[href="/usage"]').exists()).toBe(true)
+  })
+
+  it('未读管理员工单红点在消息与工单折叠时展示在父级，展开后展示在子项', async () => {
+    ticketCounts.adminUnreadCount = 5
+    const { sidebar } = await setup('/admin/dashboard')
+
+    const msgGroupBtn = sidebar
+      .findAll('.sidebar-nav button.sidebar-link')
+      .find(b => b.text().includes('nav.messagesAndTickets'))
+    expect(msgGroupBtn).toBeDefined()
+    expect(msgGroupBtn!.text()).toContain('5')
+    expect(sidebar.find('a[href="/admin/tickets"]').exists()).toBe(false)
+
+    await msgGroupBtn!.trigger('click')
+    await flushPromises()
+
+    const refreshedBtn = sidebar
+      .findAll('.sidebar-nav button.sidebar-link')
+      .find(b => b.text().includes('nav.messagesAndTickets'))
+    expect(refreshedBtn!.text()).not.toContain('5')
+    const ticketLink = sidebar.get('a[href="/admin/tickets"]')
+    expect(ticketLink.text()).toContain('5')
   })
 })

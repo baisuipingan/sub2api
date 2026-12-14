@@ -22,6 +22,18 @@ vi.mock('@/api', () => ({
   isTotp2FARequired: (response: any) => response?.requires_2fa === true,
 }))
 
+vi.mock('@/api/auth', () => ({
+  authAPI: {
+    login: (...args: any[]) => mockLogin(...args),
+    login2FA: (...args: any[]) => mockLogin2FA(...args),
+    logout: (...args: any[]) => mockLogout(...args),
+    getCurrentUser: (...args: any[]) => mockGetCurrentUser(...args),
+    register: (...args: any[]) => mockRegister(...args),
+    refreshToken: (...args: any[]) => mockRefreshToken(...args),
+  },
+  isTotp2FARequired: (response: any) => response?.requires_2fa === true,
+}))
+
 const fakeUser = {
   id: 1,
   username: 'testuser',

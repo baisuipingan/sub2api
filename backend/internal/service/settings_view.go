@@ -1,6 +1,10 @@
 package service
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+)
 
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
@@ -152,8 +156,10 @@ type SystemSettings struct {
 	SiteName                    string
 	SiteLogo                    string
 	SiteSubtitle                string
+	SiteSubtitleI18n            domain.LocalizedString
 	APIBaseURL                  string
 	ContactInfo                 string
+	ContactInfoI18n             domain.LocalizedString
 	DocURL                      string
 	HomeContent                 string
 	CompactHomeEnabled          bool
@@ -358,8 +364,10 @@ type PublicSettings struct {
 	SiteName                            string
 	SiteLogo                            string
 	SiteSubtitle                        string
+	SiteSubtitleI18n                    domain.LocalizedString
 	APIBaseURL                          string
 	ContactInfo                         string
+	ContactInfoI18n                     domain.LocalizedString
 	DocURL                              string
 	HomeContent                         string
 	CompactHomeEnabled                  bool
@@ -432,9 +440,10 @@ type PublicSettings struct {
 }
 
 type LoginAgreementDocument struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	ContentMD string `json:"content_md"`
+	ID        string                  `json:"id"`
+	Title     string                  `json:"title"`
+	ContentMD string                  `json:"content_md"`
+	I18n      domain.LoginAgreementI18n `json:"i18n,omitempty"`
 }
 
 type WeChatConnectOAuthConfig struct {

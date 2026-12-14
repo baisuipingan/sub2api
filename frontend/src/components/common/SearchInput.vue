@@ -23,8 +23,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useDebounceFn } from '@vueuse/core'
+import { computed, onBeforeUnmount } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const props = withDefaults(defineProps<{
@@ -41,20 +40,39 @@ const emit = defineEmits<{
   (e: 'search', value: string): void
 }>()
 
-const debouncedEmitSearch = useDebounceFn((value: string) => {
-  emit('search', value)
-}, props.debounceMs)
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearDebounceTimer() {
+  if (debounceTimer !== null) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+}
+
+function scheduleSearch(value: string) {
+  clearDebounceTimer()
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    emit('search', value)
+  }, props.debounceMs)
+}
 
 const searchValue = computed({
   get: () => props.modelValue,
   set: (value: string) => {
     emit('update:modelValue', value)
-    debouncedEmitSearch(value)
+    scheduleSearch(value)
   }
 })
 
 function clearSearch() {
+  // 清空时取消尚未触发的防抖搜索，防止旧关键词延后回写覆盖清空状态
+  clearDebounceTimer()
   emit('update:modelValue', '')
   emit('search', '')
 }
+
+onBeforeUnmount(() => {
+  clearDebounceTimer()
+})
 </script>

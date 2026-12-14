@@ -223,9 +223,10 @@ const errorMessage = ref<string>('')
 const showPassword = ref<boolean>(false)
 const showConfirmPassword = ref<boolean>(false)
 
-// URL parameters
-const email = ref<string>('')
-const token = ref<string>('')
+// URL parameters（setup 阶段同步初始化，避免挂载首帧闪烁无效链接状态）
+const email = ref<string>(typeof route.query.email === 'string' ? route.query.email : '')
+const token = ref<string>(typeof route.query.token === 'string' ? route.query.token : '')
+const validationErrorTick = ref(0)
 
 const formData = reactive({
   password: '',
@@ -241,8 +242,8 @@ const validationToastMessage = computed(
   () => errors.password || errors.confirmPassword || ''
 )
 
-watch(validationToastMessage, (value, previousValue) => {
-  if (value && value !== previousValue) {
+watch([validationToastMessage, validationErrorTick], ([value, tick], [previousValue, previousTick]) => {
+  if (value && (value !== previousValue || tick !== previousTick)) {
     appStore.showError(value)
   }
 })
@@ -286,6 +287,10 @@ function validateForm(): boolean {
   } else if (formData.password !== formData.confirmPassword) {
     errors.confirmPassword = t('auth.passwordsDoNotMatch')
     isValid = false
+  }
+
+  if (!isValid) {
+    validationErrorTick.value += 1
   }
 
   return isValid

@@ -109,10 +109,11 @@ export function useOnboardingTour(options: OnboardingOptions) {
       driverInstance.destroy()
     }
 
-    // 仅在真正启动新手引导时按需加载 driver.js 与其 CSS，避免污染全站首屏预加载
+    // 仅在真正启动新手引导时按需加载 driver.js 与引导样式，避免污染全站首屏预加载
     const [{ driver }] = await Promise.all([
       import('driver.js'),
-      import('driver.js/dist/driver.css')
+      import('driver.js/dist/driver.css'),
+      import('@/styles/onboarding.css')
     ])
 
     // 创建新的 driver 实例并存储到 store

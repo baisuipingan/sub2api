@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 // Media bar icons shipped with the console. The order matches the OxaPay
@@ -49,11 +51,12 @@ func MediaBarURLAllowed(raw string) bool {
 }
 
 type mediaBarItem struct {
-	ID        string `json:"id"`
-	Icon      string `json:"icon"`
-	Label     string `json:"label"`
-	URL       string `json:"url"`
-	SortOrder int    `json:"sort_order"`
+	ID        string                 `json:"id"`
+	Icon      string                 `json:"icon"`
+	Label     string                 `json:"label"`
+	I18n      domain.LocalizedString `json:"i18n,omitempty"`
+	URL       string                 `json:"url"`
+	SortOrder int                    `json:"sort_order"`
 }
 
 // DisplayableMediaBarJSON keeps items that have a built-in icon and an

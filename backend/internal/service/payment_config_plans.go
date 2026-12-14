@@ -8,6 +8,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/subscriptionplan"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -144,11 +145,18 @@ func (s *PaymentConfigService) CreatePlan(ctx context.Context, req CreatePlanReq
 	if err != nil {
 		return nil, err
 	}
+	planI18n, err := domain.NormalizeSubscriptionPlanI18n(req.I18n)
+	if err != nil {
+		return nil, infraerrors.BadRequest("PLAN_I18N_INVALID", err.Error())
+	}
 	b := s.entClient.SubscriptionPlan.Create().
 		SetGroupID(req.GroupID).SetName(req.Name).SetDescription(req.Description).
 		SetPrice(req.Price).SetCurrency(currency).SetValidityDays(req.ValidityDays).SetValidityUnit(req.ValidityUnit).
 		SetFeatures(req.Features).SetProductName(req.ProductName).
 		SetForSale(req.ForSale).SetSortOrder(req.SortOrder)
+	if planI18n != nil {
+		b.SetI18n(planI18n)
+	}
 	if req.OriginalPrice != nil {
 		b.SetOriginalPrice(*req.OriginalPrice)
 	}
@@ -196,6 +204,16 @@ func (s *PaymentConfigService) UpdatePlan(ctx context.Context, id int64, req Upd
 	}
 	if req.ProductName != nil {
 		u.SetProductName(*req.ProductName)
+	}
+	if req.I18n != nil {
+		planI18n, err := domain.NormalizeSubscriptionPlanI18n(*req.I18n)
+		if err != nil {
+			return nil, infraerrors.BadRequest("PLAN_I18N_INVALID", err.Error())
+		}
+		if planI18n == nil {
+			planI18n = domain.SubscriptionPlanI18n{}
+		}
+		u.SetI18n(planI18n)
 	}
 	if req.ForSale != nil {
 		u.SetForSale(*req.ForSale)

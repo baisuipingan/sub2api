@@ -792,6 +792,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AdminUsersView' })
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -802,6 +803,7 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import type { AdminUser, AdminGroup, UserAttributeDefinition } from '@/types'
 import type { BatchUserUsageStats } from '@/api/admin/dashboard'
 import type { PlatformQuotaItem } from '@/api/admin/users'
@@ -1050,7 +1052,7 @@ const allGroups = ref<AdminGroup[]>([])
 const loadAllGroups = async () => {
   if (allGroups.value.length > 0) return
   try {
-    allGroups.value = await adminAPI.groups.getAll()
+    allGroups.value = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
   } catch (e) {
     console.error('Failed to load groups:', e)
   }
@@ -1062,7 +1064,10 @@ const allGroupsForApiKeyFilter = ref<AdminGroup[]>([])
 const loadAllGroupsForApiKeyFilter = async () => {
   if (allGroupsForApiKeyFilter.value.length > 0) return
   try {
-    allGroupsForApiKeyFilter.value = await adminAPI.groups.getAllIncludingInactive()
+    allGroupsForApiKeyFilter.value = await getCachedAdminGroups({
+      includeInactive: true,
+      fetcher: () => adminAPI.groups.getAllIncludingInactive(),
+    })
   } catch (e) {
     console.error('Failed to load groups for API key filter:', e)
   }
@@ -1559,11 +1564,14 @@ const handleAttributesModalClose = async () => {
   loadUsers()
 }
 
+let usersLoadSeq = 0
+
 const loadUsers = async () => {
   abortController?.abort()
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
+  const seq = ++usersLoadSeq
   loading.value = true
   try {
     // Build attribute filters from active filters
@@ -1591,7 +1599,7 @@ const loadUsers = async () => {
       },
       { signal }
     )
-    if (signal.aborted) {
+    if (signal.aborted || seq !== usersLoadSeq) {
       return
     }
     users.value = response.items
@@ -1706,6 +1714,8 @@ const updateAttributeFilter = (attrId: number, value: string) => {
 // Apply filter and save to localStorage
 const applyFilter = () => {
   saveFiltersToStorage()
+  // 切换任意筛选条件时回到第 1 页，避免停留在高页码出现假空态
+  pagination.page = 1
   loadUsers()
 }
 

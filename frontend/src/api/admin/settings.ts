@@ -508,10 +508,12 @@ export interface SystemSettings {
   site_name: string;
   site_logo: string;
   site_subtitle: string;
+  site_subtitle_i18n?: Record<string, string>;
   api_base_url: string;
   recharge_link_mode?: 'internal' | 'custom';
   recharge_custom_url?: string;
   contact_info: string;
+  contact_info_i18n?: Record<string, string>;
   doc_url: string;
   home_content: string;
   compact_home_enabled: boolean;
@@ -864,10 +866,12 @@ export interface UpdateSettingsRequest {
   site_name?: string;
   site_logo?: string;
   site_subtitle?: string;
+  site_subtitle_i18n?: Record<string, string>;
   api_base_url?: string;
   recharge_link_mode?: 'internal' | 'custom';
   recharge_custom_url?: string;
   contact_info?: string;
+  contact_info_i18n?: Record<string, string>;
   doc_url?: string;
   home_content?: string;
   compact_home_enabled?: boolean;
@@ -1647,6 +1651,80 @@ export async function resetWebSearchUsage(payload: {
   );
 }
 
+// --- 站内内容 AI 翻译助手配置与执行 ---
+
+export interface AdminAITranslateConfig {
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  api_key_configured: boolean;
+}
+
+export interface UpdateAdminAITranslateConfigRequest {
+  enabled: boolean;
+  base_url: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  model: string;
+}
+
+export interface AdminAITranslateRequest {
+  text: string;
+  target_locale: string;
+  context?: string;
+}
+
+export interface AdminAITranslateResponse {
+  translated_text: string;
+}
+
+export interface AdminAITranslateModelsRequest {
+  base_url?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+}
+
+export interface AdminAITranslateModelsResponse {
+  models: string[];
+}
+
+export async function getAITranslateConfig(): Promise<AdminAITranslateConfig> {
+  const { data } = await apiClient.get<AdminAITranslateConfig>(
+    "/admin/settings/ai-translate",
+  );
+  return data;
+}
+
+export async function updateAITranslateConfig(
+  payload: UpdateAdminAITranslateConfigRequest,
+): Promise<AdminAITranslateConfig> {
+  const { data } = await apiClient.put<AdminAITranslateConfig>(
+    "/admin/settings/ai-translate",
+    payload,
+  );
+  return data;
+}
+
+export async function translateContent(
+  payload: AdminAITranslateRequest,
+): Promise<AdminAITranslateResponse> {
+  const { data } = await apiClient.post<AdminAITranslateResponse>(
+    "/admin/settings/ai-translate/translate",
+    payload,
+  );
+  return data;
+}
+
+export async function listAITranslateModels(
+  payload: AdminAITranslateModelsRequest = {},
+): Promise<AdminAITranslateModelsResponse> {
+  const { data } = await apiClient.post<AdminAITranslateModelsResponse>(
+    "/admin/settings/ai-translate/models",
+    payload,
+  );
+  return data;
+}
+
 export const settingsAPI = {
   getSettings,
   updateSettings,
@@ -1678,6 +1756,10 @@ export const settingsAPI = {
   updateWebSearchEmulationConfig,
   testWebSearchEmulation,
   resetWebSearchUsage,
+  getAITranslateConfig,
+  updateAITranslateConfig,
+  translateContent,
+  listAITranslateModels,
 };
 
 export default settingsAPI;

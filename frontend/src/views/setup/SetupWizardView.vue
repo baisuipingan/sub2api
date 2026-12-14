@@ -91,18 +91,6 @@
             </div>
           </div>
 
-          <div class="flex items-center justify-between rounded-xl border border-gray-200 p-3 dark:border-dark-700">
-            <div>
-              <p class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ t("setup.redis.enableTls") }}
-              </p>
-              <p class="text-xs text-gray-500 dark:text-dark-400">
-                {{ t("setup.redis.enableTlsHint") }}
-              </p>
-            </div>
-            <Toggle v-model="formData.redis.enable_tls" />
-          </div>
-
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label class="input-label">{{ t('setup.database.username') }}</label>
@@ -499,7 +487,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { testDatabase, testRedis, install, type InstallRequest } from '@/api/setup'
 import { buildGatewayUrl } from '@/api/client'
@@ -566,6 +554,35 @@ const formData = reactive<InstallRequest>({
     mode: 'release'
   }
 })
+
+// 修改数据库或 Redis 连接参数后自动重置连通性状态，避免测试通过后篡改配置直接跳过校验
+watch(
+  () => [
+    formData.database.host,
+    formData.database.port,
+    formData.database.user,
+    formData.database.password,
+    formData.database.dbname,
+    formData.database.sslmode,
+  ],
+  () => {
+    dbConnected.value = false
+  },
+)
+
+watch(
+  () => [
+    formData.redis.host,
+    formData.redis.port,
+    formData.redis.username,
+    formData.redis.password,
+    formData.redis.db,
+    formData.redis.enable_tls,
+  ],
+  () => {
+    redisConnected.value = false
+  },
+)
 
 const canProceed = computed(() => {
   switch (currentStep.value) {

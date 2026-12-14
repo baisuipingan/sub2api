@@ -29,14 +29,14 @@ export const apiClient: AxiosInstance = axios.create({
 
 // ==================== Request Interceptor ====================
 
-// Get user's timezone
-const getUserTimezone = (): string => {
+// 缓存用户当前时区，避免每次请求拦截器重复构建 Intl.DateTimeFormat 实例
+const USER_TIMEZONE: string = (() => {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   } catch {
     return 'UTC'
   }
-}
+})()
 
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
@@ -51,12 +51,9 @@ apiClient.interceptors.request.use(
       config.headers['Accept-Language'] = getLocale()
     }
 
-    // Attach timezone for all GET requests (backend may use it for default date ranges)
+    // 对查询参数先做浅拷贝再注入 timezone，避免直接修改调用方传入的响应式查询对象
     if (config.method === 'get') {
-      if (!config.params) {
-        config.params = {}
-      }
-      config.params.timezone = getUserTimezone()
+      config.params = { ...(config.params ?? {}), timezone: USER_TIMEZONE }
     }
 
     if (config.headers) {

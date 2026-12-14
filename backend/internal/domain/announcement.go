@@ -208,6 +208,7 @@ type Announcement struct {
 	ID          int64
 	Title       string
 	Content     string
+	I18n        AnnouncementI18n
 	Status      string
 	NotifyMode  string
 	DisplayMode string

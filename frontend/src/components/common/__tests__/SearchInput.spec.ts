@@ -46,4 +46,22 @@ describe('SearchInput composition', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(wrapper.emitted('search')).toBeUndefined()
   })
+
+  it('cancels pending debounced search when cleared', async () => {
+    const wrapper = mount(SearchInput, {
+      props: { modelValue: '', debounceMs: 300 },
+      global: { stubs: { Icon: true } },
+    })
+    const input = wrapper.get('input')
+    await input.setValue('pending-query')
+    await wrapper.setProps({ modelValue: 'pending-query' })
+    await vi.advanceTimersByTimeAsync(150)
+
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([''])
+    expect(wrapper.emitted('search')).toEqual([['']])
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.emitted('search')).toEqual([['']])
+  })
 })

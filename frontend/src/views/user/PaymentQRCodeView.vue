@@ -39,8 +39,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePaymentStore } from '@/stores/payment'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
+import { sanitizeUrl } from '@/utils/url'
 import QRCode from 'qrcode'
 import alipayIcon from '@/assets/icons/alipay.svg'
 import wxpayIcon from '@/assets/icons/wxpay.svg'
@@ -194,7 +195,8 @@ watch(qrUrl, () => renderQR())
 onMounted(() => {
   orderId.value = Number(route.query.order_id) || 0
   qrUrl.value = String(route.query.qr || '')
-  payUrl.value = String(route.query.pay_url || '')
+  // 对外链跳转地址做协议白名单清洗，阻断 javascript: 等危险伪协议注入
+  payUrl.value = sanitizeUrl(String(route.query.pay_url || ''))
   paymentType.value = String(route.query.payment_type || '')
 
   // Calculate countdown from expiresAt
@@ -206,8 +208,11 @@ onMounted(() => {
     seconds = Math.floor((expiresAt.getTime() - now.getTime()) / 1000)
   }
   startCountdown(seconds)
-  pollTimer = setInterval(pollStatus, 3000)
-  renderQR()
+  // 若初始已过期，不再启动 3 秒轮询，避免对已过期订单持续空耗请求
+  if (!expired.value && orderId.value) {
+    pollTimer = setInterval(pollStatus, 3000)
+  }
+  // 注：qrUrl 在上文赋值后会触发 watch(qrUrl) 执行 renderQR()，此处不再重复调用
 })
 
 onUnmounted(() => cleanup())

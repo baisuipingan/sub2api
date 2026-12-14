@@ -50,6 +50,7 @@
 import { onDeactivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import * as rawdataAPI from '@/api/admin/rawdata'
 import type { RawdataConfig } from '@/api/admin/rawdata'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
@@ -74,7 +75,10 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [settings, availableGroups] = await Promise.all([rawdataAPI.getConfig(), adminAPI.groups.getAll()])
+    const [settings, availableGroups] = await Promise.all([
+      rawdataAPI.getConfig(),
+      getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() }),
+    ])
     groups.value = availableGroups
     config.value = settings
     conflict.value = false

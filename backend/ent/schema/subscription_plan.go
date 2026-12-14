@@ -3,6 +3,8 @@ package schema
 import (
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+
 	"entgo.io/ent"
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/entsql"
@@ -57,6 +59,10 @@ func (SubscriptionPlan) Fields() []ent.Field {
 		field.String("product_name").
 			MaxLen(100).
 			Default(""),
+		field.JSON("i18n", domain.SubscriptionPlanI18n{}).
+			Default(domain.SubscriptionPlanI18n{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("订阅套餐展示文案的多语言译文：语言代码 -> {name, description, features, product_name}"),
 		field.Bool("for_sale").
 			Default(true),
 		field.Int("sort_order").

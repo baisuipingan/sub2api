@@ -82,6 +82,7 @@ import { adminPaymentAPI } from '@/api/admin/payment'
 import type { AdminPaymentConfig } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import adminAPI from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import type { SubscriptionPlan } from '@/types/payment'
 import type { AdminGroup } from '@/types'
 import type { Column } from '@/components/common/types'
@@ -103,11 +104,13 @@ function planCurrencySymbol(currency?: string): string {
 // ==================== Groups ====================
 
 const groups = ref<AdminGroup[]>([])
+const groupsLoaded = ref(false)
 const paymentConfig = ref<AdminPaymentConfig | null>(null)
 
 async function loadGroups() {
   try {
-    groups.value = await adminAPI.groups.getAll()
+    groups.value = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
+    groupsLoaded.value = true
   } catch { /* ignore */ }
 }
 
@@ -123,7 +126,8 @@ function getGroup(id: number): AdminGroup | undefined {
 }
 
 function isGroupMissing(id: number): boolean {
-  return id > 0 && !groups.value.find(g => g.id === id)
+  // 分组列表尚未加载完成前不标红“分组缺失”，避免并行请求时差误报
+  return groupsLoaded.value && id > 0 && !groups.value.find(g => g.id === id)
 }
 
 function getPlanNameClass(groupId: number): string {

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -172,11 +173,13 @@ type UpdateSettingsRequest struct {
 	GoogleOAuthFrontendRedirectURL string `json:"google_oauth_frontend_redirect_url"`
 
 	// OEM设置
-	SiteName                    string                `json:"site_name"`
-	SiteLogo                    string                `json:"site_logo"`
-	SiteSubtitle                string                `json:"site_subtitle"`
-	APIBaseURL                  string                `json:"api_base_url"`
-	ContactInfo                 string                `json:"contact_info"`
+	SiteName                    string                  `json:"site_name"`
+	SiteLogo                    string                  `json:"site_logo"`
+	SiteSubtitle                string                  `json:"site_subtitle"`
+	SiteSubtitleI18n            *domain.LocalizedString `json:"site_subtitle_i18n"`
+	APIBaseURL                  string                  `json:"api_base_url"`
+	ContactInfo                 string                  `json:"contact_info"`
+	ContactInfoI18n             *domain.LocalizedString `json:"contact_info_i18n"`
 	DocURL                      string                `json:"doc_url"`
 	HomeContent                 string                `json:"home_content"`
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
@@ -1336,6 +1339,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				response.BadRequest(c, "Custom menu item label is too long (max 50 characters)")
 				return
 			}
+			normI18n, err := domain.NormalizeLocalizedString(item.I18n, maxMenuItemLabelLen)
+			if err != nil {
+				response.BadRequest(c, err.Error())
+				return
+			}
+			items[i].I18n = normI18n
 			urlTrimmed := strings.TrimSpace(item.URL)
 			if strings.HasPrefix(urlTrimmed, "md:") {
 				// Markdown page mode: URL = "md:<slug>"
@@ -1427,6 +1436,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				response.BadRequest(c, "Media bar label is too long (max 40 characters)")
 				return
 			}
+			normMediaI18n, err := domain.NormalizeLocalizedString(item.I18n, maxMediaBarLabelLen)
+			if err != nil {
+				response.BadRequest(c, err.Error())
+				return
+			}
+			items[i].I18n = normMediaI18n
 			if items[i].URL != "" {
 				if len(items[i].URL) > maxMediaBarURLLen {
 					response.BadRequest(c, "Media bar URL is too long (max 2048 characters)")
@@ -1636,6 +1651,25 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 
+	siteSubtitleI18n := previousSettings.SiteSubtitleI18n
+	if req.SiteSubtitleI18n != nil {
+		normSubtitleI18n, err := domain.NormalizeLocalizedString(*req.SiteSubtitleI18n, 500)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		siteSubtitleI18n = normSubtitleI18n
+	}
+	contactInfoI18n := previousSettings.ContactInfoI18n
+	if req.ContactInfoI18n != nil {
+		normContactI18n, err := domain.NormalizeLocalizedString(*req.ContactInfoI18n, 500)
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		contactInfoI18n = normContactI18n
+	}
+
 	settings := &service.SystemSettings{
 		// 系统全局 platform quota 默认值（整体替换语义）
 		DefaultPlatformQuotas:       req.DefaultPlatformQuotas,
@@ -1758,8 +1792,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SiteName:                               req.SiteName,
 		SiteLogo:                               req.SiteLogo,
 		SiteSubtitle:                           req.SiteSubtitle,
+		SiteSubtitleI18n:                       siteSubtitleI18n,
 		APIBaseURL:                             req.APIBaseURL,
 		ContactInfo:                            req.ContactInfo,
+		ContactInfoI18n:                        contactInfoI18n,
 		DocURL:                                 req.DocURL,
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
@@ -2426,8 +2462,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SiteName:                                               updatedSettings.SiteName,
 		SiteLogo:                                               updatedSettings.SiteLogo,
 		SiteSubtitle:                                           updatedSettings.SiteSubtitle,
+		SiteSubtitleI18n:                                       updatedSettings.SiteSubtitleI18n,
 		APIBaseURL:                                             updatedSettings.APIBaseURL,
 		ContactInfo:                                            updatedSettings.ContactInfo,
+		ContactInfoI18n:                                        updatedSettings.ContactInfoI18n,
 		DocURL:                                                 updatedSettings.DocURL,
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,

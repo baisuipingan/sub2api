@@ -37,6 +37,10 @@ func (Announcement) Fields() []ent.Field {
 			SchemaType(map[string]string{dialect.Postgres: "text"}).
 			NotEmpty().
 			Comment("公告内容（支持 Markdown）"),
+		field.JSON("i18n", domain.AnnouncementI18n{}).
+			Default(domain.AnnouncementI18n{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("公告标题与正文的多语言译文：语言代码 -> {title, content}；缺失语言沿用 title/content"),
 		field.String("status").
 			MaxLen(20).
 			Default(domain.AnnouncementStatusDraft).

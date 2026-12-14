@@ -321,7 +321,10 @@ export default {
           colToday: '今日消费',
           row1Name: 'Claude Code 主力',
           row2Name: 'Codex / GPT 研发',
-          row3Name: 'DeepSeek 自动化'
+          row3Name: 'DeepSeek 自动化',
+          row1Group: 'claude-kiro-有缓',
+          row2Group: 'GPT-企业级不降智',
+          row3Group: 'DeepSeek-满血'
         }
       },
       showcase: {

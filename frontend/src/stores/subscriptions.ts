@@ -89,6 +89,10 @@ export const useSubscriptionStore = defineStore('subscriptions', () => {
     if (pollerInterval) return
 
     pollerInterval = setInterval(() => {
+      // 仅在页面可见时轮询订阅状态，避免后台标签页空耗请求
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return
+      }
       fetchActiveSubscriptions(true).catch((error) => {
         console.error('Subscription polling failed:', error)
       })

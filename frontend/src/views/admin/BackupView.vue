@@ -410,6 +410,50 @@
         </div>
       </transition>
     </teleport>
+    <!-- 恢复数据库管理员密码确认弹窗（替代明文 window.prompt） -->
+    <BaseDialog
+      :show="restoreDialogOpen"
+      :title="t('admin.backup.actions.restore')"
+      width="narrow"
+      @close="closeRestoreDialog"
+    >
+      <form id="backup-restore-confirm-form" class="space-y-4" @submit.prevent="submitRestoreDialog">
+        <p class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t('admin.backup.actions.restorePasswordPrompt') }}
+        </p>
+        <div>
+          <label for="backup-restore-password" class="mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200">
+            {{ t('common.password') }}
+          </label>
+          <input
+            id="backup-restore-password"
+            v-model="restorePasswordInput"
+            type="password"
+            autocomplete="current-password"
+            class="input w-full"
+            :placeholder="t('auth.passwordPlaceholder')"
+          />
+          <p v-if="restorePasswordError" class="mt-1 text-xs text-red-500">
+            {{ restorePasswordError }}
+          </p>
+        </div>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" @click="closeRestoreDialog">
+            {{ t('common.cancel') }}
+          </button>
+          <button
+            type="submit"
+            form="backup-restore-confirm-form"
+            class="btn btn-danger btn-sm"
+            :disabled="!restorePasswordInput.trim()"
+          >
+            {{ t('common.confirm') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
     <TotpStepUpDialog :controller="backupStepUp" />
 </template>
 
@@ -427,6 +471,7 @@ import type {
   ImageStorageConfig,
 } from '@/api/admin/backup'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BackupArchiveSettings from '@/components/admin/BackupArchiveSettings.vue'
 
@@ -538,6 +583,13 @@ const pollingTimer = ref<ReturnType<typeof setInterval> | null>(null)
 const restoringPollingTimer = ref<ReturnType<typeof setInterval> | null>(null)
 const MAX_POLL_COUNT = 900
 let disposed = false
+let pollInFlight = false
+let restorePollInFlight = false
+
+const restoreDialogOpen = ref(false)
+const restoreTargetId = ref('')
+const restorePasswordInput = ref('')
+const restorePasswordError = ref('')
 
 function updateRecordInList(updated: BackupRecord) {
   const idx = backups.value.findIndex(r => r.id === updated.id)
@@ -551,14 +603,22 @@ function startPolling(backupId: string) {
   stopPolling()
   let count = 0
   pollingTimer.value = setInterval(async () => {
+    if (disposed) {
+      stopPolling()
+      return
+    }
     if (count++ >= MAX_POLL_COUNT) {
       stopPolling()
       creatingBackup.value = false
       appStore.showWarning(t('admin.backup.operations.backupRunning'))
       return
     }
+    // 并发重入锁：前一次查询尚未返回时不叠发新请求
+    if (pollInFlight) return
+    pollInFlight = true
     try {
       const record = await adminAPI.backup.getBackup(backupId)
+      if (disposed) return
       updateRecordInList(record)
       if (record.status === 'completed' || record.status === 'failed') {
         stopPolling()
@@ -572,6 +632,8 @@ function startPolling(backupId: string) {
       }
     } catch {
       // 轮询失败时不中断
+    } finally {
+      pollInFlight = false
     }
   }, 2000)
 }
@@ -588,14 +650,22 @@ function startRestorePolling(backupId: string) {
   stopRestorePolling()
   let count = 0
   restoringPollingTimer.value = setInterval(async () => {
+    if (disposed) {
+      stopRestorePolling()
+      return
+    }
     if (count++ >= MAX_POLL_COUNT) {
       stopRestorePolling()
       restoringId.value = ''
       appStore.showWarning(t('admin.backup.operations.restoreRunning'))
       return
     }
+    // 并发重入锁：前一次恢复进度查询未返回时不叠发请求
+    if (restorePollInFlight) return
+    restorePollInFlight = true
     try {
       const record = await adminAPI.backup.getBackup(backupId)
+      if (disposed) return
       updateRecordInList(record)
       if (record.restore_status === 'completed' || record.restore_status === 'failed') {
         stopRestorePolling()
@@ -609,6 +679,8 @@ function startRestorePolling(backupId: string) {
       }
     } catch {
       // 轮询失败时不中断
+    } finally {
+      restorePollInFlight = false
     }
   }, 2000)
 }
@@ -682,6 +754,10 @@ async function saveS3Config() {
       savingS3.value = false
       return
     }
+    if (reportStepUpBlocked(error)) {
+      savingS3.value = false
+      return
+    }
     appStore.showError((error as { message?: string })?.message || t('errors.networkError'))
   } finally {
     savingS3.value = false
@@ -711,6 +787,10 @@ async function saveImageStorageConfig() {
     await loadImageStorageConfig()
   } catch (error) {
     if (isStepUpCancelled(error)) {
+      savingImageStorage.value = false
+      return
+    }
+    if (reportStepUpBlocked(error)) {
       savingImageStorage.value = false
       return
     }
@@ -816,7 +896,7 @@ async function createBackup() {
       creatingBackup.value = false
       return
     }
-    if (error?.response?.status === 409) {
+    if (error?.status === 409 || error?.response?.status === 409) {
       appStore.showWarning(t('admin.backup.operations.alreadyInProgress'))
     } else {
       appStore.showError(error?.message || t('errors.networkError'))
@@ -854,10 +934,30 @@ function closeDownloadParts() {
   downloadParts.value = []
 }
 
-async function restoreBackup(id: string) {
+function closeRestoreDialog() {
+  restoreDialogOpen.value = false
+  restoreTargetId.value = ''
+  restorePasswordInput.value = ''
+  restorePasswordError.value = ''
+}
+
+function restoreBackup(id: string) {
   if (!window.confirm(t('admin.backup.actions.restoreConfirm'))) return
-  const password = window.prompt(t('admin.backup.actions.restorePasswordPrompt'))
-  if (!password) return
+  restoreTargetId.value = id
+  restorePasswordInput.value = ''
+  restorePasswordError.value = ''
+  restoreDialogOpen.value = true
+}
+
+async function submitRestoreDialog() {
+  const id = restoreTargetId.value
+  const password = restorePasswordInput.value
+  if (!id) return
+  if (!password.trim()) {
+    restorePasswordError.value = t('auth.passwordRequired')
+    return
+  }
+  closeRestoreDialog()
   restoringId.value = id
   try {
     const record = await backupStepUp.run(() => adminAPI.backup.restoreBackup(id, password))

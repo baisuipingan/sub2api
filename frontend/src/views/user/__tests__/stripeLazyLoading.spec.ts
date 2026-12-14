@@ -24,10 +24,11 @@ describe('Stripe lazy-loading contract', () => {
   it('keeps Stripe out of the shared vendor chunk', () => {
     const viteConfig = readFrontendFile('vite.config.ts')
     const stripeRule = viteConfig.indexOf("id.includes('/@stripe/stripe-js/')")
-    const miscFallback = viteConfig.indexOf("return 'vendor-misc'")
+    const stripeReturn = viteConfig.indexOf("return 'vendor-stripe'", stripeRule)
 
     expect(stripeRule).toBeGreaterThan(-1)
-    expect(viteConfig.slice(stripeRule, miscFallback)).toContain("return 'vendor-stripe'")
-    expect(stripeRule).toBeLessThan(miscFallback)
+    expect(stripeReturn).toBeGreaterThan(stripeRule)
+    // 移除全兜底 vendor-misc 后，不再存在公共杂项 chunk 与其抢占匹配顺序
+    expect(viteConfig).not.toContain("return 'vendor-misc'")
   })
 })

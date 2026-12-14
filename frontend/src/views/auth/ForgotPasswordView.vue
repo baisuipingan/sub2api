@@ -195,9 +195,10 @@ const errors = reactive({
 })
 
 const validationToastMessage = computed(() => errors.email || errors.turnstile || '')
+const validationErrorTick = ref(0)
 
-watch(validationToastMessage, (value, previousValue) => {
-  if (value && value !== previousValue) {
+watch([validationToastMessage, validationErrorTick], ([value, tick], [previousValue, previousTick]) => {
+  if (value && (value !== previousValue || tick !== previousTick)) {
     appStore.showError(value)
   }
 })
@@ -280,6 +281,10 @@ function validateForm(): boolean {
   if (turnstileEnabled.value && !turnstileToken.value) {
     errors.turnstile = t('auth.completeVerification')
     isValid = false
+  }
+
+  if (!isValid) {
+    validationErrorTick.value += 1
   }
 
   return isValid

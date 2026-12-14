@@ -5632,6 +5632,7 @@ type AnnouncementMutation struct {
 	id            *int64
 	title         *string
 	content       *string
+	i18n          *domain.AnnouncementI18n
 	status        *string
 	notify_mode   *string
 	display_mode  *string
@@ -5821,6 +5822,42 @@ func (m *AnnouncementMutation) OldContent(ctx context.Context) (v string, err er
 // ResetContent resets all changes to the "content" field.
 func (m *AnnouncementMutation) ResetContent() {
 	m.content = nil
+}
+
+// SetI18n sets the "i18n" field.
+func (m *AnnouncementMutation) SetI18n(di domain.AnnouncementI18n) {
+	m.i18n = &di
+}
+
+// I18n returns the value of the "i18n" field in the mutation.
+func (m *AnnouncementMutation) I18n() (r domain.AnnouncementI18n, exists bool) {
+	v := m.i18n
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldI18n returns the old "i18n" field's value of the Announcement entity.
+// If the Announcement object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AnnouncementMutation) OldI18n(ctx context.Context) (v domain.AnnouncementI18n, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldI18n is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldI18n requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldI18n: %w", err)
+	}
+	return oldValue.I18n, nil
+}
+
+// ResetI18n resets all changes to the "i18n" field.
+func (m *AnnouncementMutation) ResetI18n() {
+	m.i18n = nil
 }
 
 // SetStatus sets the "status" field.
@@ -6378,12 +6415,15 @@ func (m *AnnouncementMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AnnouncementMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 13)
 	if m.title != nil {
 		fields = append(fields, announcement.FieldTitle)
 	}
 	if m.content != nil {
 		fields = append(fields, announcement.FieldContent)
+	}
+	if m.i18n != nil {
+		fields = append(fields, announcement.FieldI18n)
 	}
 	if m.status != nil {
 		fields = append(fields, announcement.FieldStatus)
@@ -6427,6 +6467,8 @@ func (m *AnnouncementMutation) Field(name string) (ent.Value, bool) {
 		return m.Title()
 	case announcement.FieldContent:
 		return m.Content()
+	case announcement.FieldI18n:
+		return m.I18n()
 	case announcement.FieldStatus:
 		return m.Status()
 	case announcement.FieldNotifyMode:
@@ -6460,6 +6502,8 @@ func (m *AnnouncementMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldTitle(ctx)
 	case announcement.FieldContent:
 		return m.OldContent(ctx)
+	case announcement.FieldI18n:
+		return m.OldI18n(ctx)
 	case announcement.FieldStatus:
 		return m.OldStatus(ctx)
 	case announcement.FieldNotifyMode:
@@ -6502,6 +6546,13 @@ func (m *AnnouncementMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetContent(v)
+		return nil
+	case announcement.FieldI18n:
+		v, ok := value.(domain.AnnouncementI18n)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetI18n(v)
 		return nil
 	case announcement.FieldStatus:
 		v, ok := value.(string)
@@ -6687,6 +6738,9 @@ func (m *AnnouncementMutation) ResetField(name string) error {
 		return nil
 	case announcement.FieldContent:
 		m.ResetContent()
+		return nil
+	case announcement.FieldI18n:
+		m.ResetI18n()
 		return nil
 	case announcement.FieldStatus:
 		m.ResetStatus()
@@ -41225,6 +41279,7 @@ type SubscriptionPlanMutation struct {
 	validity_unit     *string
 	features          *string
 	product_name      *string
+	i18n              *domain.SubscriptionPlanI18n
 	for_sale          *bool
 	sort_order        *int
 	addsort_order     *int
@@ -41788,6 +41843,42 @@ func (m *SubscriptionPlanMutation) ResetProductName() {
 	m.product_name = nil
 }
 
+// SetI18n sets the "i18n" field.
+func (m *SubscriptionPlanMutation) SetI18n(dpi domain.SubscriptionPlanI18n) {
+	m.i18n = &dpi
+}
+
+// I18n returns the value of the "i18n" field in the mutation.
+func (m *SubscriptionPlanMutation) I18n() (r domain.SubscriptionPlanI18n, exists bool) {
+	v := m.i18n
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldI18n returns the old "i18n" field's value of the SubscriptionPlan entity.
+// If the SubscriptionPlan object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SubscriptionPlanMutation) OldI18n(ctx context.Context) (v domain.SubscriptionPlanI18n, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldI18n is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldI18n requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldI18n: %w", err)
+	}
+	return oldValue.I18n, nil
+}
+
+// ResetI18n resets all changes to the "i18n" field.
+func (m *SubscriptionPlanMutation) ResetI18n() {
+	m.i18n = nil
+}
+
 // SetForSale sets the "for_sale" field.
 func (m *SubscriptionPlanMutation) SetForSale(b bool) {
 	m.for_sale = &b
@@ -41986,7 +42077,7 @@ func (m *SubscriptionPlanMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SubscriptionPlanMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 15)
 	if m.group_id != nil {
 		fields = append(fields, subscriptionplan.FieldGroupID)
 	}
@@ -42016,6 +42107,9 @@ func (m *SubscriptionPlanMutation) Fields() []string {
 	}
 	if m.product_name != nil {
 		fields = append(fields, subscriptionplan.FieldProductName)
+	}
+	if m.i18n != nil {
+		fields = append(fields, subscriptionplan.FieldI18n)
 	}
 	if m.for_sale != nil {
 		fields = append(fields, subscriptionplan.FieldForSale)
@@ -42057,6 +42151,8 @@ func (m *SubscriptionPlanMutation) Field(name string) (ent.Value, bool) {
 		return m.Features()
 	case subscriptionplan.FieldProductName:
 		return m.ProductName()
+	case subscriptionplan.FieldI18n:
+		return m.I18n()
 	case subscriptionplan.FieldForSale:
 		return m.ForSale()
 	case subscriptionplan.FieldSortOrder:
@@ -42094,6 +42190,8 @@ func (m *SubscriptionPlanMutation) OldField(ctx context.Context, name string) (e
 		return m.OldFeatures(ctx)
 	case subscriptionplan.FieldProductName:
 		return m.OldProductName(ctx)
+	case subscriptionplan.FieldI18n:
+		return m.OldI18n(ctx)
 	case subscriptionplan.FieldForSale:
 		return m.OldForSale(ctx)
 	case subscriptionplan.FieldSortOrder:
@@ -42180,6 +42278,13 @@ func (m *SubscriptionPlanMutation) SetField(name string, value ent.Value) error 
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetProductName(v)
+		return nil
+	case subscriptionplan.FieldI18n:
+		v, ok := value.(domain.SubscriptionPlanI18n)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetI18n(v)
 		return nil
 	case subscriptionplan.FieldForSale:
 		v, ok := value.(bool)
@@ -42359,6 +42464,9 @@ func (m *SubscriptionPlanMutation) ResetField(name string) error {
 		return nil
 	case subscriptionplan.FieldProductName:
 		m.ResetProductName()
+		return nil
+	case subscriptionplan.FieldI18n:
+		m.ResetI18n()
 		return nil
 	case subscriptionplan.FieldForSale:
 		m.ResetForSale()

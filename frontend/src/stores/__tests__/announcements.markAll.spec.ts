@@ -5,6 +5,7 @@ import type { UserAnnouncement } from '@/types'
 
 const { summary, markRead, markAllRead } = vi.hoisted(() => ({ summary: vi.fn(), markRead: vi.fn(), markAllRead: vi.fn() }))
 vi.mock('@/api', () => ({ announcementsAPI: { summary, markRead, markAllRead } }))
+vi.mock('@/api/announcements', () => ({ default: { summary, markRead, markAllRead } }))
 const announcement = (id: number, display_mode: 'notice' | 'timeline' = 'timeline'): UserAnnouncement => ({ id, title: `Notice ${id}`, content: 'Content', notify_mode: 'silent', display_mode, created_at: '2026-09-15T00:00:00Z', updated_at: '2026-09-15T00:00:00Z' })
 const state = (count: number, token = 'snapshot') => ({ timeline_unread_count: count, timeline_count: count, notice_count: 1, snapshot: token, popup_candidates: [] })
 beforeEach(() => { setActivePinia(createPinia()); vi.resetAllMocks(); summary.mockResolvedValue(state(2)); vi.spyOn(console, 'error').mockImplementation(() => {}) })

@@ -6,6 +6,7 @@ import { useAnnouncementStore } from '@/stores/announcements'
 
 const { summary, center, markRead, markAllRead, showError } = vi.hoisted(() => ({ summary: vi.fn(), center: vi.fn(), markRead: vi.fn(), markAllRead: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api', () => ({ announcementsAPI: { summary, center, markRead, markAllRead } }))
+vi.mock('@/api/announcements', () => ({ default: { summary, center, markRead, markAllRead } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
 enableAutoUnmount(afterEach)

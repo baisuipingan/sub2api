@@ -161,6 +161,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AdminUsageView' })
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
@@ -650,7 +651,13 @@ const exportToExcel = async () => {
       saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`)
       appStore.showSuccess(t('usage.exportSuccess'))
     }
-  } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
+  } catch (error: any) {
+    if (c.signal.aborted || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
+      return
+    }
+    console.error('Failed to export:', error)
+    appStore.showError(t('usage.exportFailed'))
+  }
   finally { if(exportAbortController === c) { exportAbortController = null; exporting.value = false; exportProgress.show = false } }
 }
 
@@ -898,6 +905,13 @@ const handleColumnClickOutside = (event: MouseEvent) => {
   }
 }
 
+/** 按下 Escape 键关闭列配置下拉菜单 */
+const handleColumnKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && showColumnDropdown.value) {
+    showColumnDropdown.value = false
+  }
+}
+
 watch(
   [
     () => getSingleQueryValue(route.query.start_date),
@@ -938,6 +952,7 @@ onMounted(() => {
   loadSavedColumns()
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
+  document.addEventListener('keydown', handleColumnKeydown)
 })
 onUnmounted(() => {
   window.clearTimeout(chartStartTimer)
@@ -945,6 +960,7 @@ onUnmounted(() => {
   abortController?.abort()
   exportAbortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
+  document.removeEventListener('keydown', handleColumnKeydown)
 })
 
 watch(modelDistributionSource, (source) => {

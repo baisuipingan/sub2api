@@ -641,6 +641,12 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/web-search-emulation", h.Admin.Setting.UpdateWebSearchEmulationConfig)
 		adminSettings.POST("/web-search-emulation/test", h.Admin.Setting.TestWebSearchEmulation)
 		adminSettings.POST("/web-search-emulation/reset-usage", h.Admin.Setting.ResetWebSearchUsage)
+
+		// 站内内容 AI 翻译助手配置与翻译执行
+		adminSettings.GET("/ai-translate", h.Admin.Setting.GetAITranslateConfig)
+		adminSettings.PUT("/ai-translate", h.Admin.Setting.UpdateAITranslateConfig)
+		adminSettings.POST("/ai-translate/translate", h.Admin.Setting.TranslateContent)
+		adminSettings.POST("/ai-translate/models", h.Admin.Setting.ListAITranslateModels)
 	}
 }
 

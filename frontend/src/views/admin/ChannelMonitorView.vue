@@ -68,6 +68,7 @@
           v-model:enabled="enabledFilter"
           :loading="loading"
           @reload="reload"
+          @filter-change="handleFilterChange"
           @create="openCreateDialog"
           @manage-templates="showTemplateManager = true"
           @search-input="handleSearch"
@@ -289,6 +290,11 @@ async function reload() {
       abortController = null
     }
   }
+}
+
+function handleFilterChange() {
+  pagination.page = 1
+  reload()
 }
 
 function handleSearch() {

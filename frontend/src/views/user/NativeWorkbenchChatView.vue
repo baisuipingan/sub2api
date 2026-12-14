@@ -436,6 +436,7 @@ import { useWorkbenchStore } from '@/stores/workbench'
 import { useNativeFilePreview } from '@/composables/useNativeFilePreview'
 import { chatError } from '@/utils/workbenchChatError'
 import { sanitizeUrl } from '@/utils/url'
+import { generateUUID } from '@/utils/uuid'
 import { acceptsChatAttachment, type ChatArtifact, type ChatCitation, type ChatMessage, type ChatModel, type ChatResource, type ChatStatus } from '@/types/workbenchChat'
 import { deleteModelOperation } from '@/workbench-native/modelTransport'
 import { activityReferences, nativeSegmentAnswer, projectCheckpoint, splitNativeTurn,
@@ -2012,7 +2013,7 @@ function stageFiles(files: File[]) {
   const next = new Map(staged.value)
   for (const file of files) {
     if (next.size >= maxFiles.value) { report(new Error('本轮已达到附件数量上限。')); break }
-    const id = crypto.randomUUID()
+    const id = generateUUID()
     const mime = /\.png$/i.test(file.name) ? 'image/png' : /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : file.type
     const resource = { id, version_id: id, name: file.name, bytes: file.size, mime }
     if (canStage(resource, next)) next.set(id, { file, resource })

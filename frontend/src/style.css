@@ -148,11 +148,6 @@
     font-weight: 400;
   }
 
-  .dark body {
-    background-color: var(--oxa-bg);
-    color: var(--oxa-ink);
-  }
-
   /* 自定义滚动条 - 仅针对 Firefox，避免 Chrome 取消 webkit 的全局定制 */
   @supports (-moz-appearance:none) {
     * {
@@ -438,10 +433,6 @@
   }
 
   /* ============ 玻璃效果 ============ */
-  .glass {
-    @apply bg-white/80 backdrop-blur-xl dark:bg-dark-800/80;
-  }
-
   .glass-card {
     @apply bg-white/70 dark:bg-dark-800/70;
     @apply backdrop-blur-xl;
@@ -1378,8 +1369,9 @@
     border-top-color: var(--oxa-border);
   }
 
-  /* 防止body滚动的工具类 */
-  body.modal-open {
+  /* 防止弹窗或移动端侧边栏打开时底层 body 滚动 */
+  body.modal-open,
+  body.sidebar-open {
     overflow: hidden;
   }
 
@@ -1507,7 +1499,7 @@
       border-radius: 27px;
       border: 0;
       box-shadow: var(--oxa-sidebar-ring);
-      padding: 36px 25px 32px;
+      padding: 26px 22px 24px;
       background: var(--oxa-sidebar-bg);
     }
   }
@@ -1533,25 +1525,64 @@
     border-bottom: 0;
   }
 
+  .sidebar-nav-wrap {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: 14px;
+    margin-bottom: 12px;
+  }
+
+  .sidebar-nav-wrap::before,
+  .sidebar-nav-wrap::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 16px;
+    pointer-events: none;
+    z-index: 3;
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+
+  .sidebar-nav-wrap::before {
+    top: 0;
+    background: linear-gradient(to bottom, var(--oxa-sidebar-solid) 0%, transparent 100%);
+  }
+
+  .sidebar-nav-wrap::after {
+    bottom: 0;
+    background: linear-gradient(to top, var(--oxa-sidebar-solid) 0%, transparent 100%);
+  }
+
+  .sidebar-nav-wrap.can-scroll-up::before,
+  .sidebar-nav-wrap.can-scroll-down::after {
+    opacity: 1;
+  }
+
   .sidebar-nav {
     @apply flex flex-1 flex-col overflow-y-auto overflow-x-hidden;
-    margin-top: 18px;
-    margin-bottom: 14px;
-    gap: 16px;
-    padding: 2px 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    gap: 14px;
+    padding: 3px 0;
     overscroll-behavior: contain;
   }
 
   .sidebar-link {
     @apply flex items-center overflow-hidden;
+    position: relative;
     width: 100%;
-    min-height: 36px;
+    min-height: 40px;
     margin-right: 0;
     margin-left: 0;
     gap: 11px;
-    border-radius: 9px;
+    border-radius: 10px;
     background: transparent;
-    padding: 0 11px;
+    padding: 0 12px;
     font-size: 0.875rem;
     font-weight: 500;
     line-height: 1.25rem;
@@ -1626,12 +1657,20 @@
   .sidebar-section {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 5px;
     margin-bottom: 0;
   }
 
+  .sidebar-section-divider {
+    height: 1px;
+    margin: 2px 10px;
+    background: var(--oxa-border);
+    opacity: 0.75;
+    flex-shrink: 0;
+  }
+
   .sidebar-section-title {
-    margin: 2px 11px 4px;
+    margin: 2px 12px 4px;
     padding: 0;
     font-size: 0.75rem;
     font-weight: 600;
@@ -3322,10 +3361,6 @@
   flex-direction: column;
 }
 
-.admin-kpis .card .text-xl {
-  order: -1;
-}
-
 .oxa-filter-section .relative {
   width: 100%;
 }
@@ -3373,6 +3408,7 @@
 }
 
 .admin-kpis .card .text-xl {
+  order: -1;
   font-size: 18px;
   font-weight: 500;
   line-height: 28px;

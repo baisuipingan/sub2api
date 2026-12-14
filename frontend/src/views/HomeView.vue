@@ -1,15 +1,17 @@
 <template>
   <!-- 自定义首页内容：全屏嵌入模式 -->
   <div v-if="hasHomeContent" class="min-h-screen">
-    <!-- iframe 外链模式 -->
+    <!-- iframe 外链模式（严格限定 http/https 并启用 sandbox 与无 referrer 隔离） -->
     <iframe
       v-if="isHomeContentUrl"
-      :src="homeContent.trim()"
+      :src="safeHomeContentUrl"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+      referrerpolicy="no-referrer"
       class="h-screen w-full border-0"
       allowfullscreen
     ></iframe>
-    <!-- HTML 模式 - 由管理员后台配置的自定义页面 -->
-    <div v-else v-html="homeContent"></div>
+    <!-- HTML 模式 - 经 DOMPurify 清洗后渲染 -->
+    <div v-else v-html="sanitizedHomeContent"></div>
   </div>
 
   <!-- 简洁首页模式（保留登录/控制台 router-link 首序契约） -->
@@ -264,7 +266,7 @@
     </section>
 
     <!-- Section 1：支持模型官方彩色跑马灯（纯白底，无重边框） -->
-    <section id="models" class="bg-white py-14 sm:py-18 dark:bg-[#090a10]">
+    <section id="models" class="bg-white py-14 sm:py-[4.5rem] dark:bg-[#090a10]">
       <div class="mx-auto max-w-[1380px] px-4 text-center sm:px-6">
         <router-link
           v-if="showModelPlazaEntry"
@@ -436,7 +438,7 @@
                       </td>
                       <td class="px-3 py-3.5">
                         <GroupBadge
-                          :name="keyRow.groupName"
+                          :name="t(keyRow.groupName)"
                           :platform="keyRow.platform"
                           :rate-multiplier="keyRow.rate"
                           always-show-rate
@@ -559,7 +561,7 @@
             <div class="overflow-hidden rounded-2xl border border-[var(--oxa-border)] bg-[var(--oxa-card)] shadow-[var(--oxa-shadow-card)]">
               <div class="flex items-center justify-between border-b border-[var(--oxa-border)] bg-[var(--oxa-table-head)] px-4 py-3">
                 <GroupBadge
-                  name="claude-kiro-有缓"
+                  :name="t('home.flagship.sticky.keysMock.row1Group')"
                   platform="anthropic"
                   :rate-multiplier="0.08"
                   always-show-rate
@@ -813,7 +815,7 @@
                   {{ t('home.docs') }}
                 </a>
               </li>
-              <li v-if="isAuthenticated">
+              <li v-if="showWorkbenchEntry">
                 <router-link to="/workbench" class="transition-colors hover:text-[#1A34C2] dark:hover:text-white">
                   {{ t('home.flagship.mockup.navWorkbench') }}
                 </router-link>
@@ -879,6 +881,7 @@ import HomeDashboardShowcase from '@/components/home/HomeDashboardShowcase.vue'
 import ScrollRevealText from '@/components/home/ScrollRevealText.vue'
 import type { GroupPlatform } from '@/types'
 import { sanitizeUrl } from '@/utils/url'
+import { sanitizeHtml } from '@/utils/sanitize'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import {
   useTheme,
@@ -922,11 +925,10 @@ const heroSubcopy = computed(() => {
   return configured || t('home.flagship.hero.subcopy')
 })
 
-// 判断自定义首页内容是否为外链 URL（用于 iframe 模式）
-const isHomeContentUrl = computed(() => {
-  const content = homeContent.value.trim()
-  return content.startsWith('http://') || content.startsWith('https://')
-})
+// 判断自定义首页内容是否为安全外链 URL（仅允许 http/https，用于 iframe 模式）
+const safeHomeContentUrl = computed(() => sanitizeUrl(homeContent.value))
+const isHomeContentUrl = computed(() => safeHomeContentUrl.value.length > 0)
+const sanitizedHomeContent = computed(() => (isHomeContentUrl.value ? '' : sanitizeHtml(homeContent.value)))
 
 // 主题三态循环（跟随系统 → 浅色 → 深色）
 const { themePreference, isDark, cycleThemePreference, initTheme } = useTheme()
@@ -944,6 +946,10 @@ const showModelPlazaEntry = computed(
   () => modelPlazaEnabled.value && (isAuthenticated.value || !modelPlazaRequiresAuth.value),
 )
 const isAdmin = computed(() => authStore.isAdmin)
+const workbenchAvailable = ref(false)
+const showWorkbenchEntry = computed(
+  () => isAuthenticated.value && (isAdmin.value || !appStore.backendModeEnabled) && workbenchAvailable.value,
+)
 const dashboardPath = computed(() => (isAdmin.value ? '/admin/dashboard' : '/dashboard'))
 const primaryCtaTo = computed(() => {
   if (isAuthenticated.value) return dashboardPath.value
@@ -1008,9 +1014,9 @@ const previewKeyRows: Array<{
   rate: number
   todayCost: string
 }> = [
-  { name: 'home.flagship.sticky.keysMock.row1Name', maskedKey: 'sk-haha-9f4c••••e82a', groupName: 'claude-kiro-有缓', platform: 'anthropic', rate: 0.08, todayCost: '$6.4200' },
-  { name: 'home.flagship.sticky.keysMock.row2Name', maskedKey: 'sk-haha-3b18••••7c10', groupName: 'GPT-企业级不降智', platform: 'openai', rate: 0.23, todayCost: '$4.1850' },
-  { name: 'home.flagship.sticky.keysMock.row3Name', maskedKey: 'sk-haha-7d2a••••5f91', groupName: 'DeepSeek-满血', platform: 'deepseek', rate: 0.44, todayCost: '$2.2550' },
+  { name: 'home.flagship.sticky.keysMock.row1Name', maskedKey: 'sk-haha-9f4c••••e82a', groupName: 'home.flagship.sticky.keysMock.row1Group', platform: 'anthropic', rate: 0.08, todayCost: '$6.4200' },
+  { name: 'home.flagship.sticky.keysMock.row2Name', maskedKey: 'sk-haha-3b18••••7c10', groupName: 'home.flagship.sticky.keysMock.row2Group', platform: 'openai', rate: 0.23, todayCost: '$4.1850' },
+  { name: 'home.flagship.sticky.keysMock.row3Name', maskedKey: 'sk-haha-7d2a••••5f91', groupName: 'home.flagship.sticky.keysMock.row3Group', platform: 'deepseek', rate: 0.44, todayCost: '$2.2550' },
 ]
 
 const previewPlazaRows = [
@@ -1229,6 +1235,18 @@ onMounted(() => {
   // 检查登录状态
   authStore.checkAuth()
 
+  // 仅已登录用户在桌面完整首页且工作台可用时展示页脚工作台入口，避免死链
+  if (authStore.isAuthenticated && (authStore.isAdmin || !appStore.backendModeEnabled)) {
+    void import('@/api/workbenchChat')
+      .then(({ workbenchChatApi }) => workbenchChatApi.status())
+      .then((status) => {
+        workbenchAvailable.value = Boolean(status?.browser_native_enabled || status?.files_enabled)
+      })
+      .catch(() => {
+        workbenchAvailable.value = false
+      })
+  }
+
   // 确保公开配置已加载
   if (!appStore.publicSettingsLoaded) {
     appStore.fetchPublicSettings()
@@ -1258,7 +1276,8 @@ onBeforeUnmount(() => {
 
 .oxa-lp-hero-fade {
   position: absolute;
-  inset-x: 0;
+  left: 0;
+  right: 0;
   bottom: 0;
   z-index: 2;
   height: 160px;

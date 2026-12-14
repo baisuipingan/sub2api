@@ -7,6 +7,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -30,6 +31,9 @@ func (r *announcementRepository) Create(ctx context.Context, a *service.Announce
 		SetNotifyMode(a.NotifyMode).
 		SetDisplayMode(normalizeAnnouncementDisplayMode(a.DisplayMode)).
 		SetTargeting(a.Targeting)
+	if a.I18n != nil {
+		builder.SetI18n(a.I18n)
+	}
 
 	if a.StartsAt != nil {
 		builder.SetStartsAt(*a.StartsAt)
@@ -65,9 +69,14 @@ func (r *announcementRepository) GetByID(ctx context.Context, id int64) (*servic
 
 func (r *announcementRepository) Update(ctx context.Context, a *service.Announcement) error {
 	client := clientFromContext(ctx, r.client)
+	i18nMap := a.I18n
+	if i18nMap == nil {
+		i18nMap = domain.AnnouncementI18n{}
+	}
 	builder := client.Announcement.UpdateOneID(a.ID).
 		SetTitle(a.Title).
 		SetContent(a.Content).
+		SetI18n(i18nMap).
 		SetStatus(a.Status).
 		SetNotifyMode(a.NotifyMode).
 		SetDisplayMode(normalizeAnnouncementDisplayMode(a.DisplayMode)).
@@ -233,6 +242,7 @@ func announcementEntityToService(m *dbent.Announcement) *service.Announcement {
 		ID:          m.ID,
 		Title:       m.Title,
 		Content:     m.Content,
+		I18n:        m.I18n,
 		Status:      m.Status,
 		NotifyMode:  m.NotifyMode,
 		DisplayMode: m.DisplayMode,

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -29,6 +30,7 @@ func NewAnnouncementHandler(announcementService *service.AnnouncementService) *A
 type CreateAnnouncementRequest struct {
 	Title       string                        `json:"title" binding:"required"`
 	Content     string                        `json:"content" binding:"required"`
+	I18n        domain.AnnouncementI18n       `json:"i18n"`
 	Status      string                        `json:"status" binding:"omitempty,oneof=draft active archived"`
 	NotifyMode  string                        `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
 	DisplayMode string                        `json:"display_mode" binding:"omitempty,oneof=notice timeline"`
@@ -40,6 +42,7 @@ type CreateAnnouncementRequest struct {
 type UpdateAnnouncementRequest struct {
 	Title       *string                        `json:"title"`
 	Content     *string                        `json:"content"`
+	I18n        *domain.AnnouncementI18n       `json:"i18n"`
 	Status      *string                        `json:"status" binding:"omitempty,oneof=draft active archived"`
 	NotifyMode  *string                        `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
 	DisplayMode *string                        `json:"display_mode" binding:"omitempty,oneof=notice timeline"`
@@ -120,6 +123,7 @@ func (h *AnnouncementHandler) Create(c *gin.Context) {
 	input := &service.CreateAnnouncementInput{
 		Title:       req.Title,
 		Content:     req.Content,
+		I18n:        req.I18n,
 		Status:      req.Status,
 		NotifyMode:  req.NotifyMode,
 		DisplayMode: req.DisplayMode,
@@ -169,6 +173,7 @@ func (h *AnnouncementHandler) Update(c *gin.Context) {
 	input := &service.UpdateAnnouncementInput{
 		Title:       req.Title,
 		Content:     req.Content,
+		I18n:        req.I18n,
 		Status:      req.Status,
 		NotifyMode:  req.NotifyMode,
 		DisplayMode: req.DisplayMode,

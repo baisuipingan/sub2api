@@ -155,3 +155,57 @@ func TestSettingHandler_GetPublicSettings_ExposesWeChatOAuthModeCapabilities(t *
 	require.True(t, resp.Data.WeChatOAuthOpenEnabled)
 	require.True(t, resp.Data.WeChatOAuthMPEnabled)
 }
+
+func TestSettingHandler_GetPublicSiteLogo(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	svgContent := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>`)
+	svgURI := "data:image/svg+xml;base64," + "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PC9zdmc+"
+	asset, ok := service.ParseSiteLogoDataURI(svgURI)
+	require.True(t, ok)
+
+	h := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{
+		values: map[string]string{
+			service.SettingKeySiteLogo: svgURI,
+		},
+	}, &config.Config{}), "test-version")
+
+	// 1. 命中当前哈希应返回 200 + 不可变缓存 + SVG 沙箱 CSP
+	r := gin.New()
+	r.GET("/api/v1/settings/public/logo/:asset", h.GetPublicSiteLogo)
+	req := httptest.NewRequest(http.MethodGet, asset.URL, nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "image/svg+xml", rec.Header().Get("Content-Type"))
+	require.Equal(t, "public, max-age=31536000, immutable", rec.Header().Get("Cache-Control"))
+	require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	require.Contains(t, rec.Header().Get("Content-Security-Policy"), "sandbox")
+	require.Equal(t, svgContent, rec.Body.Bytes())
+
+	// 2. If-None-Match 命中应返回 304
+	req304 := httptest.NewRequest(http.MethodGet, asset.URL, nil)
+	req304.Header.Set("If-None-Match", `"`+asset.Hash+`"`)
+	rec304 := httptest.NewRecorder()
+	r.ServeHTTP(rec304, req304)
+	require.Equal(t, http.StatusNotModified, rec304.Code)
+
+	// 3. 旧哈希请求应 302 跳转至最新地址且不缓存跳转
+	reqOld := httptest.NewRequest(http.MethodGet, "/api/v1/settings/public/logo/oldhash123456.png", nil)
+	recOld := httptest.NewRecorder()
+	r.ServeHTTP(recOld, reqOld)
+	require.Equal(t, http.StatusFound, recOld.Code)
+	require.Equal(t, asset.URL, recOld.Header().Get("Location"))
+	require.Equal(t, "no-cache", recOld.Header().Get("Cache-Control"))
+
+	// 4. 未配置 data URI 时返回 404
+	hEmpty := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{
+		values: map[string]string{},
+	}, &config.Config{}), "test-version")
+	rEmpty := gin.New()
+	rEmpty.GET("/api/v1/settings/public/logo/:asset", hEmpty.GetPublicSiteLogo)
+	recEmpty := httptest.NewRecorder()
+	rEmpty.ServeHTTP(recEmpty, httptest.NewRequest(http.MethodGet, "/api/v1/settings/public/logo/anything.png", nil))
+	require.Equal(t, http.StatusNotFound, recEmpty.Code)
+}

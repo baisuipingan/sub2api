@@ -279,6 +279,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import { getWorkbenchConfig, getWorkbenchModelOptions, getWorkbenchModelProfiles, updateWorkbenchConfig, type WorkbenchConfig, type WorkbenchModelConfig, type WorkbenchModelOption, type WorkbenchModelProfileCatalog } from '@/api/admin/workbench'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import OfficeStorageSettings from '@/components/admin/workbench/OfficeStorageSettings.vue'
 import WorkbenchExtensionSettings from '@/components/admin/workbench/WorkbenchExtensionSettings.vue'
@@ -564,7 +565,10 @@ async function load() {
   error.value = ''
   void loadProfiles()
   try {
-    const [current, availableGroups] = await Promise.all([getWorkbenchConfig(), adminAPI.groups.getAll()])
+    const [current, availableGroups] = await Promise.all([
+      getWorkbenchConfig(),
+      getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() }),
+    ])
     if (disposed) return
     groups.value = availableGroups
     apply(current)

@@ -1,9 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { announcementsAPI } from '@/api'
+import announcementsAPI, { type AnnouncementCenterTab } from '@/api/announcements'
 import { extractApiErrorCode } from '@/utils/apiError'
 import type { UserAnnouncement } from '@/types'
-import type { AnnouncementCenterTab } from '@/api/announcements'
 
 const THROTTLE_MS = 20 * 60 * 1000
 

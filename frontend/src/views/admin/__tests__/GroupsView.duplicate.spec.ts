@@ -316,6 +316,7 @@ describe('GroupsView duplicate action', () => {
     const editButton = wrapper.findAll('button').find((button) => button.text() === 'common.edit')
     expect(editButton).toBeTruthy()
     await editButton!.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     await wrapper.get('#edit-group-form').trigger('submit')
     await flushPromises()
@@ -340,6 +341,7 @@ describe('GroupsView duplicate action', () => {
     const wrapper = mountView()
     await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === 'common.edit')!.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
 
     expect(wrapper.get<HTMLInputElement>('[data-reasoning-effort="high"]').element.value).toBe('1.5')
@@ -368,6 +370,7 @@ describe('GroupsView duplicate action', () => {
     const wrapper = mountView()
     await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === 'common.edit')!.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
 
     await wrapper.get('[data-reasoning-effort="high"]').setValue('0')
@@ -395,6 +398,7 @@ describe('GroupsView duplicate action', () => {
       await flushPromises()
       const editButton = wrapper.findAll('button').find((button) => button.text() === 'common.edit')!
       await editButton.trigger('click')
+      await vi.dynamicImportSettled()
       await flushPromises()
 
       const toggle = wrapper.get('[data-testid="codex-manifest-toggle"]')

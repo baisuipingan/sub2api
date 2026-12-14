@@ -64,7 +64,14 @@
       :workbench-to="workbenchDestination"
       @navigate="handleMenuItemClick"
     />
-    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :class="{ 'sidebar-nav-workbench': workspace.area === 'workbench' }">
+    <div
+      class="sidebar-nav-wrap"
+      :class="{
+        'can-scroll-up': navCanScrollUp,
+        'can-scroll-down': navCanScrollDown
+      }"
+    >
+    <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :class="{ 'sidebar-nav-workbench': workspace.area === 'workbench' }" @scroll="updateNavScrollFade">
       <!-- Workbench Area: 融合后的单层 AI 工作台侧栏 -->
       <template v-if="workspace.area === 'workbench'">
         <!-- 管理员：收拢在顶部的默认折叠「工作台管理」分组 -->
@@ -85,7 +92,7 @@
                 @focus="prefetchGroupChildren(item)"
                 @click="handleGroupClick(item)"
               >
-                <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                <component :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
                 <span v-if="!sidebarCollapsed" class="sidebar-label sidebar-label-flex">
                   <span class="min-w-0 truncate">{{ item.label }}</span>
                   <ChevronDownIcon
@@ -94,12 +101,12 @@
                   />
                 </span>
               </button>
-              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-[19px] space-y-0.5 border-l border-[var(--oxa-border)] pl-2.5">
+              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-[18px] space-y-1 border-l border-[var(--oxa-border)] pl-2.5">
                 <router-link
                   v-for="child in item.children"
                   :key="child.path"
                   :to="child.path"
-                  class="sidebar-link min-h-[32px] rounded-lg px-2.5 py-1 text-[13px]"
+                  class="sidebar-link min-h-[34px] rounded-[9px] px-2.5 py-1 text-[13px]"
                   :class="{
                     'sidebar-link-active': isActive(child.path),
                     'sidebar-link-pending': isPending(child.path)
@@ -154,22 +161,33 @@
                 @focus="prefetchGroupChildren(item)"
                 @click="handleGroupClick(item)"
               >
-                <component :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+                <component :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
                 <span v-if="!sidebarCollapsed" class="sidebar-label sidebar-label-flex">
                   <span class="min-w-0 truncate">{{ item.label }}</span>
+                  <span
+                    v-if="item.badge && item.badge() > 0 && !isGroupExpanded(item)"
+                    class="ml-auto mr-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white"
+                    :aria-label="t('tickets.unreadCount', { count: item.badge() })"
+                  >{{ formatBadge(item.badge()) }}</span>
                   <ChevronDownIcon
                     class="h-4 w-4 flex-shrink-0 transition-transform duration-200"
                     :class="isGroupExpanded(item) ? 'rotate-180' : ''"
                   />
                 </span>
+                <span
+                  v-else-if="item.badge && item.badge() > 0"
+                  :class="badgeClass"
+                  :aria-label="t('tickets.unreadCount', { count: item.badge() })"
+                >{{ formatBadge(item.badge()) }}</span>
               </button>
               <!-- Children -->
-              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-[19px] space-y-0.5 border-l border-[var(--oxa-border)] pl-2.5">
+              <div v-if="!sidebarCollapsed && isGroupExpanded(item)" class="mb-1 ml-[18px] space-y-1 border-l border-[var(--oxa-border)] pl-2.5">
                 <router-link
                   v-for="child in item.children"
                   :key="child.path"
                   :to="child.path"
-                  class="sidebar-link min-h-[32px] rounded-lg px-2.5 py-1 text-[13px]"
+                  :id="child.path === '/admin/redeem' ? 'sidebar-wallet' : undefined"
+                  class="sidebar-link min-h-[34px] rounded-[9px] px-2.5 py-1 text-[13px]"
                   :class="{
                     'sidebar-link-active': activeNavPath === child.path,
                     'sidebar-link-pending': isPending(child.path)
@@ -180,7 +198,12 @@
                   @click="handleMenuItemClick(child.path)"
                 >
                   <component :is="child.icon" class="h-4 w-4 flex-shrink-0" />
-                  <span>{{ child.label }}</span>
+                  <span class="min-w-0 truncate">{{ child.label }}</span>
+                  <span
+                    v-if="child.badge && child.badge() > 0"
+                    class="ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white"
+                    :aria-label="t('tickets.unreadCount', { count: child.badge() })"
+                  >{{ formatBadge(child.badge()) }}</span>
                 </router-link>
               </div>
             </template>
@@ -210,13 +233,16 @@
               @focus="prefetchRoutePath(item.path)"
               @click="handleMenuItemClick(item.path)"
             >
-              <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-              <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+              <span v-if="item.iconSvg" class="h-[18px] w-[18px] flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+              <component v-else :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
               <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
             </router-link>
           </template>
         </div>
+
+        <!-- 管理员与个人账户之间保持清晰视觉边界 -->
+        <div v-if="personalNavItems.length && !authStore.isSimpleMode" class="sidebar-section-divider" aria-hidden="true" />
 
         <!-- Personal links for the console workspace -->
         <div v-if="personalNavItems.length && !authStore.isSimpleMode" class="sidebar-section">
@@ -244,8 +270,8 @@
             @focus="prefetchRoutePath(item.path)"
             @click="handleMenuItemClick(item.path)"
           >
-            <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-            <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+            <span v-if="item.iconSvg" class="h-[18px] w-[18px] flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+            <component v-else :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
             <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
           </router-link>
@@ -273,14 +299,15 @@
             @focus="prefetchRoutePath(item.path)"
             @click="handleMenuItemClick(item.path)"
           >
-            <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
-            <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
+            <span v-if="item.iconSvg" class="h-[18px] w-[18px] flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
+            <component v-else :is="item.icon" class="h-[18px] w-[18px] flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
             <span v-if="item.badge && item.badge() > 0" :class="badgeClass" :aria-label="t('tickets.unreadCount', { count: item.badge() })">{{ formatBadge(item.badge()) }}</span>
           </router-link>
         </div>
       </template>
     </nav>
+    </div>
 
     <div class="sidebar-foot">
       <div v-if="authStore.user && !sidebarCollapsed" class="sidebar-balance">
@@ -325,18 +352,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useTicketStore } from '@/stores'
+import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import { useOnboardingStore } from '@/stores/onboarding'
+import { useTicketStore } from '@/stores/tickets'
 import { useWorkbenchStore } from '@/stores/workbench'
 import { useWorkspaceNavigationStore } from '@/stores/workspaceNavigation'
 import { workspaceDefault, workspaceKey, workspaceLocation, type WorkspaceArea } from '@/router/workspace'
 import UserAreaSwitcher from './UserAreaSwitcher.vue'
 import AccountMenu from './AccountMenu.vue'
-import WorkbenchSidebarSection from './WorkbenchSidebarSection.vue'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
+
+// 仅在切换到个人工作台时按需加载工作台侧栏区块，避免在普通控制台首屏拖入工作台对话依赖
+const WorkbenchSidebarSection = Object.assign(
+  defineAsyncComponent(() => import('./WorkbenchSidebarSection.vue')),
+  { name: 'WorkbenchSidebarSection' }
+)
 import { formatUSD } from '@/utils/format'
 import { resolveRechargeTarget } from '@/utils/rechargeTarget'
 import { sanitizeSvg } from '@/utils/sanitize'
@@ -370,14 +406,16 @@ interface NavItem {
   featureFlag?: () => boolean | undefined
 }
 
-// applyFeatureFlags 递归过滤掉 featureFlag() === false 的节点（含子节点）。
+// applyFeatureFlags 递归过滤掉 featureFlag() === false 的节点（含子节点），空分组自动隐藏。
 // 使用 `!== false` 宽容语义：undefined（设置未加载）或 true 都视为显示。
 function applyFeatureFlags(items: NavItem[]): NavItem[] {
   const out: NavItem[] = []
   for (const item of items) {
     if (item.featureFlag && item.featureFlag() === false) continue
     if (item.children) {
-      out.push({ ...item, children: applyFeatureFlags(item.children) })
+      const nextChildren = applyFeatureFlags(item.children)
+      if (item.expandOnly && nextChildren.length === 0) continue
+      out.push({ ...item, children: nextChildren })
     } else {
       out.push(item)
     }
@@ -385,7 +423,23 @@ function applyFeatureFlags(items: NavItem[]): NavItem[] {
   return out
 }
 
-const { t } = useI18n()
+// filterSimpleMode 递归剔除简易模式下隐藏的菜单及空折叠分组。
+function filterSimpleMode(items: NavItem[]): NavItem[] {
+  const out: NavItem[] = []
+  for (const item of items) {
+    if (item.hideInSimpleMode) continue
+    if (item.children) {
+      const nextChildren = filterSimpleMode(item.children)
+      if (item.expandOnly && nextChildren.length === 0) continue
+      out.push({ ...item, children: nextChildren })
+    } else {
+      out.push(item)
+    }
+  }
+  return out
+}
+
+const { t, locale } = useI18n()
 const emit = defineEmits<{ personalWorkbenchAccess: [available: boolean] }>()
 
 const route = useRoute()
@@ -409,6 +463,20 @@ const isAdmin = computed(() => authStore.isAdmin)
 const sidebarRef = ref<HTMLElement | null>(null)
 const mobileCloseRef = ref<HTMLButtonElement | null>(null)
 const sidebarNavRef = ref<HTMLElement | null>(null)
+const navCanScrollUp = ref(false)
+const navCanScrollDown = ref(false)
+
+function updateNavScrollFade() {
+  const nav = sidebarNavRef.value
+  if (!nav) {
+    navCanScrollUp.value = false
+    navCanScrollDown.value = false
+    return
+  }
+  const maxScroll = nav.scrollHeight - nav.clientHeight
+  navCanScrollUp.value = nav.scrollTop > 4
+  navCanScrollDown.value = maxScroll > 4 && maxScroll - nav.scrollTop > 4
+}
 const workbenchStatus = computed(() => workbenchStore.status)
 const badgeClass = computed(() => [
   'ml-auto flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold leading-none text-white',
@@ -467,6 +535,7 @@ async function restoreSidebarScroll(key: string) {
     sidebarNavRef.value.scrollTop = workspaceNavigation.scrollPositions[key] ?? 0
   }
   restoringSidebar = false
+  updateNavScrollFade()
 }
 
 // 隔离侧栏滚轮事件：当侧栏内无可纵向滚动区域或已滚到边界时阻止滚动穿透到右侧主页面
@@ -627,10 +696,10 @@ function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem
   return items
 }
 
-// finalizeNav 合并三重过滤：featureFlag 过滤 + simple 模式过滤。
+// finalizeNav 合并过滤：featureFlag 过滤 + simple 模式过滤。
 function finalizeNav(items: NavItem[]): NavItem[] {
   const visible = applyFeatureFlags(items)
-  return authStore.isSimpleMode ? visible.filter(item => !item.hideInSimpleMode) : visible
+  return authStore.isSimpleMode ? filterSimpleMode(visible) : visible
 }
 
 // User navigation items (for regular users)
@@ -640,6 +709,14 @@ const userNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(tru
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
 const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false, workspace.value.area)))
+
+function resolveCustomMenuLabel(item: { label: string; i18n?: Record<string, string> }): string {
+  const i18nMap = item.i18n
+  if (!i18nMap) return item.label
+  const current = String(locale.value || '').toLowerCase()
+  const primary = current.split('-')[0]
+  return i18nMap[current] || (primary && i18nMap[primary]) || item.label
+}
 
 // Custom menu items filtered by visibility
 const customMenuItemsForUser = computed(() => {
@@ -680,47 +757,33 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
     { path: '/admin/ops', label: t('nav.ops'), icon: ChartIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
+    { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
     {
       path: '/admin/channels',
-      label: t('nav.channelManagement'),
+      label: t('nav.channelAndNodes'),
       icon: ChannelIcon,
-      hideInSimpleMode: true,
       expandOnly: true,
       children: [
-        { path: '/admin/channels/pricing', label: t('nav.channelPricing'), icon: PriceTagIcon },
-        { path: '/admin/channels/monitor', label: t('nav.channelMonitor'), icon: SignalIcon, featureFlag: flagChannelMonitor },
+        { path: '/admin/channels/pricing', label: t('nav.channelPricing'), icon: PriceTagIcon, hideInSimpleMode: true },
+        { path: '/admin/channels/monitor', label: t('nav.channelMonitor'), icon: SignalIcon, hideInSimpleMode: true, featureFlag: flagChannelMonitor },
+        { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },
       ],
     },
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
-    { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
-    { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
-    { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
-    { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },
+    { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
     {
-      path: '/admin/security-audit',
-      label: t('nav.securityAudit'),
-      icon: ShieldIcon,
-      expandOnly: true,
-      featureFlag: flagRiskControl,
-      children: [
-        { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: ShieldIcon },
-        { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: ShieldIcon },
-      ],
-    },
-    { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon, hideInSimpleMode: true },
-    { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: GiftIcon, hideInSimpleMode: true },
-    {
-      path: '/admin/affiliates',
-      label: t('nav.affiliateManagement'),
-      icon: UsersIcon,
+      path: '/admin/promotions',
+      label: t('nav.promotionsAndAffiliate'),
+      icon: GiftIcon,
       hideInSimpleMode: true,
       expandOnly: true,
-      featureFlag: flagAffiliate,
       children: [
-        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: UsersIcon },
-        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: OrderIcon },
-        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: CreditCardIcon },
+        { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon },
+        { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: GiftIcon },
+        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: UsersIcon, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: OrderIcon, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: CreditCardIcon, featureFlag: flagAffiliate },
       ],
     },
     {
@@ -736,29 +799,49 @@ function buildAdminNavItems(area: WorkspaceArea): NavItem[] {
         { path: '/admin/orders/plans', label: t('nav.paymentPlans'), icon: CreditCardIcon },
       ],
     },
-    { path: '/admin/usage', label: t('nav.usage'), icon: ChartIcon },
-    { path: '/admin/rawdata', label: t('nav.rawdata'), icon: FolderIcon },
-    { path: '/admin/tickets', label: t('nav.ticketManagement'), icon: TicketSupportIcon, badge: () => ticketStore.adminUnreadCount },
-    { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true }
+    {
+      path: '/admin/messages-tickets',
+      label: t('nav.messagesAndTickets'),
+      icon: TicketSupportIcon,
+      expandOnly: true,
+      badge: () => ticketStore.adminUnreadCount,
+      children: [
+        { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
+        { path: '/admin/tickets', label: t('nav.ticketManagement'), icon: TicketSupportIcon, badge: () => ticketStore.adminUnreadCount },
+      ],
+    },
+    {
+      path: '/admin/data-audit',
+      label: t('nav.dataAndAudit'),
+      icon: ShieldIcon,
+      expandOnly: true,
+      children: [
+        { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: ShieldIcon, featureFlag: flagRiskControl },
+        { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: ShieldIcon, featureFlag: flagRiskControl },
+        { path: '/admin/rawdata', label: t('nav.rawdata'), icon: FolderIcon },
+        { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: ShieldIcon, hideInSimpleMode: true },
+      ],
+    },
+    { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
   ]
 
   const visible = applyFeatureFlags(baseItems)
 
   // 简单模式下，在系统设置前插入 API密钥
   if (authStore.isSimpleMode) {
-    const filtered = visible.filter(item => !item.hideInSimpleMode)
+    const filtered = filterSimpleMode(visible)
     filtered.push({ path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon })
     if (flagMCP()) filtered.push({ path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon })
     filtered.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
     for (const cm of customMenuItemsForAdmin.value) {
-      filtered.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
+      filtered.push({ path: `/custom/${cm.id}`, label: resolveCustomMenuLabel(cm), icon: null, iconSvg: cm.icon_svg })
     }
     return filtered
   }
 
   visible.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
   for (const cm of customMenuItemsForAdmin.value) {
-    visible.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
+    visible.push({ path: `/custom/${cm.id}`, label: resolveCustomMenuLabel(cm), icon: null, iconSvg: cm.icon_svg })
   }
   return visible
 }
@@ -800,7 +883,12 @@ function goToPurchase() {
 }
 
 let previousFocus: HTMLElement | null = null
-let previousOverflow: string | undefined
+
+/** 切换移动端侧栏滚动锁定 class，避免直接覆写 inline overflow 与弹窗锁冲突 */
+function lockBodyScroll(locked: boolean) {
+  if (typeof document === 'undefined') return
+  document.body.classList.toggle('sidebar-open', locked)
+}
 
 function closeMobile(restoreFocus = true) {
   if (!mobileOpen.value) return
@@ -812,14 +900,12 @@ function closeMobile(restoreFocus = true) {
 
 watch(mobileOpen, async (open) => {
   if (!open) {
-    if (previousOverflow !== undefined) document.body.style.overflow = previousOverflow
-    previousOverflow = undefined
+    lockBodyScroll(false)
     return
   }
   if (desktopViewport.value) { closeMobile(false); return }
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  previousOverflow = document.body.style.overflow
-  document.body.style.overflow = 'hidden'
+  lockBodyScroll(true)
   await nextTick()
   if (mobileOpen.value) mobileCloseRef.value?.focus()
 }, { flush: 'sync' })
@@ -889,6 +975,7 @@ function isGroupExpanded(item: NavItem): boolean {
 
 function toggleGroup(item: NavItem) {
   groupExpandOverrides.value.set(item.path, !isGroupExpanded(item))
+  void nextTick(updateNavScrollFade)
 }
 
 /**
@@ -935,35 +1022,34 @@ function prefetchGroupChildren(item: NavItem) {
   }
 }
 
-// 预热优先级权重：高频菜单最先预热，重型低频监控页垫底，避免阻塞首批路由
+// 预热优先级权重：空闲预热仅保留最高频的 Top 6 路由，低频页面依赖悬停/聚焦时按需预加载
 const WARMUP_PRIORITY_WEIGHTS: Record<string, number> = {
   '/admin/dashboard': 1,
   '/admin/accounts': 2,
   '/admin/users': 3,
   '/admin/groups': 4,
   '/admin/usage': 5,
-  '/admin/tickets': 6,
-  '/admin/settings': 7,
-  '/admin/rawdata': 8,
+  '/admin/settings': 6,
   '/dashboard': 11,
   '/keys': 12,
   '/usage': 13,
-  '/tickets': 14,
-  '/available-channels': 15,
-  '/monitor': 16,
-  '/admin/ops': 999
+  '/model-plaza': 14,
+  '/tickets': 15,
+  '/redeem': 16,
 }
 
-// 收集当前控制台可见菜单路径（排除当前页与动态 /custom/ 路由）并按优先级排序用于空闲分批预热
+const MAX_IDLE_WARMUP_PATHS = 6
+
+// 收集当前控制台最高频的可见菜单路径（排除当前页、动态 /custom/ 路由与极重型监控页）用于空闲分批预热
 const warmableSidebarPaths = computed(() => {
   if (workspace.value.area !== 'console' || !authStore.user?.id) return []
-  const paths: string[] = []
+  const candidates = new Set<string>()
   const collect = (items: NavItem[]) => {
     for (const item of items) {
       if (item.children?.length) {
         collect(item.children)
-      } else if (item.path && !item.path.startsWith('/custom/') && item.path !== route.path) {
-        paths.push(item.path)
+      } else if (item.path && !item.path.startsWith('/custom/') && item.path !== route.path && item.path !== '/admin/ops') {
+        candidates.add(item.path)
       }
     }
   }
@@ -973,7 +1059,10 @@ const warmableSidebarPaths = computed(() => {
   } else if (!appStore.backendModeEnabled) {
     collect(userNavItems.value)
   }
-  return paths.sort((a, b) => (WARMUP_PRIORITY_WEIGHTS[a] ?? 100) - (WARMUP_PRIORITY_WEIGHTS[b] ?? 100))
+  return [...candidates]
+    .filter((path) => path in WARMUP_PRIORITY_WEIGHTS)
+    .sort((a, b) => (WARMUP_PRIORITY_WEIGHTS[a] ?? 100) - (WARMUP_PRIORITY_WEIGHTS[b] ?? 100))
+    .slice(0, MAX_IDLE_WARMUP_PATHS)
 })
 
 let warmupTimer: ReturnType<typeof setTimeout> | null = null
@@ -997,13 +1086,17 @@ watch(
   () => scheduleSidebarWarmup()
 )
 
+watch(
+  () => [route.path, adminNavItems.value.length, personalNavItems.value.length, userNavItems.value.length, sidebarCollapsed.value],
+  () => void nextTick(updateNavScrollFade)
+)
+
 onMounted(() => {
   desktopQuery.addEventListener('change', onDesktopViewportChange)
   document.addEventListener('keydown', handleMobileKey)
+  window.addEventListener('resize', updateNavScrollFade)
   void refreshBatchImageAccess()
-  if (isAdmin.value) {
-    adminSettingsStore.fetch()
-  }
+  // adminSettingsStore.fetch() 已由上方 immediate watch(isAdmin) 统一触发，此处不再重复请求
   void restoreSidebarScroll(scrollKey.value)
   scheduleSidebarWarmup()
 })
@@ -1011,12 +1104,14 @@ onMounted(() => {
 onBeforeUnmount(() => {
   desktopQuery.removeEventListener('change', onDesktopViewportChange)
   document.removeEventListener('keydown', handleMobileKey)
+  window.removeEventListener('resize', updateNavScrollFade)
   if (warmupTimer !== null) {
     clearTimeout(warmupTimer)
     warmupTimer = null
   }
   cancelWarmRoutePaths()
   closeMobile(false)
+  lockBodyScroll(false)
   saveSidebarScroll()
 })
 

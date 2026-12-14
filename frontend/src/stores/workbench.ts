@@ -4,12 +4,29 @@ import { workbenchChatApi } from '@/api/workbenchChat'
 import type { ChatStatus } from '@/types/workbenchChat'
 import { useAuthStore } from './auth'
 import { useAppStore } from './app'
-import { acquireSharedNativeWorkspace, type SharedNativeWorkspaceLease } from '@/workbench-native/workspace/shared'
-import { createNativeConversationSync } from '@/workbench-native/workspace/conversationSync'
-import { createNativeProjectCloudSync, type NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
-import { assertWorkbenchAccountToken } from '@/workbench-native/workspace/cloud'
+import type { SharedNativeWorkspaceLease } from '@/workbench-native/workspace/shared'
+import type { NativeProjectCloudSync } from '@/workbench-native/workspace/projectCloudSync'
 import type { NativeSession, NativeWorkspaceProject } from '@/workbench-native/workspace'
 import type { WorkbenchSessionAction } from '@/workbench-native/sessionActions'
+import { generateUUID } from '@/utils/uuid'
+
+// 工作台本地工作区/同步运行时按需加载，避免仅为侧栏探测状态就将重型依赖拉入首屏
+async function loadNativeWorkspaceRuntime() {
+  const [shared, conversationSync, projectCloudSync, cloud] = await Promise.all([
+    import('@/workbench-native/workspace/shared'),
+    import('@/workbench-native/workspace/conversationSync'),
+    import('@/workbench-native/workspace/projectCloudSync'),
+    import('@/workbench-native/workspace/cloud'),
+  ])
+  return {
+    acquireSharedNativeWorkspace: shared.acquireSharedNativeWorkspace,
+    createNativeConversationSync: conversationSync.createNativeConversationSync,
+    createNativeProjectCloudSync: projectCloudSync.createNativeProjectCloudSync,
+    assertWorkbenchAccountToken: cloud.assertWorkbenchAccountToken,
+  }
+}
+
+type NativeConversationSync = Awaited<ReturnType<typeof loadNativeWorkspaceRuntime>>['createNativeConversationSync'] extends (...args: never[]) => infer R ? R : never
 
 /**
  * 当前对话页向共享侧栏提供的会话菜单能力，避免侧栏和对话页维护两套会话状态。
@@ -126,7 +143,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
   let activeLease: SharedNativeWorkspaceLease | undefined
   let activeOwnerId: number | undefined
-  let activeConversationSync: ReturnType<typeof createNativeConversationSync> | undefined
+  let activeConversationSync: NativeConversationSync | undefined
   let activeProjectSync: NativeProjectCloudSync | undefined
   let activeCleanup: (() => void) | undefined
   let historyEpoch = 0
@@ -198,15 +215,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const epoch = historyEpoch
     activeOwnerId = userId
     try {
-      const lease = await acquireSharedNativeWorkspace(userId)
+      const runtime = await loadNativeWorkspaceRuntime()
+      if (epoch !== historyEpoch) return
+      const lease = await runtime.acquireSharedNativeWorkspace(userId)
       if (epoch !== historyEpoch) {
         lease.release()
         return
       }
       activeLease = lease
       const workspace = lease.workspace
-      activeProjectSync = createNativeProjectCloudSync(userId, workspace)
-      activeConversationSync = createNativeConversationSync(userId, workspace)
+      activeProjectSync = runtime.createNativeProjectCloudSync(userId, workspace)
+      activeConversationSync = runtime.createNativeConversationSync(userId, workspace)
 
       const unobserve = workspace.observe(() => {
         void refreshLocalSnapshot(epoch).catch(() => {})
@@ -278,19 +297,20 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
 
   async function refreshProjects(userId: number): Promise<NativeWorkspaceProject[]> {
-    assertWorkbenchAccountToken(userId)
+    const runtime = await loadNativeWorkspaceRuntime()
+    runtime.assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
       const epoch = historyEpoch
       const list = await activeProjectSync.refresh()
       await refreshLocalSnapshot(epoch)
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       return list
     }
-    const lease = await acquireSharedNativeWorkspace(userId)
-    const sync = createNativeProjectCloudSync(userId, lease.workspace)
+    const lease = await runtime.acquireSharedNativeWorkspace(userId)
+    const sync = runtime.createNativeProjectCloudSync(userId, lease.workspace)
     try {
       const list = await sync.refresh()
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       return list
     } finally {
       sync.close()
@@ -305,24 +325,25 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     projectId?: string
   }): Promise<NativeWorkspaceProject> {
     const { userId, name, project, projectId } = input
-    assertWorkbenchAccountToken(userId)
+    const runtime = await loadNativeWorkspaceRuntime()
+    runtime.assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
       const epoch = historyEpoch
       const saved = project
         ? await activeProjectSync.rename(project.id, name, project.cloudRevision)
-        : await activeProjectSync.create(name, projectId ?? crypto.randomUUID())
-      assertWorkbenchAccountToken(userId)
+        : await activeProjectSync.create(name, projectId ?? generateUUID())
+      runtime.assertWorkbenchAccountToken(userId)
       if (epoch === historyEpoch) projects.value = [saved, ...projects.value.filter(item => item.id !== saved.id)]
       return saved
     }
-    const lease = await acquireSharedNativeWorkspace(userId)
-    const sync = createNativeProjectCloudSync(userId, lease.workspace)
+    const lease = await runtime.acquireSharedNativeWorkspace(userId)
+    const sync = runtime.createNativeProjectCloudSync(userId, lease.workspace)
     try {
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       const saved = project
         ? await sync.rename(project.id, name, project.cloudRevision)
-        : await sync.create(name, projectId ?? crypto.randomUUID())
-      assertWorkbenchAccountToken(userId)
+        : await sync.create(name, projectId ?? generateUUID())
+      runtime.assertWorkbenchAccountToken(userId)
       return saved
     } finally {
       sync.close()
@@ -331,20 +352,21 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
 
   async function moveConversationToProject(userId: number, sessionId: string, projectId?: string) {
-    assertWorkbenchAccountToken(userId)
+    const runtime = await loadNativeWorkspaceRuntime()
+    runtime.assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
       const epoch = historyEpoch
       await activeProjectSync.moveConversation(sessionId, projectId)
       await refreshLocalSnapshot(epoch)
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       return
     }
-    const lease = await acquireSharedNativeWorkspace(userId)
-    const sync = createNativeProjectCloudSync(userId, lease.workspace)
+    const lease = await runtime.acquireSharedNativeWorkspace(userId)
+    const sync = runtime.createNativeProjectCloudSync(userId, lease.workspace)
     try {
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       await sync.moveConversation(sessionId, projectId)
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
     } finally {
       sync.close()
       lease.release()
@@ -352,20 +374,21 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   }
 
   async function deleteProject(userId: number, project: NativeWorkspaceProject, keepFiles: boolean): Promise<void> {
-    assertWorkbenchAccountToken(userId)
+    const runtime = await loadNativeWorkspaceRuntime()
+    runtime.assertWorkbenchAccountToken(userId)
     if (activeOwnerId === userId && activeProjectSync && activeLease) {
       const epoch = historyEpoch
       await activeProjectSync.deleteProject(project.id, project.cloudRevision, keepFiles)
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       await refreshLocalSnapshot(epoch)
       return
     }
-    const lease = await acquireSharedNativeWorkspace(userId)
-    const sync = createNativeProjectCloudSync(userId, lease.workspace)
+    const lease = await runtime.acquireSharedNativeWorkspace(userId)
+    const sync = runtime.createNativeProjectCloudSync(userId, lease.workspace)
     try {
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       await sync.deleteProject(project.id, project.cloudRevision, keepFiles)
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
     } finally {
       sync.close()
       lease.release()
@@ -387,7 +410,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     const nextPinned = !isSessionPinned(sessionId)
     pinInflight.add(sessionId)
     try {
-      assertWorkbenchAccountToken(userId)
+      const runtime = await loadNativeWorkspaceRuntime()
+      runtime.assertWorkbenchAccountToken(userId)
       if (chatHost.value?.pinSession) {
         await chatHost.value.pinSession(sessionId, nextPinned)
       } else if (activeOwnerId === userId && activeConversationSync && activeLease) {
@@ -395,17 +419,17 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         await activeConversationSync.pin(sessionId, nextPinned)
         await refreshLocalSnapshot(epoch)
       } else {
-        const lease = await acquireSharedNativeWorkspace(userId)
-        const sync = createNativeConversationSync(userId, lease.workspace)
+        const lease = await runtime.acquireSharedNativeWorkspace(userId)
+        const sync = runtime.createNativeConversationSync(userId, lease.workspace)
         try {
-          assertWorkbenchAccountToken(userId)
+          runtime.assertWorkbenchAccountToken(userId)
           await sync.pin(sessionId, nextPinned)
         } finally {
           sync.close()
           lease.release()
         }
       }
-      assertWorkbenchAccountToken(userId)
+      runtime.assertWorkbenchAccountToken(userId)
       return nextPinned
     } finally {
       pinInflight.delete(sessionId)

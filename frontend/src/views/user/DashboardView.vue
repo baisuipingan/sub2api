@@ -28,6 +28,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'UserDashboardView' })
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'

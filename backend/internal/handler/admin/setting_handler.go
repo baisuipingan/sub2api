@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -249,8 +250,10 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		SiteName:                                               settings.SiteName,
 		SiteLogo:                                               settings.SiteLogo,
 		SiteSubtitle:                                           settings.SiteSubtitle,
+		SiteSubtitleI18n:                                       settings.SiteSubtitleI18n,
 		APIBaseURL:                                             settings.APIBaseURL,
 		ContactInfo:                                            settings.ContactInfo,
+		ContactInfoI18n:                                        settings.ContactInfoI18n,
 		DocURL:                                                 settings.DocURL,
 		HomeContent:                                            settings.HomeContent,
 		CompactHomeEnabled:                                     settings.CompactHomeEnabled,
@@ -465,6 +468,7 @@ func loginAgreementDocumentsToDTO(items []service.LoginAgreementDocument) []dto.
 			ID:        item.ID,
 			Title:     item.Title,
 			ContentMD: item.ContentMD,
+			I18n:      item.I18n,
 		})
 	}
 	return result
@@ -482,6 +486,7 @@ func loginAgreementDocumentsToService(items []dto.LoginAgreementDocument) []serv
 			ID:        strings.TrimSpace(item.ID),
 			Title:     title,
 			ContentMD: content,
+			I18n:      domain.NormalizeLoginAgreementI18n(item.I18n),
 		})
 	}
 	return result

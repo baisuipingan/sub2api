@@ -1204,7 +1204,8 @@
 </template>
 
 <script setup lang="ts">
-	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
+	defineOptions({ name: 'UserKeysView' })
+	import { ref, reactive, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
 	import { useOnboardingStore } from '@/stores/onboarding'
@@ -2016,14 +2017,16 @@ const confirmResetRateLimitFromTable = (row: ApiKey) => {
 // Reset rate limit usage for an API key
 const resetRateLimitUsage = async () => {
   if (!selectedKey.value) return
+  const targetKeyId = selectedKey.value.id
   showResetRateLimitDialog.value = false
   try {
-    await keysAPI.update(selectedKey.value.id, { reset_rate_limit_usage: true })
+    await keysAPI.update(targetKeyId, { reset_rate_limit_usage: true })
     appStore.showSuccess(t('keys.rateLimitResetSuccess'))
     // Refresh key data
     await loadApiKeys()
-    // Update the editing key with fresh data
-    const refreshedKey = apiKeys.value.find(k => k.id === selectedKey.value!.id)
+    // 刷新列表期间选中对象可能被清空，必须先判空再同步引用
+    if (!selectedKey.value || selectedKey.value.id !== targetKeyId) return
+    const refreshedKey = apiKeys.value.find(k => k.id === targetKeyId)
     if (refreshedKey) {
       selectedKey.value = refreshedKey
     }
@@ -2103,11 +2106,33 @@ onMounted(() => {
   loadUserGroupRates()
   loadPublicSettings()
   document.addEventListener('click', closeGroupSelector)
-  resetTimer = setInterval(() => { now.value = new Date() }, 60000)
+  if (!resetTimer) {
+    resetTimer = setInterval(() => { now.value = new Date() }, 60000)
+  }
+})
+
+// KeepAlive 激活/失活时启停倒计时定时器，避免页面切出后后台空转
+onActivated(() => {
+  now.value = new Date()
+  if (!resetTimer) {
+    resetTimer = setInterval(() => { now.value = new Date() }, 60000)
+  }
+})
+
+onDeactivated(() => {
+  if (resetTimer) {
+    clearInterval(resetTimer)
+    resetTimer = null
+  }
 })
 
 onUnmounted(() => {
+  abortController?.abort()
+  abortController = null
   document.removeEventListener('click', closeGroupSelector)
-  if (resetTimer) clearInterval(resetTimer)
+  if (resetTimer) {
+    clearInterval(resetTimer)
+    resetTimer = null
+  }
 })
 </script>

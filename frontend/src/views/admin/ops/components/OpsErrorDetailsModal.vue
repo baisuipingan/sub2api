@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -93,15 +93,21 @@ const sortBy = ref('created_at')
 const sortOrder = ref<'asc' | 'desc'>('desc')
 
 function onSort(nextSortBy: string, nextSortOrder: 'asc' | 'desc') {
-  sortBy.value = nextSortBy
-  sortOrder.value = nextSortOrder
-  page.value = 1
+  clearSearchTimeout()
+  runWithoutFilterWatchers(() => {
+    sortBy.value = nextSortBy
+    sortOrder.value = nextSortOrder
+    page.value = 1
+  })
   void fetchErrorLogs()
 }
+
+let fetchSeq = 0
 
 async function fetchErrorLogs() {
   if (!props.show) return
 
+  const seq = ++fetchSeq
   loading.value = true
   try {
     const params: Record<string, any> = {
@@ -142,25 +148,52 @@ async function fetchErrorLogs() {
     const res = props.errorType === 'upstream'
       ? await opsAPI.listUpstreamErrors(params)
       : await opsAPI.listRequestErrors(params)
+    if (seq !== fetchSeq) return
     rows.value = res.items || []
     total.value = res.total || 0
   } catch (err) {
+    if (seq !== fetchSeq) return
     console.error('[OpsErrorDetailsModal] Failed to fetch error logs', err)
     rows.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (seq === fetchSeq) {
+      loading.value = false
+    }
   }
 }
 
+  // 在批量重设筛选状态时抑制派生 watcher 的重复触发
+  let suppressWatchers = 0
+
+  function runWithoutFilterWatchers(fn: () => void) {
+    suppressWatchers++
+    fn()
+    void nextTick(() => {
+      suppressWatchers = Math.max(0, suppressWatchers - 1)
+    })
+  }
+
+  let searchTimeout: number | null = null
+
+  function clearSearchTimeout() {
+    if (searchTimeout) {
+      window.clearTimeout(searchTimeout)
+      searchTimeout = null
+    }
+  }
+
   function resetFilters() {
-    q.value = ''
-    statusCode.value = null
-    phase.value = props.errorType === 'upstream' ? 'upstream' : ''
-    errorOwner.value = ''
-    viewMode.value = 'errors'
-    page.value = 1
-    fetchErrorLogs()
+    clearSearchTimeout()
+    runWithoutFilterWatchers(() => {
+      q.value = ''
+      statusCode.value = null
+      phase.value = props.errorType === 'upstream' ? 'upstream' : ''
+      errorOwner.value = ''
+      viewMode.value = 'errors'
+      page.value = 1
+    })
+    void fetchErrorLogs()
   }
 
 
@@ -169,38 +202,46 @@ watch(
   (open) => {
     if (!open) return
     if (props.resumeState) return
-    page.value = 1
-    pageSize.value = 10
-    resetFilters()
+    clearSearchTimeout()
+    runWithoutFilterWatchers(() => {
+      page.value = 1
+      pageSize.value = 10
+      q.value = ''
+      statusCode.value = null
+      phase.value = props.errorType === 'upstream' ? 'upstream' : ''
+      errorOwner.value = ''
+      viewMode.value = 'errors'
+    })
+    void fetchErrorLogs()
   }
 )
 
 watch(
   () => [props.timeRange, props.customStartTime, props.customEndTime, props.platform, props.groupId] as const,
   () => {
-    if (!props.show) return
+    if (!props.show || suppressWatchers > 0) return
     page.value = 1
-    fetchErrorLogs()
+    void fetchErrorLogs()
   }
 )
 
 watch(
   () => [page.value, pageSize.value] as const,
   () => {
-    if (!props.show) return
-    fetchErrorLogs()
+    if (!props.show || suppressWatchers > 0) return
+    void fetchErrorLogs()
   }
 )
 
-let searchTimeout: number | null = null
 watch(
   () => q.value,
   () => {
-    if (!props.show) return
-    if (searchTimeout) window.clearTimeout(searchTimeout)
+    if (!props.show || suppressWatchers > 0) return
+    clearSearchTimeout()
     searchTimeout = window.setTimeout(() => {
+      searchTimeout = null
       page.value = 1
-      fetchErrorLogs()
+      void fetchErrorLogs()
     }, 350)
   }
 )
@@ -208,11 +249,15 @@ watch(
 watch(
   () => [statusCode.value, phase.value, errorOwner.value, viewMode.value] as const,
   () => {
-    if (!props.show) return
+    if (!props.show || suppressWatchers > 0) return
     page.value = 1
-    fetchErrorLogs()
+    void fetchErrorLogs()
   }
 )
+
+onUnmounted(() => {
+  clearSearchTimeout()
+})
 </script>
 
 <template>
@@ -294,8 +339,8 @@ watch(
   </BaseDialog>
 </template>
 
-<style>
-.compact-select .select-trigger {
+<style scoped>
+.compact-select :deep(.select-trigger) {
   @apply py-1.5 px-3 text-xs rounded-lg;
 }
 </style>

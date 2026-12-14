@@ -844,6 +844,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import type { AdminUser, UserSubscription, Group, GroupPlatform, SubscriptionType } from '@/types'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { SubscriptionBulkAction, SubscriptionBulkActionResult, BulkAssignSubscriptionResult } from '@/api/admin/subscriptions'
@@ -1180,7 +1181,7 @@ const loadSubscriptions = async () => {
 
 const loadGroups = async () => {
   try {
-    groups.value = await adminAPI.groups.getAll()
+    groups.value = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
   } catch (error) {
     console.error('Error loading groups:', error)
   }

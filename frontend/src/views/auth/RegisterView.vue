@@ -483,6 +483,7 @@ const promoValidation = reactive({
   message: ''
 })
 let promoValidateTimeout: ReturnType<typeof setTimeout> | null = null
+let promoValidateSeq = 0
 
 // Invitation code validation
 const invitationValidating = ref<boolean>(false)
@@ -492,6 +493,8 @@ const invitationValidation = reactive({
   message: ''
 })
 let invitationValidateTimeout: ReturnType<typeof setTimeout> | null = null
+let invitationValidateSeq = 0
+const validationErrorTick = ref(0)
 
 const formData = reactive({
   email: '',
@@ -537,8 +540,8 @@ const registrationActionDisabled = computed(
   () => isLoading.value || !settingsLoaded.value || agreementGateActive.value
 )
 
-watch(validationToastMessage, (value, previousValue) => {
-  if (value && value !== previousValue) {
+watch([validationToastMessage, validationErrorTick], ([value, tick], [previousValue, previousTick]) => {
+  if (value && (value !== previousValue || tick !== previousTick)) {
     appStore.showError(value)
   }
 })
@@ -687,6 +690,13 @@ function rejectLoginAgreement(): void {
 function handlePromoCodeInput(): void {
   const code = formData.promo_code.trim()
 
+  // 清空防抖定时器并递增请求序号，防止输入被清空后旧定时或旧异步响应回写状态
+  if (promoValidateTimeout) {
+    clearTimeout(promoValidateTimeout)
+    promoValidateTimeout = null
+  }
+  promoValidateSeq += 1
+
   // Clear previous validation
   promoValidation.valid = false
   promoValidation.invalid = false
@@ -698,23 +708,22 @@ function handlePromoCodeInput(): void {
     return
   }
 
-  // Debounce validation
-  if (promoValidateTimeout) {
-    clearTimeout(promoValidateTimeout)
-  }
-
   promoValidateTimeout = setTimeout(() => {
+    promoValidateTimeout = null
     validatePromoCodeDebounced(code)
   }, 500)
 }
 
 async function validatePromoCodeDebounced(code: string): Promise<void> {
-  if (!code.trim()) return
+  const normalized = code.trim()
+  if (!normalized) return
 
+  const seq = ++promoValidateSeq
   promoValidating.value = true
 
   try {
-    const result = await validatePromoCode(code)
+    const result = await validatePromoCode(normalized)
+    if (seq !== promoValidateSeq) return
 
     if (result.valid) {
       promoValidation.valid = true
@@ -729,12 +738,15 @@ async function validatePromoCodeDebounced(code: string): Promise<void> {
       promoValidation.message = getPromoErrorMessage(result.error_code)
     }
   } catch (error) {
+    if (seq !== promoValidateSeq) return
     console.error('Failed to validate promo code:', error)
     promoValidation.valid = false
     promoValidation.invalid = true
     promoValidation.message = t('auth.promoCodeInvalid')
   } finally {
-    promoValidating.value = false
+    if (seq === promoValidateSeq) {
+      promoValidating.value = false
+    }
   }
 }
 
@@ -760,6 +772,13 @@ function getPromoErrorMessage(errorCode?: string): string {
 function handleInvitationCodeInput(): void {
   const code = formData.invitation_code.trim()
 
+  // 清空防抖定时器并递增请求序号，避免清空或连续输入后旧响应覆盖当前状态
+  if (invitationValidateTimeout) {
+    clearTimeout(invitationValidateTimeout)
+    invitationValidateTimeout = null
+  }
+  invitationValidateSeq += 1
+
   // Clear previous validation
   invitationValidation.valid = false
   invitationValidation.invalid = false
@@ -767,24 +786,26 @@ function handleInvitationCodeInput(): void {
   errors.invitation_code = ''
 
   if (!code) {
+    invitationValidating.value = false
     return
   }
 
-  // Debounce validation
-  if (invitationValidateTimeout) {
-    clearTimeout(invitationValidateTimeout)
-  }
-
   invitationValidateTimeout = setTimeout(() => {
+    invitationValidateTimeout = null
     validateInvitationCodeDebounced(code)
   }, 500)
 }
 
 async function validateInvitationCodeDebounced(code: string): Promise<void> {
+  const normalized = code.trim()
+  if (!normalized) return
+
+  const seq = ++invitationValidateSeq
   invitationValidating.value = true
 
   try {
-    const result = await validateInvitationCode(code)
+    const result = await validateInvitationCode(normalized)
+    if (seq !== invitationValidateSeq) return
 
     if (result.valid) {
       invitationValidation.valid = true
@@ -796,11 +817,14 @@ async function validateInvitationCodeDebounced(code: string): Promise<void> {
       invitationValidation.message = getInvitationErrorMessage(result.error_code)
     }
   } catch {
+    if (seq !== invitationValidateSeq) return
     invitationValidation.valid = false
     invitationValidation.invalid = true
     invitationValidation.message = t('auth.invitationCodeInvalid')
   } finally {
-    invitationValidating.value = false
+    if (seq === invitationValidateSeq) {
+      invitationValidating.value = false
+    }
   }
 }
 
@@ -981,6 +1005,10 @@ function validateForm(): boolean {
   if (turnstileEnabled.value && !turnstileToken.value) {
     errors.turnstile = t('auth.completeVerification')
     isValid = false
+  }
+
+  if (!isValid) {
+    validationErrorTick.value += 1
   }
 
   return isValid

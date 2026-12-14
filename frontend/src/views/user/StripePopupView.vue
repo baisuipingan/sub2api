@@ -5,7 +5,7 @@
     >
       <!-- Amount + Order ID -->
       <div v-if="amount" class="text-center">
-        <p class="text-3xl font-bold" :style="{ color: methodColor }">¥{{ amount }}</p>
+        <p class="text-3xl font-bold" :style="{ color: methodColor }">{{ formattedAmount }}</p>
         <p v-if="orderId" class="mt-1 text-sm text-gray-500 dark:text-slate-400">
           {{ t('payment.orders.orderId') }}: {{ orderId }}
         </p>
@@ -59,6 +59,7 @@ import { useRoute } from 'vue-router'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'
 import { buildApiUrl } from '@/api/client'
+import { formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
 
 interface StripeWithWechatPay {
   confirmWechatPayPayment(clientSecret: string, options: Record<string, unknown>): Promise<{ error?: { message?: string }; paymentIntent?: { status: string } }>
@@ -76,6 +77,11 @@ const route = useRoute()
 const orderId = String(route.query.order_id || '')
 const method = String(route.query.method || 'alipay')
 const amount = String(route.query.amount || '')
+const currency = normalizePaymentCurrency(typeof route.query.currency === 'string' ? route.query.currency : 'CNY')
+const formattedAmount = computed(() => {
+  const numeric = Number(amount)
+  return Number.isFinite(numeric) ? formatPaymentAmount(numeric, currency) : amount
+})
 
 const methodColor = computed(() => METHOD_COLORS[method] || DEFAULT_METHOD_COLOR)
 
@@ -83,11 +89,22 @@ const error = ref('')
 const success = ref(false)
 const hint = ref(t('payment.stripePopup.redirecting'))
 
+let disposed = false
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let initTimeoutTimer: ReturnType<typeof setTimeout> | null = null
+let closeTimer: ReturnType<typeof setTimeout> | null = null
 let messageHandler: ((event: MessageEvent) => void) | null = null
 
 function closeWindow() { window.close() }
+
+function scheduleCloseWindow() {
+  if (disposed) return
+  if (closeTimer) clearTimeout(closeTimer)
+  closeTimer = setTimeout(() => {
+    closeTimer = null
+    if (!disposed) closeWindow()
+  }, 2000)
+}
 
 function clearInitTimeout() {
   if (initTimeoutTimer) {
@@ -123,7 +140,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+  if (closeTimer) { clearTimeout(closeTimer); closeTimer = null }
   clearInitTimeout()
   if (messageHandler) {
     window.removeEventListener('message', messageHandler)
@@ -139,6 +158,7 @@ async function initStripe(clientSecret: string, publishableKey: string) {
   try {
     const { loadStripe } = await import('@stripe/stripe-js/pure')
     const stripe = await loadStripe(publishableKey)
+    if (disposed) return
     if (!stripe) { error.value = t('payment.stripeLoadFailed'); return }
 
     const returnUrl = window.location.origin + '/payment/result?order_id=' + orderId + '&status=success'
@@ -146,31 +166,40 @@ async function initStripe(clientSecret: string, publishableKey: string) {
     if (method === 'alipay') {
       // Alipay: redirect this popup to Alipay payment page
       const { error: err } = await stripe.confirmAlipayPayment(clientSecret, { return_url: returnUrl })
-      if (err) error.value = err.message || t('payment.result.failed')
+      if (!disposed && err) error.value = err.message || t('payment.result.failed')
     } else if (method === 'wechat_pay') {
       // WeChat: Stripe shows its built-in QR dialog, user scans, promise resolves
       hint.value = t('payment.stripePopup.loadingQr')
       const result = await (stripe as unknown as StripeWithWechatPay).confirmWechatPayPayment(clientSecret, {
         payment_method_options: { wechat_pay: { client: isMobileDevice() ? 'mobile_web' : 'web' } },
       })
+      if (disposed) return
       if (result.error) {
         error.value = result.error.message || t('payment.result.failed')
       } else if (result.paymentIntent?.status === 'succeeded') {
         success.value = true
-        setTimeout(closeWindow, 2000)
+        scheduleCloseWindow()
       } else {
         // Payment not completed (user closed QR dialog)
         startPolling()
       }
     }
   } catch (err: unknown) {
-    error.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.stripeLoadFailed'))
+    if (!disposed) {
+      error.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.stripeLoadFailed'))
+    }
   }
 }
 
 function startPolling() {
+  if (disposed) return
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
   let inFlight = false
   pollTimer = setInterval(async () => {
+    if (disposed) {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+      return
+    }
     // 防重入：接口响应慢于轮询间隔时避免并发重叠请求。
     if (inFlight) return
     inFlight = true
@@ -182,13 +211,16 @@ function startPolling() {
         headers: token ? { Authorization: 'Bearer ' + token } : {},
         credentials: 'include',
       })
-      if (!res.ok) return
+      if (disposed || !res.ok) return
       const data = await res.json()
       const status = data?.data?.status
       if (status === 'COMPLETED' || status === 'PAID') {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
         success.value = true
-        setTimeout(closeWindow, 2000)
+        scheduleCloseWindow()
+      } else if (status === 'EXPIRED' || status === 'CANCELLED' || status === 'FAILED') {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+        error.value = t('payment.result.failed')
       }
     } catch { /* ignore */ } finally {
       inFlight = false

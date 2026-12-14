@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full">
+  <div :class="['w-full', attrs.class]" :style="wrapperStyle">
     <label v-if="label" :for="id" class="input-label mb-1.5 block">
       {{ label }}
       <span v-if="required" class="text-red-500">*</span>
@@ -8,6 +8,7 @@
       <textarea
         :id="id"
         ref="textAreaRef"
+        v-bind="controlAttrs"
         :value="modelValue"
         :disabled="disabled"
         :required="required"
@@ -36,7 +37,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useAttrs, type StyleValue } from 'vue'
+
+defineOptions({ inheritAttrs: false })
 
 interface Props {
   modelValue: string | null | undefined
@@ -64,6 +67,14 @@ const emit = defineEmits<{
   (e: 'blur', event: FocusEvent): void
   (e: 'focus', event: FocusEvent): void
 }>()
+
+const attrs = useAttrs()
+const wrapperStyle = computed(() => attrs.style as StyleValue)
+// 将 class/style 留在外层布局容器，把 maxlength、aria-*、data-* 等交互属性透传到原生 textarea
+const controlAttrs = computed(() => {
+  const { class: _class, style: _style, ...rest } = attrs
+  return rest
+})
 
 const textAreaRef = ref<HTMLTextAreaElement | null>(null)
 const placeholderText = computed(() => props.placeholder || '')

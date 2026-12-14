@@ -1,18 +1,27 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
-import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
-import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
-import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import { useSubscriptionStore } from '@/stores/subscriptions'
+import { useAnnouncementStore } from '@/stores/announcements'
+import { useAdminComplianceStore } from '@/stores/adminCompliance'
+import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useTicketStore } from '@/stores/tickets'
 import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { nativeWorkspaceMarkerPrefix } from '@/workbench-native/workspace/database'
+import { confirmState } from '@/composables/useConfirm'
+
+// 仅在需要弹出公告或管理员合规确认时按需拉取对应组件（及 marked/dompurify 等重依赖）
+const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
+const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
+const GlobalConfirmDialog = defineAsyncComponent(() => import('@/components/common/GlobalConfirmDialog.vue'))
 
 const router = useRouter()
 const route = useRoute()
@@ -142,6 +151,15 @@ watch(
   { immediate: true },
 )
 
+let loginAnnouncementTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearLoginAnnouncementTimer() {
+  if (loginAnnouncementTimer !== null) {
+    clearTimeout(loginAnnouncementTimer)
+    loginAnnouncementTimer = null
+  }
+}
+
 watch(
   () => authStore.isAuthenticated,
   (isAuthenticated, oldValue) => {
@@ -159,9 +177,15 @@ watch(
       }
 
       // Announcements: new login vs page refresh restore
+      clearLoginAnnouncementTimer()
       if (oldValue === false) {
-        // New login: delay 3s then force fetch
-        setTimeout(() => announcementStore.fetchAnnouncements(true), 3000)
+        // 首次登录后延迟 3 秒强制拉取公告，退出或卸载时清理定时器并在回调内复核登录态
+        loginAnnouncementTimer = setTimeout(() => {
+          loginAnnouncementTimer = null
+          if (authStore.isAuthenticated) {
+            announcementStore.fetchAnnouncements(true)
+          }
+        }, 3000)
       } else {
         // Page refresh restore (oldValue was undefined)
         announcementStore.fetchAnnouncements()
@@ -171,6 +195,7 @@ watch(
       document.addEventListener('visibilitychange', onVisibilityChange)
     } else {
       // User logged out: clear data and stop polling
+      clearLoginAnnouncementTimer()
       subscriptionStore.clear()
       announcementStore.reset()
       adminComplianceStore.reset()
@@ -181,13 +206,15 @@ watch(
 )
 
 // Route change trigger (throttled by store)
-router.afterEach(() => {
+const removeAfterEach = router.afterEach(() => {
   if (authStore.isAuthenticated) {
     announcementStore.fetchAnnouncements()
   }
 })
 
 onBeforeUnmount(() => {
+  clearLoginAnnouncementTimer()
+  removeAfterEach()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('admin-compliance-required', onAdminComplianceRequired)
 })
@@ -218,6 +245,9 @@ onMounted(async () => {
   <NavigationProgress />
   <RouterView />
   <Toast />
-  <AnnouncementPopup />
-  <AdminComplianceDialog />
+  <AnnouncementPopup v-if="Boolean(announcementStore.currentPopup)" />
+  <AdminComplianceDialog
+    v-if="authStore.isAuthenticated && authStore.isAdmin && adminComplianceStore.shouldShow"
+  />
+  <GlobalConfirmDialog v-if="confirmState.open" />
 </template>

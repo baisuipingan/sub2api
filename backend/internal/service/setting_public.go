@@ -11,8 +11,26 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
+
+// parseLocalizedStringSetting 从 settings KV 字符串反序列化多语言映射，解析异常时回退 nil。
+func parseLocalizedStringSetting(raw string) domain.LocalizedString {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return nil
+	}
+	var out domain.LocalizedString
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	norm, err := domain.NormalizeLocalizedString(out, 0)
+	if err != nil {
+		return nil
+	}
+	return norm
+}
 
 func normalizeLoginAgreementMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -95,6 +113,7 @@ func normalizeLoginAgreementDocuments(docs []LoginAgreementDocument) []LoginAgre
 			ID:        id,
 			Title:     title,
 			ContentMD: content,
+			I18n:      domain.NormalizeLoginAgreementI18n(doc.I18n),
 		})
 	}
 	return normalized
@@ -183,8 +202,10 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeySiteName,
 		SettingKeySiteLogo,
 		SettingKeySiteSubtitle,
+		SettingKeySiteSubtitleI18n,
 		SettingKeyAPIBaseURL,
 		SettingKeyContactInfo,
+		SettingKeyContactInfoI18n,
 		SettingKeyDocURL,
 		SettingKeyHomeContent,
 		SettingKeyCompactHomeEnabled,
@@ -329,10 +350,12 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaPrefix:                 settings[SettingKeyAliyunCaptchaPrefix],
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
-		SiteLogo:                            settings[SettingKeySiteLogo],
+		SiteLogo:                            ResolvePublicSiteLogoURL(settings[SettingKeySiteLogo]),
 		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
+		SiteSubtitleI18n:                    parseLocalizedStringSetting(settings[SettingKeySiteSubtitleI18n]),
 		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
 		ContactInfo:                         settings[SettingKeyContactInfo],
+		ContactInfoI18n:                     parseLocalizedStringSetting(settings[SettingKeyContactInfoI18n]),
 		DocURL:                              settings[SettingKeyDocURL],
 		HomeContent:                         settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",

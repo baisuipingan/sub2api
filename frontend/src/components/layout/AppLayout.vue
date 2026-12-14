@@ -19,7 +19,9 @@
       <main :class="immersive ? 'workbench-immersive-main' : ['app-main px-4 pb-16 lg:px-8', embeddedTitle ? 'pt-4 lg:pt-0' : 'pt-5']">
         <slot v-if="slots.default" />
         <RouterView v-else v-slot="{ Component, route: childRoute }">
-          <component :is="Component" :key="pageStateKey(childRoute)" />
+          <KeepAlive :key="keepAliveUserScope" :include="KEEP_ALIVE_VIEW_NAMES" :max="6">
+            <component :is="Component" :key="pageStateKey(childRoute)" />
+          </KeepAlive>
         </RouterView>
       </main>
     </div>
@@ -27,10 +29,9 @@
 </template>
 
 <script setup lang="ts">
-import '@/styles/onboarding.css'
 import { computed, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
 import { useOnboardingStore } from '@/stores/onboarding'
@@ -40,11 +41,26 @@ import AppHeader from './AppHeader.vue'
 import MediaRail from './MediaRail.vue'
 import { appShellKey, personalWorkbenchAccessKey, workbenchTopbarTargetKey } from './shell'
 
+// 仅对高频只读/列表控制台页面启用有界缓存（按用户作用域隔离，排除含复杂全局状态或 SSE 流的页面）
+const KEEP_ALIVE_VIEW_NAMES = [
+  'AdminDashboardView',
+  'AdminUsersView',
+  'AdminGroupsView',
+  'AdminUsageView',
+  'AdminTicketsView',
+  'AdminChannelsView',
+  'UserDashboardView',
+  'UserKeysView',
+  'UserUsageView',
+  'UserTicketsView',
+]
+
 const props = defineProps<{ immersive?: boolean }>()
 
 const slots = useSlots()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const keepAliveUserScope = computed(() => String(authStore.user?.id ?? 'guest'))
 const route = useRoute()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)
 const embeddedTitle = computed(() => route.meta.embeddedTitle === true)

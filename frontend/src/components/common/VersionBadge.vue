@@ -1,5 +1,5 @@
 <template>
-  <div class="relative">
+  <div ref="rootRef" class="relative">
     <ForkVersionPanel v-if="isAdmin && isManagedImage" :version="version" />
     <!-- Admin: Full version badge with dropdown -->
     <template v-else-if="isAdmin">
@@ -668,8 +668,18 @@ const appStore = useAppStore()
 
 const isAdmin = computed(() => authStore.isAdmin)
 
+const rootRef = ref<HTMLElement | null>(null)
 const dropdownOpen = ref(false)
 const dropdownRef = ref<HTMLElement | null>(null)
+let countdownInterval: ReturnType<typeof setInterval> | null = null
+let disposed = false
+
+function clearCountdownInterval() {
+  if (countdownInterval !== null) {
+    clearInterval(countdownInterval)
+    countdownInterval = null
+  }
+}
 
 // Use store's cached version state
 const loading = computed(() => appStore.versionLoading)
@@ -867,13 +877,16 @@ async function handleRestart() {
     console.log('Service restarting...')
   }
 
-  // Start countdown
-  const countdownInterval = setInterval(() => {
+  // Start countdown（先清理已有定时器，并在组件卸载时统一清除）
+  clearCountdownInterval()
+  countdownInterval = setInterval(() => {
     restartCountdown.value--
     if (restartCountdown.value <= 0) {
-      clearInterval(countdownInterval)
-      // Try to check if service is back before reload
-      checkServiceAndReload()
+      clearCountdownInterval()
+      if (!disposed) {
+        // Try to check if service is back before reload
+        checkServiceAndReload()
+      }
     }
   }, 1000)
 }
@@ -883,6 +896,7 @@ async function checkServiceAndReload() {
   const retryDelay = 1000
 
   for (let i = 0; i < maxRetries; i++) {
+    if (disposed) return
     try {
       const response = await fetch('/health', {
         method: 'GET',
@@ -903,13 +917,22 @@ async function checkServiceAndReload() {
   }
 
   // After retries, reload anyway
-  window.location.reload()
+  if (!disposed) {
+    window.location.reload()
+  }
 }
 
 function handleClickOutside(event: MouseEvent) {
-  const target = event.target as Node
-  const button = (event.target as Element).closest('button')
-  if (dropdownRef.value && !dropdownRef.value.contains(target) && !button?.contains(target)) {
+  const target = event.target as Node | null
+  if (!dropdownOpen.value || !target) return
+  // 只要点击不在当前组件根容器内即收起菜单，避免被页面任意 button 误判为触发器
+  if (!rootRef.value?.contains(target)) {
+    closeDropdown()
+  }
+}
+
+function handleEscapeKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && dropdownOpen.value) {
     closeDropdown()
   }
 }
@@ -920,10 +943,14 @@ watch(isAdmin, (admin) => {
 
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
+  document.addEventListener('keydown', handleEscapeKey)
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  clearCountdownInterval()
   document.removeEventListener('click', handleClickOutside)
+  document.removeEventListener('keydown', handleEscapeKey)
 })
 </script>
 

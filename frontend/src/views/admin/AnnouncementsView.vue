@@ -52,6 +52,11 @@
             <div class="min-w-0">
               <div class="flex items-center gap-2">
                 <span class="truncate font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <span
+                  v-if="row.i18n?.en?.title"
+                  class="inline-flex shrink-0 items-center rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-300"
+                  :title="row.i18n.en.title"
+                >EN</span>
               </div>
               <div class="mt-1 flex items-center gap-2 text-xs text-gray-500 dark:text-dark-400">
                 <span>#{{ row.id }}</span>
@@ -183,13 +188,31 @@
     >
       <form id="announcement-form" @submit.prevent="handleSave" class="space-y-4">
         <div>
-          <label class="input-label">{{ t('admin.announcements.form.title') }}</label>
-          <input v-model="form.title" type="text" class="input" required />
+          <LocalizedField
+            v-model="form.title"
+            :i18n="form.i18n"
+            field="title"
+            translate-context="announcement_title"
+            :label="t('admin.announcements.form.title')"
+            label-class="input-label mb-0"
+            required
+            @update:i18n="form.i18n = $event"
+          />
         </div>
 
         <div>
-          <label class="input-label">{{ t('admin.announcements.form.content') }}</label>
-          <textarea v-model="form.content" rows="6" class="input" required></textarea>
+          <LocalizedField
+            v-model="form.content"
+            :i18n="form.i18n"
+            field="content"
+            translate-context="announcement_content"
+            multiline
+            rows="6"
+            :label="t('admin.announcements.form.content')"
+            label-class="input-label mb-0"
+            required
+            @update:i18n="form.i18n = $event"
+          />
         </div>
 
         <div>
@@ -279,8 +302,9 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
-import type { AdminGroup, Announcement, AnnouncementDisplayMode, AnnouncementTargeting, CreateAnnouncementRequest, UpdateAnnouncementRequest } from '@/types'
+import type { AdminGroup, Announcement, AnnouncementDisplayMode, AnnouncementI18n, AnnouncementTargeting, CreateAnnouncementRequest, UpdateAnnouncementRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -291,6 +315,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/icons/Icon.vue'
+import LocalizedField from '@/components/common/LocalizedField.vue'
 
 import AnnouncementTargetingEditor from '@/components/admin/announcements/AnnouncementTargetingEditor.vue'
 import AnnouncementReadStatusDialog from '@/components/admin/announcements/AnnouncementReadStatusDialog.vue'
@@ -452,6 +477,7 @@ const isEditing = computed(() => !!editingAnnouncement.value)
 const form = reactive({
   title: '',
   content: '',
+  i18n: {} as AnnouncementI18n,
   status: 'draft' as Announcement['status'],
   notify_mode: 'silent' as Announcement['notify_mode'],
   display_mode: 'timeline' as AnnouncementDisplayMode,
@@ -464,7 +490,7 @@ const subscriptionGroups = ref<AdminGroup[]>([])
 
 async function loadSubscriptionGroups() {
   try {
-    const all = await adminAPI.groups.getAll()
+    const all = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
     subscriptionGroups.value = (all || []).filter((g) => g.subscription_type === 'subscription')
   } catch (error: any) {
     console.error('Error loading groups:', error)
@@ -475,6 +501,7 @@ async function loadSubscriptionGroups() {
 function resetForm() {
   form.title = ''
   form.content = ''
+  form.i18n = {}
   form.status = 'draft'
   form.notify_mode = 'silent'
   form.display_mode = 'timeline'
@@ -486,6 +513,7 @@ function resetForm() {
 function fillFormFromAnnouncement(a: Announcement) {
   form.title = a.title
   form.content = a.content
+  form.i18n = a.i18n ? JSON.parse(JSON.stringify(a.i18n)) : {}
   form.status = a.status
   form.notify_mode = a.notify_mode || 'silent'
   form.display_mode = a.display_mode === 'notice' ? 'notice' : 'timeline'
@@ -494,7 +522,8 @@ function fillFormFromAnnouncement(a: Announcement) {
   form.starts_at_str = a.starts_at ? formatDateTimeLocalInput(Math.floor(new Date(a.starts_at).getTime() / 1000)) : ''
   form.ends_at_str = a.ends_at ? formatDateTimeLocalInput(Math.floor(new Date(a.ends_at).getTime() / 1000)) : ''
 
-  form.targeting = a.targeting ?? { any_of: [] }
+  // 深拷贝定向规则，避免取消编辑污染表格原行，也防止同引用比较导致保存丢改
+  form.targeting = a.targeting ? JSON.parse(JSON.stringify(a.targeting)) : { any_of: [] }
 }
 
 function openCreateDialog() {
@@ -521,6 +550,7 @@ function buildCreatePayload(): CreateAnnouncementRequest {
   return {
     title: form.title,
     content: form.content,
+    i18n: form.i18n,
     status: form.status,
     notify_mode: form.notify_mode,
     display_mode: form.display_mode,
@@ -535,6 +565,9 @@ function buildUpdatePayload(original: Announcement): UpdateAnnouncementRequest {
 
   if (form.title !== original.title) payload.title = form.title
   if (form.content !== original.content) payload.content = form.content
+  if (JSON.stringify(form.i18n ?? {}) !== JSON.stringify(original.i18n ?? {})) {
+    payload.i18n = form.i18n
+  }
   if (form.status !== original.status) payload.status = form.status
   if (form.notify_mode !== (original.notify_mode || 'silent')) payload.notify_mode = form.notify_mode
   if (form.display_mode !== (original.display_mode || 'timeline')) payload.display_mode = form.display_mode

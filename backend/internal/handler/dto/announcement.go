@@ -3,14 +3,16 @@ package dto
 import (
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 type Announcement struct {
-	ID          int64  `json:"id"`
-	Title       string `json:"title"`
-	Content     string `json:"content"`
-	Status      string `json:"status"`
+	ID          int64                   `json:"id"`
+	Title       string                  `json:"title"`
+	Content     string                  `json:"content"`
+	I18n        domain.AnnouncementI18n `json:"i18n,omitempty"`
+	Status      string                  `json:"status"`
 	NotifyMode  string `json:"notify_mode"`
 	DisplayMode string `json:"display_mode"`
 
@@ -50,6 +52,7 @@ func AnnouncementFromService(a *service.Announcement) *Announcement {
 		ID:          a.ID,
 		Title:       a.Title,
 		Content:     a.Content,
+		I18n:        a.I18n,
 		Status:      a.Status,
 		NotifyMode:  a.NotifyMode,
 		DisplayMode: normalizedAnnouncementDisplayMode(a.DisplayMode),
@@ -64,13 +67,19 @@ func AnnouncementFromService(a *service.Announcement) *Announcement {
 }
 
 func UserAnnouncementFromService(a *service.UserAnnouncement) *UserAnnouncement {
+	return UserAnnouncementFromServiceForLocale(a, "")
+}
+
+// UserAnnouncementFromServiceForLocale 按 Accept-Language 返回本地化后的用户公告（不对外输出 i18n 原始表）。
+func UserAnnouncementFromServiceForLocale(a *service.UserAnnouncement, acceptLanguage string) *UserAnnouncement {
 	if a == nil {
 		return nil
 	}
+	title, content := a.Announcement.I18n.Localize(acceptLanguage, a.Announcement.Title, a.Announcement.Content)
 	return &UserAnnouncement{
 		ID:          a.Announcement.ID,
-		Title:       a.Announcement.Title,
-		Content:     a.Announcement.Content,
+		Title:       title,
+		Content:     content,
 		NotifyMode:  a.Announcement.NotifyMode,
 		DisplayMode: normalizedAnnouncementDisplayMode(a.Announcement.DisplayMode),
 		StartsAt:    a.Announcement.StartsAt,
@@ -97,12 +106,17 @@ type AnnouncementCenterSummary struct {
 }
 
 func AnnouncementCenterSummaryFromService(summary *service.AnnouncementCenterSummary) *AnnouncementCenterSummary {
+	return AnnouncementCenterSummaryFromServiceForLocale(summary, "")
+}
+
+// AnnouncementCenterSummaryFromServiceForLocale 返回按 Accept-Language 本地化的公告中心弹窗摘要。
+func AnnouncementCenterSummaryFromServiceForLocale(summary *service.AnnouncementCenterSummary, acceptLanguage string) *AnnouncementCenterSummary {
 	if summary == nil {
 		return nil
 	}
 	popups := make([]UserAnnouncement, 0, len(summary.PopupCandidates))
 	for i := range summary.PopupCandidates {
-		popups = append(popups, *UserAnnouncementFromService(&summary.PopupCandidates[i]))
+		popups = append(popups, *UserAnnouncementFromServiceForLocale(&summary.PopupCandidates[i], acceptLanguage))
 	}
 	return &AnnouncementCenterSummary{NoticeCount: summary.NoticeCount, TimelineCount: summary.TimelineCount, TimelineUnreadCount: summary.TimelineUnreadCount, Snapshot: summary.Snapshot, PopupCandidates: popups}
 }

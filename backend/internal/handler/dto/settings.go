@@ -4,28 +4,31 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // MediaBarItem is one icon on the left contact rail.
 type MediaBarItem struct {
-	ID        string `json:"id"`
-	Icon      string `json:"icon"`
-	Label     string `json:"label"`
-	URL       string `json:"url"`
-	SortOrder int    `json:"sort_order"`
+	ID        string                 `json:"id"`
+	Icon      string                 `json:"icon"`
+	Label     string                 `json:"label"`
+	I18n      domain.LocalizedString `json:"i18n,omitempty"`
+	URL       string                 `json:"url"`
+	SortOrder int                    `json:"sort_order"`
 }
 
 // CustomMenuItem represents a user-configured custom menu entry.
 type CustomMenuItem struct {
-	ID             string `json:"id"`
-	Label          string `json:"label"`
-	IconSVG        string `json:"icon_svg"`
-	URL            string `json:"url"`
-	PageSlug       string `json:"page_slug,omitempty"`
-	Visibility     string `json:"visibility"` // "user" or "admin"
-	SortOrder      int    `json:"sort_order"`
-	HideOpenButton bool   `json:"hide_open_button,omitempty"`
+	ID             string                 `json:"id"`
+	Label          string                 `json:"label"`
+	I18n           domain.LocalizedString `json:"i18n,omitempty"`
+	IconSVG        string                 `json:"icon_svg"`
+	URL            string                 `json:"url"`
+	PageSlug       string                 `json:"page_slug,omitempty"`
+	Visibility     string                 `json:"visibility"` // "user" or "admin"
+	SortOrder      int                    `json:"sort_order"`
+	HideOpenButton bool                   `json:"hide_open_button,omitempty"`
 }
 
 // CustomEndpoint represents an admin-configured API endpoint for quick copy.
@@ -158,11 +161,13 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string `json:"google_oauth_redirect_url"`
 	GoogleOAuthFrontendRedirectURL    string `json:"google_oauth_frontend_redirect_url"`
 
-	SiteName                    string           `json:"site_name"`
-	SiteLogo                    string           `json:"site_logo"`
-	SiteSubtitle                string           `json:"site_subtitle"`
-	APIBaseURL                  string           `json:"api_base_url"`
-	ContactInfo                 string           `json:"contact_info"`
+	SiteName                    string                 `json:"site_name"`
+	SiteLogo                    string                 `json:"site_logo"`
+	SiteSubtitle                string                 `json:"site_subtitle"`
+	SiteSubtitleI18n            domain.LocalizedString `json:"site_subtitle_i18n,omitempty"`
+	APIBaseURL                  string                 `json:"api_base_url"`
+	ContactInfo                 string                 `json:"contact_info"`
+	ContactInfoI18n             domain.LocalizedString `json:"contact_info_i18n,omitempty"`
 	DocURL                      string           `json:"doc_url"`
 	HomeContent                 string           `json:"home_content"`
 	CompactHomeEnabled          bool             `json:"compact_home_enabled"`
@@ -471,9 +476,10 @@ type PublicSettings struct {
 }
 
 type LoginAgreementDocument struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	ContentMD string `json:"content_md"`
+	ID        string                  `json:"id"`
+	Title     string                  `json:"title"`
+	ContentMD string                  `json:"content_md"`
+	I18n      domain.LoginAgreementI18n `json:"i18n,omitempty"`
 }
 
 // OverloadCooldownSettings 529过载冷却配置 DTO
@@ -638,6 +644,34 @@ func PublicMediaBar(enabled bool, raw string) (bool, []MediaBarItem) {
 		return false, []MediaBarItem{}
 	}
 	return true, items
+}
+
+// LocalizeMediaBarItems 按请求语言本地化媒体栏条目标签，并剥离原始 i18n 映射避免冗余输出。
+func LocalizeMediaBarItems(items []MediaBarItem, acceptLanguage string) []MediaBarItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]MediaBarItem, len(items))
+	for i, item := range items {
+		item.Label = item.I18n.Localize(acceptLanguage, item.Label)
+		item.I18n = nil
+		out[i] = item
+	}
+	return out
+}
+
+// LocalizeCustomMenuItems 按请求语言本地化自定义菜单标题，并剥离原始 i18n 映射避免冗余输出。
+func LocalizeCustomMenuItems(items []CustomMenuItem, acceptLanguage string) []CustomMenuItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]CustomMenuItem, len(items))
+	for i, item := range items {
+		item.Label = item.I18n.Localize(acceptLanguage, item.Label)
+		item.I18n = nil
+		out[i] = item
+	}
+	return out
 }
 
 // ParseCustomMenuItems parses a JSON string into a slice of CustomMenuItem.

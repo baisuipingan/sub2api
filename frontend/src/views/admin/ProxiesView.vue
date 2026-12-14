@@ -186,12 +186,11 @@
           <template #cell-location="{ row }">
             <div class="flex flex-col">
               <div class="flex items-center gap-2">
-                <img
+                <span
                   v-if="row.country_code"
-                  :src="flagUrl(row.country_code)"
-                  :alt="row.country || row.country_code"
-                  class="h-4 w-6 rounded-sm"
-                />
+                  class="inline-flex items-center justify-center text-base leading-none"
+                  :title="row.country || row.country_code"
+                >{{ countryCodeToFlag(row.country_code) }}</span>
                 <span v-if="formatLocation(row)" class="text-sm text-gray-700 dark:text-gray-200">
                   {{ formatLocation(row) }}
                 </span>
@@ -977,6 +976,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { getCachedAdminProxies, invalidateCachedAdminProxies } from '@/stores/metadataCache'
 import { adminAPI } from '@/api/admin'
 import type { Proxy, ProxyAccountSummary, ProxyProtocol, ProxyQualityCheckResult } from '@/types'
 import type { Column } from '@/components/common/types'
@@ -1159,7 +1159,10 @@ const editForm = reactive({
 
 const allProxiesForBackup = ref<Proxy[]>([])
 const loadBackupProxyOptions = async () => {
-  allProxiesForBackup.value = await adminAPI.proxies.getAllWithCount()
+  allProxiesForBackup.value = await getCachedAdminProxies({
+    withCount: true,
+    fetcher: () => adminAPI.proxies.getAllWithCount(),
+  })
 }
 const backupProxyOptions = (excludeId?: number) =>
   allProxiesForBackup.value
@@ -1167,6 +1170,15 @@ const backupProxyOptions = (excludeId?: number) =>
     .map(p => ({ label: `${p.name} (${p.host}:${p.port})`, value: p.id }))
 
 let abortController: AbortController | null = null
+let batchAborted = false
+
+/** 将 YYYY-MM-DD 解析为本地零点 Unix 秒时间戳，避免跨时区产生 1 天偏移 */
+const parseLocalDateToUnixSeconds = (dateStr: string): number | null => {
+  const trimmed = dateStr.trim()
+  if (!trimmed) return null
+  const parsed = new Date(`${trimmed}T00:00:00`)
+  return Number.isNaN(parsed.getTime()) ? null : Math.floor(parsed.getTime() / 1000)
+}
 
 const isAbortError = (error: unknown) => {
   if (!error || typeof error !== 'object') return false
@@ -1366,6 +1378,7 @@ const handleBatchCreate = async () => {
   submitting.value = true
   try {
     const result = await adminAPI.proxies.batchCreate(batchParseResult.proxies)
+    invalidateCachedAdminProxies()
     const created = result.created || 0
     const skipped = result.skipped || 0
 
@@ -1407,11 +1420,12 @@ const handleCreateProxy = async () => {
       port: createForm.port,
       username: createForm.username.trim() || null,
       password: createForm.password.trim() || null,
-      expires_at: createForm.expires_at ? Math.floor(new Date(createForm.expires_at).getTime() / 1000) : null,
+      expires_at: parseLocalDateToUnixSeconds(createForm.expires_at),
       fallback_mode: createForm.fallback_mode,
       backup_proxy_id: createForm.fallback_mode === 'proxy' ? createForm.backup_proxy_id : null,
       expiry_warn_days: createForm.expiry_warn_days,
     })
+    invalidateCachedAdminProxies()
     appStore.showSuccess(t('admin.proxies.proxyCreated'))
     closeCreateModal()
     loadProxies()
@@ -1472,7 +1486,7 @@ const handleUpdateProxy = async () => {
       port: editForm.port,
       username: editForm.username.trim(),
       status: editForm.status,
-      expires_at: editForm.expires_at ? Math.floor(new Date(editForm.expires_at).getTime() / 1000) : null,
+      expires_at: parseLocalDateToUnixSeconds(editForm.expires_at),
       fallback_mode: editForm.fallback_mode,
       backup_proxy_id: editForm.fallback_mode === 'proxy' ? editForm.backup_proxy_id : null,
       expiry_warn_days: editForm.expiry_warn_days,
@@ -1484,6 +1498,7 @@ const handleUpdateProxy = async () => {
     }
 
     await adminAPI.proxies.update(editingProxy.value.id, updateData)
+    invalidateCachedAdminProxies()
     appStore.showSuccess(t('admin.proxies.proxyUpdated'))
     closeEditModal()
     loadProxies()
@@ -1569,8 +1584,15 @@ const formatLocation = (proxy: Proxy) => {
   return parts.join(' · ')
 }
 
-const flagUrl = (code: string) =>
-  `https://unpkg.com/flag-icons/flags/4x3/${code.toLowerCase()}.svg`
+/** 将两位 ISO 国家码转为本地 Unicode 国旗符号，避免内网环境外链图片裂图 */
+const countryCodeToFlag = (code: string): string => {
+  const normalized = code.trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(normalized)) return normalized
+  return String.fromCodePoint(
+    normalized.charCodeAt(0) + 127397,
+    normalized.charCodeAt(1) + 127397,
+  )
+}
 
 const startTestingProxy = (proxyId: number) => {
   testingProxyIds.value = new Set([...testingProxyIds.value, proxyId])
@@ -1660,11 +1682,13 @@ const runBatchProxyQualityChecks = async (ids: number[]) => {
 
   const worker = async () => {
     while (index < ids.length) {
+      if (batchAborted) return
       const current = ids[index]
       index++
       startQualityCheckingProxy(current)
       try {
         const result = await adminAPI.proxies.checkProxyQuality(current)
+        if (batchAborted) return
         applyQualityLatencyResult(current, result)
         applyQualityResult(current, result)
         if (result.challenge_count > 0) {
@@ -1840,6 +1864,7 @@ const runBatchProxyTests = async (ids: number[]) => {
 
   const worker = async () => {
     while (index < ids.length) {
+      if (batchAborted) return
       const current = ids[index]
       index++
       await runProxyTest(current, false)
@@ -1853,6 +1878,7 @@ const runBatchProxyTests = async (ids: number[]) => {
 const handleBatchTest = async () => {
   if (batchTesting.value) return
 
+  batchAborted = false
   batchTesting.value = true
   try {
     let ids: number[] = []
@@ -1862,6 +1888,7 @@ const handleBatchTest = async () => {
       const allProxies = await fetchAllProxiesForBatch()
       ids = allProxies.map((proxy) => proxy.id)
     }
+    if (batchAborted) return
 
     if (ids.length === 0) {
       appStore.showInfo(t('admin.proxies.batchTestEmpty'))
@@ -1869,9 +1896,11 @@ const handleBatchTest = async () => {
     }
 
     await runBatchProxyTests(ids)
+    if (batchAborted) return
     appStore.showSuccess(t('admin.proxies.batchTestDone', { count: ids.length }))
     loadProxies()
   } catch (error: any) {
+    if (batchAborted) return
     appStore.showError(error.response?.data?.detail || t('admin.proxies.batchTestFailed'))
     console.error('Error batch testing proxies:', error)
   } finally {
@@ -1882,6 +1911,7 @@ const handleBatchTest = async () => {
 const handleBatchQualityCheck = async () => {
   if (batchQualityChecking.value) return
 
+  batchAborted = false
   batchQualityChecking.value = true
   try {
     let ids: number[] = []
@@ -1891,6 +1921,7 @@ const handleBatchQualityCheck = async () => {
       const allProxies = await fetchAllProxiesForBatch()
       ids = allProxies.map((proxy) => proxy.id)
     }
+    if (batchAborted) return
 
     if (ids.length === 0) {
       appStore.showInfo(t('admin.proxies.batchQualityEmpty'))
@@ -1898,6 +1929,7 @@ const handleBatchQualityCheck = async () => {
     }
 
     const summary = await runBatchProxyQualityChecks(ids)
+    if (batchAborted) return
     appStore.showSuccess(
       t('admin.proxies.batchQualityDone', {
         count: summary.total,
@@ -1909,6 +1941,7 @@ const handleBatchQualityCheck = async () => {
     )
     loadProxies()
   } catch (error: any) {
+    if (batchAborted) return
     appStore.showError(error.response?.data?.detail || t('admin.proxies.batchQualityFailed'))
     console.error('Error batch checking quality:', error)
   } finally {
@@ -1972,6 +2005,7 @@ const confirmDelete = async () => {
 
   try {
     await adminAPI.proxies.delete(deletingProxy.value.id)
+    invalidateCachedAdminProxies()
     appStore.showSuccess(t('admin.proxies.proxyDeleted'))
     showDeleteDialog.value = false
     removeSelectedProxies([deletingProxy.value.id])
@@ -1992,6 +2026,7 @@ const confirmBatchDelete = async () => {
 
   try {
     const result = await adminAPI.proxies.batchDelete(ids)
+    invalidateCachedAdminProxies()
     const deleted = result.deleted_ids?.length || 0
     const skipped = result.skipped?.length || 0
 
@@ -2085,6 +2120,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  batchAborted = true
   clearTimeout(searchTimeout)
   abortController?.abort()
   document.removeEventListener('click', closeCopyMenu)

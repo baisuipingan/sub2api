@@ -36,6 +36,12 @@ func (_c *AnnouncementCreate) SetContent(v string) *AnnouncementCreate {
 	return _c
 }
 
+// SetI18n sets the "i18n" field.
+func (_c *AnnouncementCreate) SetI18n(v domain.AnnouncementI18n) *AnnouncementCreate {
+	_c.mutation.SetI18n(v)
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *AnnouncementCreate) SetStatus(v string) *AnnouncementCreate {
 	_c.mutation.SetStatus(v)
@@ -226,6 +232,10 @@ func (_c *AnnouncementCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *AnnouncementCreate) defaults() {
+	if _, ok := _c.mutation.I18n(); !ok {
+		v := announcement.DefaultI18n
+		_c.mutation.SetI18n(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := announcement.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -265,6 +275,9 @@ func (_c *AnnouncementCreate) check() error {
 		if err := announcement.ContentValidator(v); err != nil {
 			return &ValidationError{Name: "content", err: fmt.Errorf(`ent: validator failed for field "Announcement.content": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.I18n(); !ok {
+		return &ValidationError{Name: "i18n", err: errors.New(`ent: missing required field "Announcement.i18n"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "Announcement.status"`)}
@@ -330,6 +343,10 @@ func (_c *AnnouncementCreate) createSpec() (*Announcement, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.Content(); ok {
 		_spec.SetField(announcement.FieldContent, field.TypeString, value)
 		_node.Content = value
+	}
+	if value, ok := _c.mutation.I18n(); ok {
+		_spec.SetField(announcement.FieldI18n, field.TypeJSON, value)
+		_node.I18n = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(announcement.FieldStatus, field.TypeString, value)
@@ -460,6 +477,18 @@ func (u *AnnouncementUpsert) SetContent(v string) *AnnouncementUpsert {
 // UpdateContent sets the "content" field to the value that was provided on create.
 func (u *AnnouncementUpsert) UpdateContent() *AnnouncementUpsert {
 	u.SetExcluded(announcement.FieldContent)
+	return u
+}
+
+// SetI18n sets the "i18n" field.
+func (u *AnnouncementUpsert) SetI18n(v domain.AnnouncementI18n) *AnnouncementUpsert {
+	u.Set(announcement.FieldI18n, v)
+	return u
+}
+
+// UpdateI18n sets the "i18n" field to the value that was provided on create.
+func (u *AnnouncementUpsert) UpdateI18n() *AnnouncementUpsert {
+	u.SetExcluded(announcement.FieldI18n)
 	return u
 }
 
@@ -683,6 +712,20 @@ func (u *AnnouncementUpsertOne) SetContent(v string) *AnnouncementUpsertOne {
 func (u *AnnouncementUpsertOne) UpdateContent() *AnnouncementUpsertOne {
 	return u.Update(func(s *AnnouncementUpsert) {
 		s.UpdateContent()
+	})
+}
+
+// SetI18n sets the "i18n" field.
+func (u *AnnouncementUpsertOne) SetI18n(v domain.AnnouncementI18n) *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.SetI18n(v)
+	})
+}
+
+// UpdateI18n sets the "i18n" field to the value that was provided on create.
+func (u *AnnouncementUpsertOne) UpdateI18n() *AnnouncementUpsertOne {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.UpdateI18n()
 	})
 }
 
@@ -1097,6 +1140,20 @@ func (u *AnnouncementUpsertBulk) SetContent(v string) *AnnouncementUpsertBulk {
 func (u *AnnouncementUpsertBulk) UpdateContent() *AnnouncementUpsertBulk {
 	return u.Update(func(s *AnnouncementUpsert) {
 		s.UpdateContent()
+	})
+}
+
+// SetI18n sets the "i18n" field.
+func (u *AnnouncementUpsertBulk) SetI18n(v domain.AnnouncementI18n) *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.SetI18n(v)
+	})
+}
+
+// UpdateI18n sets the "i18n" field to the value that was provided on create.
+func (u *AnnouncementUpsertBulk) UpdateI18n() *AnnouncementUpsertBulk {
+	return u.Update(func(s *AnnouncementUpsert) {
+		s.UpdateI18n()
 	})
 }
 

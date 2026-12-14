@@ -42,7 +42,9 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	acceptLanguage := c.GetHeader("Accept-Language")
 	mediaBarEnabled, mediaBarItems := dto.PublicMediaBar(settings.MediaBarEnabled, settings.MediaBarItems)
+	mediaBarItems = dto.LocalizeMediaBarItems(mediaBarItems, acceptLanguage)
 
 	response.Success(c, dto.PublicSettings{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
@@ -59,7 +61,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		LoginAgreementMode:                  settings.LoginAgreementMode,
 		LoginAgreementUpdatedAt:             settings.LoginAgreementUpdatedAt,
 		LoginAgreementRevision:              settings.LoginAgreementRevision,
-		LoginAgreementDocuments:             publicLoginAgreementDocumentsToDTO(settings.LoginAgreementDocuments),
+		LoginAgreementDocuments:             publicLoginAgreementDocumentsToDTO(settings.LoginAgreementDocuments, acceptLanguage),
 		TurnstileEnabled:                    settings.TurnstileEnabled,
 		TurnstileSiteKey:                    settings.TurnstileSiteKey,
 		TencentCaptchaEnabled:               settings.TencentCaptchaEnabled,
@@ -71,9 +73,9 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		AliyunCaptchaRegion:                 settings.AliyunCaptchaRegion,
 		SiteName:                            settings.SiteName,
 		SiteLogo:                            settings.SiteLogo,
-		SiteSubtitle:                        settings.SiteSubtitle,
+		SiteSubtitle:                        settings.SiteSubtitleI18n.Localize(acceptLanguage, settings.SiteSubtitle),
 		APIBaseURL:                          settings.APIBaseURL,
-		ContactInfo:                         settings.ContactInfo,
+		ContactInfo:                         settings.ContactInfoI18n.Localize(acceptLanguage, settings.ContactInfo),
 		DocURL:                              settings.DocURL,
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
@@ -84,7 +86,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		RechargeCustomURL:                   settings.RechargeCustomURL,
 		TableDefaultPageSize:                settings.TableDefaultPageSize,
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
-		CustomMenuItems:                     dto.ParseUserVisibleMenuItems(settings.CustomMenuItems),
+		CustomMenuItems:                     dto.LocalizeCustomMenuItems(dto.ParseUserVisibleMenuItems(settings.CustomMenuItems), acceptLanguage),
 		MediaBarEnabled:                     mediaBarEnabled,
 		MediaBarItems:                       mediaBarItems,
 		CustomEndpoints:                     dto.ParseCustomEndpoints(settings.CustomEndpoints),
@@ -132,6 +134,69 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 	})
 }
 
+// GetPublicSiteLogo 直接输出可公开长期缓存的站点 Logo 图片二进制（从 Base64 配置解码）。
+// GET /api/v1/settings/public/logo/:asset
+func (h *SettingHandler) GetPublicSiteLogo(c *gin.Context) {
+	asset, err := h.settingService.GetPublicSiteLogo(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if asset == nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+
+	expectedAsset := asset.Hash + asset.Ext
+	requestedAsset := strings.TrimPrefix(strings.TrimSpace(c.Param("asset")), "/")
+	if requestedAsset != expectedAsset {
+		// 后台更换新 Logo 后若遇到旧哈希请求，引导跳转最新哈希路径并禁用旧跳转缓存
+		c.Header("Cache-Control", "no-cache")
+		c.Redirect(http.StatusFound, asset.URL)
+		return
+	}
+
+	etag := `"` + asset.Hash + `"`
+	c.Header("ETag", etag)
+	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.Header("X-Content-Type-Options", "nosniff")
+	if asset.ContentType == "image/svg+xml" {
+		// 对内联 SVG 应用最小隔离 CSP，防范浏览器直接打开 SVG 地址触发脚本执行
+		c.Header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	}
+
+	if siteLogoETagMatches(c.GetHeader("If-None-Match"), asset.Hash) {
+		c.Status(http.StatusNotModified)
+		return
+	}
+
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", asset.ContentType)
+		c.Status(http.StatusOK)
+		return
+	}
+
+	c.Data(http.StatusOK, asset.ContentType, asset.Data)
+}
+
+func siteLogoETagMatches(ifNoneMatch, targetHash string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" {
+		return false
+	}
+	for _, candidate := range strings.Split(ifNoneMatch, ",") {
+		token := strings.TrimSpace(candidate)
+		if token == "*" {
+			return true
+		}
+		token = strings.TrimPrefix(token, "W/")
+		token = strings.Trim(token, `"`)
+		if token == targetHash {
+			return true
+		}
+	}
+	return false
+}
+
 // UnsubscribeNotificationEmail handles optional notification email opt-outs.
 // GET /api/v1/settings/email-unsubscribe?token=...
 func (h *SettingHandler) UnsubscribeNotificationEmail(c *gin.Context) {
@@ -153,13 +218,14 @@ func (h *SettingHandler) UnsubscribeNotificationEmail(c *gin.Context) {
 	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(body))
 }
 
-func publicLoginAgreementDocumentsToDTO(items []service.LoginAgreementDocument) []dto.LoginAgreementDocument {
+func publicLoginAgreementDocumentsToDTO(items []service.LoginAgreementDocument, acceptLanguage string) []dto.LoginAgreementDocument {
 	result := make([]dto.LoginAgreementDocument, 0, len(items))
 	for _, item := range items {
+		title, contentMD := item.I18n.Localize(acceptLanguage, item.Title, item.ContentMD)
 		result = append(result, dto.LoginAgreementDocument{
 			ID:        item.ID,
-			Title:     item.Title,
-			ContentMD: item.ContentMD,
+			Title:     title,
+			ContentMD: contentMD,
 		})
 	}
 	return result

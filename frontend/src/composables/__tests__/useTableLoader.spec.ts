@@ -228,6 +228,73 @@ describe('useTableLoader', () => {
       // 第二次请求的结果生效
       expect(fetchFn).toHaveBeenCalledTimes(2)
     })
+
+    it('忽略慢响应返回的过期数据，保留最新请求结果', async () => {
+      let resolveFirst!: (val: any) => void
+      let resolveSecond!: (val: any) => void
+      const fetchFn = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+        .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r }))
+
+      const { items, load } = useTableLoader<{ id: number }, Record<string, never>>({ fetchFn })
+
+      const p1 = load()
+      const p2 = load()
+
+      resolveSecond({ items: [{ id: 2 }], total: 1, page: 1, page_size: 20, pages: 1 })
+      await p2
+      expect(items.value).toEqual([{ id: 2 }])
+
+      resolveFirst({ items: [{ id: 1 }], total: 1, page: 1, page_size: 20, pages: 1 })
+      await p1
+      expect(items.value).toEqual([{ id: 2 }])
+    })
+
+    it('显式调用 reload 会取消待执行的 debouncedReload', async () => {
+      const fetchFn = vi.fn().mockResolvedValue({
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 20,
+        pages: 0
+      })
+      const { reload, debouncedReload } = useTableLoader({ fetchFn, debounceMs: 300 })
+
+      void debouncedReload()
+      await reload()
+      vi.advanceTimersByTime(500)
+
+      expect(fetchFn).toHaveBeenCalledTimes(1)
+    })
+
+    it('refreshSilently 在不触发 loading 且保留现有数据的前提下静默刷新', async () => {
+      let resolveSecond!: (val: any) => void
+      const fetchFn = vi
+        .fn()
+        .mockResolvedValueOnce({
+          items: [{ id: 1 }],
+          total: 1,
+          page: 1,
+          page_size: 20,
+          pages: 1
+        })
+        .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r }))
+
+      const { items, loading, load, refreshSilently } = useTableLoader<{ id: number }, Record<string, never>>({ fetchFn })
+      await load()
+      expect(items.value).toEqual([{ id: 1 }])
+      expect(loading.value).toBe(false)
+
+      const p = refreshSilently()
+      expect(loading.value).toBe(false)
+      expect(items.value).toEqual([{ id: 1 }])
+
+      resolveSecond({ items: [{ id: 2 }], total: 1, page: 1, page_size: 20, pages: 1 })
+      await p
+      expect(items.value).toEqual([{ id: 2 }])
+      expect(loading.value).toBe(false)
+    })
   })
 
   // --- 错误处理 ---

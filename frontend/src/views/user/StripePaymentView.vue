@@ -281,18 +281,41 @@ async function handleGenericPay() {
 }
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollInFlight = false
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
 
 function startPolling() {
   const orderId = Number(route.query.order_id)
   if (!orderId || disposed) return
+  stopPolling()
   pollTimer = setInterval(async () => {
-    const o = await paymentStore.pollOrderStatus(orderId)
-    if (!o) return
-    if (o.status === 'COMPLETED' || o.status === 'PAID') {
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-      stripeSuccess.value = true
-      wechatQrUrl.value = ''
-      scheduleClose()
+    if (disposed) {
+      stopPolling()
+      return
+    }
+    if (pollInFlight) return
+    pollInFlight = true
+    try {
+      const o = await paymentStore.pollOrderStatus(orderId)
+      if (disposed || !o) return
+      if (o.status === 'COMPLETED' || o.status === 'PAID') {
+        stopPolling()
+        stripeSuccess.value = true
+        wechatQrUrl.value = ''
+        scheduleClose()
+      } else if (o.status === 'EXPIRED' || o.status === 'CANCELLED' || o.status === 'FAILED') {
+        stopPolling()
+        wechatQrUrl.value = ''
+        stripeError.value = t('payment.result.failed')
+      }
+    } finally {
+      pollInFlight = false
     }
   }, 3000)
 }

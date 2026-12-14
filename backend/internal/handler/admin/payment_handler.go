@@ -5,6 +5,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -306,9 +307,10 @@ type AdminSubscriptionPlanResult struct {
 	Currency        string    `json:"currency,omitempty"`
 	ValidityDays    int       `json:"validity_days"`
 	ValidityUnit    string    `json:"validity_unit"`
-	Features        string    `json:"features"`
-	ProductName     string    `json:"product_name"`
-	ForSale         bool      `json:"for_sale"`
+	Features        string                      `json:"features"`
+	ProductName     string                      `json:"product_name"`
+	I18n            domain.SubscriptionPlanI18n `json:"i18n,omitempty"`
+	ForSale         bool                        `json:"for_sale"`
 	SortOrder       int       `json:"sort_order"`
 	CreatedAt       time.Time `json:"created_at,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at,omitempty"`
@@ -340,6 +342,7 @@ func adminSubscriptionPlansForResponse(plans []*dbent.SubscriptionPlan, groupInf
 			ValidityUnit:    p.ValidityUnit,
 			Features:        p.Features,
 			ProductName:     p.ProductName,
+			I18n:            p.I18n,
 			ForSale:         p.ForSale,
 			SortOrder:       p.SortOrder,
 			CreatedAt:       p.CreatedAt,

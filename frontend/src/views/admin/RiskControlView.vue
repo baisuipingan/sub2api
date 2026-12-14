@@ -1174,6 +1174,8 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import RiskControlExcludedAccountsSelector from '@/components/admin/RiskControlExcludedAccountsSelector.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups, getCachedAdminProxies } from '@/stores/metadataCache'
+import { useConfirm } from '@/composables/useConfirm'
 import type {
   ContentModerationAPIKeyLoad,
   ContentModerationAPIKeyStatus,
@@ -1192,6 +1194,8 @@ import type {
 } from '@/api/admin/riskControl'
 import type { AdminGroup, Proxy, SelectOption } from '@/types'
 import { useAppStore } from '@/stores/app'
+
+const { confirm } = useConfirm()
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime as formatDateTimeValue } from '@/utils/format'
 
@@ -1873,10 +1877,10 @@ async function loadAll() {
   try {
     const [config, groupItems, runtimeStatus, proxyItems] = await Promise.all([
       adminAPI.riskControl.getConfig(),
-      adminAPI.groups.getAll(),
+      getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() }),
       adminAPI.riskControl.getStatus(),
       // 代理列表加载失败不阻塞风控页面（仅影响下拉可选项）
-      adminAPI.proxies.getAll().catch(() => [] as Proxy[]),
+      getCachedAdminProxies({ fetcher: () => adminAPI.proxies.getAll() }).catch(() => [] as Proxy[]),
     ])
     applyConfig(config)
     groups.value = groupItems
@@ -1894,21 +1898,28 @@ async function loadAll() {
   }
 }
 
+let statusLoadSeq = 0
+
 async function loadStatus(silent = true) {
+  const seq = ++statusLoadSeq
   statusLoading.value = true
   try {
     const runtimeStatus = await adminAPI.riskControl.getStatus()
+    if (seq !== statusLoadSeq) return
     status.value = runtimeStatus
     if ((runtimeStatus.engine ?? 'openai') === configForm.engine && Array.isArray(runtimeStatus.api_key_statuses)) {
       configForm.api_key_statuses = [...runtimeStatus.api_key_statuses]
       prunePendingDeleteAPIKeyHashes()
     }
   } catch (err: unknown) {
+    if (seq !== statusLoadSeq) return
     if (!silent) {
       appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.statusFailed')))
     }
   } finally {
-    statusLoading.value = false
+    if (seq === statusLoadSeq) {
+      statusLoading.value = false
+    }
   }
 }
 
@@ -2057,7 +2068,7 @@ async function deleteFlaggedHash() {
 
 async function clearFlaggedHashes() {
   if (hashActionLoading.value) return
-  const confirmed = window.confirm(t('admin.riskControl.clearFlaggedHashesConfirm'))
+  const confirmed = await confirm({ message: t('admin.riskControl.clearFlaggedHashesConfirm'), danger: true })
   if (!confirmed) return
   hashActionLoading.value = true
   try {
@@ -2500,7 +2511,9 @@ function formatNumber(value: number): string {
 onMounted(() => {
   void loadAll()
   statusTimer = window.setInterval(() => {
-    void loadStatus(true)
+    if (document.visibilityState === 'visible') {
+      void loadStatus(true)
+    }
   }, 15000)
 })
 

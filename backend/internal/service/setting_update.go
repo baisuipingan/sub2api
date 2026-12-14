@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -339,8 +340,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySiteName] = settings.SiteName
 	updates[SettingKeySiteLogo] = settings.SiteLogo
 	updates[SettingKeySiteSubtitle] = settings.SiteSubtitle
+	updates[SettingKeySiteSubtitleI18n] = marshalLocalizedStringSetting(settings.SiteSubtitleI18n)
 	updates[SettingKeyAPIBaseURL] = settings.APIBaseURL
 	updates[SettingKeyContactInfo] = settings.ContactInfo
+	updates[SettingKeyContactInfoI18n] = marshalLocalizedStringSetting(settings.ContactInfoI18n)
 	updates[SettingKeyDocURL] = settings.DocURL
 	updates[SettingKeyHomeContent] = settings.HomeContent
 	updates[SettingKeyCompactHomeEnabled] = strconv.FormatBool(settings.CompactHomeEnabled)
@@ -864,4 +867,17 @@ func (s *SettingService) validateDefaultSubscriptionGroups(ctx context.Context, 
 	}
 
 	return nil
+}
+
+// marshalLocalizedStringSetting 将多语言映射序列化为 JSON 字符串，空映射统一存为空串以兼容旧键值检查。
+func marshalLocalizedStringSetting(m domain.LocalizedString) string {
+	norm, err := domain.NormalizeLocalizedString(m, 0)
+	if err != nil || len(norm) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }

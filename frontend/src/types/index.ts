@@ -185,10 +185,14 @@ export interface SendVerifyCodeResponse {
   countdown: number
 }
 
+/** 单字段多语言译文映射，键为语言代码（如 "en"、"zh"） */
+export type LocalizedString = Record<string, string>
+
 export interface MediaBarItem {
   id: string
   icon: string
   label: string
+  i18n?: LocalizedString
   url: string
   sort_order: number
 }
@@ -196,6 +200,7 @@ export interface MediaBarItem {
 export interface CustomMenuItem {
   id: string
   label: string
+  i18n?: LocalizedString
   icon_svg: string
   url: string
   page_slug?: string
@@ -210,10 +215,18 @@ export interface CustomEndpoint {
   description: string
 }
 
+export interface LoginAgreementLocaleText {
+  title?: string
+  content_md?: string
+}
+
+export type LoginAgreementI18n = Record<string, LoginAgreementLocaleText>
+
 export interface LoginAgreementDocument {
   id: string
   title: string
   content_md: string
+  i18n?: LoginAgreementI18n
 }
 
 export interface PublicSettings {
@@ -371,10 +384,18 @@ export interface AnnouncementTargeting {
   any_of?: AnnouncementConditionGroup[]
 }
 
+export interface AnnouncementLocaleText {
+  title?: string
+  content?: string
+}
+
+export type AnnouncementI18n = Record<string, AnnouncementLocaleText>
+
 export interface Announcement {
   id: number
   title: string
   content: string
+  i18n?: AnnouncementI18n
   status: AnnouncementStatus
   notify_mode: AnnouncementNotifyMode
   /** Older responses without a location belong to the timeline. */
@@ -404,6 +425,7 @@ export interface UserAnnouncement {
 export interface CreateAnnouncementRequest {
   title: string
   content: string
+  i18n?: AnnouncementI18n
   status?: AnnouncementStatus
   notify_mode?: AnnouncementNotifyMode
   display_mode?: AnnouncementDisplayMode
@@ -415,6 +437,7 @@ export interface CreateAnnouncementRequest {
 export interface UpdateAnnouncementRequest {
   title?: string
   content?: string
+  i18n?: AnnouncementI18n
   status?: AnnouncementStatus
   notify_mode?: AnnouncementNotifyMode
   display_mode?: AnnouncementDisplayMode

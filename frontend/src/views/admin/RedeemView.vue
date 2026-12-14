@@ -17,13 +17,13 @@
             v-model="filters.type"
             :options="filterTypeOptions"
             class="w-36"
-            @change="loadCodes"
+            @change="handleFilterChange"
           />
           <Select
             v-model="filters.status"
             :options="filterStatusOptions"
             class="w-36"
-            @change="loadCodes"
+            @change="handleFilterChange"
           />
 
           <!-- Right: Action buttons -->
@@ -618,6 +618,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import {
   formatDateTime,
   getBrowserTimeZone,
@@ -864,12 +865,20 @@ const buildRedeemQueryFilters = () => ({
   sort_order: sortState.sort_order
 })
 
+const handleFilterChange = () => {
+  pagination.page = 1
+  loadCodes()
+}
+
+let codesLoadSeq = 0
+
 const loadCodes = async () => {
   if (abortController) {
     abortController.abort()
   }
   const currentController = new AbortController()
   abortController = currentController
+  const seq = ++codesLoadSeq
   loading.value = true
   try {
     const response = await adminAPI.redeem.list(
@@ -880,7 +889,7 @@ const loadCodes = async () => {
         signal: currentController.signal
       }
     )
-    if (currentController.signal.aborted) {
+    if (currentController.signal.aborted || seq !== codesLoadSeq) {
       return
     }
     codes.value = response.items
@@ -1116,19 +1125,37 @@ const confirmDelete = async () => {
 }
 
 const confirmDeleteUnused = async () => {
+  const PAGE_SIZE = 1000
+  const MAX_BATCH_ROUNDS = 50
+  let totalDeleted = 0
+  let rounds = 0
   try {
-    // Get all unused codes and delete them
-    const unusedCodesResponse = await adminAPI.redeem.list(1, 1000, { status: 'unused' })
-    const unusedCodeIds = unusedCodesResponse.items.map((code) => code.id)
+    // 循环分页批量清理所有未使用兑换码（防止超过单页 1000 条上限时静默遗漏）
+    while (rounds < MAX_BATCH_ROUNDS) {
+      rounds += 1
+      const unusedCodesResponse = await adminAPI.redeem.list(1, PAGE_SIZE, { status: 'unused' })
+      const unusedCodeIds = (unusedCodesResponse.items || []).map((code) => code.id)
 
-    if (unusedCodeIds.length === 0) {
-      appStore.showInfo(t('admin.redeem.noUnusedCodes'))
-      showDeleteUnusedDialog.value = false
-      return
+      if (unusedCodeIds.length === 0) {
+        if (totalDeleted === 0) {
+          appStore.showInfo(t('admin.redeem.noUnusedCodes'))
+          showDeleteUnusedDialog.value = false
+          return
+        }
+        break
+      }
+
+      const result = await adminAPI.redeem.batchDelete(unusedCodeIds)
+      const deleted = Number(result.deleted) || 0
+      totalDeleted += deleted
+
+      // 若本次已不足一页或后端未继续删除，停止循环避免无限轮询
+      if (unusedCodeIds.length < PAGE_SIZE || deleted === 0) {
+        break
+      }
     }
 
-    const result = await adminAPI.redeem.batchDelete(unusedCodeIds)
-    appStore.showSuccess(t('admin.redeem.codesDeleted', { count: result.deleted }))
+    appStore.showSuccess(t('admin.redeem.codesDeleted', { count: totalDeleted }))
     showDeleteUnusedDialog.value = false
     loadCodes()
   } catch (error: any) {
@@ -1177,7 +1204,7 @@ const handleBatchUpdate = async () => {
 // 加载订阅类型分组
 const loadSubscriptionGroups = async () => {
   try {
-    const groups = await adminAPI.groups.getAll()
+    const groups = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
     subscriptionGroups.value = groups
   } catch (error) {
     console.error('Error loading subscription groups:', error)

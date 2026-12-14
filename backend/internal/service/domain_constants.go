@@ -394,8 +394,11 @@ const (
 	SettingKeySiteName                    = "site_name"                     // 网站名称
 	SettingKeySiteLogo                    = "site_logo"                     // 网站Logo (base64)
 	SettingKeySiteSubtitle                = "site_subtitle"                 // 网站副标题
+	SettingKeySiteSubtitleI18n            = "site_subtitle_i18n"            // 网站副标题多语言映射 JSON
 	SettingKeyAPIBaseURL                  = "api_base_url"                  // API端点地址（用于客户端配置和导入）
 	SettingKeyContactInfo                 = "contact_info"                  // 客服联系方式
+	SettingKeyContactInfoI18n             = "contact_info_i18n"             // 客服联系方式多语言映射 JSON
+	SettingKeyAdminAITranslateConfig      = "admin_ai_translate_config"     // 管理后台站内内容 AI 翻译助手配置 JSON
 	SettingKeyDocURL                      = "doc_url"                       // 文档链接
 	SettingKeyHomeContent                 = "home_content"                  // 首页内容（支持 Markdown/HTML，或 URL 作为 iframe src）
 	SettingKeyCompactHomeEnabled          = "compact_home_enabled"          // 是否启用内置简洁首页

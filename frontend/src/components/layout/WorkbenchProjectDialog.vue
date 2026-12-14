@@ -32,6 +32,7 @@ import { ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { useWorkbenchStore } from '@/stores/workbench'
+import { generateUUID } from '@/utils/uuid'
 import type { NativeWorkspaceProject } from '@/workbench-native/workspace'
 
 const { t } = useI18n()
@@ -39,7 +40,7 @@ const props = defineProps<{ userId: number; project?: NativeWorkspaceProject }>(
 const emit = defineEmits<{ close: []; saved: [project: NativeWorkspaceProject] }>()
 const workbenchStore = useWorkbenchStore()
 const formId = useId()
-const projectId = crypto.randomUUID()
+const projectId = generateUUID()
 const name = ref(props.project?.name ?? '')
 const busy = ref(false)
 const error = ref('')

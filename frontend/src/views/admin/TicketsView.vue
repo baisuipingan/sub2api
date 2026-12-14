@@ -116,6 +116,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AdminTicketsView' })
 /**
  * 管理端工单管理
  *
@@ -136,6 +137,7 @@ import StatusBadge from '@/components/tickets/TicketStatusBadge.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useTicketStore } from '@/stores/tickets'
+import { useConfirm } from '@/composables/useConfirm'
 import {
   adminDeleteTicket,
   getTicketAttachmentStatus,
@@ -152,6 +154,7 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const ticketStore = useTicketStore()
+const { confirm } = useConfirm()
 
 const tickets = ref<Ticket[]>([])
 const loading = ref(false)
@@ -275,7 +278,7 @@ function closeDetail() {
 async function removeTicket() {
   const currentDetail = detail.value
   if (!currentDetail || deleting.value || replying.value || replyPreparing.value || updating.value) return
-  if (typeof window !== 'undefined' && !window.confirm(t('tickets.deleteConfirm'))) return
+  if (!(await confirm({ message: t('tickets.deleteConfirm'), danger: true }))) return
   const id = currentDetail.ticket.id
   const viewerId = authStore.user?.id
   deleting.value = true

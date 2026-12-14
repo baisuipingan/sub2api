@@ -122,6 +122,15 @@ export interface PaymentOrder {
 
 // ==================== Plans & Channels ====================
 
+export interface SubscriptionPlanLocaleText {
+  name?: string
+  description?: string
+  features?: string
+  product_name?: string
+}
+
+export type SubscriptionPlanI18n = Record<string, SubscriptionPlanLocaleText>
+
 export interface SubscriptionPlan {
   id: number
   group_id: number
@@ -138,6 +147,7 @@ export interface SubscriptionPlan {
   supported_model_scopes?: string[]
   name: string
   description: string
+  i18n?: SubscriptionPlanI18n
   price: number
   original_price?: number
   /** Display-only ISO 4217 currency label (e.g. "NZD"); empty means no label */

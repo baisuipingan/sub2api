@@ -43,9 +43,10 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 		return
 	}
 
+	acceptLanguage := c.GetHeader("Accept-Language")
 	out := make([]dto.UserAnnouncement, 0, len(items))
 	for i := range items {
-		out = append(out, *dto.UserAnnouncementFromService(&items[i]))
+		out = append(out, *dto.UserAnnouncementFromServiceForLocale(&items[i], acceptLanguage))
 	}
 	response.Success(c, out)
 }
@@ -86,7 +87,7 @@ func (h *AnnouncementHandler) Summary(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	response.Success(c, dto.AnnouncementCenterSummaryFromService(result))
+	response.Success(c, dto.AnnouncementCenterSummaryFromServiceForLocale(result, c.GetHeader("Accept-Language")))
 }
 
 func (h *AnnouncementHandler) Center(c *gin.Context) {
@@ -106,9 +107,10 @@ func (h *AnnouncementHandler) Center(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	acceptLanguage := c.GetHeader("Accept-Language")
 	out := make([]dto.UserAnnouncement, 0, len(items))
 	for i := range items {
-		out = append(out, *dto.UserAnnouncementFromService(&items[i]))
+		out = append(out, *dto.UserAnnouncementFromServiceForLocale(&items[i], acceptLanguage))
 	}
 	c.Header("Cache-Control", "no-store")
 	response.Paginated(c, out, result.Total, page, pageSize)
@@ -149,7 +151,7 @@ func (h *AnnouncementHandler) Get(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	response.Success(c, dto.UserAnnouncementFromService(item))
+	response.Success(c, dto.UserAnnouncementFromServiceForLocale(item, c.GetHeader("Accept-Language")))
 }
 
 func (h *AnnouncementHandler) MarkAllRead(c *gin.Context) {
@@ -173,7 +175,7 @@ func (h *AnnouncementHandler) MarkAllRead(c *gin.Context) {
 	}
 	middleware2.SetAuditExtra(c, map[string]any{"result": "success", "matched_count": len(result.MarkedIDs)})
 	c.Header("Cache-Control", "no-store")
-	response.Success(c, gin.H{"marked_ids": result.MarkedIDs, "summary": dto.AnnouncementCenterSummaryFromService(&result.Summary)})
+	response.Success(c, gin.H{"marked_ids": result.MarkedIDs, "summary": dto.AnnouncementCenterSummaryFromServiceForLocale(&result.Summary, c.GetHeader("Accept-Language"))})
 }
 
 func parseBoolQuery(v string) bool {

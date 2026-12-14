@@ -7,6 +7,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import { adminAPI } from '@/api'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import { opsAPI } from '@/api/admin/ops'
 import type { AlertRule, MetricType, Operator } from '../types'
 import type { OpsSeverity } from '@/api/admin/ops'
@@ -77,7 +78,7 @@ const groupOptionsBase = ref<SelectOption[]>([])
 
 async function loadGroups() {
   try {
-    const list = await adminAPI.groups.getAll()
+    const list = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
     groupOptionsBase.value = list.map((g) => ({ value: g.id, label: g.name }))
   } catch (err) {
     console.error('[OpsAlertRulesCard] Failed to load groups', err)

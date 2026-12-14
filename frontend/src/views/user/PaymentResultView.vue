@@ -146,6 +146,8 @@ const STATUS_REFRESH_MAX_ATTEMPTS = 15
 
 let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let userBalanceRefreshStarted = false
+let disposed = false
+let refreshInFlight = false
 const refreshAttempts = ref(0)
 
 /** 充值金额 = pay_amount / (1 + fee_rate/100)，fee_rate=0 时等于 pay_amount */
@@ -347,19 +349,26 @@ function clearRecoverySnapshotForTerminalStatus(status: string | null | undefine
 
 function scheduleStatusRefresh(refreshOrder: (() => Promise<ResolvedOrder | null>) | null): void {
   clearStatusRefreshTimer()
-  if (!refreshOrder || !isPending.value || refreshAttempts.value >= STATUS_REFRESH_MAX_ATTEMPTS) {
+  if (disposed || !refreshOrder || !isPending.value || refreshAttempts.value >= STATUS_REFRESH_MAX_ATTEMPTS) {
     return
   }
 
   statusRefreshTimer = setTimeout(async () => {
+    if (disposed || refreshInFlight) return
+    refreshInFlight = true
     refreshAttempts.value += 1
-    const refreshedOrder = await refreshOrder()
-    if (refreshedOrder) {
-      setResolvedOrder(refreshedOrder)
-      clearRecoverySnapshotForTerminalStatus(refreshedOrder.status)
+    try {
+      const refreshedOrder = await refreshOrder()
+      if (disposed) return
+      if (refreshedOrder) {
+        setResolvedOrder(refreshedOrder)
+        clearRecoverySnapshotForTerminalStatus(refreshedOrder.status)
+      }
+    } finally {
+      refreshInFlight = false
     }
 
-    if (isPendingStatus(order.value?.status)) {
+    if (!disposed && isPendingStatus(order.value?.status)) {
       scheduleStatusRefresh(refreshOrder)
     }
   }, STATUS_REFRESH_INTERVAL_MS)
@@ -457,6 +466,7 @@ onMounted(async () => {
     return null
   }
 
+  if (disposed) return
   if (isPendingStatus(order.value?.status)) {
     scheduleStatusRefresh(refreshOrder)
   } else if (order.value) {
@@ -468,6 +478,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   clearStatusRefreshTimer()
 })
 </script>

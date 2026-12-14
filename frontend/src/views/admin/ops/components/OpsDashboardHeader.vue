@@ -7,6 +7,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { adminAPI } from '@/api'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import { opsAPI, type OpsDashboardOverview, type OpsMetricThresholds, type OpsRealtimeTrafficSummary } from '@/api/admin/ops'
 import type { OpsRequestDetailsPreset } from './OpsRequestDetailsModal.vue'
 import { useAdminSettingsStore } from '@/stores'
@@ -151,7 +152,7 @@ watch(
 
 onMounted(async () => {
   try {
-    const list = await adminAPI.groups.getAll()
+    const list = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
     groups.value = list.map((g) => ({ id: g.id, name: g.name, platform: g.platform }))
   } catch (e) {
     console.error('[OpsDashboardHeader] Failed to load groups', e)

@@ -17,7 +17,7 @@
             v-model="filters.status"
             :options="filterStatusOptions"
             class="w-36"
-            @change="loadCodes"
+            @change="handleFilterChange"
           />
 
           <!-- Right: Action buttons -->
@@ -509,6 +509,12 @@ const getStatusLabel = (status: string, row: PromoCode) => {
 
 // API calls
 let abortController: AbortController | null = null
+let promoLoadSeq = 0
+
+const handleFilterChange = () => {
+  pagination.page = 1
+  loadCodes()
+}
 
 const loadCodes = async () => {
   if (abortController) {
@@ -516,6 +522,7 @@ const loadCodes = async () => {
   }
   const currentController = new AbortController()
   abortController = currentController
+  const seq = ++promoLoadSeq
   loading.value = true
 
   try {
@@ -530,7 +537,7 @@ const loadCodes = async () => {
       },
       { signal: currentController.signal }
     )
-    if (currentController.signal.aborted || abortController !== currentController) return
+    if (currentController.signal.aborted || abortController !== currentController || seq !== promoLoadSeq) return
 
     codes.value = response.items
     pagination.total = response.total

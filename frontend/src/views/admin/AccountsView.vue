@@ -508,6 +508,7 @@ import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { getCachedAdminGroups, getCachedAdminProxies } from '@/stores/metadataCache'
 import { adminAPI } from '@/api/admin'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useTableLoader } from '@/composables/useTableLoader'
@@ -651,7 +652,10 @@ let proxiesAppliedSeq = 0
 const loadProxies = async (): Promise<void> => {
   const seq = ++proxiesLoadSeq
   try {
-    const list: AccountProxy[] = await adminAPI.proxies.getAllWithCount()
+    const list: AccountProxy[] = await getCachedAdminProxies<AccountProxy>({
+      withCount: true,
+      fetcher: () => adminAPI.proxies.getAllWithCount(),
+    })
     if (seq > proxiesAppliedSeq) {
       proxiesAppliedSeq = seq
       proxies.value = list
@@ -2671,7 +2675,7 @@ onMounted(async () => {
   loadUpstreamBillingProbeGlobalState()
   const [, groupsResult] = await Promise.allSettled([
     loadProxies(),
-    adminAPI.groups.getAll()
+    getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
   ])
   if (groupsResult.status === 'fulfilled') {
     groups.value = groupsResult.value

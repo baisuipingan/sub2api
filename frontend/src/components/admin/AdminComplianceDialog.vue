@@ -97,36 +97,58 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Input from '@/components/common/Input.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { useAdminComplianceStore, useAppStore, useAuthStore } from '@/stores'
+import { useAdminComplianceStore } from '@/stores/adminCompliance'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { getLocale } from '@/i18n'
-import zhDocument from '../../../../docs/legal/admin-compliance.zh.md?raw'
-import enDocument from '../../../../docs/legal/admin-compliance.en.md?raw'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const complianceStore = useAdminComplianceStore()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 const typedPhrase = ref('')
 const attemptedSubmit = ref(false)
+const documentCache: Partial<Record<'zh' | 'en', string>> = {}
+const currentDocument = shallowRef('')
 
 marked.setOptions({
   breaks: true,
   gfm: true,
 })
 
+const activeLocale = computed<'zh' | 'en'>(() => (locale.value === 'zh' || getLocale() === 'zh' ? 'zh' : 'en'))
+
+async function loadComplianceDocument(lang: 'zh' | 'en') {
+  const cached = documentCache[lang]
+  if (cached !== undefined) {
+    currentDocument.value = cached
+    return
+  }
+  const mod = lang === 'zh'
+    ? await import('../../../../docs/legal/admin-compliance.zh.md?raw')
+    : await import('../../../../docs/legal/admin-compliance.en.md?raw')
+  documentCache[lang] = mod.default
+  if (activeLocale.value === lang) {
+    currentDocument.value = mod.default
+  }
+}
+
+watch(activeLocale, (lang) => {
+  void loadComplianceDocument(lang)
+}, { immediate: true })
+
 const visible = computed(() => authStore.isAuthenticated && authStore.isAdmin && complianceStore.shouldShow)
 const expectedPhrase = computed(() => complianceStore.expectedPhrase)
 const canSubmit = computed(() => typedPhrase.value.trim() === expectedPhrase.value)
-const currentDocument = computed(() => getLocale() === 'zh' ? zhDocument : enDocument)
 const documentUrl = computed(() => {
-  if (getLocale() === 'zh') {
+  if (activeLocale.value === 'zh') {
     return complianceStore.status?.document_url_zh || 'https://github.com/Wei-Shaw/sub2api/blob/main/docs/legal/admin-compliance.zh.md'
   }
   return complianceStore.status?.document_url_en || 'https://github.com/Wei-Shaw/sub2api/blob/main/docs/legal/admin-compliance.en.md'

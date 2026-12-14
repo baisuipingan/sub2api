@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <div
-      class="pointer-events-none fixed right-4 top-4 z-[9999] space-y-3"
+      class="pointer-events-none fixed inset-x-4 top-4 z-[9999] space-y-2.5 sm:left-auto sm:right-4"
       aria-live="polite"
       aria-atomic="true"
     >
@@ -17,7 +17,7 @@
           v-for="toast in toasts"
           :key="toast.id"
           :class="[
-            'pointer-events-auto min-w-[320px] max-w-md overflow-hidden rounded-[12px] border border-[var(--oxa-border)] bg-[var(--oxa-popover)] shadow-[var(--oxa-shadow-popover)]',
+            'pointer-events-auto w-full max-w-md overflow-hidden rounded-[12px] border border-[var(--oxa-border)] bg-[var(--oxa-popover)] shadow-[var(--oxa-shadow-popover)] sm:w-auto sm:min-w-[320px]',
             'border-l-[3px]',
             getBorderColor(toast.type)
           ]"

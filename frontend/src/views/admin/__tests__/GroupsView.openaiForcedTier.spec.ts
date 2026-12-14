@@ -208,6 +208,7 @@ const openEditDialog = async (group: AdminGroup) => {
     .find((button) => button.text().includes("common.edit"));
   expect(editButton).toBeTruthy();
   await editButton!.trigger("click");
+  await vi.dynamicImportSettled();
   await flushPromises();
   return wrapper;
 };

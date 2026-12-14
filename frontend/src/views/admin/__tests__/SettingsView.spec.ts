@@ -22,6 +22,10 @@ const {
   getStreamTimeoutSettings,
   getRectifierSettings,
   getBetaPolicySettings,
+  getAITranslateConfig,
+  updateAITranslateConfig,
+  translateContent,
+  listAITranslateModels,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
   getOllamaCloudUsageSettings,
@@ -56,6 +60,20 @@ const {
   getStreamTimeoutSettings: vi.fn(),
   getRectifierSettings: vi.fn(),
   getBetaPolicySettings: vi.fn(),
+  getAITranslateConfig: vi.fn().mockResolvedValue({
+    enabled: false,
+    base_url: "",
+    model: "",
+    api_key_configured: false,
+  }),
+  updateAITranslateConfig: vi.fn().mockImplementation(async (payload) => ({
+    enabled: Boolean(payload.enabled),
+    base_url: payload.base_url || "",
+    model: payload.model || "",
+    api_key_configured: Boolean(payload.api_key),
+  })),
+  translateContent: vi.fn().mockResolvedValue({ translated_text: "OK" }),
+  listAITranslateModels: vi.fn().mockResolvedValue({ models: [] }),
   getUpstreamBillingProbeSettings: vi.fn().mockResolvedValue({
     enabled: true,
     interval_minutes: 30,
@@ -97,6 +115,10 @@ vi.mock("@/api", () => ({
       getStreamTimeoutSettings,
       getRectifierSettings,
       getBetaPolicySettings,
+      getAITranslateConfig,
+      updateAITranslateConfig,
+      translateContent,
+      listAITranslateModels,
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
     },
     accounts: {
@@ -579,6 +601,7 @@ async function openPaymentTab(wrapper: ReturnType<typeof mountView>) {
 
   expect(paymentTabButton).toBeDefined();
   await paymentTabButton?.trigger("click");
+  await vi.dynamicImportSettled();
   await flushPromises();
 }
 
@@ -589,6 +612,7 @@ async function openSecurityTab(wrapper: ReturnType<typeof mountView>) {
 
   expect(securityTabButton).toBeDefined();
   await securityTabButton?.trigger("click");
+  await vi.dynamicImportSettled();
   await flushPromises();
 }
 
@@ -599,6 +623,7 @@ async function openGatewayTab(wrapper: ReturnType<typeof mountView>) {
 
   expect(gatewayTabButton).toBeDefined();
   await gatewayTabButton?.trigger("click");
+  await vi.dynamicImportSettled();
   await flushPromises();
 }
 
@@ -609,6 +634,7 @@ async function openUsersTab(wrapper: ReturnType<typeof mountView>) {
 
   expect(usersTabButton).toBeDefined();
   await usersTabButton?.trigger("click");
+  await vi.dynamicImportSettled();
   await flushPromises();
 }
 
@@ -735,6 +761,7 @@ describe("admin SettingsView payment visible method controls", () => {
     ];
     getSettings.mockResolvedValue({ ...baseSettingsResponse, custom_menu_items: menuItems });
     const wrapper = mountView();
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     const toggles = wrapper.findAll<HTMLInputElement>('[data-testid="custom-menu-hide-open-button"]');
@@ -755,6 +782,7 @@ describe("admin SettingsView payment visible method controls", () => {
 
   it("submits the compact home page toggle", async () => {
     const wrapper = mountView();
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     const toggle = wrapper.get('[data-testid="compact-home-toggle"]');
@@ -776,6 +804,7 @@ describe("admin SettingsView payment visible method controls", () => {
       recharge_custom_url: "https://shop.example.com/credits",
     });
     const wrapper = mountView();
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     const section = wrapper.get('[data-testid="recharge-link-section"]');
@@ -805,6 +834,7 @@ describe("admin SettingsView payment visible method controls", () => {
 
     const wrapper = mountView();
     await flushPromises();
+    await openSecurityTab(wrapper);
 
     expect(getPanelRateLimitSettings).toHaveBeenCalled();
     expect(wrapper.text()).toContain("admin.settings.panelRateLimit.title");
@@ -1408,6 +1438,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
 
     expect(wrapper.text()).toContain("OpenAI 实验调度策略");
     expect(wrapper.text()).toContain(
@@ -1570,6 +1601,7 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     const wrapper = mountView();
     await flushPromises();
+    await openGatewayTab(wrapper);
     const input = wrapper.get('[data-testid="openai-oauth-scheduling-rate-multiplier"]');
     expect(input.attributes("required")).toBeUndefined();
     await input.setValue("");
@@ -1600,6 +1632,7 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     const wrapper = mountView();
     await flushPromises();
+    await openGatewayTab(wrapper);
     const input = wrapper.get<HTMLInputElement>('[data-testid="openai-oauth-scheduling-rate-multiplier"]');
     expect(input.element.value).toBe("");
     await wrapper.find("form").trigger("submit.prevent");
@@ -1613,6 +1646,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     expect(
       wrapper.find('[data-testid="openai-oauth-scheduling-rate-multiplier"]').exists(),
     ).toBe(false);

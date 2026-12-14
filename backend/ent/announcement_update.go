@@ -58,6 +58,12 @@ func (_u *AnnouncementUpdate) SetNillableContent(v *string) *AnnouncementUpdate 
 	return _u
 }
 
+// SetI18n sets the "i18n" field.
+func (_u *AnnouncementUpdate) SetI18n(v domain.AnnouncementI18n) *AnnouncementUpdate {
+	_u.mutation.SetI18n(v)
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *AnnouncementUpdate) SetStatus(v string) *AnnouncementUpdate {
 	_u.mutation.SetStatus(v)
@@ -345,6 +351,9 @@ func (_u *AnnouncementUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.Content(); ok {
 		_spec.SetField(announcement.FieldContent, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.I18n(); ok {
+		_spec.SetField(announcement.FieldI18n, field.TypeJSON, value)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(announcement.FieldStatus, field.TypeString, value)
 	}
@@ -483,6 +492,12 @@ func (_u *AnnouncementUpdateOne) SetNillableContent(v *string) *AnnouncementUpda
 	if v != nil {
 		_u.SetContent(*v)
 	}
+	return _u
+}
+
+// SetI18n sets the "i18n" field.
+func (_u *AnnouncementUpdateOne) SetI18n(v domain.AnnouncementI18n) *AnnouncementUpdateOne {
+	_u.mutation.SetI18n(v)
 	return _u
 }
 
@@ -802,6 +817,9 @@ func (_u *AnnouncementUpdateOne) sqlSave(ctx context.Context) (_node *Announceme
 	}
 	if value, ok := _u.mutation.Content(); ok {
 		_spec.SetField(announcement.FieldContent, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.I18n(); ok {
+		_spec.SetField(announcement.FieldI18n, field.TypeJSON, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(announcement.FieldStatus, field.TypeString, value)

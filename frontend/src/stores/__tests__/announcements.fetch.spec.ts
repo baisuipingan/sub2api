@@ -6,6 +6,7 @@ import type { AnnouncementSummary } from '@/api/announcements'
 
 const { summary, center, markRead } = vi.hoisted(() => ({ summary: vi.fn(), center: vi.fn(), markRead: vi.fn() }))
 vi.mock('@/api', () => ({ announcementsAPI: { summary, center, markRead } }))
+vi.mock('@/api/announcements', () => ({ default: { summary, center, markRead } }))
 const notice = (id: number): UserAnnouncement => ({ id, title: `Notice ${id}`, content: 'Content', notify_mode: 'popup', display_mode: 'timeline', created_at: '2026-09-18T00:00:00Z', updated_at: '2026-09-18T00:00:00Z' })
 const result = (items: UserAnnouncement[] = [], unread = items.length): AnnouncementSummary => ({ notice_count: 0, timeline_count: unread, timeline_unread_count: unread, snapshot: `snapshot-${unread}`, popup_candidates: items })
 function pending<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej }); return { promise, resolve, reject } }

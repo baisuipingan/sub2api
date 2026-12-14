@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full">
+  <div :class="['w-full', attrs.class]" :style="wrapperStyle">
     <label v-if="label" :for="id" class="input-label mb-1.5 block">
       {{ label }}
       <span v-if="required" class="text-red-500">*</span>
@@ -16,6 +16,7 @@
       <input
         :id="id"
         ref="inputRef"
+        v-bind="controlAttrs"
         :type="type"
         :value="modelValue"
         :disabled="disabled"
@@ -56,7 +57,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useAttrs, type StyleValue } from 'vue'
+
+defineOptions({ inheritAttrs: false })
 
 interface Props {
   modelValue: string | number | null | undefined
@@ -86,6 +89,14 @@ const emit = defineEmits<{
   (e: 'focus', event: FocusEvent): void
   (e: 'enter', event: KeyboardEvent): void
 }>()
+
+const attrs = useAttrs()
+const wrapperStyle = computed(() => attrs.style as StyleValue)
+// 将 class/style 留在外层布局容器，把 maxlength、aria-*、data-* 等交互属性透传到原生 input
+const controlAttrs = computed(() => {
+  const { class: _class, style: _style, ...rest } = attrs
+  return rest
+})
 
 const inputRef = ref<HTMLInputElement | null>(null)
 const placeholderText = computed(() => props.placeholder || '')

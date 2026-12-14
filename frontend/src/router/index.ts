@@ -15,6 +15,7 @@ import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import { workbenchRoutes } from './workbenchRoutes'
 import { withAppShell } from './appShell'
+import { ensureLocaleNamespace } from '@/i18n'
 import { pageStateKey } from './pageStateKey'
 
 /**
@@ -852,6 +853,18 @@ router.beforeEach(async (to, _from, next) => {
   if (!authInitialized) {
     authStore.checkAuth()
     authInitialized = true
+  }
+
+  // 依据目标路由按需合入管理端/工作台语言包，避免首屏加载全量词条
+  const neededNamespaces: Promise<void>[] = []
+  if (to.path.startsWith('/admin') || to.meta.requiresAdmin === true) {
+    neededNamespaces.push(ensureLocaleNamespace?.('admin') ?? Promise.resolve())
+  }
+  if (to.path.startsWith('/workbench') || to.path.startsWith('/admin/workbench')) {
+    neededNamespaces.push(ensureLocaleNamespace?.('workbench') ?? Promise.resolve())
+  }
+  if (neededNamespaces.length > 0) {
+    await Promise.all(neededNamespaces)
   }
 
   // Set page title

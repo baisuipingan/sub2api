@@ -241,7 +241,7 @@
             <button
               type="button"
               class="btn btn-secondary btn-sm"
-              :disabled="busyID === plugin.id"
+              :disabled="busyIds.has(plugin.id)"
               @click="testPlugin(plugin)"
             >
               <Icon name="beaker" size="sm" />
@@ -251,7 +251,7 @@
               v-if="hasEnabledBinding(plugin)"
               type="button"
               class="btn btn-secondary btn-sm"
-              :disabled="busyID === plugin.id"
+              :disabled="busyIds.has(plugin.id)"
               @click="disablePlugin(plugin)"
             >
               <Icon name="ban" size="sm" />
@@ -262,7 +262,7 @@
               type="button"
               class="btn btn-primary btn-sm"
               :disabled="
-                busyID === plugin.id ||
+                busyIds.has(plugin.id) ||
                 plugin.state === 'starting' ||
                 !plugin.compatibility.compatible
               "
@@ -274,7 +274,7 @@
             <button
               type="button"
               class="btn btn-danger btn-sm"
-              :disabled="busyID === plugin.id || hasEnabledBinding(plugin)"
+              :disabled="busyIds.has(plugin.id) || hasEnabledBinding(plugin)"
               @click="uninstallPlugin(plugin)"
             >
               <Icon name="trash" size="sm" />
@@ -341,6 +341,7 @@ import {
   type PluginUISession,
 } from "@/api/admin";
 import { useAppStore } from "@/stores";
+import { useConfirm } from "@/composables/useConfirm";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import Icon from "@/components/icons/Icon.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
@@ -364,11 +365,19 @@ interface PluginBridgeMessage {
 
 const { t } = useI18n();
 const appStore = useAppStore();
+const { confirm } = useConfirm();
 const pluginStepUp = useStepUp();
 const plugins = ref<PluginInstallation[]>([]);
 const loading = ref(false);
 const uploading = ref(false);
-const busyID = ref<number | null>(null);
+const busyIds = ref(new Set<number>());
+
+function setPluginBusy(id: number, busy: boolean): void {
+  const next = new Set(busyIds.value);
+  if (busy) next.add(id);
+  else next.delete(id);
+  busyIds.value = next;
+}
 const fileInput = ref<HTMLInputElement | null>(null);
 const rolloutValues = ref<Record<number, number>>({});
 const configPlugin = ref<PluginInstallation | null>(null);
@@ -455,12 +464,16 @@ function setRollout(id: number, event: Event): void {
 }
 
 async function enablePlugin(plugin: PluginInstallation): Promise<void> {
+  if (busyIds.value.has(plugin.id)) return;
   let acceptUntested = false;
   if (!plugin.compatibility.tested) {
-    acceptUntested = window.confirm(t("admin.plugins.confirmUntested"));
+    acceptUntested = await confirm({
+      title: t("admin.plugins.enable"),
+      message: t("admin.plugins.confirmUntested"),
+    });
     if (!acceptUntested) return;
   }
-  busyID.value = plugin.id;
+  setPluginBusy(plugin.id, true);
   try {
     await pluginStepUp.run(() =>
       adminAPI.plugins.enable(
@@ -474,13 +487,18 @@ async function enablePlugin(plugin: PluginInstallation): Promise<void> {
   } catch (error: unknown) {
     reportSensitiveActionError(error);
   } finally {
-    busyID.value = null;
+    setPluginBusy(plugin.id, false);
   }
 }
 
 async function disablePlugin(plugin: PluginInstallation): Promise<void> {
-  if (!window.confirm(t("admin.plugins.confirmDisable"))) return;
-  busyID.value = plugin.id;
+  if (busyIds.value.has(plugin.id)) return;
+  const ok = await confirm({
+    title: t("admin.plugins.disable"),
+    message: t("admin.plugins.confirmDisable"),
+  });
+  if (!ok) return;
+  setPluginBusy(plugin.id, true);
   try {
     await pluginStepUp.run(() => adminAPI.plugins.disable(plugin.id));
     appStore.showSuccess(t("admin.plugins.disableSuccess"));
@@ -488,13 +506,19 @@ async function disablePlugin(plugin: PluginInstallation): Promise<void> {
   } catch (error: unknown) {
     reportSensitiveActionError(error);
   } finally {
-    busyID.value = null;
+    setPluginBusy(plugin.id, false);
   }
 }
 
 async function uninstallPlugin(plugin: PluginInstallation): Promise<void> {
-  if (!window.confirm(t("admin.plugins.confirmUninstall"))) return;
-  busyID.value = plugin.id;
+  if (busyIds.value.has(plugin.id)) return;
+  const ok = await confirm({
+    title: t("admin.plugins.uninstall"),
+    message: t("admin.plugins.confirmUninstall"),
+    danger: true,
+  });
+  if (!ok) return;
+  setPluginBusy(plugin.id, true);
   try {
     await pluginStepUp.run(() => adminAPI.plugins.remove(plugin.id));
     appStore.showSuccess(t("admin.plugins.uninstallSuccess"));
@@ -502,12 +526,13 @@ async function uninstallPlugin(plugin: PluginInstallation): Promise<void> {
   } catch (error: unknown) {
     reportSensitiveActionError(error);
   } finally {
-    busyID.value = null;
+    setPluginBusy(plugin.id, false);
   }
 }
 
 async function testPlugin(plugin: PluginInstallation): Promise<void> {
-  busyID.value = plugin.id;
+  if (busyIds.value.has(plugin.id)) return;
+  setPluginBusy(plugin.id, true);
   try {
     const result = await pluginStepUp.run(() =>
       adminAPI.plugins.test(plugin.id),
@@ -518,7 +543,7 @@ async function testPlugin(plugin: PluginInstallation): Promise<void> {
   } catch (error: unknown) {
     reportSensitiveActionError(error);
   } finally {
-    busyID.value = null;
+    setPluginBusy(plugin.id, false);
   }
 }
 
@@ -623,13 +648,17 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
     registerBridgeRequest(requestID);
   }
 
+  const targetPluginId = configPlugin.value.id;
+  const sessionVersion = uiSessionVersion;
+
   try {
     switch (message.type) {
       case "sub2api.plugin.ready":
         uiLoading.value = false;
         break;
       case "config.load": {
-        const config = await adminAPI.plugins.getConfig(configPlugin.value.id);
+        const config = await adminAPI.plugins.getConfig(targetPluginId);
+        if (sessionVersion !== uiSessionVersion) return;
         postBridgeResult(message, { ok: true, config });
         break;
       }
@@ -643,18 +672,20 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
         }
         const config = await pluginStepUp.run(() =>
           adminAPI.plugins.saveConfig(
-            configPlugin.value!.id,
+            targetPluginId,
             message.config as Record<string, unknown>,
           ),
         );
+        if (sessionVersion !== uiSessionVersion) return;
         postBridgeResult(message, { ok: true, config });
         appStore.showSuccess(t("common.saved"));
         break;
       }
       case "config.test": {
         const result = await pluginStepUp.run(() =>
-          adminAPI.plugins.test(configPlugin.value!.id),
+          adminAPI.plugins.test(targetPluginId),
         );
+        if (sessionVersion !== uiSessionVersion) return;
         postBridgeResult(message, { ok: result.success, result });
         // A successful result is delivered back to the plugin UI, which owns how it
         // presents it (inline status, or an explicit ui.notify). Only force a host
@@ -670,7 +701,8 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
         // effects, so it is intentionally NOT step-up gated and never raises a host
         // toast — the plugin UI renders it however it likes. This is the generic
         // channel for any plugin to surface live state without abusing config.test.
-        const result = await adminAPI.plugins.status(configPlugin.value!.id);
+        const result = await adminAPI.plugins.status(targetPluginId);
+        if (sessionVersion !== uiSessionVersion) return;
         postBridgeResult(message, { ok: true, result });
         break;
       }
@@ -693,6 +725,7 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
       }
     }
   } catch (error: unknown) {
+    if (sessionVersion !== uiSessionVersion) return;
     if (isStepUpBlocked(error)) reportSensitiveActionError(error);
     postBridgeResult(message, {
       ok: false,

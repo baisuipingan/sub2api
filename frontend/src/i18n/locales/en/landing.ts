@@ -321,7 +321,10 @@ export default {
           colToday: 'Today',
           row1Name: 'Claude Code Prod',
           row2Name: 'Codex / GPT Dev',
-          row3Name: 'DeepSeek Automation'
+          row3Name: 'DeepSeek Automation',
+          row1Group: 'claude-kiro-cache',
+          row2Group: 'GPT-Enterprise',
+          row3Group: 'DeepSeek-Full'
         }
       },
       showcase: {

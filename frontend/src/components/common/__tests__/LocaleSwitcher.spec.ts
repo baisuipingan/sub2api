@@ -1,60 +1,85 @@
+import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
 import LocaleSwitcher from '../LocaleSwitcher.vue'
 
-const { setLocale } = vi.hoisted(() => ({ setLocale: vi.fn() }))
-
-vi.mock('@/i18n', () => ({
-  setLocale,
-  availableLocales: [
-    { code: 'en', name: 'English', flag: '🇺🇸' },
-    { code: 'zh', name: '中文', flag: '🇨🇳' }
-  ]
+const { localeRef, setLocaleMock } = vi.hoisted(() => ({
+  localeRef: { value: 'en' },
+  setLocaleMock: vi.fn(async (code: string) => {
+    localeRef.value = code
+  }),
 }))
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ locale: { value: 'zh' } }) }))
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    locale: ref(localeRef.value),
+    t: (key: string) => key,
+  }),
+}))
 
-const reload = vi.fn()
-
-const mountSwitcher = () =>
-  mount(LocaleSwitcher, { global: { stubs: { Icon: true, transition: false } } })
-
-const choose = async (wrapper: ReturnType<typeof mountSwitcher>, name: string) => {
-  await wrapper.get('button').trigger('click')
-  const option = wrapper.findAll('button').find((button) => button.text().includes(name))
-  await option!.trigger('click')
-  await flushPromises()
-}
+vi.mock('@/i18n', () => ({
+  setLocale: setLocaleMock,
+  availableLocales: [
+    { code: 'en', name: 'English', flag: '🇺🇸' },
+    { code: 'zh', name: '中文', flag: '🇨🇳' },
+  ],
+}))
 
 describe('LocaleSwitcher', () => {
+  const originalLocation = window.location
+
   beforeEach(() => {
-    setLocale.mockReset().mockResolvedValue(undefined)
-    reload.mockReset()
-    vi.stubGlobal('location', { ...window.location, reload })
+    vi.clearAllMocks()
+    localeRef.value = 'en'
   })
 
   afterEach(() => {
-    vi.unstubAllGlobals()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: originalLocation,
+    })
   })
 
-  // 分组名称等内容由后端按请求语言返回，已加载的数据要靠整页刷新换成新语言
-  it('reloads the page after switching to another language', async () => {
-    const wrapper = mountSwitcher()
+  function mockWindowLocation(href: string) {
+    const reload = vi.fn()
+    const replace = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        href,
+        reload,
+        replace,
+      },
+    })
+    return { reload, replace }
+  }
 
-    await choose(wrapper, 'English')
+  it('URL 带有 ?lang=en 时切换为中文会剥离 lang 参数并用 replace 跳转，保留其它参数与 hash', async () => {
+    const { reload, replace } = mockWindowLocation('http://localhost:3000/home?lang=en&tab=demo#pricing')
+    const wrapper = mount(LocaleSwitcher)
 
-    expect(setLocale).toHaveBeenCalledWith('en')
-    expect(reload).toHaveBeenCalledTimes(1)
-    expect(setLocale.mock.invocationCallOrder[0]).toBeLessThan(reload.mock.invocationCallOrder[0])
-  })
+    await wrapper.get('button').trigger('click')
+    const zhButton = wrapper.findAll('button').find((btn) => btn.text().includes('中文'))
+    expect(zhButton).toBeDefined()
+    await zhButton!.trigger('click')
+    await flushPromises()
 
-  it('does nothing when the current language is chosen again', async () => {
-    const wrapper = mountSwitcher()
-
-    await choose(wrapper, '中文')
-
-    expect(setLocale).not.toHaveBeenCalled()
+    expect(setLocaleMock).toHaveBeenCalledWith('zh')
+    expect(replace).toHaveBeenCalledWith('http://localhost:3000/home?tab=demo#pricing')
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('URL 不带 ?lang= 参数时切换语言走常规整页刷新 reload', async () => {
+    const { reload, replace } = mockWindowLocation('http://localhost:3000/home?tab=demo')
+    const wrapper = mount(LocaleSwitcher)
+
+    await wrapper.get('button').trigger('click')
+    const zhButton = wrapper.findAll('button').find((btn) => btn.text().includes('中文'))
+    await zhButton!.trigger('click')
+    await flushPromises()
+
+    expect(setLocaleMock).toHaveBeenCalledWith('zh')
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(replace).not.toHaveBeenCalled()
   })
 })

@@ -113,6 +113,11 @@ export default defineConfig(({ mode }) => {
          * 分离第三方库并按功能合并应用代码，避免循环依赖
          */
         manualChunks(id: string) {
+          // 独立拆分 Rollup 虚拟模块 commonjsHelpers，避免被随机挂靠进按需分包导致首屏预加载连带膨胀
+          if (id.includes('commonjsHelpers')) {
+            return 'vendor-cjs'
+          }
+
           if (id.includes('node_modules')) {
             // Vue 核心库
             if (
@@ -134,14 +139,31 @@ export default defineConfig(({ mode }) => {
               return 'vendor-xlsx'
             }
 
-            // 图表库
-            if (id.includes('/chart.js/') || id.includes('/vue-chartjs/')) {
+            // 图表库及其颜色解析依赖
+            if (
+              id.includes('/chart.js/') ||
+              id.includes('/vue-chartjs/') ||
+              id.includes('/@kurkle/color/')
+            ) {
               return 'vendor-chart'
             }
 
             // 国际化
             if (id.includes('/vue-i18n/') || id.includes('/@intlify/')) {
               return 'vendor-i18n'
+            }
+
+            // HTML 清洗库（按需随公告弹窗、合规模态框或首页自定义 HTML 加载）
+            if (id.includes('/dompurify/')) {
+              return 'vendor-sanitize'
+            }
+
+            // 文件保存与 HTTP 客户端单独拆分，防止与其他大包耦合
+            if (id.includes('/file-saver/')) {
+              return 'vendor-filesaver'
+            }
+            if (id.includes('/axios/')) {
+              return 'vendor-http'
             }
 
             // Stripe 仅在支付流程中按需加载，避免进入首页公共依赖。
@@ -159,8 +181,8 @@ export default defineConfig(({ mode }) => {
               return 'vendor-docx'
             }
 
-            // 二维码生成仅支付/2FA弹窗使用
-            if (id.includes('/qrcode/')) {
+            // 二维码生成及其路径计算依赖仅支付/2FA弹窗使用
+            if (id.includes('/qrcode/') || id.includes('/dijkstrajs/')) {
               return 'vendor-qrcode'
             }
 
@@ -195,13 +217,9 @@ export default defineConfig(({ mode }) => {
             ) {
               return 'vendor-workbench'
             }
-
-            // 其他小型第三方库合并
-            return 'vendor-misc'
           }
 
-          // 应用代码：按入口点自动分包，不手动干预
-          // 这样可以避免循环依赖，同时保持合理的 chunk 数量
+          // 应用代码与剩余小型第三方库：按实际依赖图自动归属，避免共用兜底 chunk 互相拖入首屏
         }
       }
     }

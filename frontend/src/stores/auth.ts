@@ -5,8 +5,8 @@
 
 import { defineStore } from 'pinia'
 import { ref, computed, readonly, watch } from 'vue'
-import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
-import { clearPrivateImageVariants } from '@/lib/privateImageVariantCache'
+import { authAPI, isTotp2FARequired, type LoginResponse } from '@/api/auth'
+import { passkeyAPI } from '@/api/passkey'
 import type {
   User,
   LoginRequest,
@@ -22,6 +22,7 @@ const TOKEN_EXPIRES_AT_KEY = 'token_expires_at' // 存储过期时间戳而非�
 const PENDING_AUTH_SESSION_KEY = 'pending_auth_session'
 const AUTO_REFRESH_INTERVAL = 60 * 1000 // 60 seconds for user data refresh
 const TOKEN_REFRESH_BUFFER = 120 * 1000 // 120 seconds before expiry to refresh token
+const MAX_TIMEOUT_MS = 2_147_483_647 // setTimeout 安全最大值（约 24.8 天），避免 32 位有符号整数溢出
 
 type PendingAuthTokenField = 'pending_auth_token' | 'pending_oauth_token'
 
@@ -88,7 +89,10 @@ export const useAuthStore = defineStore('auth', () => {
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
   watch(() => user.value?.id, (_, previousViewerId) => {
-    if (previousViewerId) void clearPrivateImageVariants(previousViewerId)
+    if (!previousViewerId) return
+    void import('@/lib/privateImageVariantCache')
+      .then(({ clearPrivateImageVariants }) => clearPrivateImageVariants(previousViewerId))
+      .catch(() => {})
   }, { flush: 'sync' })
 
   // ==================== Computed ====================
@@ -154,6 +158,10 @@ export const useAuthStore = defineStore('auth', () => {
     stopAutoRefresh()
 
     refreshIntervalId = setInterval(() => {
+      // 页面隐藏期间跳过定时用户信息轮询，降低后台无谓请求
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return
+      }
       if (token.value) {
         refreshUser().catch((error) => {
           console.error('Auto-refresh user failed:', error)
@@ -190,6 +198,14 @@ export const useAuthStore = defineStore('auth', () => {
     if (refreshInMs <= 0) {
       // Token is about to expire or already expired, refresh immediately
       performTokenRefresh()
+      return
+    }
+
+    // 超出 32 位定时上限时分段续约，避免超时时间溢出为负数导致立刻刷新风暴
+    if (refreshInMs > MAX_TIMEOUT_MS) {
+      tokenRefreshTimeoutId = setTimeout(() => {
+        scheduleTokenRefreshAt(expiresAtMs)
+      }, MAX_TIMEOUT_MS)
       return
     }
 

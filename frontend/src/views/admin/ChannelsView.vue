@@ -25,7 +25,7 @@
               :options="statusFilterOptions"
               :placeholder="t('admin.channels.allStatus', 'All Status')"
               class="w-40"
-              @change="loadChannels"
+              @change="handleFilterChange"
             />
           </div>
 
@@ -644,11 +644,13 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AdminChannelsView' })
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { adminAPI } from '@/api/admin'
+import { getCachedAdminGroups } from '@/stores/metadataCache'
 import type { Channel, ChannelModelPricing, CreateChannelRequest, UpdateChannelRequest, AccountStatsPricingRule } from '@/api/admin/channels'
 import type { PricingFormEntry } from '@/components/admin/channel/types'
 import { apiIntervalsToForm, apiTimePricingToForm, createDefaultTimePricingForm, findModelConflict, formIntervalsToAPI, formReasoningEffortMultipliersToAPI, formTimePricingToAPI, isValidPositiveMultiplier, mTokToPerToken, perTokenToMTok, validateIntervals, validateReasoningEffortMultipliers, validateTimePricing } from '@/components/admin/channel/types'
@@ -1307,11 +1309,14 @@ function apiToForm(channel: Channel): PlatformSection[] {
   return sections
 }
 
+let channelsLoadSeq = 0
+
 // ── Load data ──
 async function loadChannels() {
   if (abortController) abortController.abort()
   const ctrl = new AbortController()
   abortController = ctrl
+  const seq = ++channelsLoadSeq
   loading.value = true
 
   try {
@@ -1322,7 +1327,7 @@ async function loadChannels() {
       sort_order: sortState.sort_order
     }, { signal: ctrl.signal })
 
-    if (ctrl.signal.aborted || abortController !== ctrl) return
+    if (ctrl.signal.aborted || abortController !== ctrl || seq !== channelsLoadSeq) return
     channels.value = response.items || []
     pagination.total = response.total
   } catch (error: unknown) {
@@ -1337,10 +1342,15 @@ async function loadChannels() {
   }
 }
 
+function handleFilterChange() {
+  pagination.page = 1
+  loadChannels()
+}
+
 async function loadGroups() {
   groupsLoading.value = true
   try {
-    allGroups.value = await adminAPI.groups.getAll()
+    allGroups.value = await getCachedAdminGroups({ fetcher: () => adminAPI.groups.getAll() })
   } catch (error) {
     console.error('Error loading groups:', error)
   } finally {
