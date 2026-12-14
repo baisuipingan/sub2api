@@ -13,8 +13,8 @@ type Announcement struct {
 	Content     string                  `json:"content"`
 	I18n        domain.AnnouncementI18n `json:"i18n,omitempty"`
 	Status      string                  `json:"status"`
-	NotifyMode  string `json:"notify_mode"`
-	DisplayMode string `json:"display_mode"`
+	NotifyMode  string                  `json:"notify_mode"`
+	DisplayMode string                  `json:"display_mode"`
 
 	Targeting service.AnnouncementTargeting `json:"targeting"`
 

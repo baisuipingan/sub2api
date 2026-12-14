@@ -448,15 +448,15 @@ func buildAdminAITranslateSystemPrompt(targetLocale, fieldContext string) string
 
 	contextDesc := adminAITranslateContextLabel(fieldContext)
 	var b strings.Builder
-	b.WriteString("You are a professional technical localization translator for a SaaS AI API Gateway platform. ")
-	b.WriteString("Translate the user's text naturally and concisely into ")
-	b.WriteString(targetLangName)
-	b.WriteString(". Context: ")
-	b.WriteString(contextDesc)
-	b.WriteString(". Strict rules: ")
-	b.WriteString("1) Preserve all Markdown formatting, headings, lists, links, inline code, HTML tags, line breaks, and `{variable}` / `{{variable}}` placeholders exactly. ")
-	b.WriteString("2) Never alter model IDs (e.g. gpt-*, claude-*, gemini-*, deepseek-*), API endpoints, or brand names unless standard localization applies. ")
-	b.WriteString("3) Output ONLY the translated text itself with no explanations, prefixes, or wrapping quotation marks.")
+	_, _ = b.WriteString("You are a professional technical localization translator for a SaaS AI API Gateway platform. ")
+	_, _ = b.WriteString("Translate the user's text naturally and concisely into ")
+	_, _ = b.WriteString(targetLangName)
+	_, _ = b.WriteString(". Context: ")
+	_, _ = b.WriteString(contextDesc)
+	_, _ = b.WriteString(". Strict rules: ")
+	_, _ = b.WriteString("1) Preserve all Markdown formatting, headings, lists, links, inline code, HTML tags, line breaks, and `{variable}` / `{{variable}}` placeholders exactly. ")
+	_, _ = b.WriteString("2) Never alter model IDs (e.g. gpt-*, claude-*, gemini-*, deepseek-*), API endpoints, or brand names unless standard localization applies. ")
+	_, _ = b.WriteString("3) Output ONLY the translated text itself with no explanations, prefixes, or wrapping quotation marks.")
 	return b.String()
 }
 
@@ -528,7 +528,7 @@ func extractChatCompletionText(rawBody []byte) (string, error) {
 	if err := json.Unmarshal(rawContent, &parts); err == nil && len(parts) > 0 {
 		var buf strings.Builder
 		for _, p := range parts {
-			buf.WriteString(p.Text)
+			_, _ = buf.WriteString(p.Text)
 		}
 		text = strings.TrimSpace(buf.String())
 		if text != "" {

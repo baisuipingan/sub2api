@@ -168,20 +168,20 @@ type SystemSettings struct {
 	APIBaseURL                  string                 `json:"api_base_url"`
 	ContactInfo                 string                 `json:"contact_info"`
 	ContactInfoI18n             domain.LocalizedString `json:"contact_info_i18n,omitempty"`
-	DocURL                      string           `json:"doc_url"`
-	HomeContent                 string           `json:"home_content"`
-	CompactHomeEnabled          bool             `json:"compact_home_enabled"`
-	HideCcsImportButton         bool             `json:"hide_ccs_import_button"`
-	PurchaseSubscriptionEnabled bool             `json:"purchase_subscription_enabled"`
-	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`
-	RechargeLinkMode            string           `json:"recharge_link_mode"`
-	RechargeCustomURL           string           `json:"recharge_custom_url"`
-	TableDefaultPageSize        int              `json:"table_default_page_size"`
-	TablePageSizeOptions        []int            `json:"table_page_size_options"`
-	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
-	MediaBarEnabled             bool             `json:"media_bar_enabled"`
-	MediaBarItems               []MediaBarItem   `json:"media_bar_items"`
-	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
+	DocURL                      string                 `json:"doc_url"`
+	HomeContent                 string                 `json:"home_content"`
+	CompactHomeEnabled          bool                   `json:"compact_home_enabled"`
+	HideCcsImportButton         bool                   `json:"hide_ccs_import_button"`
+	PurchaseSubscriptionEnabled bool                   `json:"purchase_subscription_enabled"`
+	PurchaseSubscriptionURL     string                 `json:"purchase_subscription_url"`
+	RechargeLinkMode            string                 `json:"recharge_link_mode"`
+	RechargeCustomURL           string                 `json:"recharge_custom_url"`
+	TableDefaultPageSize        int                    `json:"table_default_page_size"`
+	TablePageSizeOptions        []int                  `json:"table_page_size_options"`
+	CustomMenuItems             []CustomMenuItem       `json:"custom_menu_items"`
+	MediaBarEnabled             bool                   `json:"media_bar_enabled"`
+	MediaBarItems               []MediaBarItem         `json:"media_bar_items"`
+	CustomEndpoints             []CustomEndpoint       `json:"custom_endpoints"`
 
 	DefaultConcurrency           int                          `json:"default_concurrency"`
 	DefaultBalance               float64                      `json:"default_balance"`
@@ -476,9 +476,9 @@ type PublicSettings struct {
 }
 
 type LoginAgreementDocument struct {
-	ID        string                  `json:"id"`
-	Title     string                  `json:"title"`
-	ContentMD string                  `json:"content_md"`
+	ID        string                    `json:"id"`
+	Title     string                    `json:"title"`
+	ContentMD string                    `json:"content_md"`
 	I18n      domain.LoginAgreementI18n `json:"i18n,omitempty"`
 }
 

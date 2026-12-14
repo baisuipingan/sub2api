@@ -440,9 +440,9 @@ type PublicSettings struct {
 }
 
 type LoginAgreementDocument struct {
-	ID        string                  `json:"id"`
-	Title     string                  `json:"title"`
-	ContentMD string                  `json:"content_md"`
+	ID        string                    `json:"id"`
+	Title     string                    `json:"title"`
+	ContentMD string                    `json:"content_md"`
 	I18n      domain.LoginAgreementI18n `json:"i18n,omitempty"`
 }
 
