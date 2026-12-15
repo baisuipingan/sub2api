@@ -119,6 +119,7 @@ export default {
     },
     profileNotes: {
       native_web_search_unavailable: 'Workbench search uses the separately configured search provider.',
+      responses_audio_input: 'The official Responses API supports audio input. Workbench chat currently accepts text and images.',
       reasoning_none_unavailable: 'Some compatible protocols use the upstream default for none.',
       reasoning_auto_only: 'Automatic reasoning uses the upstream behavior. Available levels depend on the group’s routing protocol.',
       responses_compatibility_required: 'Effective capabilities depend on the configured channel and routing protocol.',

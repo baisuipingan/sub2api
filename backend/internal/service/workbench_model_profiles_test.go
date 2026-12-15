@@ -17,16 +17,44 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestWorkbenchGPT63AstraOfficialProfile(t *testing.T) {
+	profiles := workbenchBuiltinProfiles()
+	const id = "gpt-6.3-astra"
+	profile := workbenchModelProfile(id, profiles)
+	require.NotNil(t, profile)
+	require.True(t, *profile.Model.Input.Audio)
+	require.False(t, *profile.Model.Input.Video)
+	require.False(t, *workbenchModelProfile("gpt-6.2-astra", profiles).Model.Input.Audio)
+
+	for _, protocol := range []workbenchProtocol{workbenchProtocolResponses, workbenchProtocolChatCompletions} {
+		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, workbenchModelRoute{protocol: protocol}, profiles)
+		require.Equal(t, "public", match)
+		require.Equal(t, 1050000, *model.ContextWindow)
+		require.Equal(t, 922000, *model.MaxInputTokens)
+		require.Equal(t, 128000, *model.MaxOutputTokens)
+		require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, model.ReasoningEfforts)
+		require.True(t, model.SupportsVision)
+		require.True(t, model.SupportsTools)
+	}
+	require.Nil(t, workbenchModelProfile(id+"-custom", profiles))
+}
+
 func TestWorkbenchDeepSeekV41FlashUsesOfficialFlashProfile(t *testing.T) {
 	profiles := workbenchBuiltinProfiles()
-	const publicID = "deepseek-v4.1-flash"
-	profile := workbenchModelProfile(publicID, profiles)
-	require.NotNil(t, profile)
-	require.Equal(t, "deepseek-flash", profile.ID)
-	require.Equal(t, []string{"none", "low", "high", "max"}, profile.OfficialReasoningLevels)
-	require.True(t, *profile.Model.SupportsToolCall)
-	require.Nil(t, workbenchModelProfile(publicID+"-custom", profiles))
-
+	for _, id := range []string{"deepseek-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"} {
+		model, match := workbenchChatModelInfo(WorkbenchAgentModel{ID: id}, workbenchModelRoute{protocol: workbenchProtocolResponses}, profiles)
+		require.Equal(t, "public", match, id)
+		require.Equal(t, "deepseek-flash", model.profileModel)
+		require.Equal(t, id, model.ID, "matching a profile must preserve the configured route")
+		require.Equal(t, 1048576, *model.ContextWindow)
+		require.Nil(t, model.MaxInputTokens)
+		require.Equal(t, 393216, *model.MaxOutputTokens)
+		require.Equal(t, []string{"none", "low", "high", "max"}, model.ReasoningEfforts)
+		require.True(t, model.SupportsTools)
+		require.True(t, model.SupportsVision)
+		require.True(t, model.replayToolReasoning)
+	}
+	require.Nil(t, workbenchModelProfile("deepseek-v4.1-flash-custom", profiles))
 }
 
 func TestWorkbenchChatCatalogUsesSavedAgentSelection(t *testing.T) {

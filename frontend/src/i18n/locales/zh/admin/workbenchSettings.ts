@@ -119,6 +119,7 @@ export default {
     },
     profileNotes: {
       native_web_search_unavailable: '工作台使用独立配置的搜索供应商。',
+      responses_audio_input: '官方 Responses API 支持音频输入，工作台对话目前支持文本和图片输入。',
       reasoning_none_unavailable: '部分兼容协议对 none 使用上游默认设置。',
       reasoning_auto_only: '使用自动档时，由上游决定推理方式。可选档位取决于分组的实际路由协议。',
       responses_compatibility_required: '实际能力取决于所配渠道和路由协议。',

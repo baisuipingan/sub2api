@@ -65,11 +65,12 @@ func workbenchBuiltinOpenAIProfiles() []WorkbenchModelProfile {
 	type specification struct {
 		id, name             string
 		aliases              []string
-		none                 bool
+		none, audio          bool
 		maxInput             int
 		reviewedAt, revision string
 	}
 	specs := []specification{
+		{id: "gpt-6.3-astra", name: "GPT-6.3 Astra", audio: true, maxInput: 922000, reviewedAt: "2026-12-15", revision: "2026-12-15.1"},
 		{id: "gpt-6.2-sol", name: "GPT-6.2 Sol", maxInput: 922000, reviewedAt: "2026-11-18", revision: "2026-11-18.1"},
 		{id: "gpt-6.2-astra", name: "GPT-6.2 Astra", maxInput: 922000, reviewedAt: "2026-11-18", revision: "2026-11-18.1"},
 		{id: "gpt-6.1-sol", name: "GPT-6.1 Sol"},
@@ -89,6 +90,9 @@ func workbenchBuiltinOpenAIProfiles() []WorkbenchModelProfile {
 			officialLevels = append([]string{"none"}, officialLevels...)
 			notes = append(notes, "reasoning_none_unavailable")
 		}
+		if spec.audio {
+			notes = append(notes, "responses_audio_input")
+		}
 		aliases := append([]string{spec.id}, spec.aliases...)
 		reviewedAt, revision := spec.reviewedAt, spec.revision
 		if reviewedAt == "" {
@@ -107,7 +111,7 @@ func workbenchBuiltinOpenAIProfiles() []WorkbenchModelProfile {
 				ReasoningLevels: levels, DefaultReasoning: "medium",
 				SupportsReasoning: workbenchProfileBool(true), SupportsStreaming: workbenchProfileBool(true),
 				RequiresMFJSToolSchema: workbenchProfileBool(false),
-				Input:                  &WorkbenchProfileInput{Text: workbenchProfileBool(true), Image: workbenchProfileBool(true), Video: workbenchProfileBool(false), Audio: workbenchProfileBool(false), PDF: workbenchProfileBool(true)},
+				Input:                  &WorkbenchProfileInput{Text: workbenchProfileBool(true), Image: workbenchProfileBool(true), Video: workbenchProfileBool(false), Audio: workbenchProfileBool(spec.audio), PDF: workbenchProfileBool(true)},
 				Output:                 &WorkbenchProfileOutput{Text: workbenchProfileBool(true)},
 				SupportsToolCall:       workbenchProfileBool(true), SupportsJSONSchemaOutput: workbenchProfileBool(true),
 				SupportsNativeWebSearch: workbenchProfileBool(false), SupportsMidConversationSystem: workbenchProfileBool(true),

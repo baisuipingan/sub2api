@@ -59,13 +59,19 @@ func workbenchBuiltinDeepSeekProfiles() []WorkbenchModelProfile {
 			notes:      []string{"official_shared_context", "reasoning_none_unavailable", "native_web_search_unavailable"},
 		}
 		if id == "deepseek-flash" {
-			spec.name = "DeepSeek Flash"
-			spec.aliases = []string{"deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash"}
+			// The upstream API keeps the stable deepseek-flash ID across model updates.
+			spec.name = "DeepSeek-V4.1-Flash-1214"
+			spec.sourceURL = "https://api-docs.deepseek.com/quick_start/pricing/"
+			spec.aliases = []string{"deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"}
 			spec.image, spec.midConversationSystem = true, true
 		}
 		// Responses PDF input requires an uploaded file_id. The client sends
 		// inline file_data, so native document support is not exposed here.
-		profiles = append(profiles, workbenchBuiltinVendorProfile(spec))
+		profile := workbenchBuiltinVendorProfile(spec)
+		if id == "deepseek-flash" {
+			profile.ReviewedAt, profile.Revision = "2026-12-15", "2026-12-15.1"
+		}
+		profiles = append(profiles, profile)
 	}
 	return profiles
 }
