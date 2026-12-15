@@ -319,14 +319,16 @@ func (r *ticketRepository) SoftDelete(ctx context.Context, ticketID int64) error
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Keep the same owner-before-ticket lock order as submissions. Cleanup
+	// must also work after the owner has been soft-deleted.
 	var ownerID int64
-	if err = tx.QueryRowContext(ctx, `SELECT user_id FROM tickets WHERE id=$1`, ticketID).Scan(&ownerID); err != nil {
+	if err = tx.QueryRowContext(ctx, `
+		SELECT u.id FROM users u JOIN tickets t ON t.user_id = u.id
+		WHERE t.id = $1 AND t.deleted_at IS NULL
+		FOR UPDATE OF u`, ticketID).Scan(&ownerID); err != nil {
 		if err == sql.ErrNoRows {
 			return nil
 		}
-		return err
-	}
-	if err = lockTicketOwner(ctx, tx, ownerID); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE tickets SET deleted_at=NOW() WHERE id=$1 AND deleted_at IS NULL`, ticketID); err != nil {

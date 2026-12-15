@@ -194,6 +194,27 @@ func TestTicketOperationReplayAndAttachmentLifecycle(t *testing.T) {
 	require.NoError(t, repo.FinalizeTicketAttachmentDelete(ctx, asset.ID))
 }
 
+func TestTicketAdminCanDeleteAfterOwnerSoftDelete(t *testing.T) {
+	ctx := t.Context()
+	owner := ticketTestUser(t)
+	other := ticketTestUser(t)
+	repo := &ticketRepository{db: integrationDB}
+	svc := service.NewTicketService(repo)
+	ticket, err := repo.Create(ctx, owner, "O'Brien 的订单", "normal", "I've paid for the subscription.")
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE users SET deleted_at=NOW() WHERE id=$1`, owner)
+	require.NoError(t, err)
+
+	require.Equal(t, "TICKET_NOT_FOUND", infraerrors.Reason(svc.Delete(ctx, ticket.ID, other)))
+	_, err = svc.ReplyAsAdmin(ctx, ticket.ID, other, "Follow up")
+	require.Equal(t, "TICKET_USER_NOT_FOUND", infraerrors.Reason(err))
+	require.NoError(t, svc.Delete(ctx, ticket.ID, 0))
+	got, err := repo.GetByID(ctx, ticket.ID)
+	require.NoError(t, err)
+	require.Nil(t, got)
+	require.NoError(t, repo.SoftDelete(ctx, ticket.ID))
+}
+
 func TestTicketCleanupDoesNotRaceFreshUploadForDeletedUser(t *testing.T) {
 	ctx := context.Background()
 	userID := ticketTestUser(t)
