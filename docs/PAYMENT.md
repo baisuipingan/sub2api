@@ -1,12 +1,13 @@
 # Payment System Configuration Guide
 
-Sub2API has a built-in payment system that enables user self-service top-up without deploying a separate payment service.
+Sub2API has a built-in payment system that enables user self-service top-up. The regular payment menu (EasyPay, Alipay, WeChat Pay, Stripe, Airwallex, and other channels) needs no separate payment service. USDT is offered separately as a **standalone USDT recharge page** through a self-hosted [GM Pay](GMPAY_USDT.md) gateway: it has its own sidebar menu (literally `USDT充值`), its own page and APIs, and configurable language visibility, and it is **not** part of the regular payment method list. See [Standalone USDT Recharge](#standalone-usdt-recharge) and the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese).
 
 ---
 
 ## Table of Contents
 
 - [Supported Payment Methods](#supported-payment-methods)
+- [Standalone USDT Recharge](#standalone-usdt-recharge)
 - [Quick Start](#quick-start)
 - [System Settings](#system-settings)
 - [Provider Configuration](#provider-configuration)
@@ -28,12 +29,85 @@ Sub2API has a built-in payment system that enables user self-service top-up with
 
 > Alipay/WeChat Pay direct and EasyPay can both exist as backend provider instances, but the frontend always exposes only two visible buttons: `Alipay` and `WeChat Pay`. Admins choose exactly one source for each visible method: direct or EasyPay. Direct channels connect to payment APIs directly with lower fees; EasyPay aggregates through third-party platforms with easier setup.
 
+> **USDT is not part of the regular payment menu.** It is offered only through the standalone sidebar entry **`USDT充值`** (`/usdt-recharge`) and its dedicated page, powered by **GM Pay (USDT)** provider instances, with configurable visibility per UI language. Regular methods (Alipay, WeChat Pay, Stripe, Airwallex, etc.) are unchanged, and regular orders never include USDT. See [Standalone USDT Recharge](#standalone-usdt-recharge) and the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese).
+
 > **EasyPay Provider Recommendations**: Both options below are third-party aggregators compatible with the EasyPay protocol. Pick based on the funding channel and settlement currency you need:
 >
 > - **Domestic channel / CNY settlement** — [ZPay](https://z-pay.cn/?uid=23808) (`https://z-pay.cn/?uid=23808`): direct integration with official Alipay / WeChat Pay APIs, fee **1.6%**; funds go straight to the merchant account with **T+1 automatic settlement**. Supports **individual users** (no business license required) with up to 10,000 CNY daily transactions; business-licensed accounts have no limit. Link contains the referral code of [Sub2ApiPay](https://github.com/touwaeriol/sub2apipay) original author [@touwaeriol](https://github.com/touwaeriol) — feel free to remove it.
 > - **International channel / USDT or USD settlement** — [Kyren Topup](https://kyrenpay.com/?code=SUB2API) (`https://kyrenpay.com/?code=SUB2API`): a ready-to-launch global payment stack for AI startups with WeChat Pay and Alipay support, local-currency checkout, and USD settlement. Fees: WeChat 2.5%, Alipay 2.5%; Multiple withdrawal methods are available. Withdrawals to overseas company accounts incur a $20 fee, while USDT withdrawals incur a $30 fee plus a 0.4% transaction fee, settled in **USDT or USD**. No qualification review required — sign up and use immediately, making it the lowest barrier to entry. Withdrawal threshold is relatively high, recommended for users **who do not use domestic Chinese payment channels, cannot tolerate Stripe's 6%+ fees, have high transaction volume, and have USD or USDT channels to receive withdrawn funds**. Kyren Topup charges a $200 account opening fee; signing up via this link (which contains Sub2Api author [@Wei-Shaw](https://github.com/Wei-Shaw)'s referral code) **waives the opening fee**. Feel free to remove it if you prefer.
 >
 > Please evaluate the security, reliability, and compliance of any third-party payment provider on your own — this project does not endorse or guarantee any of them.
+
+---
+
+## Standalone USDT Recharge
+
+USDT top-ups are provided by a **standalone, configurable-locale recharge page** rather than as a payment method inside the regular recharge flow.
+
+- **Entry**: an independent sidebar menu item literally labeled **`USDT充值`** (the same label in every language) at `/usdt-recharge`. It is not shown in the regular recharge page, payment method selector, or regular `/api/v1/payment/limits`.
+- **Isolation**: USDT is excluded from the regular enabled providers/payment types (`ENABLED_PAYMENT_TYPES`, admin **Enabled Providers**) and `/api/v1/payment/limits`; `POST /api/v1/payment/orders` rejects `usdt` with `USDT_RECHARGE_REQUIRED`. Alipay, WeChat Pay, Stripe, Airwallex, and other regular methods are unchanged.
+- **Provider**: only enabled **GM Pay (USDT)** provider instances (`gmpay`, payment type `usdt`) can serve it. GM Pay is managed in Provider Management but is never exposed in the regular method list.
+- **Gateway**: requires a self-hosted [GM Pay (formerly EPUSDT)](https://github.com/GMWalletApp/epusdt) gateway. Users choose a network (e.g. BSC, TRON, Solana) and USDT in the GM Pay cashier and pay the exact USDT amount shown there; Sub2API credits the original fiat order (CNY or USD) using the existing recharge rules.
+- **Currency modes**: the GM Pay instance's **Currency** field selects `CNY` (e.g. CNY-denominated sites that credit 1 CNY as 1 USD, with `cny.usdt` configured in GM Pay) or `USD` (USD-denominated sites, e.g. 1 USDT = 1 USD with `usd.usdt = 1`). Sub2API submits the fiat amount as-is; fiat-to-USDT conversion happens in GM Pay. The USDT recharge page shows `¥` or `$` according to this setting.
+
+### Visibility and Locale Settings
+
+Configure in Admin **Settings → Payment Settings → Standalone USDT Recharge** (Chinese UI: **USDT 独立充值**):
+
+| Setting | Setting key | Admin field | Default | Notes |
+|---------|-------------|-------------|---------|-------|
+| **Enable Standalone USDT Recharge** | `USDT_RECHARGE_ENABLED` | `payment_usdt_recharge_enabled` | Off | Opt-in feature switch. Turning it off does not automatically disable existing GM Pay provider instances. |
+| **Menu visibility by language** | `USDT_RECHARGE_LOCALES` | `payment_usdt_recharge_locales` | `["en"]` | Allowed values: `en`, `zh` (normalized in `en`/`zh` order); only English and Chinese UI locales are supported, other UI languages hide the entry. Only the selected languages show the menu/page. Recommended for the current deployment: English only, Chinese hidden. |
+
+The sidebar entry appears only when **all** of the following hold:
+
+1. Standalone USDT Recharge is enabled.
+2. **Enable Payment** is on.
+3. **Disable Balance Recharge** is off.
+4. The current UI language is selected in **Menu visibility by language**.
+
+The page itself additionally requires at least one enabled GM Pay provider instance that supports USDT; if none is available, `/usdt-recharge` renders an "unavailable" state instead of the order form. Directly opening `/usdt-recharge` when the feature is off, payment is unavailable, balance recharge is disabled, or the current language is not selected redirects to the dashboard. The menu label is literally `USDT充值` in both English and Chinese.
+
+> Turning **Enable Standalone USDT Recharge** off hides the menu/page and rejects new USDT orders (`403 USDT_RECHARGE_DISABLED`), but it does **not** automatically disable GM Pay provider instances. In the admin UI the GM Pay provider card is gated by this toggle (inactive while the feature is off); existing instances keep their enabled state and resume when the toggle is turned back on.
+
+### Provider Credentials
+
+Add a **GM Pay (USDT)** provider in **Provider Management → Add Provider** (provider management is visible when payment or standalone USDT recharge is enabled; the GM Pay provider type shows USDT as its payment method).
+
+| Parameter | Description | Required |
+|-----------|-------------|----------|
+| **API Base URL** | GM Pay gateway base URL (`http`/`https`, e.g. `https://pay.example.com`; do not include `/cashier` or API paths) | Yes |
+| **PID** | Merchant API key PID from the GM Pay admin dashboard | Yes |
+| **Secret Key** | Merchant API key secret from the GM Pay admin dashboard | Yes |
+| **Currency** | Fiat currency for GM Pay orders: `CNY` (default; CNY-denominated sites where 1 CNY is credited as 1 USD) or `USD` (USD-denominated sites such as 1 USDT = 1 USD). Must match the corresponding fiat rate configured in GM Pay | No |
+| **Cashier Origin** | Optional public browser-facing origin of the GM Pay cashier (e.g. `https://pay.example.com`, `scheme://host[:port]` only). Required when API Base is an internal address or Docker hostname; can be left empty when API Base is already public | No |
+
+> **GM Pay notes**:
+>
+> - Notify and Return URLs are auto-generated as `https://your-domain.com/api/v1/payment/webhook/gmpay` and `https://your-domain.com/payment/result`. GM Pay requires the Notify URL to be a **publicly reachable HTTP(S) URL**; use HTTPS in production (the official integration notes require HTTPS, a hostname rather than an IP, and a valid TLS certificate). `localhost`, private IPs, link-local/metadata addresses, and domains resolving to non-public IPs are rejected.
+> - Sub2API never adds a markup or hidden `+0.01` to the cashier amount. Users pay the exact `actual_amount` displayed by GM Pay. A collision increment (`+0.01` by default) can only occur inside GM Pay when every available receiving address on that network is already locked for the same token and amount; see [section 5.2 of the GM Pay guide](GMPAY_USDT.md#52-为什么有时会多-001碰撞调整).
+> - GM Pay has no automatic refund API; keep refunds disabled for GM Pay instances.
+> - While an instance has pending orders, changing `PID`, `Secret Key`, `API Base`, `Currency`, or `Cashier Origin` is rejected; finish pending orders first.
+> - Fiat-to-USDT rates are configured in GM Pay: CNY sites maintain `cny.usdt` (e.g. `1/6.68`, so 100 CNY ≈ 14.97 USDT at 2-decimal amount precision), while USD sites maintain `usd.usdt` (`1` for 1 USDT = 1 USD, so 10 USD = 10 USDT). Sub2API submits the chosen fiat amount as-is without a second conversion or markup.
+> - GM Pay (USDT) instances serve only the standalone USDT recharge page and do not participate in regular payment method routing. Turning off the standalone USDT recharge toggle does not automatically disable GM Pay provider instances.
+> - See the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese) for deployment, security hardening, migration, acceptance checks, and troubleshooting.
+
+### Dedicated API and Order Lifecycle
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/v1/usdt-recharge/config` | Page configuration: `enabled`, `available`, `visible_locales`, effective amount bounds, multiplier/fee/bonus/help settings. Authenticated. Returns `403 USDT_RECHARGE_DISABLED` when the feature switch is off; otherwise returns HTTP 200: `enabled` is false when payment or balance recharge is disabled, and `available` is false when no enabled GM Pay provider is available. |
+| `POST /api/v1/usdt-recharge/orders` | Creates a balance recharge order (`payment_type=usdt`, `order_type=balance`); body `{ "amount": 100, "return_url": "...", "is_mobile": false }`. Returns the same order payload shape as regular orders. |
+| Generic order APIs | `GET /api/v1/payment/orders/:id`, `POST /api/v1/payment/orders/verify`, `POST /api/v1/payment/orders/:id/cancel`, and `GET /api/v1/payment/orders/my` are reused for USDT orders. |
+| `/payment/result` | Shared result/return page used by GM Pay's `redirect_url` and resumed payments. |
+
+Fast crediting uses three complementary paths: a signed GM Pay webhook is primary; the standalone page and `/payment/result` call `POST /api/v1/payment/orders/verify` about every 2–3 seconds while the order is `PENDING`; and a background job reconciles pending orders every 60 seconds. The local order expiry is aligned with GM Pay's `expiration_time` (about 10 minutes when `order_expiration_time=10` is configured in GM Pay).
+
+### User Flow
+
+`Sidebar "USDT充值"` → `/usdt-recharge` → enter amount and view the fee/bonus/credited quote → create order → GM Pay cashier opens in a new tab on desktop (same tab on mobile) → choose network (e.g. BSC) and USDT → pay the exact amount shown → return to `/payment/result` or wait on the page → signed webhook/active verification credits the balance. The regular recharge page has no USDT.
+
+See the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese) for full deployment, security hardening, migration, acceptance checks, and troubleshooting.
 
 ---
 
@@ -44,6 +118,8 @@ Sub2API has a built-in payment system that enables user self-service top-up with
 3. Configure basic parameters (amount range, timeout, etc.)
 4. Add at least one provider instance in **Provider Management**
 5. Users can now top up from the frontend
+
+> To offer **USDT** top-ups, deploy the GM Pay gateway first (receiving addresses, rates, and an API key), then add a **GM Pay (USDT)** provider instance, and finally enable **Standalone USDT Recharge** and pick its visible languages (English only recommended, Chinese hidden) under **Settings → Payment Settings**. Test from the sidebar **`USDT充值`** entry. See [Standalone USDT Recharge](#standalone-usdt-recharge) and the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese).
 
 ---
 
@@ -64,6 +140,7 @@ Configure the following in Admin Dashboard **Settings → Payment Settings**:
 | **Order Timeout** | Order timeout in minutes (minimum 1) | 30 |
 | **Max Pending Orders** | Maximum concurrent pending orders per user | 3 |
 | **Load Balance Strategy** | Strategy for selecting provider instances | Round Robin |
+| **Disable Balance Recharge** | Close balance top-up. The standalone USDT recharge page also becomes inactive when this is on | Off |
 
 ### Frontend Visible Method Routing
 
@@ -71,8 +148,19 @@ The current payment UX keeps the frontend method list unified and does not expos
 
 - **Alipay**: when enabled, this button must be routed to either `Alipay (Direct)` or `EasyPay Alipay`
 - **WeChat Pay**: when enabled, this button must be routed to either `WeChat Pay (Direct)` or `EasyPay WeChat`
-- Each visible method can route to only one source at a time
+- Alipay and WeChat Pay can each route to only one source at a time
 - If a visible method is enabled without a selected source, the frontend will not expose that method
+
+> **USDT is not part of this routing or the regular method list.** It is served exclusively by the standalone [USDT recharge page](#standalone-usdt-recharge) and is never returned by regular `/api/v1/payment/limits` or exposed in the regular method selector.
+
+### Standalone USDT Recharge Settings
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| **Enable Standalone USDT Recharge** | Opt-in toggle (`USDT_RECHARGE_ENABLED` / admin field `payment_usdt_recharge_enabled`). Does not auto-disable GM Pay instances when turned off | Off |
+| **Menu visibility by language** | Language checkboxes (`USDT_RECHARGE_LOCALES` / admin field `payment_usdt_recharge_locales`). Allowed: English (`en`), Chinese (`zh`); only selected UI languages show the menu/page. The menu label is literally `USDT充值` in every language | `["en"]` (English only) |
+
+See [Standalone USDT Recharge](#standalone-usdt-recharge) for the complete visibility conditions, provider credentials, APIs, and user flow. Recommended for the current deployment: enable the feature, keep **English** checked, and leave **Chinese** unchecked.
 
 ### Load Balance Strategies
 
@@ -107,6 +195,8 @@ Prevents users from repeatedly creating and canceling orders:
 Each provider type requires different credentials. Select the type when adding a new provider instance in **Provider Management → Add Provider**.
 
 > **Callback URLs are auto-generated**: When adding a provider, the Notify URL and Return URL are automatically constructed from your site domain. You only need to confirm the domain is correct.
+
+> **GM Pay (USDT)** is not configured as a regular visible payment method; its credentials, webhook path, and standalone-page behavior are documented in [Standalone USDT Recharge](#standalone-usdt-recharge).
 
 ### EasyPay
 
@@ -167,6 +257,8 @@ You can create **multiple instances** of the same provider type for load balanci
 - **Payment methods** — Each instance can support a subset of payment methods
 - **Ordering** — Drag to reorder instances
 
+> **GM Pay (USDT) instances** follow the same multi-instance/limit mechanism, but they power only the standalone USDT recharge page and are gated in the admin UI by the **Enable Standalone USDT Recharge** toggle. They are not part of the regular visible method list. See [Standalone USDT Recharge](#standalone-usdt-recharge).
+
 ### Instance Limit Configuration
 
 Each instance supports these limits:
@@ -194,9 +286,17 @@ When adding a provider, the system auto-generates callback URLs from your site d
 | **EasyPay** | `https://your-domain.com/api/v1/payment/webhook/easypay` |
 | **Alipay (Direct)** | `https://your-domain.com/api/v1/payment/webhook/alipay` |
 | **WeChat Pay (Direct)** | `https://your-domain.com/api/v1/payment/webhook/wxpay` |
+| **GM Pay (USDT)** (standalone USDT recharge) | `https://your-domain.com/api/v1/payment/webhook/gmpay` |
 | **Stripe** | `https://your-domain.com/api/v1/payment/webhook/stripe` |
 
-> Replace `your-domain.com` with your actual domain. For EasyPay / Alipay / WeChat Pay, the callback URL is auto-filled when adding the provider — no manual configuration needed.
+> Replace `your-domain.com` with your actual domain. For EasyPay / Alipay / WeChat Pay / GM Pay, the callback URL is auto-filled when adding the provider — no manual configuration needed.
+
+### GM Pay Webhook Notes
+
+- This webhook path serves **standalone USDT recharge orders** created from `/usdt-recharge` (not regular payment-menu orders).
+- GM Pay sends a `POST` JSON success notification signed with HMAC-SHA256 using the merchant Secret Key. Sub2API verifies the signature, `pid`, order, and amount, then actively re-checks the GM Pay order before crediting the balance.
+- The Notify URL must be publicly reachable over HTTP(S) (use HTTPS in production; official notes require HTTPS, not an IP, with a valid TLS certificate). GM Pay resolves and validates the host and rejects non-public addresses. If you use a WAF/CDN, allow this path and do not return a challenge page or redirect to login.
+- Sub2API returns HTTP 200 with `success` on successful handling. If GM Pay does not receive a success ack, it retries according to `order_notice_max_retry` (set to 5 recommended). In addition, the standalone page/result page actively verifies pending orders about every 2–3 seconds and a background job reconciles every 60 seconds, so balance is credited promptly even when the webhook is delayed.
 
 ### Stripe Webhook Setup
 
@@ -217,8 +317,10 @@ When adding a provider, the system auto-generates callback URLs from your site d
 
 ## Payment Flow
 
+### Regular Payment Flow
+
 ```
-User selects amount and payment method
+User selects amount and payment method in the regular recharge page
        │
        ▼
   Create Order (PENDING)
@@ -240,6 +342,38 @@ User selects amount and payment method
   Auto top-up to user balance → Order COMPLETED
 ```
 
+> The regular payment menu never includes USDT; USDT orders can only be created from the standalone page.
+
+### Standalone USDT Recharge Flow
+
+```
+User opens the sidebar "USDT充值" menu (/usdt-recharge)
+       │
+       ▼
+  GET /api/v1/usdt-recharge/config
+  ├─ Feature enabled, payment enabled, balance recharge not disabled
+  ├─ Current UI language selected in Standalone USDT Recharge settings
+  └─ At least one enabled GM Pay (USDT) provider available (else page shows "unavailable")
+       │
+       ▼
+  User enters amount and sees fee/bonus/credited quote
+       │
+       ▼
+  POST /api/v1/usdt-recharge/orders → local order PENDING + GM Pay placeholder order (status 4)
+       │
+       ▼
+  GM Pay cashier (new tab on desktop / same tab on mobile)
+  └─ User selects network (e.g. BSC, TRON, Solana) and USDT, pays the exact displayed amount
+       │
+       ▼
+  Signed GM Pay webhook → Order PAID → balance credited → Order COMPLETED
+  ⇢ Client verifies via POST /api/v1/payment/orders/verify about every 2–3s while PENDING
+  ⇢ Background job reconciles pending orders every 60s
+  ⇢ User can return to /payment/result; generic order APIs handle polling/cancel
+```
+
+> **GM Pay (USDT) details**: Sub2API first creates a GM Pay placeholder order (status `4`, with `token`/`network` omitted) and aligns the local expiry with GM Pay's `expiration_time`. The payer picks a network and USDT in the cashier, at which point GM Pay locks the receiving address and exact `actual_amount`. After payment, GM Pay sends a signed webhook; Sub2API verifies it, re-checks the upstream order, and credits the balance. The on-chain USDT amount is shown for reference and reconciliation only; balance crediting still follows the original CNY order and recharge multiplier.
+
 ### Order Status Reference
 
 | Status | Description |
@@ -259,6 +393,7 @@ User selects amount and payment method
 - Before marking an order as expired, the background job queries the upstream payment status first
 - If the user has actually paid but the callback was delayed, the system will reconcile automatically
 - The background job runs every 60 seconds to check for timed-out orders
+- For standalone USDT (GM Pay) orders, set `order_expiration_time=10` in GM Pay (Sub2API aligns to GM Pay's expiry, about 10 minutes); a valid late success webhook can still recover an expired order and credit the balance
 
 ---
 
@@ -285,3 +420,5 @@ If you previously used [Sub2ApiPay](https://github.com/touwaeriol/sub2apipay) as
 4. Decommission the Sub2ApiPay service
 
 > **Note**: Historical order data from Sub2ApiPay will not be automatically migrated. Keep Sub2ApiPay running for a while to access historical records.
+
+> When migrating from BEpusdt to GM Pay, follow the [GM Pay (USDT) migration section](GMPAY_USDT.md#6-从-bepusdt-迁移): deploy a separate GM Pay instance, keep the old gateway available for historical orders, and cut over new orders by order ownership to avoid overwriting or double-processing old data. USDT now runs through the standalone `USDT充值` menu (`/usdt-recharge`) and its dedicated APIs rather than the regular payment method list.

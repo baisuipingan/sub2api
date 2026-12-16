@@ -1200,7 +1200,10 @@ onMounted(async () => {
         window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY),
         { resumeToken: routeResumeToken },
       )
-      if (restored) {
+      // USDT recharge is a standalone flow (/usdt-recharge); never surface its
+      // pending order inside the regular payment page. Keep the snapshot so the
+      // standalone page/result can still recover it.
+      if (restored && normalizeVisibleMethod(restored.paymentType) !== 'usdt') {
         paymentState.value = restored
         paymentPhase.value = 'paying'
         const restoredMethod = normalizeVisibleMethod(restored.paymentType)
@@ -1208,7 +1211,7 @@ onMounted(async () => {
         if (restoredMethod) {
           selectedMethod.value = restoredMethod
         }
-      } else {
+      } else if (!restored) {
         removeRecoverySnapshot()
       }
     }

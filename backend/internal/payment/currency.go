@@ -64,6 +64,26 @@ func NormalizePaymentCurrency(raw string) (string, error) {
 	return currency, nil
 }
 
+// NormalizeUSDTRechargeCurrency normalizes the fiat currency used by the
+// standalone USDT recharge flow. Only CNY and USD are supported:
+//   - CNY: the payer is charged in CNY and GM Pay converts CNY -> USDT.
+//   - USD: the payer is charged in USD and GM Pay converts USD -> USDT (e.g. 1:1).
+//
+// An empty value defaults to CNY for backwards compatibility with existing
+// provider instances.
+func NormalizeUSDTRechargeCurrency(raw string) (string, error) {
+	currency, err := NormalizePaymentCurrency(raw)
+	if err != nil {
+		return "", err
+	}
+	switch currency {
+	case "CNY", "USD":
+		return currency, nil
+	default:
+		return "", fmt.Errorf("USDT recharge currency must be CNY or USD")
+	}
+}
+
 func CurrencyMinorUnit(currency string) int {
 	return paymentCurrencyAmountUnitFor(currency).apiMinorUnit
 }

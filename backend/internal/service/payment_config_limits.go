@@ -23,6 +23,9 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 	}
 	typeInstances := pcGroupByPaymentType(instances)
 	typeInstances = s.pcApplyEnabledVisibleMethodInstances(ctx, typeInstances, instances)
+	// USDT is a standalone recharge feature; it must not be exposed through the
+	// regular payment method list.
+	delete(typeInstances, payment.TypeUSDT)
 	resp := &MethodLimitsResponse{
 		Methods: make(map[string]MethodLimits, len(typeInstances)),
 	}
@@ -86,6 +89,9 @@ func (s *PaymentConfigService) GetMethodLimits(ctx context.Context, types []stri
 	for _, pt := range types {
 		var matching []*dbent.PaymentProviderInstance
 		for _, inst := range instances {
+			if (pt == payment.TypeUSDT) != (inst.ProviderKey == payment.TypeGMPay) {
+				continue
+			}
 			if payment.InstanceSupportsType(inst.SupportedTypes, pt) {
 				matching = append(matching, inst)
 			}
@@ -236,6 +242,9 @@ func pcGroupByPaymentType(instances []*dbent.PaymentProviderInstance) map[string
 			continue
 		}
 		for _, t := range splitTypes(inst.SupportedTypes) {
+			if (t == payment.TypeUSDT) != (inst.ProviderKey == payment.TypeGMPay) {
+				continue
+			}
 			add(t, inst)
 		}
 	}

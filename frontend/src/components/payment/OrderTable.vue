@@ -24,6 +24,9 @@
             ({{ t('payment.orders.bonusIncluded', { amount: creditedAmountSymbol + (row.bonus_amount ?? 0).toFixed(2) }) }})
           </span>
         </div>
+        <div v-if="row.crypto_amount" data-testid="order-crypto-amount" class="text-xs text-emerald-600 dark:text-emerald-400">
+          {{ row.crypto_amount }} {{ row.crypto_currency || 'USDT' }}<template v-if="row.crypto_network"> · {{ String(row.crypto_network).toUpperCase() }}</template>
+        </div>
       </div>
     </template>
     <template #cell-payment_type="{ value }">

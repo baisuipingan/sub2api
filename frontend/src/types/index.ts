@@ -309,6 +309,10 @@ export interface PublicSettings {
   subscription_enabled: boolean
   /** Mirrors payment config BALANCE_PAYMENT_DISABLED; true = balance top-up closed (subscription-only site). */
   payment_balance_disabled: boolean
+  /** Standalone USDT recharge feature switch (opt-in, default false). */
+  usdt_recharge_enabled?: boolean
+  /** Locales where the standalone USDT recharge menu/page is visible (default ["en"]). */
+  usdt_recharge_locales?: string[]
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
   plugin_management_enabled: boolean

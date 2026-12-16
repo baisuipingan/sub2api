@@ -10,6 +10,8 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -599,4 +601,140 @@ func TestUpdatePaymentConfig_RejectsBalanceRechargeMultiplierWithMoreThanSixDeci
 	if _, ok := repo.updates[SettingBalanceRechargeMult]; ok {
 		t.Fatalf("multiplier was persisted despite validation error: %q", repo.updates[SettingBalanceRechargeMult])
 	}
+}
+
+func TestNormalizeUSDTRechargeLocales(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   []string
+		want    []string
+		wantErr string
+	}{
+		{name: "nil defaults to en", input: nil, want: []string{"en"}},
+		{name: "blank entries default to en", input: []string{"", "  "}, want: []string{"en"}},
+		{name: "single zh", input: []string{"zh"}, want: []string{"zh"}},
+		{name: "zh and en normalize to canonical order", input: []string{"zh", "en"}, want: []string{"en", "zh"}},
+		{name: "duplicates and case removed", input: []string{"EN", "zh", " en ", "ZH"}, want: []string{"en", "zh"}},
+		{name: "unsupported locale rejected", input: []string{"fr"}, wantErr: "INVALID_USDT_RECHARGE_LOCALES"},
+		{name: "mixed supported and unsupported rejected", input: []string{"en", "ja"}, wantErr: "INVALID_USDT_RECHARGE_LOCALES"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := NormalizeUSDTRechargeLocales(tt.input)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				require.Equal(t, tt.wantErr, infraerrors.Reason(err))
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestParsePaymentConfigUSDTRechargeSettings(t *testing.T) {
+	t.Parallel()
+	svc := &PaymentConfigService{}
+
+	defaults := svc.parsePaymentConfig(map[string]string{})
+	require.False(t, defaults.USDTRechargeEnabled)
+	require.Equal(t, []string{"en"}, defaults.USDTRechargeLocales)
+
+	cfg := svc.parsePaymentConfig(map[string]string{
+		SettingUSDTRechargeEnabled: "true",
+		SettingUSDTRechargeLocales: " zh, EN ,zh ",
+	})
+	require.True(t, cfg.USDTRechargeEnabled)
+	require.Equal(t, []string{"en", "zh"}, cfg.USDTRechargeLocales)
+
+	jsonList := svc.parsePaymentConfig(map[string]string{
+		SettingUSDTRechargeLocales: `["zh","en"]`,
+	})
+	require.Equal(t, []string{"en", "zh"}, jsonList.USDTRechargeLocales)
+
+	invalidLocales := svc.parsePaymentConfig(map[string]string{
+		SettingUSDTRechargeLocales: "fr",
+	})
+	require.Equal(t, []string{"en"}, invalidLocales.USDTRechargeLocales)
+}
+
+func TestParsePaymentConfigFiltersUSDTFromEnabledTypes(t *testing.T) {
+	t.Parallel()
+	svc := &PaymentConfigService{}
+
+	cfg := svc.parsePaymentConfig(map[string]string{
+		SettingEnabledPaymentTypes: "alipay,usdt,wxpay,USDT,usdt_trc20",
+	})
+	require.Equal(t, []string{"alipay", "wxpay", "usdt_trc20"}, cfg.EnabledTypes)
+
+	onlyUSDT := svc.parsePaymentConfig(map[string]string{
+		SettingEnabledPaymentTypes: "usdt",
+	})
+	require.Empty(t, onlyUSDT.EnabledTypes)
+}
+
+func TestUpdatePaymentConfigPersistsUSDTRechargeSettings(t *testing.T) {
+	ctx := context.Background()
+	repo := &paymentConfigSettingRepoStub{values: map[string]string{
+		SettingEnabledPaymentTypes: "alipay,wxpay",
+	}}
+	svc := &PaymentConfigService{settingRepo: repo}
+
+	enabled := true
+	locales := []string{"zh", "en", "zh"}
+	err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{
+		USDTRechargeEnabled: &enabled,
+		USDTRechargeLocales: &locales,
+		EnabledTypes:        []string{"alipay", "usdt", "stripe"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "true", repo.values[SettingUSDTRechargeEnabled])
+	require.Equal(t, "en,zh", repo.values[SettingUSDTRechargeLocales])
+	require.Equal(t, "alipay,stripe", repo.values[SettingEnabledPaymentTypes])
+}
+
+func TestUpdatePaymentConfigNormalizesEmptyUSDTRechargeLocales(t *testing.T) {
+	repo := &paymentConfigSettingRepoStub{}
+	svc := &PaymentConfigService{settingRepo: repo}
+
+	locales := []string{}
+	err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{
+		USDTRechargeLocales: &locales,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "en", repo.values[SettingUSDTRechargeLocales])
+}
+
+func TestUpdatePaymentConfigRejectsInvalidUSDTRechargeLocales(t *testing.T) {
+	repo := &paymentConfigSettingRepoStub{}
+	svc := &PaymentConfigService{settingRepo: repo}
+
+	locales := []string{"en", "fr"}
+	err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{
+		USDTRechargeLocales: &locales,
+	})
+	require.Error(t, err)
+	require.Equal(t, "INVALID_USDT_RECHARGE_LOCALES", infraerrors.Reason(err))
+	require.NotContains(t, repo.updates, SettingUSDTRechargeLocales)
+	require.NotContains(t, repo.updates, SettingUSDTRechargeEnabled)
+}
+
+func TestUpdatePaymentConfigPreservesOmittedUSDTRechargeSettings(t *testing.T) {
+	repo := &paymentConfigSettingRepoStub{values: map[string]string{
+		SettingUSDTRechargeEnabled: "true",
+		SettingUSDTRechargeLocales: "en,zh",
+	}}
+	svc := &PaymentConfigService{settingRepo: repo}
+
+	enabled := true
+	err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{Enabled: &enabled})
+	require.NoError(t, err)
+	require.NotContains(t, repo.updates, SettingUSDTRechargeEnabled)
+	require.NotContains(t, repo.updates, SettingUSDTRechargeLocales)
+	require.Equal(t, "true", repo.values[SettingUSDTRechargeEnabled])
+	require.Equal(t, "en,zh", repo.values[SettingUSDTRechargeLocales])
 }

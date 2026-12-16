@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { i18n } from '@/i18n'
 
 type NavigationGuard = (
   to: Record<string, any>,
@@ -26,6 +27,9 @@ const appStore = vi.hoisted(() => ({
     payment_enabled?: boolean
     risk_control_enabled?: boolean
     subscription_enabled?: boolean
+    payment_balance_disabled?: boolean
+    usdt_recharge_enabled?: boolean
+    usdt_recharge_locales?: string[]
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -208,5 +212,107 @@ describe('subscription route guard (opt-out flag)', () => {
     await navigation
 
     expect(next).toHaveBeenCalledWith('/admin/dashboard')
+  })
+})
+
+describe('USDT recharge route guard (opt-in, locale-scoped)', () => {
+  const visibleSettings = {
+    payment_enabled: true,
+    payment_balance_disabled: false,
+    usdt_recharge_enabled: true,
+    usdt_recharge_locales: ['en'],
+  }
+
+  beforeEach(() => {
+    authStore.isAuthenticated = true
+    authStore.isAdmin = false
+    authStore.isSimpleMode = false
+    appStore.publicSettingsLoaded = false
+    appStore.cachedPublicSettings = null
+    appStore.fetchPublicSettings.mockReset()
+    i18n.global.locale.value = 'en'
+  })
+
+  it('waits for the first public-settings request before deciding USDT access', async () => {
+    const deferred = createDeferred<{ usdt_recharge_enabled: boolean }>()
+    appStore.fetchPublicSettings.mockImplementation(async () => {
+      const settings = await deferred.promise
+      appStore.cachedPublicSettings = settings
+      appStore.publicSettingsLoaded = true
+      return settings
+    })
+
+    const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+
+    await vi.waitFor(() => expect(appStore.fetchPublicSettings).toHaveBeenCalledTimes(1))
+    expect(next).not.toHaveBeenCalled()
+
+    deferred.resolve(visibleSettings)
+    await navigation
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('allows /usdt-recharge when the feature is visible for the current locale', async () => {
+    appStore.cachedPublicSettings = visibleSettings
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+    await navigation
+
+    expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('allows /usdt-recharge in Chinese when Chinese is configured', async () => {
+    i18n.global.locale.value = 'zh'
+    appStore.cachedPublicSettings = { ...visibleSettings, usdt_recharge_locales: ['en', 'zh'] }
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+    await navigation
+
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it.each([
+    ['feature disabled', { ...visibleSettings, usdt_recharge_enabled: false }, 'en'],
+    ['payment disabled', { ...visibleSettings, payment_enabled: false }, 'en'],
+    ['balance recharge disabled', { ...visibleSettings, payment_balance_disabled: true }, 'en'],
+    ['current locale not configured', visibleSettings, 'zh'],
+    ['missing locale configuration (defaults to English only)', { ...visibleSettings, usdt_recharge_locales: undefined }, 'zh'],
+  ])('redirects to /dashboard when %s', async (_name, settings, locale) => {
+    i18n.global.locale.value = locale
+    appStore.cachedPublicSettings = settings
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+    await navigation
+
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it('sends admins to the admin dashboard when USDT recharge is not visible', async () => {
+    authStore.isAdmin = true
+    appStore.cachedPublicSettings = { ...visibleSettings, usdt_recharge_enabled: false }
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+    await navigation
+
+    expect(next).toHaveBeenCalledWith('/admin/dashboard')
+  })
+
+  it('fails closed to /dashboard when public settings cannot be loaded', async () => {
+    appStore.fetchPublicSettings.mockResolvedValue(null)
+
+    const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+    await navigation
+
+    expect(appStore.publicSettingsLoaded).toBe(false)
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith('/dashboard')
   })
 })

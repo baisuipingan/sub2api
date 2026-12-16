@@ -60,4 +60,22 @@ describe('PaymentMethodSelector', () => {
     expect(button.classes()).toContain('border-primary-500')
     expect(button.classes()).not.toContain('border-[#02A9F1]')
   })
+
+  it('never exposes usdt as a selectable regular payment method', () => {
+    const wrapper = mount(PaymentMethodSelector, {
+      props: {
+        selected: 'wxpay',
+        methods: [
+          { type: 'usdt', display_name: 'USDT', fee_rate: 0, available: true },
+          { type: 'wxpay', fee_rate: 0, available: true },
+        ],
+      },
+    })
+
+    const buttons = wrapper.findAll('button')
+    expect(buttons).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('USDT')
+    expect(buttons[0].text()).toContain('wxpay')
+    expect(buttons[0].classes()).not.toContain('border-[#26A17B]')
+  })
 })

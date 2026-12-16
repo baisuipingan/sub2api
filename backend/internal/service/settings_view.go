@@ -394,6 +394,8 @@ type PublicSettings struct {
 	MCPEnabled               bool // 由部署配置 MCP_PUBLIC_URL 决定，不可在后台修改
 	PaymentEnabled           bool
 	PaymentBalanceDisabled   bool
+	USDTRechargeEnabled      bool     `json:"usdt_recharge_enabled"`
+	USDTRechargeLocales      []string `json:"usdt_recharge_locales"`
 	OIDCOAuthEnabled         bool
 	OIDCOAuthProviderName    string
 	GitHubOAuthEnabled       bool

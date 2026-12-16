@@ -331,6 +331,7 @@ export default {
       easypay: 'EasyPay',
       alipay: 'Alipay',
       wxpay: 'WeChat Pay',
+      usdt: 'USDT',
       stripe: 'Stripe',
       airwallex: 'Airwallex',
       card: 'Card',
@@ -377,6 +378,8 @@ export default {
       reopenAlipay: 'Open Alipay Again',
       saveQRCode: 'Save QR Code',
       alipaySaveAndScanHint: 'Save the QR code, open Alipay Scan, then select it from your photo album',
+      usdtWaitingTitle: 'Complete USDT Payment',
+      usdtWaitingHint: 'Select a network in the GM Pay cashier tab and complete the payment. Keep this page open — the order will be confirmed automatically.',
     },
     orders: {
       title: 'My Orders',
@@ -387,6 +390,9 @@ export default {
       payAmount: 'Paid',
       creditedAmount: 'Credited Amount',
       bonusAmount: 'Bonus',
+      cryptoAmount: 'USDT Amount',
+      cryptoPaid: 'USDT Paid',
+      cryptoNetwork: 'Network',
       bonusIncluded: 'incl. bonus {amount}',
       fee: 'Fee',
       baseAmount: 'Base Amount',
@@ -450,6 +456,9 @@ export default {
       alipayMobileOpenHint: 'Allow the current page to open the Alipay app, or retry from the system browser.',
       // Structured error codes (reason strings from backend ApplicationError)
       PAYMENT_DISABLED: 'Payment system is disabled.',
+      USDT_RECHARGE_DISABLED: 'Standalone USDT recharge is not enabled.',
+      USDT_RECHARGE_REQUIRED: 'USDT orders must be created from the standalone USDT recharge page.',
+      INVALID_USDT_RECHARGE_LOCALES: 'USDT recharge visibility locale configuration is invalid.',
       USER_INACTIVE: 'Your account is disabled.',
       BALANCE_PAYMENT_DISABLED: 'Balance recharge has been disabled.',
       INVALID_AMOUNT: 'Invalid amount.',
@@ -649,6 +658,31 @@ export default {
         expired: 'Expired',
         revoked: 'Revoked',
       },
+    },
+  },
+
+  // Standalone USDT recharge page
+  usdtRecharge: {
+    title: 'USDT充值',
+    subtitle: 'Top up your balance with USDT through the GM Pay cashier.',
+    methodTitle: 'Payment method: USDT via GM Pay cashier',
+    methodHint: 'After confirming the amount, the GM Pay cashier opens in a new tab on desktop (or the same tab on mobile). Choose a network such as TRON, BSC, or Solana and pay USDT there.',
+    cashierAmountNotice: 'Pay exactly the USDT amount displayed on the GM Pay cashier. The order is confirmed automatically once the payment is detected on-chain, and the balance is credited in USD according to the recharge rules.',
+    unavailable: {
+      title: 'USDT Recharge Unavailable',
+      featureDisabled: 'Standalone USDT recharge is not enabled for this site.',
+      paymentDisabled: 'USDT recharge requires the payment system to be enabled.',
+      balanceDisabled: 'Balance recharge is disabled, so USDT recharge is unavailable.',
+      providerMissing: 'No enabled GM Pay (USDT) provider is configured. Please contact the administrator.',
+      loadFailed: 'Failed to load the USDT recharge configuration. Please try again later.',
+      requirements: 'Requirements: payment enabled, balance recharge not disabled, standalone USDT recharge enabled, and at least one enabled GM Pay (USDT) provider.',
+      backToDashboard: 'Back to Dashboard',
+      retry: 'Retry',
+    },
+    errors: {
+      createFailed: 'Failed to create the USDT recharge order. Please try again.',
+      loadFailed: 'Failed to load the USDT recharge configuration.',
+      missingPayUrl: 'The payment gateway did not return a cashier URL. Please try again later.',
     },
   },
 

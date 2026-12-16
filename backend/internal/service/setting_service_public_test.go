@@ -376,3 +376,63 @@ func TestSettingService_GetPublicSettingsForInjection_IncludesSubtitleAndContact
 	require.Equal(t, "联系客服：support@zh", payload.ContactInfo)
 	require.Equal(t, "Support: support@en", payload.ContactInfoI18n["en"])
 }
+
+func TestSettingService_GetPublicSettings_USDTRecharge(t *testing.T) {
+	cases := []struct {
+		name        string
+		values      map[string]string
+		wantEnabled bool
+		wantLocales []string
+	}{
+		{
+			name:        "defaults",
+			values:      map[string]string{},
+			wantEnabled: false,
+			wantLocales: []string{"en"},
+		},
+		{
+			name: "enabled with normalized locales",
+			values: map[string]string{
+				SettingUSDTRechargeEnabled: "true",
+				SettingUSDTRechargeLocales: " zh, en, zh ",
+			},
+			wantEnabled: true,
+			wantLocales: []string{"en", "zh"},
+		},
+		{
+			name: "zh only",
+			values: map[string]string{
+				SettingUSDTRechargeEnabled: "true",
+				SettingUSDTRechargeLocales: "zh",
+			},
+			wantEnabled: true,
+			wantLocales: []string{"zh"},
+		},
+		{
+			name: "invalid stored locales fall back to en",
+			values: map[string]string{
+				SettingUSDTRechargeEnabled: "true",
+				SettingUSDTRechargeLocales: "fr",
+			},
+			wantEnabled: true,
+			wantLocales: []string{"en"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewSettingService(&settingPublicRepoStub{values: tc.values}, &config.Config{})
+
+			settings, err := svc.GetPublicSettings(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEnabled, settings.USDTRechargeEnabled)
+			require.Equal(t, tc.wantLocales, settings.USDTRechargeLocales)
+
+			raw, err := svc.GetPublicSettingsForInjection(context.Background())
+			require.NoError(t, err)
+			payload, ok := raw.(*PublicSettingsInjectionPayload)
+			require.True(t, ok)
+			require.Equal(t, tc.wantEnabled, payload.USDTRechargeEnabled)
+			require.Equal(t, tc.wantLocales, payload.USDTRechargeLocales)
+		})
+	}
+}

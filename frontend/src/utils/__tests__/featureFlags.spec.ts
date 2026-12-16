@@ -79,3 +79,13 @@ describe('FeatureFlags.mcp', () => {
     expect(resolveFeatureFlag({ mcp_enabled: true } as PublicSettings, FeatureFlags.mcp)).toBe(true)
   })
 })
+
+describe('FeatureFlags.usdtRecharge', () => {
+  it('registers the standalone USDT recharge switch as opt-in', () => {
+    expect(FeatureFlags.usdtRecharge.key).toBe('usdt_recharge_enabled')
+    expect(FeatureFlags.usdtRecharge.mode).toBe('opt-in')
+    expect(resolveFeatureFlag({} as PublicSettings, FeatureFlags.usdtRecharge)).toBe(false)
+    expect(resolveFeatureFlag({ usdt_recharge_enabled: false } as PublicSettings, FeatureFlags.usdtRecharge)).toBe(false)
+    expect(resolveFeatureFlag({ usdt_recharge_enabled: true } as PublicSettings, FeatureFlags.usdtRecharge)).toBe(true)
+  })
+})

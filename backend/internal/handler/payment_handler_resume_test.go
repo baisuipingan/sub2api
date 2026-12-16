@@ -114,7 +114,10 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 		SetExpiresAt(time.Now().Add(time.Hour)).
 		SetClientIP("127.0.0.1").
 		SetSrcHost("api.example.com").
-		SetProviderSnapshot(map[string]any{"currency": "HKD"}).
+		SetProviderSnapshot(map[string]any{
+			"currency": "HKD", "crypto_amount": "12.34", "crypto_currency": "USDT",
+			"crypto_network": "tron", "crypto_address": "fixture", "crypto_tx_hash": "tx",
+		}).
 		Save(context.Background())
 	require.NoError(t, err)
 
@@ -146,6 +149,7 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 	require.NotEmpty(t, resp.Data["created_at"])
 	require.NotEmpty(t, resp.Data["expires_at"])
 	for _, field := range []string{
+		"crypto_amount", "crypto_currency", "crypto_network", "crypto_address", "crypto_tx_hash",
 		"id",
 		"amount",
 		"pay_amount",

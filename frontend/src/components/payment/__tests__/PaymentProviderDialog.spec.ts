@@ -18,9 +18,26 @@ const messages: Record<string, string> = {
   'admin.settings.payment.alipayGuideSummary': 'Desktop prefers QR precreate and falls back to cashier; mobile prefers WAP checkout.',
   'admin.settings.payment.wxpayGuideSummary': 'Desktop prefers Native QR; mobile routes to JSAPI or H5 based on browser context.',
   'admin.settings.payment.airwallexGuideSummary': 'Use Payment Acceptance read/write only.',
+  'admin.settings.payment.gmpayGuideSummary': 'Connect GM Pay merchant credentials.',
+  'admin.settings.payment.gmpayGuideNote': 'Users pick a network and pay USDT in the GM Pay cashier.',
   'admin.settings.payment.stripeWebhookHint': 'Configure Stripe webhook.',
   'admin.settings.payment.stripeWebhookApiVersionHint': 'Use Stripe API version {version}.',
   'admin.settings.payment.airwallexWebhookHint': 'Select payment_intent.succeeded and use the latest stable API version.',
+  'admin.settings.payment.field_apiBase': 'API Base URL',
+  'admin.settings.payment.field_secretKey': 'Secret Key',
+  'admin.settings.payment.field_cashierOrigin': 'Cashier Origin',
+  'admin.settings.payment.field_notifyUrl': 'Notify URL',
+  'admin.settings.payment.field_returnUrl': 'Return URL',
+  'admin.settings.payment.field_gmpayApiBaseHint': 'Backend-reachable GM Pay base URL.',
+  'admin.settings.payment.field_gmpayCashierOriginHint': 'Optional browser-facing cashier origin.',
+  'admin.settings.payment.field_gmpayCurrencyHint': 'Fiat currency for GM Pay orders.',
+  'admin.settings.payment.limitsTitle': 'Limits',
+  'admin.settings.payment.limitsHint': 'All empty = use global config.',
+  'admin.settings.payment.limitsUseGlobal': 'Use global',
+  'admin.settings.payment.limitsNoLimit': 'No limit',
+  'admin.settings.payment.limitSingleMin': 'Min per order',
+  'admin.settings.payment.limitSingleMax': 'Max per order',
+  'admin.settings.payment.limitDaily': 'Daily limit',
 }
 
 vi.mock('vue-i18n', () => ({
@@ -65,16 +82,19 @@ function mountDialog(options: { editing?: ProviderInstance | null } = {}) {
         { value: 'wxpay', label: 'WeChat Pay' },
         { value: 'stripe', label: 'Stripe' },
         { value: 'airwallex', label: 'Airwallex' },
+        { value: 'gmpay', label: 'GM Pay (USDT)' },
       ],
       enabledKeyOptions: [
         { value: 'easypay', label: 'EasyPay' },
         { value: 'alipay', label: 'Alipay' },
         { value: 'wxpay', label: 'WeChat Pay' },
         { value: 'airwallex', label: 'Airwallex' },
+        { value: 'gmpay', label: 'GM Pay (USDT)' },
       ],
       allPaymentTypes: [
         { value: 'alipay', label: 'Alipay' },
         { value: 'wxpay', label: 'WeChat Pay' },
+        { value: 'usdt', label: 'USDT' },
       ],
       redirectLabel: 'Redirect',
     },
@@ -163,6 +183,7 @@ describe('PaymentProviderDialog payment guide', () => {
     ['alipay', 'admin.settings.payment.alipayGuideSummary'],
     ['wxpay', 'admin.settings.payment.wxpayGuideSummary'],
     ['airwallex', 'admin.settings.payment.airwallexGuideSummary'],
+    ['gmpay', 'admin.settings.payment.gmpayGuideSummary'],
   ])('shows the payment guide summary for %s', async (providerKey, summaryKey) => {
     const wrapper = mountDialog()
 
@@ -171,6 +192,102 @@ describe('PaymentProviderDialog payment guide', () => {
 
     expect(wrapper.text()).toContain(messages[summaryKey])
     expect(wrapper.find('button[title="View payment guide"]').exists()).toBe(true)
+  })
+
+  it('shows GM Pay guide, credential fields, limits and callback paths', async () => {
+    const wrapper = mountDialog()
+
+    ;(wrapper.vm as unknown as { reset: (key: string) => void }).reset('gmpay')
+    await nextTick()
+
+    const text = wrapper.text()
+    expect(text).toContain(messages['admin.settings.payment.gmpayGuideSummary'])
+    expect(text).toContain('API Base URL')
+    expect(text).toContain('PID')
+    expect(text).toContain('Secret Key')
+    expect(text).toContain('Cashier Origin')
+    expect(text).toContain(messages['admin.settings.payment.field_gmpayApiBaseHint'])
+    expect(text).toContain(messages['admin.settings.payment.field_gmpayCashierOriginHint'])
+    expect(text).toContain('/api/v1/payment/webhook/gmpay')
+    expect(text).toContain('/payment/result')
+    expect(text).toContain(messages['admin.settings.payment.limitsTitle'])
+    expect(text).toContain('USDT')
+
+    await wrapper.get('button[title="View payment guide"]').trigger('click')
+    await nextTick()
+    expect(document.body.textContent || '').toContain(messages['admin.settings.payment.gmpayGuideNote'])
+    wrapper.unmount()
+  })
+
+  it('auto-injects GM Pay notify and return URLs and saves usdt as supported type', async () => {
+    const wrapper = mountDialog()
+
+    ;(wrapper.vm as unknown as { reset: (key: string) => void }).reset('gmpay')
+    await nextTick()
+
+    const textInputs = wrapper
+      .findAll('input[type="text"]')
+      .filter(input => !input.classes().includes('!rounded-r-none'))
+    await textInputs[0].setValue('GM Pay')
+    const fieldInputs = textInputs
+      // First text input is the provider name; config field order is
+      // apiBase, pid, cashierOrigin (secretKey renders as textarea).
+      .slice(1)
+    await fieldInputs[0].setValue('https://pay.example.com')
+    await fieldInputs[1].setValue('1000')
+    await fieldInputs[2].setValue('https://cashier.example.com')
+    await wrapper.get('textarea').setValue('epusdt_secret_key')
+
+    const callbackInputs = wrapper.findAll('input').filter(input => input.classes().includes('!rounded-r-none'))
+    await callbackInputs[0].setValue('https://notify.example.com/')
+    await callbackInputs[1].setValue('https://return.example.com')
+    await wrapper.find('form').trigger('submit')
+
+    const payload = wrapper.emitted('save')?.[0]?.[0] as {
+      supported_types: string[]
+      config: Record<string, string>
+    }
+    expect(payload.supported_types).toEqual(['usdt'])
+    expect(payload.config).toMatchObject({
+      apiBase: 'https://pay.example.com',
+      pid: '1000',
+      secretKey: 'epusdt_secret_key',
+      cashierOrigin: 'https://cashier.example.com',
+      notifyUrl: 'https://notify.example.com/api/v1/payment/webhook/gmpay',
+      returnUrl: 'https://return.example.com/payment/result',
+    })
+    wrapper.unmount()
+  })
+
+  it('clears an optional GM Pay cashierOrigin when the admin empties it', async () => {
+    const provider = providerFactory({
+      provider_key: 'gmpay',
+      name: 'GM Pay',
+      supported_types: ['usdt'],
+      config: {
+        apiBase: 'https://pay.example.com',
+        pid: '1000',
+        cashierOrigin: 'https://cashier.example.com',
+      },
+    })
+    const wrapper = mountDialog({ editing: provider })
+
+    ;(wrapper.vm as unknown as { loadProvider: (provider: ProviderInstance) => void }).loadProvider(provider)
+    await nextTick()
+
+    const cashierInput = wrapper
+      .findAll('input[type="text"]')
+      .find(input => (input.element as HTMLInputElement).value === 'https://cashier.example.com')
+    if (!cashierInput) throw new Error('cashierOrigin input not found')
+
+    await cashierInput.setValue('')
+    await wrapper.find('form').trigger('submit.prevent')
+
+    const payload = wrapper.emitted('save')?.[0]?.[0] as { config: Record<string, string> }
+    expect(payload.config.cashierOrigin).toBe('')
+    expect(payload.config.notifyUrl).toBe(`${window.location.origin}/api/v1/payment/webhook/gmpay`)
+    expect(payload.config.returnUrl).toBe(`${window.location.origin}/payment/result`)
+    wrapper.unmount()
   })
 
   it('shows Airwallex webhook event and API version guidance with the webhook URL', async () => {

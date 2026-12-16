@@ -22,7 +22,33 @@ import (
 
 // --- Order Creation ---
 
+// createOrderOptions controls internal order-creation behaviors that differ
+// between the regular payment menu and the standalone USDT recharge flow.
+type createOrderOptions struct {
+	usdtRecharge bool
+}
+
+// CreateOrder creates a regular payment order. USDT is a standalone recharge
+// feature and is rejected here so it can never be created from the regular
+// payment method list.
 func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
+	if isUSDTRechargePaymentType(req.PaymentType) {
+		return nil, infraerrors.BadRequest("USDT_RECHARGE_REQUIRED", "USDT orders must be created from the USDT recharge page")
+	}
+	return s.createOrder(ctx, req, createOrderOptions{})
+}
+
+// CreateUSDTRechargeOrder creates a balance recharge order from the standalone
+// USDT recharge page. Payment type and order type are forced so callers cannot
+// create subscription or non-USDT orders through this entry point.
+func (s *PaymentService) CreateUSDTRechargeOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
+	req.PaymentType = payment.TypeUSDT
+	req.OrderType = payment.OrderTypeBalance
+	req.PlanID = 0
+	return s.createOrder(ctx, req, createOrderOptions{usdtRecharge: true})
+}
+
+func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest, opts createOrderOptions) (*CreateOrderResponse, error) {
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}
@@ -32,6 +58,9 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get payment config: %w", err)
+	}
+	if opts.usdtRecharge && !cfg.USDTRechargeEnabled {
+		return nil, infraerrors.Forbidden("USDT_RECHARGE_DISABLED", "USDT recharge is disabled")
 	}
 	if !cfg.Enabled {
 		return nil, infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
@@ -316,6 +345,12 @@ func buildPaymentOrderProviderSnapshot(sel *payment.InstanceSelection, req Creat
 		}
 		snapshot["currency"] = paymentProviderConfigCurrency(providerKey, sel.Config)
 	}
+	if providerKey == payment.TypeGMPay {
+		if merchantID := strings.TrimSpace(sel.Config["pid"]); merchantID != "" {
+			snapshot["merchant_id"] = merchantID
+		}
+		snapshot["currency"] = paymentProviderConfigCurrency(providerKey, sel.Config)
+	}
 
 	if len(snapshot) == 1 {
 		return nil
@@ -362,7 +397,11 @@ func (s *PaymentService) selectCreateOrderInstance(ctx context.Context, req Crea
 	if err != nil {
 		return nil, err
 	}
-	sel, err := s.loadBalancer.SelectInstance(selectCtx, "", req.PaymentType, payment.Strategy(cfg.LoadBalanceStrategy), payAmount)
+	providerKey := ""
+	if req.PaymentType == payment.TypeUSDT {
+		providerKey = payment.TypeGMPay
+	}
+	sel, err := s.loadBalancer.SelectInstance(selectCtx, providerKey, req.PaymentType, payment.Strategy(cfg.LoadBalanceStrategy), payAmount)
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "method_not_configured").
 			WithMetadata(map[string]string{"payment_type": req.PaymentType})
@@ -469,13 +508,22 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, classifyCreatePaymentError(req, sel.ProviderKey, err)
 	}
 	sanitizeCreatePaymentResponseDetails(pr)
-	_, err = s.entClient.PaymentOrder.UpdateOneID(order.ID).
+	orderUpdate := s.entClient.PaymentOrder.UpdateOneID(order.ID).
 		SetNillablePaymentTradeNo(psNilIfEmpty(pr.TradeNo)).
 		SetNillablePayURL(psNilIfEmpty(pr.PayURL)).
 		SetNillableQrCode(psNilIfEmpty(pr.QRCode)).
 		SetNillableProviderInstanceID(psNilIfEmpty(sel.InstanceID)).
-		SetNillableProviderKey(psNilIfEmpty(sel.ProviderKey)).
-		Save(ctx)
+		SetNillableProviderKey(psNilIfEmpty(sel.ProviderKey))
+	if !pr.ExpiresAt.IsZero() {
+		now := time.Now()
+		// Align the local order deadline with the upstream cashier. Ignore
+		// nonsensical values so a provider bug cannot extend an order forever.
+		if pr.ExpiresAt.After(now) && !pr.ExpiresAt.After(now.Add(24*time.Hour)) {
+			orderUpdate.SetExpiresAt(pr.ExpiresAt)
+			order.ExpiresAt = pr.ExpiresAt
+		}
+	}
+	_, err = orderUpdate.Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("update order with payment details: %w", err)
 	}
@@ -624,6 +672,9 @@ func (s *PaymentService) buildWeChatOAuthRequiredResponse(ctx context.Context, r
 }
 
 func (s *PaymentService) validateSelectedCreateOrderInstance(ctx context.Context, req CreateOrderRequest, sel *payment.InstanceSelection) error {
+	if sel != nil && (req.PaymentType == payment.TypeUSDT) != (sel.ProviderKey == payment.TypeGMPay) {
+		return infraerrors.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "method_not_configured")
+	}
 	if !requiresWeChatJSAPICompatibleSelection(req, sel) {
 		return nil
 	}

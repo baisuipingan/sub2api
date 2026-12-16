@@ -101,3 +101,17 @@ describe('AppSidebar MCP entry', () => {
     expect(componentSource).not.toMatch(/path: '\/settings\/mcp'[^\n]*PluginIcon/)
   })
 })
+
+describe('AppSidebar standalone USDT recharge entry', () => {
+  it('adds /usdt-recharge as an independent entry after /purchase gated by locale-aware visibility', () => {
+    expect(componentSource).toContain("import { isUSDTRechargeVisible } from '@/utils/usdtRecharge'")
+    expect(componentSource).toContain('const flagUSDTRecharge = () => isUSDTRechargeVisible(appStore.cachedPublicSettings, currentLocaleCode())')
+    expect(componentSource).toMatch(
+      /path: '\/usdt-recharge'[^\n]*label: t\('nav\.usdtRecharge'\)[^\n]*icon: RechargeSubscriptionIcon[^\n]*hideInSimpleMode: true[^\n]*featureFlag: flagUSDTRecharge/,
+    )
+    const purchaseIndex = componentSource.indexOf("path: '/purchase'")
+    const usdtIndex = componentSource.indexOf("path: '/usdt-recharge'")
+    expect(usdtIndex).toBeGreaterThan(purchaseIndex)
+    expect(usdtIndex - purchaseIndex).toBeLessThan(400)
+  })
+})

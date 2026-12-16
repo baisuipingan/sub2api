@@ -15,7 +15,8 @@ import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
 import { workbenchRoutes } from './workbenchRoutes'
 import { withAppShell } from './appShell'
-import { ensureLocaleNamespace } from '@/i18n'
+import { ensureLocaleNamespace, getLocale } from '@/i18n'
+import { isUSDTRechargeVisible } from '@/utils/usdtRecharge'
 import { pageStateKey } from './pageStateKey'
 
 /**
@@ -352,6 +353,19 @@ const routes: RouteRecordRaw[] = [
       title: 'Purchase Subscription',
       titleKey: 'nav.buySubscription',
       descriptionKey: 'purchase.description'
+    }
+  },
+  {
+    path: '/usdt-recharge',
+    name: 'USDTRecharge',
+    component: () => import('@/views/user/USDTRechargeView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'USDT Recharge',
+      titleKey: 'nav.usdtRecharge',
+      descriptionKey: 'usdtRecharge.subtitle',
+      requiresUSDTRecharge: true
     }
   },
   {
@@ -984,7 +998,10 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
+  if (
+    (to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresUSDTRecharge) &&
+    !appStore.publicSettingsLoaded
+  ) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {
@@ -1020,6 +1037,16 @@ router.beforeEach(async (to, _from, next) => {
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return
+  }
+
+  // Standalone USDT recharge is opt-in and locale-scoped: fail closed when the
+  // feature is disabled, payment/balance recharge is unavailable, the current
+  // locale is not configured, or public settings could not be confirmed.
+  if (to.meta.requiresUSDTRecharge) {
+    if (!appStore.publicSettingsLoaded || !isUSDTRechargeVisible(appStore.cachedPublicSettings, getLocale())) {
+      next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+      return
+    }
   }
 
   // 简易模式下限制访问某些页面

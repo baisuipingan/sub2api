@@ -379,6 +379,7 @@ import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { isUSDTRechargeVisible } from '@/utils/usdtRecharge'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 import { cancelWarmRoutePaths, prefetchRoutePath, warmRoutePaths } from '@/composables/useRoutePrefetch'
@@ -636,6 +637,17 @@ const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPubli
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)
 
+// 独立 USDT 充值菜单：仅在后台启用、支付可用且当前语言在配置列表内时展示。
+function currentLocaleCode(): string {
+  const raw = locale as unknown
+  if (typeof raw === 'string') return raw
+  if (raw && typeof raw === 'object' && 'value' in raw) {
+    return String((raw as { value?: string }).value || '')
+  }
+  return ''
+}
+const flagUSDTRecharge = () => isUSDTRechargeVisible(appStore.cachedPublicSettings, currentLocaleCode())
+
 // 购买入口文案随站点计费模式切换：仅充值 → 「充值」，仅订阅 → 「订阅」，否则「充值/订阅」。
 const purchaseNavLabel = computed(() => {
   switch (resolveSiteBillingMode(appStore.cachedPublicSettings)) {
@@ -681,6 +693,7 @@ function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem
     { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: flagChannelMonitor },
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
+    { path: '/usdt-recharge', label: t('nav.usdtRecharge'), icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagUSDTRecharge },
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
@@ -1036,6 +1049,7 @@ const WARMUP_PRIORITY_WEIGHTS: Record<string, number> = {
   '/model-plaza': 14,
   '/tickets': 15,
   '/redeem': 16,
+  '/usdt-recharge': 17,
 }
 
 const MAX_IDLE_WARMUP_PATHS = 6

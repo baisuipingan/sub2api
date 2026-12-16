@@ -1784,6 +1784,168 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(Array.isArray(receivedProviders[0].supported_types)).toBe(true);
     expect(receivedProviders[0].supported_types).toEqual([]);
   });
+
+  it("exposes usdt only to provider management and keeps gmpay configurable", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled_types: ["alipay"],
+      payment_usdt_recharge_enabled: true,
+      payment_usdt_recharge_locales: ["en"],
+    });
+    let capturedDialogProps: Record<string, unknown> = {};
+    let capturedListProps: Record<string, unknown> = {};
+    const PaymentProviderDialogCapture = defineComponent({
+      props: {
+        allKeyOptions: { type: Array, default: () => [] },
+        enabledKeyOptions: { type: Array, default: () => [] },
+        allPaymentTypes: { type: Array, default: () => [] },
+      },
+      setup(props) {
+        capturedDialogProps = props as Record<string, unknown>;
+        return () => h("div", { class: "provider-dialog-capture" });
+      },
+    });
+    const PaymentProviderListCapture = defineComponent({
+      props: {
+        providers: { type: Array, default: () => [] },
+        canCreate: { type: Boolean, default: false },
+        enabledPaymentTypes: { type: Array, default: () => [] },
+        allPaymentTypes: { type: Array, default: () => [] },
+        usdtRechargeEnabled: { type: Boolean, default: false },
+      },
+      setup(props) {
+        capturedListProps = props as Record<string, unknown>;
+        return () => h("div", { class: "provider-list-capture" });
+      },
+    });
+    const wrapper = mount(SettingsView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          Select: SelectStub,
+          Toggle: ToggleStub,
+          Icon: true,
+          ConfirmDialog: true,
+          PaymentProviderList: PaymentProviderListCapture,
+          PaymentProviderDialog: PaymentProviderDialogCapture,
+          GroupBadge: true,
+          GroupOptionItem: true,
+          ProxySelector: true,
+          ImageUpload: ImageUploadStub,
+          BackupSettings: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    // Regular enabled payment methods no longer expose USDT.
+    const usdtPaymentTypeButtons = wrapper
+      .findAll("button")
+      .filter((node) => node.text().includes("payment.methods.usdt"));
+    expect(usdtPaymentTypeButtons).toHaveLength(0);
+
+    // Provider management still receives USDT for GM Pay.
+    const dialogPaymentTypes = capturedDialogProps.allPaymentTypes as Array<{ value: string }>;
+    expect(dialogPaymentTypes.map((option) => option.value)).toContain("usdt");
+    const enabledKeyOptions = capturedDialogProps.enabledKeyOptions as Array<{ value: string }>;
+    expect(enabledKeyOptions.map((option) => option.value)).toContain("gmpay");
+
+    const listPaymentTypes = capturedListProps.allPaymentTypes as Array<{ value: string }>;
+    expect(listPaymentTypes.map((option) => option.value)).toContain("usdt");
+    expect(capturedListProps.enabledPaymentTypes).toEqual(["alipay"]);
+    expect(capturedListProps.usdtRechargeEnabled).toBe(true);
+    expect(capturedListProps.canCreate).toBe(true);
+  });
+
+  it("saves the standalone USDT recharge toggle and locale visibility", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled_types: ["alipay"],
+      payment_usdt_recharge_enabled: false,
+      payment_usdt_recharge_locales: ["en"],
+    });
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    const toggle = wrapper.get('[data-testid="usdt-recharge-toggle"]');
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    await toggle.setValue(true);
+
+    const enCheckbox = wrapper.get('[data-testid="usdt-recharge-locale-en"]');
+    const zhCheckbox = wrapper.get('[data-testid="usdt-recharge-locale-zh"]');
+    expect((enCheckbox.element as HTMLInputElement).checked).toBe(true);
+    expect((zhCheckbox.element as HTMLInputElement).checked).toBe(false);
+
+    await zhCheckbox.setValue(true);
+    await enCheckbox.setValue(false);
+
+    // The last remaining visible locale cannot be unchecked.
+    const zhAfterEnUnchecked = wrapper.get('[data-testid="usdt-recharge-locale-zh"]');
+    expect((zhAfterEnUnchecked.element as HTMLInputElement).checked).toBe(true);
+    expect((zhAfterEnUnchecked.element as HTMLInputElement).disabled).toBe(true);
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment_usdt_recharge_enabled: true,
+        payment_usdt_recharge_locales: ["zh"],
+      }),
+    );
+  });
+
+  it("shows provider management when standalone USDT recharge is enabled even if payment is off", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled: false,
+      payment_usdt_recharge_enabled: true,
+      payment_usdt_recharge_locales: ["en"],
+    });
+    let capturedListProps: Record<string, unknown> = {};
+    const PaymentProviderListCapture = defineComponent({
+      props: {
+        providers: { type: Array, default: () => [] },
+        canCreate: { type: Boolean, default: false },
+        enabledPaymentTypes: { type: Array, default: () => [] },
+        allPaymentTypes: { type: Array, default: () => [] },
+        usdtRechargeEnabled: { type: Boolean, default: false },
+      },
+      setup(props) {
+        capturedListProps = props as Record<string, unknown>;
+        return () => h("div", { class: "provider-list-capture" });
+      },
+    });
+    const wrapper = mount(SettingsView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          Select: SelectStub,
+          Toggle: ToggleStub,
+          Icon: true,
+          ConfirmDialog: true,
+          PaymentProviderList: PaymentProviderListCapture,
+          PaymentProviderDialog: true,
+          GroupBadge: true,
+          GroupOptionItem: true,
+          ProxySelector: true,
+          ImageUpload: ImageUploadStub,
+          BackupSettings: true,
+        },
+      },
+    });
+
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    expect(wrapper.find('[data-testid="usdt-recharge-settings-card"]').exists()).toBe(true);
+    expect(capturedListProps.usdtRechargeEnabled).toBe(true);
+    expect(capturedListProps.canCreate).toBe(true);
+  });
 });
 
 describe("admin SettingsView wechat connect controls", () => {

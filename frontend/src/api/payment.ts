@@ -6,12 +6,15 @@
 import { apiClient } from './client'
 import type {
   PaymentConfig,
+  PaymentCryptoFields,
   SubscriptionPlan,
   MethodLimitsResponse,
   CheckoutInfoResponse,
   CreateOrderRequest,
   CreateOrderResult,
-  PaymentOrder
+  PaymentOrder,
+  CreateUSDTRechargeOrderRequest,
+  USDTRechargeConfig
 } from '@/types/payment'
 import type { BasePaginationResponse } from '@/types'
 
@@ -21,6 +24,30 @@ export interface PublicOrderVerifyResult {
   paid: boolean
   created_at: string
   expires_at: string
+}
+
+/** Full order snapshot returned by the signed resume-token lookup. */
+export interface PublicOrderResult extends PaymentCryptoFields {
+  id: number
+  out_trade_no: string
+  amount: number
+  pay_amount: number
+  fee_rate: number
+  bonus_amount: number
+  currency: string
+  payment_type: string
+  order_type: string
+  status: string
+  created_at: string
+  expires_at: string
+  paid_at?: string
+  completed_at?: string
+  refund_amount: number
+  refund_reason?: string
+  refund_requested_at?: string
+  refund_requested_by?: string
+  refund_request_reason?: string
+  plan_id?: number
 }
 
 export const paymentAPI = {
@@ -47,6 +74,16 @@ export const paymentAPI = {
   /** Create a new payment order */
   createOrder(data: CreateOrderRequest) {
     return apiClient.post<CreateOrderResult>('/payment/orders', data)
+  },
+
+  /** Get the standalone USDT recharge configuration */
+  getUSDTRechargeConfig() {
+    return apiClient.get<USDTRechargeConfig>('/usdt-recharge/config')
+  },
+
+  /** Create a standalone USDT recharge order (balance top-up via GM Pay cashier) */
+  createUSDTRechargeOrder(data: CreateUSDTRechargeOrderRequest) {
+    return apiClient.post<CreateOrderResult>('/usdt-recharge/orders', data)
   },
 
   /** Get current user's orders */
@@ -76,7 +113,7 @@ export const paymentAPI = {
 
   /** Resolve an order from a signed resume token without auth */
   resolveOrderPublicByResumeToken(resumeToken: string) {
-    return apiClient.post<PublicOrderVerifyResult>('/payment/public/orders/resolve', { resume_token: resumeToken })
+    return apiClient.post<PublicOrderResult>('/payment/public/orders/resolve', { resume_token: resumeToken })
   },
 
   /** Request a refund for a completed order */

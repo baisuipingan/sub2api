@@ -24,12 +24,13 @@ const app = reactive({
 const auth = reactive({ isAdmin: true, isSimpleMode: false, user: { id: 7, role: 'admin', username: 'Tester', email: 'test@example.test' } })
 const ticketCounts = reactive({ userUnreadCount: 0, adminUnreadCount: 0 })
 const adminSettings = { customMenuItems: [], fetch: vi.fn() }
+const localeRef = ref('en')
 let wrapper: VueWrapper | undefined
 let desktopQuery: EventTarget & { matches: boolean }
 
 vi.mock('vue-i18n', async importOriginal => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: (key: string) => key, locale: localeRef }),
 }))
 vi.mock('@/stores', () => ({
   useAppStore: () => app,
@@ -97,6 +98,7 @@ describe('workspace sidebar navigation', () => {
     app.mobileOpen = false
     app.backendModeEnabled = false
     app.cachedPublicSettings = { custom_menu_items: [] }
+    localeRef.value = 'en'
     auth.isAdmin = true
     auth.isSimpleMode = false
     ticketCounts.userUnreadCount = 0
@@ -261,5 +263,42 @@ describe('workspace sidebar navigation', () => {
     expect(refreshedBtn!.text()).not.toContain('5')
     const ticketLink = sidebar.get('a[href="/admin/tickets"]')
     expect(ticketLink.text()).toContain('5')
+  })
+
+  it('shows the standalone USDT recharge entry in English and hides it in Chinese by default', async () => {
+    app.cachedPublicSettings = {
+      custom_menu_items: [],
+      usdt_recharge_enabled: true,
+      payment_enabled: true,
+      payment_balance_disabled: false,
+      usdt_recharge_locales: ['en'],
+    }
+    const { sidebar } = await setup('/admin/dashboard')
+
+    const englishEntry = sidebar.find('a[href="/usdt-recharge"]')
+    expect(englishEntry.exists()).toBe(true)
+    expect(englishEntry.text()).toContain('nav.usdtRecharge')
+    const navHrefs = sidebar.findAll('.sidebar-nav a').map(link => link.attributes('href'))
+    expect(navHrefs.indexOf('/usdt-recharge')).toBe(navHrefs.indexOf('/purchase') + 1)
+
+    localeRef.value = 'zh'
+    await flushPromises()
+    expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(false)
+
+    app.cachedPublicSettings = { ...app.cachedPublicSettings, usdt_recharge_locales: ['en', 'zh'] }
+    await flushPromises()
+    expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(true)
+  })
+
+  it('hides the standalone USDT recharge entry when the feature or payment is disabled', async () => {
+    app.cachedPublicSettings = {
+      custom_menu_items: [],
+      usdt_recharge_enabled: false,
+      payment_enabled: true,
+      payment_balance_disabled: false,
+      usdt_recharge_locales: ['en'],
+    }
+    const { sidebar } = await setup('/admin/dashboard')
+    expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(false)
   })
 })

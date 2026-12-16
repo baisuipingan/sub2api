@@ -60,6 +60,17 @@ func RegisterPaymentRoutes(
 		}
 	}
 
+	// --- Standalone USDT recharge endpoints (authenticated) ---
+	// USDT is intentionally independent from the regular payment method list.
+	usdtRecharge := v1.Group("/usdt-recharge")
+	usdtRecharge.Use(gin.HandlerFunc(jwtAuth))
+	usdtRecharge.Use(middleware.BackendModeUserGuard(settingService))
+	usdtRecharge.Use(panelRateLimiter.Global())
+	{
+		usdtRecharge.GET("/config", paymentHandler.GetUSDTRechargeConfig)
+		usdtRecharge.POST("/orders", paymentHandler.CreateUSDTRechargeOrder)
+	}
+
 	// --- Public payment endpoints (no auth) ---
 	// Signed resume-token recovery is the preferred public lookup path.
 	// The legacy anonymous out_trade_no verify endpoint remains available as a
@@ -86,6 +97,7 @@ func RegisterPaymentRoutes(
 		webhook.POST("/wxpay", webhookHandler.WxpayNotify)
 		webhook.POST("/stripe", webhookHandler.StripeWebhook)
 		webhook.POST("/airwallex", webhookHandler.AirwallexWebhook)
+		webhook.POST("/gmpay", webhookHandler.GMPayWebhook)
 	}
 
 	// --- Admin payment endpoints (admin auth) ---

@@ -43,6 +43,12 @@
             {{ t('payment.methods.' + order.payment_type, order.payment_type) }}
           </p>
         </div>
+        <div v-if="order.crypto_amount" data-testid="admin-order-crypto-amount">
+          <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.cryptoPaid') }}</p>
+          <p class="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+            {{ order.crypto_amount }} {{ order.crypto_currency || 'USDT' }}<template v-if="order.crypto_network"> · {{ String(order.crypto_network).toUpperCase() }}</template>
+          </p>
+        </div>
         <div>
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.orderType') }}</p>
           <p class="text-sm text-gray-700 dark:text-gray-300">

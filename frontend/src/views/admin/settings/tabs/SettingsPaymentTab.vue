@@ -539,15 +539,98 @@
             v-model:notice="form.payment_recharge_bonus_notice"
           />
 
+          <!-- 独立 USDT 充值：独立菜单入口与语言可见性，与常规支付方式列表解耦 -->
+          <div class="card" data-testid="usdt-recharge-settings-card">
+            <div
+              class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
+            >
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.payment.usdtRecharge.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.payment.usdtRecharge.description") }}
+              </p>
+            </div>
+            <div class="space-y-4 p-6">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{
+                    t("admin.settings.payment.usdtRecharge.enabledLabel")
+                  }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.payment.usdtRecharge.enabledHint") }}
+                  </p>
+                </div>
+                <Toggle
+                  v-model="form.payment_usdt_recharge_enabled"
+                  data-testid="usdt-recharge-toggle"
+                />
+              </div>
+
+              <div>
+                <label class="input-label">{{
+                  t("admin.settings.payment.usdtRecharge.localesLabel")
+                }}</label>
+                <div class="mt-1.5 flex flex-wrap gap-2">
+                  <label
+                    v-for="localeOption in usdtRechargeLocaleOptions"
+                    :key="localeOption.value"
+                    class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:border-gray-400 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200"
+                  >
+                    <input
+                      type="checkbox"
+                      class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                      :checked="isUSDTRechargeLocaleEnabled(localeOption.value)"
+                      :disabled="
+                        isUSDTRechargeLocaleEnabled(localeOption.value) &&
+                        usdtRechargeLocales.length <= 1
+                      "
+                      :data-testid="`usdt-recharge-locale-${localeOption.value}`"
+                      @change="toggleUSDTRechargeLocale(localeOption.value)"
+                    />
+                    <span>{{ localeOption.label }}</span>
+                  </label>
+                </div>
+                <p class="mt-2 text-xs text-gray-400 dark:text-gray-500">
+                  {{
+                    t("admin.settings.payment.usdtRecharge.localesHint")
+                  }}
+                </p>
+                <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">
+                  {{ t("admin.settings.payment.usdtRecharge.menuHint") }}
+                </p>
+              </div>
+
+              <div
+                class="space-y-1 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs leading-relaxed text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-gray-400"
+              >
+                <p>
+                  {{
+                    t("admin.settings.payment.usdtRecharge.requirementsHint")
+                  }}
+                </p>
+                <p>
+                  {{ t("admin.settings.payment.usdtRecharge.providerHint") }}
+                </p>
+                <p>
+                  {{ t("admin.settings.payment.usdtRecharge.bonusHint") }}
+                </p>
+              </div>
+            </div>
+          </div>
+
           <!-- Provider Management -->
           <PaymentProviderList
-            v-if="form.payment_enabled"
+            v-if="form.payment_enabled || form.payment_usdt_recharge_enabled"
             :providers="providers"
             :loading="providersLoading"
-            :can-create="hasAnyPaymentTypeEnabled"
+            :can-create="
+              hasAnyPaymentTypeEnabled || form.payment_usdt_recharge_enabled
+            "
             :enabled-payment-types="form.payment_enabled_types"
-            :all-payment-types="allPaymentTypes"
+            :all-payment-types="providerPaymentTypes"
             :redirect-label="t('admin.settings.payment.easypayRedirect')"
+            :usdt-recharge-enabled="form.payment_usdt_recharge_enabled"
             @refresh="loadProviders"
             @create="openCreateProvider"
             @edit="openEditProvider"
@@ -579,15 +662,20 @@ const {
   handleToggleType,
   hasAnyPaymentTypeEnabled,
   isPaymentTypeEnabled,
+  isUSDTRechargeLocaleEnabled,
   loadBalanceOptions,
   loadProviders,
   openCreateProvider,
   openEditProvider,
   paymentGuideHref,
   paymentMethodsHref,
+  providerPaymentTypes,
   providers,
   providersLoading,
   t,
   togglePaymentType,
+  toggleUSDTRechargeLocale,
+  usdtRechargeLocaleOptions,
+  usdtRechargeLocales,
 } = useSettingsContext();
 </script>

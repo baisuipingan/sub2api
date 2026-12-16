@@ -69,6 +69,13 @@ func TestWriteSuccessResponse(t *testing.T) {
 			wantBody:        "success",
 		},
 		{
+			name:            "gmpay returns plain text success",
+			providerKey:     payment.TypeGMPay,
+			wantCode:        http.StatusOK,
+			wantContentType: "text/plain",
+			wantBody:        "success",
+		},
+		{
 			name:            "unknown provider returns plain text success",
 			providerKey:     "unknown_provider",
 			wantCode:        http.StatusOK,
@@ -177,6 +184,12 @@ func TestExtractOutTradeNo(t *testing.T) {
 			providerKey: payment.TypeAirwallex,
 			rawBody:     `{"name":"payment_intent.succeeded","data":{"object":{"merchant_order_id":"sub2_awx_123"}}}`,
 			want:        "sub2_awx_123",
+		},
+		{
+			name:        "gmpay callback payload",
+			providerKey: payment.TypeGMPay,
+			rawBody:     `{"pid":"1000","trade_id":"trade-1","order_id":"sub2_gmpay_123","status":2}`,
+			want:        "sub2_gmpay_123",
 		},
 	}
 

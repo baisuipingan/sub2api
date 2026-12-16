@@ -125,7 +125,7 @@
         :editing="editingProvider"
         :all-key-options="providerKeyOptions"
         :enabled-key-options="enabledProviderKeyOptions"
-        :all-payment-types="allPaymentTypes"
+        :all-payment-types="providerPaymentTypes"
         :redirect-label="t('admin.settings.payment.easypayRedirect')"
         @close="showProviderDialog = false"
         @save="handleSaveProvider"
@@ -245,6 +245,14 @@ import { parseRechargeTarget } from "@/utils/rechargeTarget";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
+import {
+  isGMpayProvider,
+  isProviderEnabledByTypes,
+} from "@/components/payment/providerConfig";
+import {
+  normalizeUSDTRechargeLocale,
+  normalizeUSDTRechargeLocales,
+} from "@/utils/usdtRecharge";
 import {
   isRegistrationEmailSuffixDomainValid,
   normalizeRegistrationEmailSuffixDomain,
@@ -974,6 +982,9 @@ type SettingsForm = Omit<
   payment_recharge_bonus_tiers: RechargeBonusTierDraft[];
   payment_recharge_bonus_mode: RechargeBonusMode;
   payment_recharge_bonus_notice: string;
+  // 独立 USDT 充值的开关与语言可见性（默认仅英文可见）
+  payment_usdt_recharge_enabled: boolean;
+  payment_usdt_recharge_locales: string[];
   // 系统全局平台限额 map；form 内始终归一化为全部平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
   account_scheduling_thresholds: ReturnType<typeof normalizeAccountSchedulingThresholdsMap>;
@@ -1051,6 +1062,8 @@ const form = reactive<SettingsForm>({
   payment_recharge_bonus_tiers: [],
   payment_recharge_bonus_mode: "bonus",
   payment_recharge_bonus_notice: "",
+  payment_usdt_recharge_enabled: false,
+  payment_usdt_recharge_locales: ["en"],
   payment_enabled_types: [],
   payment_help_image_url: "",
   payment_help_text: "",
@@ -2522,6 +2535,11 @@ async function loadSettings() {
       settings.payment_recharge_bonus_mode,
     );
     form.payment_recharge_bonus_notice = settings.payment_recharge_bonus_notice || "";
+    form.payment_usdt_recharge_enabled =
+      settings.payment_usdt_recharge_enabled === true;
+    form.payment_usdt_recharge_locales = normalizeUSDTRechargeLocales(
+      settings.payment_usdt_recharge_locales,
+    );
     form.default_platform_quotas = normalizePlatformQuotasMap(settings.default_platform_quotas);
     form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
       settings.account_scheduling_thresholds,
@@ -3165,6 +3183,10 @@ async function saveSettings() {
       payment_recharge_bonus_mode: form.payment_recharge_bonus_mode,
       payment_recharge_bonus_notice: form.payment_recharge_bonus_notice,
       payment_enabled_types: form.payment_enabled_types,
+      payment_usdt_recharge_enabled: form.payment_usdt_recharge_enabled,
+      payment_usdt_recharge_locales: normalizeUSDTRechargeLocales(
+        form.payment_usdt_recharge_locales,
+      ),
       payment_load_balance_strategy: form.payment_load_balance_strategy,
       payment_product_name_prefix: form.payment_product_name_prefix,
       payment_product_name_suffix: form.payment_product_name_suffix,
@@ -3302,6 +3324,11 @@ async function saveSettings() {
     form.default_platform_quotas = normalizePlatformQuotasMap(updated.default_platform_quotas);
     form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
       updated.account_scheduling_thresholds,
+    );
+    form.payment_usdt_recharge_enabled =
+      updated.payment_usdt_recharge_enabled === true;
+    form.payment_usdt_recharge_locales = normalizeUSDTRechargeLocales(
+      updated.payment_usdt_recharge_locales,
     );
     registrationEmailSuffixWhitelistTags.value =
       normalizeRegistrationEmailSuffixDomains(
@@ -4013,6 +4040,12 @@ const allPaymentTypes = computed(() => [
   { value: "airwallex", label: t("payment.methods.airwallex") },
 ]);
 
+/** Payment types exposed to provider management; includes USDT for GM Pay. */
+const providerPaymentTypes = computed(() => [
+  ...allPaymentTypes.value,
+  { value: "usdt", label: t("payment.methods.usdt") },
+]);
+
 function isPaymentTypeEnabled(type: string): boolean {
   return form.payment_enabled_types.includes(type);
 }
@@ -4035,7 +4068,7 @@ function togglePaymentType(type: string) {
 
 async function disableProvidersByType(type: string) {
   const matching = providers.value.filter(
-    (p) => p.provider_key === type && p.enabled,
+    (p) => p.enabled && p.provider_key === type,
   );
   for (const p of matching) {
     try {
@@ -4068,12 +4101,58 @@ const providerKeyOptions = computed(() => [
   { value: "wxpay", label: t("admin.settings.payment.providerWxpay") },
   { value: "stripe", label: t("admin.settings.payment.providerStripe") },
   { value: "airwallex", label: t("admin.settings.payment.providerAirwallex") },
+  { value: "gmpay", label: t("admin.settings.payment.providerGmpay") },
 ]);
 
 const enabledProviderKeyOptions = computed(() => {
   const enabled = form.payment_enabled_types;
-  return providerKeyOptions.value.filter((opt) => enabled.includes(opt.value));
+  return providerKeyOptions.value.filter((opt) =>
+    // GM Pay powers the standalone USDT recharge feature, so it is always
+    // available for provider management regardless of the regular type list.
+    isProviderEnabledByTypes(opt.value, enabled) ||
+    isGMpayProvider(opt.value),
+  );
 });
+
+// Standalone USDT recharge settings (independent from the regular payment menu)
+const usdtRechargeEnabled = computed(
+  () => form.payment_usdt_recharge_enabled,
+);
+const usdtRechargeLocales = computed(() =>
+  normalizeUSDTRechargeLocales(form.payment_usdt_recharge_locales),
+);
+const usdtRechargeLocaleOptions = computed(() => [
+  { value: "en", label: t("admin.settings.payment.usdtRecharge.localeEn") },
+  { value: "zh", label: t("admin.settings.payment.usdtRecharge.localeZh") },
+]);
+
+function isUSDTRechargeLocaleEnabled(code: string): boolean {
+  const target = normalizeUSDTRechargeLocale(code);
+  if (!target) return false;
+  return normalizeUSDTRechargeLocales(
+    form.payment_usdt_recharge_locales,
+  ).includes(target);
+}
+
+function toggleUSDTRechargeLocale(code: string) {
+  const current = normalizeUSDTRechargeLocales(
+    form.payment_usdt_recharge_locales,
+  );
+  const target = normalizeUSDTRechargeLocale(code);
+  if (!target) return;
+  if (current.includes(target)) {
+    // Keep at least one visible locale so the menu cannot silently disappear.
+    if (current.length <= 1) return;
+    form.payment_usdt_recharge_locales = current.filter(
+      (item) => item !== target,
+    );
+    return;
+  }
+  form.payment_usdt_recharge_locales = normalizeUSDTRechargeLocales([
+    ...current,
+    target,
+  ]);
+}
 
 const loadBalanceOptions = computed(() => [
   {
@@ -4830,6 +4909,7 @@ provideSettingsContext({
   hasAnyPaymentTypeEnabled,
   hasOpenAIFastPolicyTargetModels,
   isPaymentTypeEnabled,
+  isUSDTRechargeLocaleEnabled,
   isZhLocale,
   linuxdoRedirectUrlSuggestion,
   loadBalanceOptions,
@@ -4873,6 +4953,7 @@ provideSettingsContext({
   paymentGuideHref,
   paymentMethodsHref,
   platformQuotaRows,
+  providerPaymentTypes,
   providers,
   providersLoading,
   quotaPercentage,
@@ -4946,9 +5027,13 @@ provideSettingsContext({
   toggleClaudeOAuthSystemPromptBlock,
   togglePaymentType,
   toggleProviderExpand,
+  toggleUSDTRechargeLocale,
   upstreamBillingProbeForm,
   upstreamBillingProbeLoading,
   upstreamBillingProbeSaving,
+  usdtRechargeEnabled,
+  usdtRechargeLocaleOptions,
+  usdtRechargeLocales,
   webSearchConfig,
   webSearchProxies,
   wechatRedirectUrlSuggestion,

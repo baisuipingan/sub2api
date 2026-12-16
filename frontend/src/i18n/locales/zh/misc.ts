@@ -355,6 +355,7 @@ export default {
       easypay: '易支付',
       alipay: '支付宝',
       wxpay: '微信支付',
+      usdt: 'USDT',
       stripe: 'Stripe',
       airwallex: 'Airwallex',
       card: '银行卡',
@@ -401,6 +402,8 @@ export default {
       reopenAlipay: '重新打开支付宝',
       saveQRCode: '保存二维码',
       alipaySaveAndScanHint: '保存二维码后，打开支付宝扫一扫，从相册选择二维码',
+      usdtWaitingTitle: '请完成 USDT 支付',
+      usdtWaitingHint: '请在 GM Pay 收银台标签页中选择网络并完成支付，保持本页面打开，系统会自动确认到账。',
     },
     orders: {
       title: '我的订单',
@@ -411,6 +414,9 @@ export default {
       payAmount: '实付',
       creditedAmount: '到账金额',
       bonusAmount: '赠送额度',
+      cryptoAmount: 'USDT 金额',
+      cryptoPaid: 'USDT 实付',
+      cryptoNetwork: '网络',
       bonusIncluded: '含赠送 {amount}',
       fee: '手续费',
       baseAmount: '充值金额',
@@ -474,6 +480,9 @@ export default {
       alipayMobileOpenHint: '请允许当前页面打开支付宝 App，或改用系统浏览器重新发起支付。',
       // Structured error codes (reason strings from backend ApplicationError)
       PAYMENT_DISABLED: '支付系统已关闭',
+      USDT_RECHARGE_DISABLED: 'USDT 独立充值未开启。',
+      USDT_RECHARGE_REQUIRED: 'USDT 订单请从独立 USDT 充值页面创建。',
+      INVALID_USDT_RECHARGE_LOCALES: 'USDT 充值可见语言配置无效。',
       USER_INACTIVE: '账号已被禁用',
       BALANCE_PAYMENT_DISABLED: '余额充值功能已关闭',
       INVALID_AMOUNT: '金额无效',
@@ -673,6 +682,31 @@ export default {
         expired: '已过期',
         revoked: '已撤销',
       },
+    },
+  },
+
+  // Standalone USDT recharge page
+  usdtRecharge: {
+    title: 'USDT充值',
+    subtitle: '通过 GM Pay 收银台使用 USDT 为账户余额充值。',
+    methodTitle: '支付方式：USDT（GM Pay 收银台）',
+    methodHint: '确认金额后，桌面端会在新标签页打开 GM Pay 收银台（移动端在当前页跳转）。请在收银台选择 TRON、BSC、Solana 等网络并支付 USDT。',
+    cashierAmountNotice: '请按 GM Pay 收银台显示的 USDT 金额支付。链上检测到付款后订单会自动确认，余额将按充值规则以 USD 入账。',
+    unavailable: {
+      title: 'USDT 充值暂不可用',
+      featureDisabled: '本站点未开启 USDT 独立充值。',
+      paymentDisabled: 'USDT 充值需要先启用支付系统。',
+      balanceDisabled: '余额充值已关闭，USDT 充值暂不可用。',
+      providerMissing: '尚未配置可用的 GM Pay（USDT）服务商，请联系管理员。',
+      loadFailed: '加载 USDT 充值配置失败，请稍后重试。',
+      requirements: '启用条件：已开启支付、未关闭余额充值、已开启 USDT 独立充值，且至少配置了一个可用的 GM Pay（USDT）服务商。',
+      backToDashboard: '返回仪表盘',
+      retry: '重试',
+    },
+    errors: {
+      createFailed: '创建 USDT 充值订单失败，请重试。',
+      loadFailed: '加载 USDT 充值配置失败。',
+      missingPayUrl: '支付网关未返回收银台地址，请稍后重试。',
     },
   },
 

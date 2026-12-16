@@ -1,12 +1,13 @@
 # 支付系统配置指南
 
-Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支付服务。
+Sub2API 内置支付系统，支持用户自助充值；常规支付菜单（EasyPay 易支付、支付宝、微信、Stripe、Airwallex 等渠道）无需部署独立支付服务。USDT 则通过自托管的 [GM Pay](GMPAY_USDT.md) 网关以**独立 USDT 充值页**形式提供：拥有独立侧边栏菜单（文案固定为「USDT充值」）、独立页面与专用接口，并支持按界面语言配置可见性；USDT **不属于常规支付方式菜单**。详见[独立 USDT 充值](#独立-usdt-充值)与 [GM Pay（USDT）接入与部署指南](GMPAY_USDT.md)。
 
 ---
 
 ## 目录
 
 - [支持的支付方式](#支持的支付方式)
+- [独立 USDT 充值](#独立-usdt-充值)
 - [快速开始](#快速开始)
 - [系统设置](#系统设置)
 - [服务商配置](#服务商配置)
@@ -28,12 +29,85 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 
 > 支付宝官方 / 微信官方与易支付可以同时作为后台服务商实例存在，但前台始终只展示 `支付宝`、`微信支付` 两个可见按钮。管理员需要分别为这两个按钮选择唯一支付来源：官方或易支付。官方渠道直接对接 API，资金直达商户账户，手续费更低；易支付通过第三方平台聚合，接入门槛更低。
 
+> **USDT 不属于常规支付方式菜单。** 它只通过独立侧边栏菜单 **「USDT充值」**（`/usdt-recharge`）及其独立页面提供，由 **GM Pay（USDT）** 服务商实例承载，并可按界面语言配置菜单/页面可见性。常规支付方式（支付宝、微信、Stripe、Airwallex 等）保持不变，常规充值不会包含 USDT。详见[独立 USDT 充值](#独立-usdt-充值)与 [GM Pay（USDT）接入与部署指南](GMPAY_USDT.md)。
+
 > **易支付服务商推荐**：以下两家均为兼容易支付协议的第三方聚合支付，按资金通道与结算方式选择：
 >
 > - **国内渠道 / 人民币结算** — [ZPay](https://z-pay.cn/?uid=23808)（`https://z-pay.cn/?uid=23808`）：支付宝 / 微信官方 API 直连，手续费 **1.6%**；资金直达商家账户，**T+1 自动到账**。支持**个人用户**（无营业执照）每日 1 万元以内交易；拥有营业执照则无限额。链接含 [Sub2ApiPay](https://github.com/touwaeriol/sub2apipay) 原作者 [@touwaeriol](https://github.com/touwaeriol) 的邀请码，介意可去掉。
 > - **国际渠道 / USDT 或美元结算** — [启润支付](https://merchant.kyrenpay.com/?code=SUB2API)（`https://merchant.kyrenpay.com/?code=SUB2API`）：为 AI 项目提供低门槛国际收款通道，支持国际版微信支付与支付宝，本地货币支付、美元结算。微信 2.5%、支付宝 2.5%；多种提现方式，海外公司账户提现手续费 20 美金，USDT 提现手续费 30 美金 + 0.4% 流水，以 **USDT 或美元** 到账。无资质审核、注册即用，使用门槛最低；提现门槛略高，适合**不使用国内支付渠道、无法接受 Stripe 高达 6%+ 手续费、流水较大，且拥有美元或 USDT 渠道可接收提现资金**的用户。启润支付开户费 200 美元，通过本链接注册（含 Sub2Api 作者 [@Wei-Shaw](https://github.com/Wei-Shaw) 邀请码）可**免开户费**，介意可去掉。
 >
 > 支付渠道的安全性、稳定性及合规性请自行鉴别，本项目不对任何第三方支付服务商做担保或背书。
+
+---
+
+## 独立 USDT 充值
+
+USDT 充值采用**独立、可按语言配置可见性的充值页**，而不是常规充值流程中的一种支付方式。
+
+- **入口**：侧边栏独立菜单 **「USDT充值」**（所有语言下文案均固定为「USDT充值」），路径 `/usdt-recharge`。不会出现在常规充值页、支付方式选择器或常规 `/api/v1/payment/limits` 中。
+- **隔离**：`usdt` 被排除在常规启用的服务商/支付类型（`ENABLED_PAYMENT_TYPES`，后台「启用的服务商」）与 `/api/v1/payment/limits` 之外；常规 `POST /api/v1/payment/orders` 会以 `USDT_RECHARGE_REQUIRED` 拒绝 `usdt`。支付宝、微信、Stripe、Airwallex 等常规支付方式不受影响。
+- **服务商**：仅已启用且支持 `usdt` 的 **GM Pay（USDT）** 服务商实例（provider key `gmpay`）可承载；GM Pay 在服务商管理中配置，但绝不会进入常规支付方式列表。
+- **网关**：需要自托管 [GM Pay（原 EPUSDT）](https://github.com/GMWalletApp/epusdt) 网关。用户在 GM Pay 收银台选择网络（如 BSC、TRON、Solana）与 USDT，并按收银台显示的精确金额付款；Sub2API 按原法币订单（GM Pay 实例“支付币种”为 CNY 或 USD）和既有充值规则入账。
+- **币种模式**：GM Pay 实例的“支付币种”可选 `CNY`（人民币计价站点，如 1 CNY 记 1 USD，GM Pay 配置 `cny.usdt`）或 `USD`（美元计价站点，如 1 USDT = 1 USD，GM Pay 配置 `usd.usdt = 1`）。Sub2API 原样提交法币金额，法币→USDT 换算在 GM Pay 完成；独立充值页按该设置显示 `¥` 或 `$`。
+
+### 可见性与语言设置
+
+在管理后台 **设置 → 支付设置 → USDT 独立充值**（英文界面为 **Standalone USDT Recharge**）中配置：
+
+| 设置项 | 设置键 | 管理接口字段 | 默认值 | 说明 |
+|--------|--------|--------------|--------|------|
+| **启用 USDT 独立充值** | `USDT_RECHARGE_ENABLED` | `payment_usdt_recharge_enabled` | 关闭 | 独立充值功能开关，默认关闭；关闭时不会自动停用已有的 GM Pay 服务商实例。 |
+| **菜单显示语言** | `USDT_RECHARGE_LOCALES` | `payment_usdt_recharge_locales` | `["en"]` | 允许 `en`、`zh`（按 `en`/`zh` 顺序归一化）；仅支持英文与中文界面，其他界面语言不会显示该入口。仅在所选界面语言下显示菜单/页面。当前部署建议仅勾选 English，中文保持隐藏。 |
+
+侧边栏 **「USDT充值」** 菜单仅在以下条件**全部满足**时显示：
+
+1. 已开启 **启用 USDT 独立充值**；
+2. 已开启 **启用支付**；
+3. **禁用余额充值** 未开启；
+4. 当前界面语言已勾选。
+
+展开 `/usdt-recharge` 后，页面还会检查至少存在一个已启用且支持 USDT 的 GM Pay 服务商实例；缺少可用服务商时页面显示“USDT 充值暂不可用”，不显示下单表单。功能关闭、支付不可用、余额充值关闭或当前语言未勾选时，直接访问 `/usdt-recharge` 会被重定向到仪表盘。菜单文案在中文与英文界面下均固定为「USDT充值」。
+
+> 关闭 **启用 USDT 独立充值** 后，菜单/页面隐藏，新的 USDT 订单会被拒绝（`403 USDT_RECHARGE_DISABLED`），但系统**不会自动停用** GM Pay 服务商实例。管理后台中 GM Pay 服务商卡片会随该开关置灰/不可操作，实例的启用状态保持原样，重新开启后继续生效。
+
+### 服务商凭证
+
+在 **服务商管理 → 添加服务商** 中添加 **GM Pay（USDT）**（启用支付或启用 USDT 独立充值后显示服务商管理；GM Pay 类型的支付方式为 USDT）。
+
+| 参数 | 说明 | 必填 |
+|------|------|------|
+| **API 基础地址** | GM Pay 网关基础地址（http/https，如 `https://pay.example.com`；不要带 `/cashier` 等路径） | 是 |
+| **PID** | GM Pay 商户 API 密钥的 PID | 是 |
+| **密钥** | GM Pay 商户 API 密钥的 Secret Key | 是 |
+| **支付币种** | GM Pay 订单法币币种：`CNY`（默认，人民币计价站点，如 1 CNY 记 1 USD）或 `USD`（美元计价站点，如 1 USDT = 1 USD）。必须与 GM Pay 后台对应法币的汇率配置一致 | 否 |
+| **收银台域名** | 买家浏览器访问 GM Pay 收银台使用的公开 origin（如 `https://pay.example.com`），仅支持 `scheme://host[:port]`。当 API 基础地址使用内网地址或容器主机名时必须填写，否则用户无法打开收银台；API 基础地址已是公网地址时可留空 | 否 |
+
+> **GM Pay 注意事项**：
+>
+> - 异步通知地址与同步跳转地址会自动生成为 `https://your-domain.com/api/v1/payment/webhook/gmpay` 和 `https://your-domain.com/payment/result`；GM Pay 要求通知地址为**公网可达的 HTTP(S) 地址**（官方接入说明要求生产使用 HTTPS、不能是 IP 且证书有效），不能使用 `localhost`、内网 IP、链路本地/云元数据地址或解析到内网的域名。
+> - Sub2API 不会在 GM Pay 收银台金额上额外加价；用户按收银台显示的精确 `actual_amount` 付款即可。`+0.01` 只可能在 GM Pay 同网络所有收款地址都发生同金额锁冲突时由 GM Pay 自动递增，详见 [GMPAY_USDT.md](GMPAY_USDT.md#52-为什么有时会多-001碰撞调整)。
+> - GM Pay 当前不提供自动退款接口，请为 GM Pay 实例关闭退款。
+> - 实例存在待处理订单时，后台会拒绝修改 `PID`、密钥、API 基础地址、支付币种、收银台域名；修改前请先处理完待支付订单。
+> - 法币→USDT 汇率在 GM Pay 侧配置：CNY 站点维护 `cny.usdt`（例如 `1/6.68`，100 CNY ≈ 14.97 USDT，按 2 位金额精度），USD 站点维护 `usd.usdt`（1 USDT = 1 USD 时填 `1`，10 USD = 10 USDT）。Sub2API 只提交所选法币金额，不做二次换算或加价。
+> - GM Pay（USDT）实例只服务独立 USDT 充值页，不参与常规支付方式路由；关闭 USDT 独立充值开关不会自动停用 GM Pay 实例。
+> - 部署、安全加固、迁移、验收与排障详见 [GMPAY_USDT.md](GMPAY_USDT.md)。
+
+### 专用接口与订单生命周期
+
+| 接口 | 用途 |
+|------|------|
+| `GET /api/v1/usdt-recharge/config` | 页面配置：`enabled`、`available`、`visible_locales`、合并后的金额范围、倍率/手续费/优惠/帮助信息等。需登录；功能开关关闭时返回 `403 USDT_RECHARGE_DISABLED`；开关已开时返回 HTTP 200，其中 `enabled` 表示支付与余额充值是否可用，`available` 表示是否存在已启用 GM Pay 服务商。 |
+| `POST /api/v1/usdt-recharge/orders` | 创建余额充值订单（`payment_type=usdt`、`order_type=balance`）；请求体 `{ "amount": 100, "return_url": "...", "is_mobile": false }`；返回结构与常规订单一致。 |
+| 通用订单接口 | USDT 订单复用 `GET /api/v1/payment/orders/:id`、`POST /api/v1/payment/orders/verify`、`POST /api/v1/payment/orders/:id/cancel` 与 `GET /api/v1/payment/orders/my`。 |
+| `/payment/result` | GM Pay `redirect_url` 与恢复支付共用的结果页。 |
+
+快速入账由三条路径共同保障：GM Pay 签名回调为主；独立充值页与 `/payment/result` 在订单 `PENDING` 时约每 2～3 秒调用 `POST /api/v1/payment/orders/verify`；后台任务每 60 秒对账待支付订单。本地订单过期时间对齐 GM Pay 的 `expiration_time`（配置 `order_expiration_time=10` 时约 10 分钟）。
+
+### 用户流程
+
+侧边栏 **「USDT充值」** → `/usdt-recharge` → 输入金额并查看手续费/优惠/到账预估 → 创建订单 → 桌面端在新标签页打开 GM Pay 收银台（移动端当前页）→ 选择网络（如 BSC）与 USDT → 按收银台显示的精确金额付款 → 返回 `/payment/result` 或停留在等待页 → 签名回调/主动验单后余额入账。常规充值页不包含 USDT。
+
+完整部署、安全加固、迁移、验收与排障见 [GM Pay（USDT）接入与部署指南](GMPAY_USDT.md)。
 
 ---
 
@@ -44,6 +118,8 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 3. 配置基本参数（金额范围、超时时间等）
 4. 在 **服务商管理** 中添加至少一个服务商实例
 5. 用户即可在前端页面进行充值
+
+> 如需启用 **USDT** 充值，请先部署 GM Pay 网关（完成初始化、收款地址与汇率等配置），在服务商管理中添加 **GM Pay（USDT）** 实例，再在 **设置 → 支付设置 → USDT 独立充值** 中开启开关并勾选可见语言（建议仅勾选英文、中文隐藏），最后从侧边栏 **「USDT充值」** 入口完成测试。详见[独立 USDT 充值](#独立-usdt-充值)与 [GM Pay（USDT）接入与部署指南](GMPAY_USDT.md)。
 
 ---
 
@@ -64,6 +140,7 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 | **订单超时时间** | 订单超时分钟数，至少 1 分钟 | 30 |
 | **最大待支付订单数** | 同一用户最大并行待支付订单数 | 3 |
 | **负载均衡策略** | 多服务商实例时的选择策略 | 轮询 |
+| **禁用余额充值** | 关闭余额充值；开启后独立 USDT 充值页也不可用 | 关闭 |
 
 ### 支付宝移动端当面付唤起
 
@@ -79,8 +156,19 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 
 - **支付宝**：后台启用后，需要额外指定该按钮路由到 `支付宝官方` 或 `易支付支付宝`
 - **微信支付**：后台启用后，需要额外指定该按钮路由到 `微信官方` 或 `易支付微信`
-- 同一个可见支付方式在同一时刻只能路由到一个来源
+- 支付宝 / 微信支付各自在同一时刻只能路由到一个来源
 - 支付来源未选择时，即使对应按钮被开启，前台也不会暴露该支付方式
+
+> **USDT 不参与上述路由，也不在常规支付方式列表中。** 它只由独立的 [USDT 充值页](#独立-usdt-充值) 提供，常规 `/api/v1/payment/limits` 与支付方式选择器均不会返回 USDT。
+
+### USDT 独立充值与语言可见性
+
+| 设置项 | 说明 | 默认值 |
+|--------|------|--------|
+| **启用 USDT 独立充值** | 独立充值功能开关（`USDT_RECHARGE_ENABLED` / 管理字段 `payment_usdt_recharge_enabled`）；关闭时不会自动停用 GM Pay 实例 | 关闭 |
+| **菜单显示语言** | 语言复选框（`USDT_RECHARGE_LOCALES` / 管理字段 `payment_usdt_recharge_locales`），允许 English（`en`）、中文（`zh`）；仅英文/中文界面支持，其他界面语言不会显示该入口。仅在所选界面语言显示菜单/页面。菜单文案在所有语言下固定为「USDT充值」 | `["en"]`（仅英文） |
+
+完整可见条件、服务商凭证、专用接口与用户流程见 [独立 USDT 充值](#独立-usdt-充值)。当前部署建议：开启独立充值，只勾选 English，中文保持隐藏。
 
 ### 负载均衡策略
 
@@ -115,6 +203,8 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 每种服务商需要不同的凭证和参数。在 **服务商管理 → 添加服务商** 中选择类型后填写。
 
 > **回调地址自动生成**：添加服务商时，异步回调地址（Notify URL）和同步跳转地址（Return URL）由系统根据你的站点域名自动拼接，无需手动填写。管理员只需确认域名正确即可。
+
+> **GM Pay（USDT）** 不作为常规可见支付方式配置；其凭证、回调路径与独立充值页行为统一记录在 [独立 USDT 充值](#独立-usdt-充值)。
 
 ### EasyPay（易支付）
 
@@ -175,6 +265,8 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 - **支付方式** — 每个实例可选择支持的支付方式子集
 - **排序** — 拖拽调整实例顺序
 
+> **GM Pay（USDT）实例** 同样支持多实例与限额，但只服务独立 USDT 充值页，并在管理界面中受 **启用 USDT 独立充值** 开关联动（开关关闭时卡片置灰/不可操作）；它不属于常规可见支付方式列表。详见 [独立 USDT 充值](#独立-usdt-充值)。
+
 ### 实例限额配置
 
 每个实例支持以下限额：
@@ -202,9 +294,17 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 | **EasyPay** | `https://your-domain.com/api/v1/payment/webhook/easypay` |
 | **支付宝官方** | `https://your-domain.com/api/v1/payment/webhook/alipay` |
 | **微信官方** | `https://your-domain.com/api/v1/payment/webhook/wxpay` |
+| **GM Pay（USDT）**（独立 USDT 充值） | `https://your-domain.com/api/v1/payment/webhook/gmpay` |
 | **Stripe** | `https://your-domain.com/api/v1/payment/webhook/stripe` |
 
-> 将 `your-domain.com` 替换为你的实际域名。EasyPay / 支付宝 / 微信的回调地址在添加服务商时自动填入，无需手动配置。
+> 将 `your-domain.com` 替换为你的实际域名。EasyPay / 支付宝 / 微信 / GM Pay 的回调地址在添加服务商时自动填入，无需手动配置。
+
+### GM Pay 回调说明
+
+- 该回调路径服务于从 `/usdt-recharge` 创建的**独立 USDT 充值订单**，不用于常规支付菜单订单。
+- GM Pay 以 `POST` JSON 形式发送支付成功回调，使用商户 Secret Key 计算 HMAC-SHA256 签名；Sub2API 会验证签名、`pid`、订单与金额，并主动查询 GM Pay 订单二次确认后才入账。
+- 回调地址必须是公网可达的 HTTP(S) 地址，生产环境使用 HTTPS（GM Pay 会校验/解析该域名，并拒绝 `localhost`、私有 IP、链路本地/云元数据地址等；官方接入说明还要求 HTTPS、不能是 IP 且证书有效）；如使用 WAF/CDN，请放行该路径，不要返回验证页或跳转登录。
+- Sub2API 成功处理回调时返回 HTTP 200 与 `success`；GM Pay 未收到成功确认时会按 `order_notice_max_retry` 重试（建议设为 5）。同时独立充值页/结果页会约每 2～3 秒主动验单、后台每 60 秒对账，即使回调延迟也能较快入账。
 
 ### Stripe Webhook 设置
 
@@ -225,8 +325,10 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 
 ## 支付流程
 
+### 常规支付流程
+
 ```
-用户选择充值金额和支付方式
+用户在常规充值页选择充值金额和支付方式
        │
        ▼
   创建订单 (PENDING)
@@ -248,6 +350,38 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
   自动充值到用户余额 → 订单 COMPLETED
 ```
 
+> 常规支付方式列表始终不包含 USDT；USDT 订单只能从独立充值页创建。
+
+### 独立 USDT 充值流程
+
+```
+用户在侧边栏点击「USDT充值」菜单（/usdt-recharge）
+       │
+       ▼
+  GET /api/v1/usdt-recharge/config
+  ├─ 独立充值已开启、支付已启用、余额充值未关闭
+  ├─ 当前界面语言已勾选
+  └─ 至少一个已启用的 GM Pay（USDT）服务商（否则页面显示不可用）
+       │
+       ▼
+  用户输入金额，页面展示手续费/优惠/到账预估
+       │
+       ▼
+  POST /api/v1/usdt-recharge/orders → 本地订单 PENDING + GM Pay 占位订单（状态 4）
+       │
+       ▼
+  GM Pay 收银台（桌面端新标签页 / 移动端当前页）
+  └─ 用户选择网络（如 BSC、TRON、Solana）与 USDT，按显示的精确金额付款
+       │
+       ▼
+  GM Pay 签名回调 → 订单 PAID → 入账 → 订单 COMPLETED
+  ⇢ 客户端在 PENDING 时约每 2～3 秒调用 POST /api/v1/payment/orders/verify
+  ⇢ 后台任务每 60 秒对账
+  ⇢ 用户可返回 /payment/result；订单查询/取消复用通用订单接口
+```
+
+> **GM Pay（USDT）补充**：Sub2API 先向 GM Pay 创建状态 `4` 的占位订单（`token`/`network` 留空），并把本地订单过期时间对齐 GM Pay 返回的 `expiration_time`；用户在收银台选择网络和 USDT 后，GM Pay 才锁定收款地址与精确 `actual_amount`。支付完成后 GM Pay 发送签名回调，Sub2API 验签并二次确认上游状态后入账；独立充值页/结果页在 `PENDING` 期间约每 2～3 秒主动验单，后台任务每 60 秒对账，避免回调延迟导致漏单。USDT 实付数量仅用于展示和核对，入账仍按原法币订单金额（CNY 或 USD）与充值倍率计算。
+
 ### 订单状态说明
 
 | 状态 | 说明 |
@@ -267,6 +401,7 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 - 订单超时后，后台任务会先查询上游支付状态再标记过期
 - 如果用户实际已支付但回调延迟，系统会通过查询补单
 - 后台任务每 60 秒执行一次超时检查
+- 独立 USDT（GM Pay）订单的过期时间建议在 GM Pay 中设为 10 分钟（`order_expiration_time=10`），Sub2API 会尽量对齐；即使订单已过期，GM Pay 稍后发送的有效成功回调仍可恢复订单并入账
 
 ---
 
@@ -293,3 +428,5 @@ Sub2API 内置支付系统，支持用户自助充值，无需部署独立的支
 4. 停用 Sub2ApiPay 服务
 
 > **注意**：Sub2ApiPay 中的历史订单数据不会自动迁移。建议保留 Sub2ApiPay 一段时间以便查询历史记录。
+
+> 如从 BEpusdt 迁移到 GM Pay，请参考 [GMPAY_USDT.md](GMPAY_USDT.md#6-从-bepusdt-迁移)：建议部署独立的 GM Pay 实例并保留旧网关处理历史订单，再按订单归属切换新订单，避免覆盖或重复处理旧数据。USDT 现已改为独立侧边栏「USDT充值」菜单（`/usdt-recharge`）与专用接口，不再通过常规支付方式列表下单。

@@ -537,3 +537,42 @@ func TestGetAvailableMethodLimitsPreservesLegacyCrossProviderBehaviorWhenVisible
 	require.Equal(t, 10.0, resp.GlobalMin)
 	require.Equal(t, 400.0, resp.GlobalMax)
 }
+
+func TestGetAvailableMethodLimitsExcludesUSDT(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	_, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeEasyPay).
+		SetName("EasyPay Alipay").
+		SetConfig("{}").
+		SetSupportedTypes("alipay").
+		SetEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	_, err = client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeGMPay).
+		SetName("GM Pay USDT").
+		SetConfig("{}").
+		SetSupportedTypes("usdt").
+		SetLimits(`{"usdt":{"singleMin":10,"singleMax":500}}`).
+		SetEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentConfigService{entClient: client}
+
+	resp, err := svc.GetAvailableMethodLimits(ctx)
+	require.NoError(t, err)
+	require.Contains(t, resp.Methods, payment.TypeAlipay)
+	require.NotContains(t, resp.Methods, payment.TypeUSDT)
+
+	// The standalone USDT recharge config still reads the USDT provider limits.
+	usdtLimits, err := svc.GetMethodLimits(ctx, []string{payment.TypeUSDT})
+	require.NoError(t, err)
+	require.Len(t, usdtLimits, 1)
+	require.Equal(t, payment.TypeUSDT, usdtLimits[0].PaymentType)
+	require.Equal(t, 10.0, usdtLimits[0].SingleMin)
+	require.Equal(t, 500.0, usdtLimits[0].SingleMax)
+}

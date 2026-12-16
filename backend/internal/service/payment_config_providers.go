@@ -116,6 +116,7 @@ var providerSensitiveConfigFields = map[string]map[string]struct{}{
 	payment.TypeWxpay:     {"privatekey": {}, "apiv3key": {}, "publickey": {}},
 	payment.TypeStripe:    {"secretkey": {}, "webhooksecret": {}},
 	payment.TypeAirwallex: {"apikey": {}, "webhooksecret": {}},
+	payment.TypeGMPay:     {"secretkey": {}},
 }
 
 // providerPendingOrderProtectedConfigFields lists config keys that cannot be
@@ -128,6 +129,7 @@ var providerPendingOrderProtectedConfigFields = map[string]map[string]struct{}{
 	payment.TypeWxpay:     {"privatekey": {}, "apiv3key": {}, "publickey": {}, "appid": {}, "mpappid": {}, "mchid": {}, "publickeyid": {}, "certserial": {}},
 	payment.TypeStripe:    {"secretkey": {}, "webhooksecret": {}, "currency": {}},
 	payment.TypeAirwallex: {"clientid": {}, "apikey": {}, "webhooksecret": {}, "apibase": {}, "accountid": {}, "currency": {}},
+	payment.TypeGMPay:     {"pid": {}, "secretkey": {}, "apibase": {}, "cashierorigin": {}, "currency": {}},
 }
 
 func isSensitiveProviderConfigField(providerKey, fieldName string) bool {
@@ -178,12 +180,15 @@ func (s *PaymentConfigService) countPendingOrdersByPlan(ctx context.Context, pla
 }
 
 var validProviderKeys = map[string]bool{
-	payment.TypeEasyPay: true, payment.TypeAlipay: true, payment.TypeWxpay: true, payment.TypeStripe: true, payment.TypeAirwallex: true,
+	payment.TypeEasyPay: true, payment.TypeAlipay: true, payment.TypeWxpay: true, payment.TypeStripe: true, payment.TypeAirwallex: true, payment.TypeGMPay: true,
 }
 
 func (s *PaymentConfigService) CreateProviderInstance(ctx context.Context, req CreateProviderInstanceRequest) (*dbent.PaymentProviderInstance, error) {
 	typesStr := joinTypes(req.SupportedTypes)
 	if err := validateProviderRequest(req.ProviderKey, req.Name, typesStr); err != nil {
+		return nil, err
+	}
+	if err := validateUSDTProvider(req.ProviderKey, typesStr, req.RefundEnabled || req.AllowUserRefund); err != nil {
 		return nil, err
 	}
 	if req.ProviderKey == payment.TypeEasyPay {
@@ -220,6 +225,24 @@ func validateProviderRequest(providerKey, name, supportedTypes string) error {
 		return infraerrors.BadRequest("VALIDATION_ERROR", fmt.Sprintf("invalid provider key: %s", providerKey))
 	}
 	// supported_types can be empty (provider accepts no payment types until configured)
+	return nil
+}
+
+func validateUSDTProvider(providerKey, supportedTypes string, refunds bool) error {
+	if providerKey == payment.TypeGMPay {
+		if refunds {
+			return infraerrors.BadRequest("VALIDATION_ERROR", "GM Pay does not support automatic refunds")
+		}
+		if strings.TrimSpace(supportedTypes) != payment.TypeUSDT {
+			return infraerrors.BadRequest("VALIDATION_ERROR", "GM Pay requires the USDT recharge method")
+		}
+		return nil
+	}
+	for _, method := range splitTypes(supportedTypes) {
+		if isUSDTRechargePaymentType(method) {
+			return infraerrors.BadRequest("VALIDATION_ERROR", "USDT recharge requires GM Pay")
+		}
+	}
 	return nil
 }
 
@@ -312,6 +335,12 @@ func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id in
 	nextSupportedTypes := current.SupportedTypes
 	if req.SupportedTypes != nil {
 		nextSupportedTypes = joinTypes(req.SupportedTypes)
+	}
+	if current.ProviderKey == payment.TypeGMPay || req.SupportedTypes != nil {
+		refunds := req.RefundEnabled != nil && *req.RefundEnabled || req.AllowUserRefund != nil && *req.AllowUserRefund
+		if err := validateUSDTProvider(current.ProviderKey, nextSupportedTypes, refunds); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.validateVisibleMethodEnablementConflicts(ctx, id, current.ProviderKey, nextSupportedTypes, nextEnabled); err != nil {
 		return nil, err
@@ -447,6 +476,9 @@ func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id in
 	if req.PaymentMode != nil {
 		u.SetPaymentMode(*req.PaymentMode)
 	}
+	if current.ProviderKey == payment.TypeGMPay {
+		u.SetRefundEnabled(false).SetAllowUserRefund(false)
+	}
 	return u.Save(ctx)
 }
 
@@ -456,6 +488,7 @@ func (s *PaymentConfigService) GetUserRefundEligibleInstanceIDs(ctx context.Cont
 		Where(
 			paymentproviderinstance.RefundEnabledEQ(true),
 			paymentproviderinstance.AllowUserRefundEQ(true),
+			paymentproviderinstance.ProviderKeyNEQ(payment.TypeGMPay),
 		).Select(paymentproviderinstance.FieldID).All(ctx)
 	if err != nil {
 		return nil, err

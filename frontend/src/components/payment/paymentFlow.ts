@@ -14,11 +14,12 @@ const VISIBLE_METHOD_ALIASES = {
   alipay_direct: 'alipay',
   wxpay: 'wxpay',
   wxpay_direct: 'wxpay',
+  usdt: 'usdt',
   stripe: 'stripe',
   airwallex: 'airwallex',
 } as const
 
-export type VisiblePaymentMethod = 'alipay' | 'wxpay' | 'stripe' | 'airwallex'
+export type VisiblePaymentMethod = 'alipay' | 'wxpay' | 'usdt' | 'stripe' | 'airwallex'
 export type StripeVisibleMethod = 'alipay' | 'wechat_pay'
 export type PaymentLaunchKind =
   | 'qr_waiting'
@@ -96,6 +97,50 @@ type CreateOrderFlowResult = CreateOrderResult & {
 
 type StorageWriter = Pick<Storage, 'removeItem' | 'setItem'>
 
+export interface CashierNavigationEnv {
+  isMobile: boolean
+  open?: (url: string, target: string) => Window | null
+  navigate?: (url: string) => void
+}
+
+/**
+ * Launch a hosted cashier page (e.g. GM Pay).
+ * Mobile navigates in the same tab; desktop opens a new tab with `opener`
+ * detached and falls back to same-tab navigation when the browser blocks it.
+ */
+export function openCashierPage(url: string, env: CashierNavigationEnv): 'new_tab' | 'same_tab' {
+  const targetUrl = (url || '').trim()
+  if (!targetUrl) return 'same_tab'
+
+  const navigate = env.navigate ?? ((next: string) => {
+    if (typeof window !== 'undefined') window.location.href = next
+  })
+  if (env.isMobile) {
+    navigate(targetUrl)
+    return 'same_tab'
+  }
+
+  const open = env.open ?? ((next: string, target: string) => (
+    typeof window !== 'undefined' ? window.open(next, target) : null
+  ))
+  let win: Window | null = null
+  try {
+    win = open(targetUrl, '_blank')
+  } catch {
+    win = null
+  }
+  if (win && !win.closed) {
+    try {
+      win.opener = null
+    } catch {
+      // Cross-origin windows may reject opener writes; the new tab still opened.
+    }
+    return 'new_tab'
+  }
+  navigate(targetUrl)
+  return 'same_tab'
+}
+
 export function normalizeVisibleMethod(method: string): VisiblePaymentMethod | '' {
   const normalized = VISIBLE_METHOD_ALIASES[method.trim() as keyof typeof VISIBLE_METHOD_ALIASES]
   return normalized ?? ''
@@ -106,7 +151,10 @@ export function getVisibleMethods(methods: Record<string, MethodLimit>): Record<
 
   Object.entries(methods).forEach(([type, limit]) => {
     const normalized = normalizeVisibleMethod(type) || type.trim()
-    if (!normalized) return
+    // USDT recharge is a standalone flow (/usdt-recharge) and must never be
+    // exposed through the regular payment method menu, even if the backend
+    // still sends a usdt limit entry.
+    if (!normalized || normalized === 'usdt') return
 
     const isCanonical = type === normalized
     const existing = visible[normalized]

@@ -69,6 +69,13 @@ declare module 'vue-router' {
     requiresSubscription?: boolean
 
     /**
+     * 是否要求独立 USDT 充值功能对当前语言可见
+     * （usdt_recharge_enabled + payment_enabled + 未禁用余额充值 + 语言在 usdt_recharge_locales 内）
+     * @default false
+     */
+    requiresUSDTRecharge?: boolean
+
+    /**
      * i18n key for the page title
      */
     titleKey?: string

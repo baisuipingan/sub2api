@@ -55,7 +55,7 @@ import PaymentResultView from '../PaymentResultView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
 
-const orderFactory = (status: string) => ({
+const orderFactory = (status: string, overrides: Record<string, unknown> = {}) => ({
   id: 42,
   user_id: 9,
   amount: 88,
@@ -68,6 +68,7 @@ const orderFactory = (status: string) => ({
   created_at: '2026-04-20T12:00:00Z',
   expires_at: '2026-04-20T12:30:00Z',
   refund_amount: 0,
+  ...overrides,
 })
 
 const recoverySnapshotFactory = (resumeToken: string) => ({
@@ -534,5 +535,247 @@ describe('PaymentResultView', () => {
 
     expect(wrapper.text()).toContain('payment.methods.alipay')
     expect(wrapper.text()).not.toContain('payment.methods.alipay_direct')
+  })
+
+  it('actively verifies a pending USDT order in the 2s refresh loop and shows crypto details', async () => {
+    vi.useFakeTimers()
+    routeState.query = {
+      resume_token: 'resume-usdt',
+      order_id: '42',
+      out_trade_no: 'sub2_usdt_42',
+      status: 'success',
+    }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: orderFactory('PENDING', {
+        payment_type: 'usdt',
+        out_trade_no: 'sub2_usdt_42',
+      }),
+    })
+    verifyOrder.mockResolvedValue({
+      data: orderFactory('COMPLETED', {
+        payment_type: 'usdt',
+        out_trade_no: 'sub2_usdt_42',
+        crypto_amount: '1.51',
+        crypto_currency: 'USDT',
+        crypto_network: 'bsc',
+      }),
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(verifyOrder).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.result.processing')
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+
+    expect(verifyOrder).toHaveBeenCalledWith('sub2_usdt_42')
+    expect(wrapper.text()).toContain('payment.result.success')
+    expect(wrapper.text()).toContain('payment.methods.usdt')
+    expect(wrapper.text()).toContain('payment.orders.payAmount')
+    expect(wrapper.text()).toContain('payment.orders.cryptoAmount')
+    expect(wrapper.text()).toContain('payment.orders.cryptoNetwork')
+    expect(wrapper.text()).toContain('1.51 USDT')
+    expect(wrapper.text()).toContain('BSC')
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('shows crypto details from a completed resume-token USDT result without extra verification', async () => {
+    routeState.query = {
+      resume_token: 'resume-usdt-done',
+      order_id: '42',
+    }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: orderFactory('COMPLETED', {
+        payment_type: 'usdt',
+        crypto_amount: '1.51',
+        crypto_currency: 'USDT',
+        crypto_network: 'tron',
+      }),
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(verifyOrder).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.result.success')
+    expect(wrapper.text()).toContain('payment.methods.usdt')
+    expect(wrapper.text()).toContain('1.51 USDT')
+    expect(wrapper.text()).toContain('TRON')
+  })
+
+  it('shows crypto details on a pending USDT result when the order already carries them', async () => {
+    routeState.query = {
+      resume_token: 'resume-usdt-pending-crypto',
+    }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: orderFactory('PENDING', {
+        payment_type: 'usdt',
+        crypto_amount: '1.51',
+        crypto_currency: 'USDT',
+        crypto_network: 'solana',
+      }),
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('payment.result.processing')
+    expect(wrapper.text()).toContain('1.51 USDT')
+    expect(wrapper.text()).toContain('SOLANA')
+    wrapper.unmount()
+  })
+
+  it('falls back to order polling when USDT verification fails', async () => {
+    vi.useFakeTimers()
+    routeState.query = {
+      order_id: '42',
+      out_trade_no: 'sub2_usdt_42',
+    }
+    pollOrderStatus
+      .mockResolvedValueOnce(orderFactory('PENDING', {
+        payment_type: 'usdt',
+        out_trade_no: 'sub2_usdt_42',
+      }))
+      .mockResolvedValueOnce(orderFactory('PAID', {
+        payment_type: 'usdt',
+        out_trade_no: 'sub2_usdt_42',
+        crypto_amount: '1.51',
+        crypto_currency: 'USDT',
+        crypto_network: 'bsc',
+      }))
+    verifyOrder.mockRejectedValueOnce(new Error('upstream unavailable'))
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(pollOrderStatus).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+
+    expect(verifyOrder).toHaveBeenCalledWith('sub2_usdt_42')
+    expect(pollOrderStatus).toHaveBeenCalledTimes(2)
+    expect(pollOrderStatus).toHaveBeenLastCalledWith(42)
+    expect(wrapper.text()).toContain('payment.result.success')
+    expect(wrapper.text()).toContain('1.51 USDT')
+    wrapper.unmount()
+  })
+
+  it('recovers an in-flight standalone USDT order when GM Pay returns without query params', async () => {
+    routeState.query = {}
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify({
+      ...recoverySnapshotFactory('resume-usdt'),
+      paymentType: 'usdt',
+      outTradeNo: 'sub2_usdt_42',
+      payUrl: 'https://pay.example.com/cashier/42',
+    }))
+    pollOrderStatus.mockResolvedValue(orderFactory('COMPLETED', {
+      payment_type: 'usdt',
+      out_trade_no: 'sub2_usdt_42',
+      crypto_amount: '1.51',
+      crypto_currency: 'USDT',
+      crypto_network: 'tron',
+    }))
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(pollOrderStatus).toHaveBeenCalledWith(42)
+    expect(wrapper.text()).toContain('payment.result.success')
+    expect(wrapper.text()).toContain('payment.methods.usdt')
+    expect(wrapper.text()).toContain('1.51 USDT')
+    expect(wrapper.text()).toContain('TRON')
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('still ignores stale non-USDT recovery snapshots without return context', async () => {
+    routeState.query = {}
+    window.localStorage.setItem(PAYMENT_RECOVERY_STORAGE_KEY, JSON.stringify(
+      recoverySnapshotFactory('resume-stale'),
+    ))
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(pollOrderStatus).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.result.failed')
+    expect(wrapper.text()).not.toContain('sub2_20260420abcd1234')
+    wrapper.unmount()
+  })
+
+  it('sends USDT orders back to the standalone USDT recharge page', async () => {
+    routeState.query = {
+      resume_token: 'resume-usdt-back',
+      order_id: '42',
+    }
+    resolveOrderPublicByResumeToken.mockResolvedValue({
+      data: orderFactory('COMPLETED', {
+        payment_type: 'usdt',
+        crypto_amount: '1.51',
+        crypto_currency: 'USDT',
+        crypto_network: 'tron',
+      }),
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    const backButton = wrapper
+      .findAll('button')
+      .find(node => node.text().includes('payment.result.backToRecharge'))
+    expect(backButton).toBeDefined()
+    await backButton!.trigger('click')
+    expect(routerPush).toHaveBeenCalledWith('/usdt-recharge')
+    wrapper.unmount()
   })
 })

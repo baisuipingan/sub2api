@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -41,12 +42,17 @@ const (
 	SettingCancelWindowMode              = "CANCEL_RATE_LIMIT_WINDOW_MODE"
 	SettingAlipayForceQRCode             = "ALIPAY_FORCE_QRCODE"
 	SettingAlipayMobilePrecreateDeepLink = "ALIPAY_MOBILE_PRECREATE_DEEP_LINK"
+	// SettingUSDTRechargeEnabled 是独立 USDT 充值功能的开关（默认关闭）。
+	SettingUSDTRechargeEnabled = "USDT_RECHARGE_ENABLED"
+	// SettingUSDTRechargeLocales 控制展示 USDT 充值入口的语言（CSV，允许 en/zh，默认 en）。
+	SettingUSDTRechargeLocales = "USDT_RECHARGE_LOCALES"
 )
 
 // Default values for payment configuration settings.
 const (
-	defaultOrderTimeoutMin  = 30
-	defaultMaxPendingOrders = 3
+	defaultOrderTimeoutMin    = 30
+	defaultMaxPendingOrders   = 3
+	defaultUSDTRechargeLocale = "en"
 )
 
 // PaymentConfig holds the payment system configuration.
@@ -58,6 +64,8 @@ type PaymentConfig struct {
 	OrderTimeoutMin           int      `json:"order_timeout_minutes"`
 	MaxPendingOrders          int      `json:"max_pending_orders"`
 	EnabledTypes              []string `json:"enabled_payment_types"`
+	USDTRechargeEnabled       bool     `json:"usdt_recharge_enabled"`
+	USDTRechargeLocales       []string `json:"usdt_recharge_locales"`
 	BalanceDisabled           bool     `json:"balance_disabled"`
 	BalanceRechargeMultiplier float64  `json:"balance_recharge_multiplier"`
 	// SubscriptionUSDToCNYRate 为 0 时订阅换算关闭（兼容存量行为）。
@@ -91,17 +99,19 @@ type PaymentConfig struct {
 
 // UpdatePaymentConfigRequest contains fields to update payment configuration.
 type UpdatePaymentConfigRequest struct {
-	Enabled                   *bool    `json:"enabled"`
-	MinAmount                 *float64 `json:"min_amount"`
-	MaxAmount                 *float64 `json:"max_amount"`
-	DailyLimit                *float64 `json:"daily_limit"`
-	OrderTimeoutMin           *int     `json:"order_timeout_minutes"`
-	MaxPendingOrders          *int     `json:"max_pending_orders"`
-	EnabledTypes              []string `json:"enabled_payment_types"`
-	BalanceDisabled           *bool    `json:"balance_disabled"`
-	BalanceRechargeMultiplier *float64 `json:"balance_recharge_multiplier"`
-	SubscriptionUSDToCNYRate  *float64 `json:"subscription_usd_to_cny_rate"`
-	RechargeFeeRate           *float64 `json:"recharge_fee_rate"`
+	Enabled                   *bool     `json:"enabled"`
+	MinAmount                 *float64  `json:"min_amount"`
+	MaxAmount                 *float64  `json:"max_amount"`
+	DailyLimit                *float64  `json:"daily_limit"`
+	OrderTimeoutMin           *int      `json:"order_timeout_minutes"`
+	MaxPendingOrders          *int      `json:"max_pending_orders"`
+	EnabledTypes              []string  `json:"enabled_payment_types"`
+	USDTRechargeEnabled       *bool     `json:"usdt_recharge_enabled"`
+	USDTRechargeLocales       *[]string `json:"usdt_recharge_locales"`
+	BalanceDisabled           *bool     `json:"balance_disabled"`
+	BalanceRechargeMultiplier *float64  `json:"balance_recharge_multiplier"`
+	SubscriptionUSDToCNYRate  *float64  `json:"subscription_usd_to_cny_rate"`
+	RechargeFeeRate           *float64  `json:"recharge_fee_rate"`
 	// RechargeBonusTiers nil 表示不更新；空切片表示清空阶梯。
 	RechargeBonusTiers  *[]RechargeBonusTier `json:"recharge_bonus_tiers"`
 	RechargeBonusMode   *string              `json:"recharge_bonus_mode"`
@@ -233,6 +243,7 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 		SettingPaymentEnabled, SettingMinRechargeAmount, SettingMaxRechargeAmount,
 		SettingDailyRechargeLimit, SettingOrderTimeoutMinutes, SettingMaxPendingOrders,
 		SettingEnabledPaymentTypes, SettingBalancePayDisabled, SettingBalanceRechargeMult, SettingSubscriptionUSDToCNYRate, SettingRechargeFeeRate, SettingLoadBalanceStrategy,
+		SettingUSDTRechargeEnabled, SettingUSDTRechargeLocales,
 		SettingRechargeBonusTiers, SettingRechargeBonusMode, SettingRechargeBonusNotice,
 		SettingProductNamePrefix, SettingProductNameSuffix,
 		SettingHelpImageURL, SettingHelpText,
@@ -260,6 +271,8 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 		DailyLimit:                pcParseFloat(vals[SettingDailyRechargeLimit], 0),
 		OrderTimeoutMin:           pcParseInt(vals[SettingOrderTimeoutMinutes], defaultOrderTimeoutMin),
 		MaxPendingOrders:          pcParseInt(vals[SettingMaxPendingOrders], defaultMaxPendingOrders),
+		USDTRechargeEnabled:       vals[SettingUSDTRechargeEnabled] == "true",
+		USDTRechargeLocales:       parseUSDTRechargeLocalesSetting(vals[SettingUSDTRechargeLocales]),
 		BalanceDisabled:           vals[SettingBalancePayDisabled] == "true",
 		BalanceRechargeMultiplier: normalizeBalanceRechargeMultiplier(pcParseFloat(vals[SettingBalanceRechargeMult], defaultBalanceRechargeMultiplier)),
 		SubscriptionUSDToCNYRate:  normalizeSubscriptionUSDToCNYRate(pcParseFloat(vals[SettingSubscriptionUSDToCNYRate], 0)),
@@ -297,7 +310,7 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 				types = append(types, t)
 			}
 		}
-		cfg.EnabledTypes = NormalizeVisibleMethods(types)
+		cfg.EnabledTypes = filterRegularEnabledPaymentTypes(NormalizeVisibleMethods(types))
 	}
 	return cfg
 }
@@ -366,6 +379,14 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
 		}
 	}
+	usdtRechargeLocalesValue := ""
+	if req.USDTRechargeLocales != nil {
+		normalized, err := NormalizeUSDTRechargeLocales(*req.USDTRechargeLocales)
+		if err != nil {
+			return err
+		}
+		usdtRechargeLocalesValue = strings.Join(normalized, ",")
+	}
 	rechargeBonusTiersValue, rechargeBonusModeValue, err := s.resolveRechargeBonusUpdate(ctx, req)
 	if err != nil {
 		return err
@@ -395,7 +416,13 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 		m[SettingMaxPendingOrders] = formatPositiveInt(req.MaxPendingOrders)
 	}
 	if req.EnabledTypes != nil {
-		m[SettingEnabledPaymentTypes] = strings.Join(req.EnabledTypes, ",")
+		m[SettingEnabledPaymentTypes] = strings.Join(filterRegularEnabledPaymentTypes(req.EnabledTypes), ",")
+	}
+	if req.USDTRechargeEnabled != nil {
+		m[SettingUSDTRechargeEnabled] = formatBoolOrEmpty(req.USDTRechargeEnabled)
+	}
+	if req.USDTRechargeLocales != nil {
+		m[SettingUSDTRechargeLocales] = usdtRechargeLocalesValue
 	}
 	if req.BalanceDisabled != nil {
 		m[SettingBalancePayDisabled] = formatBoolOrEmpty(req.BalanceDisabled)
@@ -544,6 +571,90 @@ func splitTypes(s string) []string {
 
 func joinTypes(types []string) string {
 	return strings.Join(types, ",")
+}
+
+// DefaultUSDTRechargeLocales returns the default locale visibility for the
+// standalone USDT recharge entry.
+func DefaultUSDTRechargeLocales() []string {
+	return []string{defaultUSDTRechargeLocale}
+}
+
+// NormalizeUSDTRechargeLocales validates and normalizes the locale visibility
+// list for the standalone USDT recharge entry. Only "en" and "zh" are allowed;
+// duplicates are removed and the result is ordered as [en, zh]. An empty list
+// falls back to ["en"], while an unsupported locale returns a BadRequest.
+func NormalizeUSDTRechargeLocales(locales []string) ([]string, error) {
+	requested := make(map[string]struct{}, 2)
+	for _, raw := range locales {
+		locale := strings.ToLower(strings.TrimSpace(raw))
+		if locale == "" {
+			continue
+		}
+		switch locale {
+		case "en", "zh":
+			requested[locale] = struct{}{}
+		default:
+			return nil, infraerrors.BadRequest(
+				"INVALID_USDT_RECHARGE_LOCALES",
+				fmt.Sprintf("unsupported USDT recharge locale: %s", strings.TrimSpace(raw)),
+			)
+		}
+	}
+	if len(requested) == 0 {
+		return DefaultUSDTRechargeLocales(), nil
+	}
+	normalized := make([]string, 0, len(requested))
+	for _, locale := range []string{"en", "zh"} {
+		if _, ok := requested[locale]; ok {
+			normalized = append(normalized, locale)
+		}
+	}
+	return normalized, nil
+}
+
+// parseUSDTRechargeLocalesSetting parses the stored CSV setting leniently:
+// invalid stored values fall back to the default so reads never break.
+func parseUSDTRechargeLocalesSetting(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultUSDTRechargeLocales()
+	}
+	if strings.HasPrefix(raw, "[") {
+		var list []string
+		if err := json.Unmarshal([]byte(raw), &list); err == nil {
+			locales, err := NormalizeUSDTRechargeLocales(list)
+			if err != nil {
+				return DefaultUSDTRechargeLocales()
+			}
+			return locales
+		}
+	}
+	locales, err := NormalizeUSDTRechargeLocales(splitTypes(raw))
+	if err != nil {
+		return DefaultUSDTRechargeLocales()
+	}
+	return locales
+}
+
+func isUSDTRechargePaymentType(paymentType string) bool {
+	return strings.EqualFold(strings.TrimSpace(paymentType), payment.TypeUSDT)
+}
+
+// filterRegularEnabledPaymentTypes removes the standalone USDT payment type
+// from the regular payment method list. Other types (including custom types
+// such as "usdt_trc20") are preserved as-is.
+func filterRegularEnabledPaymentTypes(types []string) []string {
+	if len(types) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(types))
+	for _, paymentType := range types {
+		if isUSDTRechargePaymentType(paymentType) {
+			continue
+		}
+		out = append(out, paymentType)
+	}
+	return out
 }
 
 func pcParseFloat(s string, defaultVal float64) float64 {

@@ -365,6 +365,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PaymentOrderTimeoutMin:                                 paymentCfg.OrderTimeoutMin,
 		PaymentMaxPendingOrders:                                paymentCfg.MaxPendingOrders,
 		PaymentEnabledTypes:                                    paymentCfg.EnabledTypes,
+		PaymentUSDTRechargeEnabled:                             paymentCfg.USDTRechargeEnabled,
+		PaymentUSDTRechargeLocales:                             usdtRechargeLocalesOrDefault(paymentCfg.USDTRechargeLocales),
 		PaymentBalanceDisabled:                                 paymentCfg.BalanceDisabled,
 		PaymentBalanceRechargeMultiplier:                       paymentCfg.BalanceRechargeMultiplier,
 		PaymentSubscriptionUSDToCNYRate:                        paymentCfg.SubscriptionUSDToCNYRate,
@@ -472,6 +474,13 @@ func loginAgreementDocumentsToDTO(items []service.LoginAgreementDocument) []dto.
 		})
 	}
 	return result
+}
+
+func usdtRechargeLocalesOrDefault(locales []string) []string {
+	if len(locales) > 0 {
+		return locales
+	}
+	return service.DefaultUSDTRechargeLocales()
 }
 
 func loginAgreementDocumentsToService(items []dto.LoginAgreementDocument) []service.LoginAgreementDocument {

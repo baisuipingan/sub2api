@@ -80,11 +80,14 @@ const METHOD_ICONS: Record<string, string> = {
 
 const sortedMethods = computed(() => {
   const order: readonly string[] = METHOD_ORDER
-  return [...props.methods].sort((a, b) => {
-    const ai = order.indexOf(a.type)
-    const bi = order.indexOf(b.type)
-    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
-  })
+  return props.methods
+    // USDT is a standalone recharge page (/usdt-recharge), not a regular menu method.
+    .filter(method => method.type.trim().toLowerCase() !== 'usdt')
+    .sort((a, b) => {
+      const ai = order.indexOf(a.type)
+      const bi = order.indexOf(b.type)
+      return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
+    })
 })
 
 function methodIcon(type: string): string {

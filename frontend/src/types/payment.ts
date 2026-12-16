@@ -19,7 +19,7 @@ export type OrderStatus =
   | 'REFUNDED'
   | 'REFUND_FAILED'
 
-export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'stripe' | 'easypay' | 'airwallex'
+export type PaymentType = 'alipay' | 'wxpay' | 'alipay_direct' | 'wxpay_direct' | 'usdt' | 'stripe' | 'easypay' | 'airwallex'
 
 export type OrderType = 'balance' | 'subscription'
 
@@ -92,9 +92,55 @@ export interface CheckoutInfoResponse {
   alipay_mobile_precreate_deep_link?: boolean
 }
 
+/**
+ * Standalone USDT recharge configuration (GET /usdt-recharge/config).
+ * Independent from the regular payment menu; users pay USDT via the GM Pay
+ * cashier and the credited CNY balance follows the balance recharge rules.
+ */
+export interface USDTRechargeConfig {
+  /** Feature switch + payment enabled + balance recharge not disabled. */
+  enabled: boolean
+  /** `enabled` and at least one enabled provider instance supporting USDT. */
+  available: boolean
+  visible_locales: string[]
+  /** Effective minimum amount (combines global and USDT provider limits); 0 = no minimum. */
+  min_amount: number
+  /** Effective maximum amount (combines global and USDT provider limits); 0 = no maximum. */
+  max_amount: number
+  daily_limit: number
+  order_timeout_minutes: number
+  balance_recharge_multiplier: number
+  recharge_fee_rate: number
+  recharge_bonus_tiers?: RechargeBonusTier[]
+  recharge_bonus_mode?: string
+  recharge_bonus_notice?: string
+  help_text: string
+  help_image_url: string
+  currency: string
+}
+
+/** Request body for POST /usdt-recharge/orders. */
+export interface CreateUSDTRechargeOrderRequest {
+  amount: number
+  return_url?: string
+  is_mobile?: boolean
+}
+
 // ==================== Orders ====================
 
-export interface PaymentOrder {
+/** On-chain payment details for crypto providers such as GM Pay (USDT). */
+export interface PaymentCryptoFields {
+  /** Token amount actually collected, e.g. "1.51" */
+  crypto_amount?: string
+  /** Token symbol, e.g. "USDT" */
+  crypto_currency?: string
+  /** Network key, e.g. "bsc" / "tron" / "solana" */
+  crypto_network?: string
+  crypto_address?: string
+  crypto_tx_hash?: string
+}
+
+export interface PaymentOrder extends PaymentCryptoFields {
   id: number
   user_id: number
   amount: number
@@ -222,7 +268,7 @@ export interface WechatJSAPIPayload {
   paySign?: string
 }
 
-export interface CreateOrderResult {
+export interface CreateOrderResult extends PaymentCryptoFields {
   order_id: number
   amount: number
   pay_url?: string

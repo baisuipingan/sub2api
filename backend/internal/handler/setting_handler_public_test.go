@@ -249,3 +249,34 @@ func TestSettingHandler_GetPublicSettings_ExposesSubtitleAndContactI18n(t *testi
 	require.Equal(t, "Support: support@en", resp.Data.ContactInfo)
 	require.Equal(t, "Support: support@en", resp.Data.ContactInfoI18n["en"])
 }
+
+func TestSettingHandler_GetPublicSettings_ExposesUSDTRecharge(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	h := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{
+		values: map[string]string{
+			service.SettingUSDTRechargeEnabled: "true",
+			service.SettingUSDTRechargeLocales: "zh,en",
+		},
+	}, &config.Config{}), "test-version")
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+
+	h.GetPublicSettings(c)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			USDTRechargeEnabled bool     `json:"usdt_recharge_enabled"`
+			USDTRechargeLocales []string `json:"usdt_recharge_locales"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.Equal(t, 0, resp.Code)
+	require.True(t, resp.Data.USDTRechargeEnabled)
+	require.Equal(t, []string{"en", "zh"}, resp.Data.USDTRechargeLocales)
+}

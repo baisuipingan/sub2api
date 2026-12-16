@@ -55,6 +55,14 @@
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
               <span class="font-bold text-primary-600 dark:text-primary-400">{{ formatGatewayAmount(order.pay_amount) }}</span>
             </div>
+            <div v-if="hasCryptoPaidInfo" class="flex justify-between" data-testid="crypto-paid-row">
+              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.cryptoAmount') }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">{{ cryptoPaidAmount }}</span>
+            </div>
+            <div v-if="hasCryptoPaidInfo && cryptoPaidNetwork" class="flex justify-between" data-testid="crypto-network-row">
+              <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.cryptoNetwork') }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">{{ cryptoPaidNetwork }}</span>
+            </div>
             <div v-if="hasAmountFields(order) && orderBonusAmount(order) > 0" class="flex justify-between">
               <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.bonusAmount') }}</span>
               <span class="font-medium text-amber-600 dark:text-amber-400">+${{ orderBonusAmount(order).toFixed(2) }}</span>
@@ -92,7 +100,7 @@
         </div>
         <!-- Actions -->
         <div class="flex gap-3">
-          <button class="btn btn-secondary flex-1" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</button>
+          <button class="btn btn-secondary flex-1" @click="router.push(backToRechargePath)">{{ t('payment.result.backToRecharge') }}</button>
           <button class="btn btn-primary flex-1" @click="router.push('/orders')">{{ t('payment.result.viewOrders') }}</button>
         </div>
       </template>
@@ -113,9 +121,14 @@ import {
 import { usePaymentStore } from '@/stores/payment'
 import { useAuthStore } from '@/stores/auth'
 import { paymentAPI } from '@/api/payment'
-import type { PublicOrderVerifyResult } from '@/api/payment'
+import type { PublicOrderResult, PublicOrderVerifyResult } from '@/api/payment'
 import type { OrderStatus, PaymentOrder } from '@/types/payment'
 import { formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
+import {
+  formatCryptoPaidAmount,
+  hasCryptoPaymentInfo,
+  normalizeCryptoNetwork,
+} from '@/components/payment/crypto'
 import { normalizePaymentMethodForDisplay, paymentMethodI18nKey } from './paymentUx'
 
 const i18n = useI18n()
@@ -125,7 +138,7 @@ const router = useRouter()
 const paymentStore = usePaymentStore()
 const authStore = useAuthStore()
 
-type ResolvedOrder = PaymentOrder | PublicOrderVerifyResult
+type ResolvedOrder = PaymentOrder | PublicOrderVerifyResult | PublicOrderResult
 
 const order = ref<ResolvedOrder | null>(null)
 const loading = ref(true)
@@ -143,6 +156,9 @@ const SUCCESS_STATUSES = new Set(['COMPLETED', 'PAID', 'RECHARGING'])
 const PENDING_STATUSES = new Set(['PENDING', 'CREATED', 'WAITING', 'PROCESSING'])
 const STATUS_REFRESH_INTERVAL_MS = 2000
 const STATUS_REFRESH_MAX_ATTEMPTS = 15
+// USDT (GM Pay) orders can stay pending while the payer selects a network and
+// pays on-chain; keep actively verifying for up to ~30 minutes while pending.
+const USDT_STATUS_REFRESH_MAX_ATTEMPTS = 900
 
 let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let userBalanceRefreshStarted = false
@@ -192,6 +208,16 @@ const statusTitle = computed(() => {
   }
   return t('payment.result.failed')
 })
+
+const cryptoOrder = computed(() => order.value && 'id' in order.value ? order.value : null)
+const hasCryptoPaidInfo = computed(() => hasCryptoPaymentInfo(cryptoOrder.value))
+const cryptoPaidAmount = computed(() => formatCryptoPaidAmount(cryptoOrder.value))
+const cryptoPaidNetwork = computed(() => normalizeCryptoNetwork(cryptoOrder.value?.crypto_network))
+// USDT orders are created from the standalone /usdt-recharge page; send users
+// back there (the route guard redirects if the feature is no longer visible).
+const backToRechargePath = computed(() => (
+  isUsdtOrder(order.value) ? '/usdt-recharge' : '/purchase'
+))
 
 function normalizedOrderPaymentType(paymentType: string): string {
   return normalizePaymentMethodForDisplay(paymentType || '') || paymentType || ''
@@ -286,7 +312,14 @@ function restoreRecoverySnapshot(context: {
   }
 
   if (!context.routeOrderId && !context.routeOutTradeNo) {
-    return null
+    // GM Pay redirects paid standalone USDT orders back to /payment/result
+    // without query parameters. Recover that in-flight USDT order from the
+    // local snapshot so this page can verify and settle it; other methods keep
+    // requiring explicit return markers.
+    const restored = readPaymentRecoverySnapshot(rawSnapshot)
+    return restored && normalizePaymentMethodForDisplay(restored.paymentType) === 'usdt'
+      ? restored
+      : null
   }
 
   const restored = readPaymentRecoverySnapshot(rawSnapshot)
@@ -314,18 +347,56 @@ async function resolveOrderFromResumeToken(resumeToken: string): Promise<Resolve
   }
 }
 
-async function resolveOrderFromOutTradeNo(outTradeNo: string): Promise<ResolvedOrder | null> {
-  try {
-    const result = await paymentAPI.verifyOrder(outTradeNo)
-    return result.data
-  } catch (_err: unknown) {
+async function resolveOrderFromOutTradeNo(
+  outTradeNo: string,
+  options: { skipAuthenticatedVerify?: boolean } = {},
+): Promise<ResolvedOrder | null> {
+  if (!options.skipAuthenticatedVerify) {
     try {
-      const result = await paymentAPI.verifyOrderPublic(outTradeNo)
+      const result = await paymentAPI.verifyOrder(outTradeNo)
       return result.data
-    } catch (_innerErr: unknown) {
-      return null
+    } catch (_err: unknown) {
+      // Fall through to the legacy public lookup below.
     }
   }
+  try {
+    const result = await paymentAPI.verifyOrderPublic(outTradeNo)
+    return result.data
+  } catch (_innerErr: unknown) {
+    return null
+  }
+}
+
+function orderOutTradeNo(nextOrder: ResolvedOrder | null): string {
+  if (!nextOrder || !('out_trade_no' in nextOrder) || typeof nextOrder.out_trade_no !== 'string') {
+    return ''
+  }
+  return nextOrder.out_trade_no.trim()
+}
+
+function isUsdtOrder(nextOrder: ResolvedOrder | null): boolean {
+  if (!nextOrder || !('payment_type' in nextOrder) || typeof nextOrder.payment_type !== 'string') {
+    return false
+  }
+  return normalizePaymentMethodForDisplay(nextOrder.payment_type) === 'usdt'
+}
+
+function isUsdtPendingOrder(nextOrder: ResolvedOrder | null): boolean {
+  return isPendingStatus(nextOrder?.status) && isUsdtOrder(nextOrder)
+}
+
+function maxStatusRefreshAttempts(): number {
+  return isUsdtOrder(order.value) ? USDT_STATUS_REFRESH_MAX_ATTEMPTS : STATUS_REFRESH_MAX_ATTEMPTS
+}
+
+function canUsePublicOutTradeNo(context: {
+  outTradeNo: string
+  hasLegacyFallbackContext: boolean
+  routeOrderId: number
+  orderId: number
+}): boolean {
+  return context.outTradeNo !== ''
+    && (context.hasLegacyFallbackContext || context.routeOrderId > 0 || context.orderId > 0)
 }
 
 function clearStatusRefreshTimer(): void {
@@ -349,7 +420,7 @@ function clearRecoverySnapshotForTerminalStatus(status: string | null | undefine
 
 function scheduleStatusRefresh(refreshOrder: (() => Promise<ResolvedOrder | null>) | null): void {
   clearStatusRefreshTimer()
-  if (disposed || !refreshOrder || !isPending.value || refreshAttempts.value >= STATUS_REFRESH_MAX_ATTEMPTS) {
+  if (disposed || !refreshOrder || !isPending.value || refreshAttempts.value >= maxStatusRefreshAttempts()) {
     return
   }
 
@@ -403,6 +474,9 @@ onMounted(async () => {
       if (!orderId) {
         orderId = hasOrderId(resolvedOrder) ? resolvedOrder.id : 0
       }
+      if (!outTradeNo) {
+        outTradeNo = orderOutTradeNo(resolvedOrder)
+      }
     } else if (routeOrderId > 0) {
       resumeTokenLookupFailed = true
       orderId = routeOrderId
@@ -414,11 +488,20 @@ onMounted(async () => {
   }
 
   const hasLegacyFallbackContext = readRouteQueryString('trade_status').trim() !== ''
-  const shouldUsePublicOutTradeNo = outTradeNo !== '' && (hasLegacyFallbackContext || routeOrderId > 0 || orderId > 0)
+  const shouldUsePublicOutTradeNo = canUsePublicOutTradeNo({
+    outTradeNo,
+    hasLegacyFallbackContext,
+    routeOrderId,
+    orderId,
+  })
 
   if (!order.value && orderId && (!resumeToken || routeOrderId > 0)) {
     try {
-      setResolvedOrder(await paymentStore.pollOrderStatus(orderId))
+      const polledOrder = await paymentStore.pollOrderStatus(orderId)
+      setResolvedOrder(polledOrder)
+      if (!outTradeNo && polledOrder) {
+        outTradeNo = orderOutTradeNo(polledOrder)
+      }
     } catch (_err: unknown) {
       // Order lookup failed, will try legacy fallback below when possible.
     }
@@ -430,6 +513,9 @@ onMounted(async () => {
       setResolvedOrder(legacyOrder)
       if (!orderId) {
         orderId = hasOrderId(legacyOrder) ? legacyOrder.id : 0
+      }
+      if (!outTradeNo) {
+        outTradeNo = orderOutTradeNo(legacyOrder)
       }
     }
   }
@@ -444,23 +530,54 @@ onMounted(async () => {
   }
 
   const refreshOrder = async (): Promise<ResolvedOrder | null> => {
+    const activeOutTradeNo = outTradeNo || orderOutTradeNo(order.value)
+    let authenticatedVerifyAttempted = false
+
+    // USDT (GM Pay) orders can be credited by the webhook slightly after the
+    // user returns. Actively verify upstream first so the result settles fast.
+    if (isUsdtPendingOrder(order.value) && activeOutTradeNo) {
+      authenticatedVerifyAttempted = true
+      try {
+        const verified = await paymentAPI.verifyOrder(activeOutTradeNo)
+        if (verified.data) {
+          return verified.data
+        }
+      } catch (_err: unknown) {
+        // Fall through to resume / poll / public fallbacks below.
+      }
+    }
+
     if (resumeToken) {
       const resolvedOrder = await resolveOrderFromResumeToken(resumeToken)
       if (resolvedOrder) {
+        if (!outTradeNo) {
+          outTradeNo = orderOutTradeNo(resolvedOrder)
+        }
         return resolvedOrder
       }
     }
 
     if (orderId) {
       try {
-        return await paymentStore.pollOrderStatus(orderId)
+        const polledOrder = await paymentStore.pollOrderStatus(orderId)
+        if (!outTradeNo && polledOrder) {
+          outTradeNo = orderOutTradeNo(polledOrder)
+        }
+        return polledOrder
       } catch (_err: unknown) {
         // Fall through to legacy public verification when order polling is unavailable.
       }
     }
 
-    if (shouldUsePublicOutTradeNo) {
-      return await resolveOrderFromOutTradeNo(outTradeNo)
+    if (canUsePublicOutTradeNo({
+      outTradeNo: activeOutTradeNo,
+      hasLegacyFallbackContext,
+      routeOrderId,
+      orderId,
+    })) {
+      return await resolveOrderFromOutTradeNo(activeOutTradeNo, {
+        skipAuthenticatedVerify: authenticatedVerifyAttempted,
+      })
     }
 
     return null

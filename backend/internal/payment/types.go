@@ -21,6 +21,8 @@ const (
 	TypeLink         PaymentType = "link"
 	TypeEasyPay      PaymentType = "easypay"
 	TypeAirwallex    PaymentType = "airwallex"
+	TypeGMPay        PaymentType = "gmpay"
+	TypeUSDT         PaymentType = "usdt"
 )
 
 // Order status constants shared across payment and service layers.
@@ -149,6 +151,7 @@ type WechatJSAPIPayload struct {
 // CreatePaymentResponse is returned after successfully initiating a payment.
 type CreatePaymentResponse struct {
 	TradeNo      string                  // Third-party transaction ID
+	ExpiresAt    time.Time               // Upstream checkout expiry, when supplied
 	PayURL       string                  // H5 payment URL (alipay/wxpay)
 	QRCode       string                  // QR code content for scanning
 	ClientSecret string                  // Stripe PaymentIntent 客户端密钥

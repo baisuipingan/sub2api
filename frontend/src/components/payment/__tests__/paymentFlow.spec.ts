@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { CreateOrderResult, MethodLimit } from '@/types/payment'
 import {
   buildCreateOrderPayload,
   decidePaymentLaunch,
   getVisibleMethods,
+  openCashierPage,
   readPaymentRecoverySnapshot,
   type PaymentRecoverySnapshot,
 } from '@/components/payment/paymentFlow'
@@ -69,6 +70,17 @@ describe('getVisibleMethods', () => {
     expect(visible).toEqual({
       ldc: methodLimit({ single_min: 3 }),
       usdt_trc20: methodLimit({ fee_rate: 1 }),
+    })
+  })
+
+  it('excludes usdt from the regular payment menu methods', () => {
+    const visible = getVisibleMethods({
+      usdt: methodLimit({ single_min: 10, fee_rate: 1.5 }),
+      wxpay: methodLimit({ fee_rate: 1 }),
+    })
+
+    expect(visible).toEqual({
+      wxpay: methodLimit({ fee_rate: 1 }),
     })
   })
 })
@@ -158,6 +170,24 @@ describe('decidePaymentLaunch', () => {
     expect(decision.recovery.paymentMode).toBe('popup')
     expect(decision.recovery.outTradeNo).toBe('sub2_abc')
     expect(decision.recovery.resumeToken).toBe('resume-2')
+  })
+
+  it('uses the hosted redirect flow for a USDT GM Pay cashier URL', () => {
+    const decision = decidePaymentLaunch(createOrderResult({
+      pay_url: 'https://pay.example.com/cashier/20260523171652123456001',
+      payment_type: 'usdt',
+      out_trade_no: 'sub2_usdt_1',
+    }), {
+      visibleMethod: 'usdt',
+      orderType: 'balance',
+      isMobile: false,
+    })
+
+    expect(decision.kind).toBe('redirect_waiting')
+    expect(decision.paymentState.paymentType).toBe('usdt')
+    expect(decision.paymentState.payUrl).toBe('https://pay.example.com/cashier/20260523171652123456001')
+    expect(decision.paymentState.qrCode).toBe('')
+    expect(decision.recovery.outTradeNo).toBe('sub2_usdt_1')
   })
 
   it('prefers redirect on mobile when both pay_url and qr_code are present', () => {
@@ -372,6 +402,81 @@ describe('buildCreateOrderPayload', () => {
     })).toMatchObject({
       is_mobile: true,
     })
+  })
+
+  it('sends usdt as a hosted redirect order', () => {
+    const payload = buildCreateOrderPayload({
+      amount: 100,
+      paymentType: 'usdt',
+      orderType: 'balance',
+      origin: 'https://site.example/',
+      isMobile: false,
+      isWechatBrowser: false,
+    })
+
+    expect(payload).toMatchObject({
+      amount: 100,
+      payment_type: 'usdt',
+      order_type: 'balance',
+      is_mobile: false,
+      payment_source: 'hosted_redirect',
+      return_url: 'https://site.example/payment/result',
+    })
+  })
+})
+
+describe('openCashierPage', () => {
+  it('opens a desktop cashier in a new tab and detaches the opener', () => {
+    const opened = { opener: {} as Window | null } as unknown as Window
+    const open = vi.fn(() => opened)
+    const navigate = vi.fn()
+
+    expect(openCashierPage('https://pay.example.com/cashier/1', {
+      isMobile: false,
+      open,
+      navigate,
+    })).toBe('new_tab')
+
+    expect(open).toHaveBeenCalledWith('https://pay.example.com/cashier/1', '_blank')
+    expect(opened.opener).toBeNull()
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('falls back to same-tab navigation when the browser blocks the new tab', () => {
+    const open = vi.fn(() => null)
+    const navigate = vi.fn()
+
+    expect(openCashierPage('https://pay.example.com/cashier/1', {
+      isMobile: false,
+      open,
+      navigate,
+    })).toBe('same_tab')
+
+    expect(open).toHaveBeenCalledWith('https://pay.example.com/cashier/1', '_blank')
+    expect(navigate).toHaveBeenCalledWith('https://pay.example.com/cashier/1')
+  })
+
+  it('navigates in the same tab on mobile', () => {
+    const open = vi.fn()
+    const navigate = vi.fn()
+
+    expect(openCashierPage('https://pay.example.com/cashier/1', {
+      isMobile: true,
+      open,
+      navigate,
+    })).toBe('same_tab')
+
+    expect(open).not.toHaveBeenCalled()
+    expect(navigate).toHaveBeenCalledWith('https://pay.example.com/cashier/1')
+  })
+
+  it('ignores empty cashier URLs', () => {
+    const open = vi.fn()
+    const navigate = vi.fn()
+
+    expect(openCashierPage('   ', { isMobile: false, open, navigate })).toBe('same_tab')
+    expect(open).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
   })
 })
 

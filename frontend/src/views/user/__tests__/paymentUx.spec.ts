@@ -3,6 +3,7 @@ import {
   buildPaymentErrorToastMessage,
   describePaymentScenarioError,
   normalizePaymentMethodForDisplay,
+  paymentMethodI18nKey,
 } from '../paymentUx'
 
 describe('normalizePaymentMethodForDisplay', () => {
@@ -14,6 +15,12 @@ describe('normalizePaymentMethodForDisplay', () => {
 
   it('leaves non-aliased methods untouched', () => {
     expect(normalizePaymentMethodForDisplay('stripe')).toBe('stripe')
+  })
+
+  it('keeps standalone USDT orders displayable on the result page', () => {
+    expect(normalizePaymentMethodForDisplay('usdt')).toBe('usdt')
+    expect(normalizePaymentMethodForDisplay(' USDT ')).toBe('usdt')
+    expect(paymentMethodI18nKey('usdt')).toBe('payment.methods.usdt')
   })
 })
 

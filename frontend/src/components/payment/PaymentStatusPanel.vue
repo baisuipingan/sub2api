@@ -33,6 +33,14 @@
                 <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
                 <span class="font-medium text-gray-900 dark:text-white">{{ formatGatewayAmount(paidOrder.pay_amount, paidOrder.currency) }}</span>
               </div>
+              <div v-if="hasCryptoPaidInfo" class="flex justify-between" data-testid="crypto-paid-row">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.cryptoPaid') }}</span>
+                <span class="font-medium text-gray-900 dark:text-white">{{ cryptoPaidAmount }}</span>
+              </div>
+              <div v-if="hasCryptoPaidInfo && cryptoPaidNetwork" class="flex justify-between" data-testid="crypto-network-row">
+                <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.cryptoNetwork') }}</span>
+                <span class="font-medium text-gray-900 dark:text-white">{{ cryptoPaidNetwork }}</span>
+              </div>
             </div>
           </div>
           <button class="btn btn-primary" @click="handleDone">{{ t('common.confirm') }}</button>
@@ -170,6 +178,34 @@
       </template>
     </template>
 
+    <!-- USDT / GM Pay cashier waiting -->
+    <template v-else-if="isUsdt">
+      <div class="card p-6">
+        <div class="flex flex-col items-center space-y-4 py-4 text-center">
+          <img :src="usdtIcon" alt="" class="h-12 w-12" />
+          <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('payment.qr.usdtWaitingTitle') }}</p>
+          <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('payment.qr.usdtWaitingHint') }}</p>
+          <button
+            v-if="payUrl"
+            data-test="reopen-usdt-cashier"
+            class="btn btn-usdt inline-flex items-center gap-2 text-sm"
+            @click="reopenUsdtCashier"
+          >
+            <Icon name="externalLink" size="sm" />
+            {{ t('payment.qr.openPayWindow') }}
+          </button>
+        </div>
+      </div>
+      <div class="card p-4 text-center">
+        <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('payment.qr.expiresIn') }}</p>
+        <p class="mt-1 text-2xl font-bold tabular-nums text-gray-900 dark:text-white">{{ countdownDisplay }}</p>
+        <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">{{ t('payment.qr.waitingPayment') }}</p>
+      </div>
+      <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
+        {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
+      </button>
+    </template>
+
     <!-- QR Code Mode -->
     <template v-else-if="showQRCode">
       <div class="card p-6">
@@ -229,13 +265,21 @@ import { usePaymentStore } from '@/stores/payment'
 import { useAppStore } from '@/stores'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
+import { isMobileDevice } from '@/utils/device'
 import { getPaymentPopupFeatures, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
 import { currencySymbol, formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
+import { normalizeVisibleMethod, openCashierPage } from '@/components/payment/paymentFlow'
+import {
+  formatCryptoPaidAmount,
+  hasCryptoPaymentInfo,
+  normalizeCryptoNetwork,
+} from '@/components/payment/crypto'
 import type { PaymentOrder } from '@/types/payment'
 import Icon from '@/components/icons/Icon.vue'
 import QRCode from 'qrcode'
 import alipayIcon from '@/assets/icons/alipay.svg'
 import wxpayIcon from '@/assets/icons/wxpay.svg'
+import usdtIcon from '@/assets/icons/usdt.svg'
 import paymentIcon from '@/assets/icons/payment.svg'
 import {
   createAlipayDeepLinkLauncher,
@@ -298,8 +342,12 @@ const VERIFY_RETRY_MAX_ATTEMPTS = 6
 
 const isAlipay = computed(() => isBuiltInAlipayMethod(props.paymentType))
 const isWxpay = computed(() => isBuiltInWxpayMethod(props.paymentType))
+const isUsdt = computed(() => normalizeVisibleMethod(String(props.paymentType || '').trim().toLowerCase()) === 'usdt')
 const isMobileAlipayDeepLink = computed(() => props.mobileAlipayDeepLink === true && isAlipay.value && !!qrUrl.value)
 const showQRCode = computed(() => !!qrUrl.value && (!isMobileAlipayDeepLink.value || deepLinkFallbackVisible.value))
+const hasCryptoPaidInfo = computed(() => hasCryptoPaymentInfo(paidOrder.value))
+const cryptoPaidAmount = computed(() => formatCryptoPaidAmount(paidOrder.value))
+const cryptoPaidNetwork = computed(() => normalizeCryptoNetwork(paidOrder.value?.crypto_network))
 
 const qrBorderClass = computed(() => {
   if (isAlipay.value) return 'border-[#00AEEF] bg-blue-50 dark:border-[#00AEEF]/70 dark:bg-blue-950/20'
@@ -357,6 +405,12 @@ function reopenPopup() {
   }
 }
 
+function reopenUsdtCashier() {
+  if (props.payUrl) {
+    openCashierPage(props.payUrl, { isMobile: isMobileDevice() })
+  }
+}
+
 function setOutcome(next: PaymentOutcome) {
   if (outcome.value === next) return
   outcome.value = next
@@ -398,18 +452,23 @@ function saveQRCode() {
 }
 
 async function tryRecoverPendingOrder(order: PaymentOrder): Promise<PaymentOrder> {
-  if (!isWxpay.value && !isAlipay.value) return order
+  const usdtOrder = isUsdt.value || String(order.payment_type || '').trim().toLowerCase() === 'usdt'
+  if (!isWxpay.value && !isAlipay.value && !usdtOrder) return order
   const outTradeNo = String(order.out_trade_no || '').trim()
   if (!outTradeNo) return order
   const normalizedStatus = String(order.status || '').trim().toUpperCase()
   if (normalizedStatus !== 'PENDING') return order
-  const now = Date.now()
-  if (verifyAttempts >= VERIFY_RETRY_MAX_ATTEMPTS || now - lastVerifyAt < VERIFY_RETRY_INTERVAL_MS) {
-    return order
+  // USDT (GM Pay) orders are verified on every 3s poll so delayed webhooks do
+  // not hold up crediting. Other methods keep the throttled retry budget.
+  if (!usdtOrder) {
+    const now = Date.now()
+    if (verifyAttempts >= VERIFY_RETRY_MAX_ATTEMPTS || now - lastVerifyAt < VERIFY_RETRY_INTERVAL_MS) {
+      return order
+    }
+    lastVerifyAt = now
+    verifyAttempts += 1
   }
 
-  lastVerifyAt = now
-  verifyAttempts += 1
   try {
     const result = await paymentAPI.verifyOrder(outTradeNo)
     return result.data ?? order
@@ -485,7 +544,7 @@ function cleanup() {
 qrUrl.value = props.qrCode
 verifyAttempts = 0
 lastVerifyAt = 0
-let seconds = 30 * 60
+let seconds = isUsdt.value ? 10 * 60 : 30 * 60
 if (props.expiresAt) {
   seconds = Math.floor((new Date(props.expiresAt).getTime() - Date.now()) / 1000)
 }

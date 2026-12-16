@@ -44,7 +44,7 @@ vi.mock('qrcode', () => ({
 
 import PaymentStatusPanel from '../PaymentStatusPanel.vue'
 
-const orderFactory = (status: string) => ({
+const orderFactory = (status: string, overrides: Record<string, unknown> = {}) => ({
   id: 42,
   user_id: 9,
   amount: 88,
@@ -57,6 +57,7 @@ const orderFactory = (status: string) => ({
   created_at: '2026-04-20T12:00:00Z',
   expires_at: '2099-01-01T12:30:00Z',
   refund_amount: 0,
+  ...overrides,
 })
 
 describe('PaymentStatusPanel', () => {
@@ -251,6 +252,116 @@ describe('PaymentStatusPanel', () => {
     expect(verifyOrder).toHaveBeenCalledWith('sub2_20260420abcd1234')
     expect(wrapper.emitted('success')).toHaveLength(1)
 
+    wrapper.unmount()
+  })
+
+  it('verifies a pending USDT order on every 3s poll instead of the 15s throttle', async () => {
+    pollOrderStatus.mockResolvedValue(orderFactory('PENDING', { payment_type: 'usdt' }))
+    verifyOrder.mockResolvedValue({ data: orderFactory('PENDING', { payment_type: 'usdt' }) })
+
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        amount: 88,
+        payAmount: 88,
+        qrCode: '',
+        payUrl: 'https://pay.example.com/cashier/trade-42',
+        expiresAt: '2099-01-01T12:30:00Z',
+        paymentType: 'usdt',
+        orderType: 'balance',
+        outTradeNo: 'sub2_20260420abcd1234',
+      },
+      global: { stubs: { Icon: true } },
+    })
+
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(verifyOrder).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(verifyOrder).toHaveBeenCalledTimes(2)
+    expect(verifyOrder).toHaveBeenCalledWith('sub2_20260420abcd1234')
+
+    wrapper.unmount()
+  })
+
+  it('settles a pending USDT order from verifyOrder and shows the crypto paid amount and network', async () => {
+    pollOrderStatus.mockResolvedValue(orderFactory('PENDING', { payment_type: 'usdt' }))
+    verifyOrder.mockResolvedValue({
+      data: orderFactory('COMPLETED', {
+        payment_type: 'usdt',
+        amount: 10,
+        pay_amount: 10,
+        crypto_amount: '1.51',
+        crypto_currency: 'USDT',
+        crypto_network: 'bsc',
+      }),
+    })
+
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        amount: 10,
+        payAmount: 10,
+        qrCode: '',
+        payUrl: 'https://pay.example.com/cashier/trade-42',
+        expiresAt: '2099-01-01T12:30:00Z',
+        paymentType: 'usdt',
+        orderType: 'balance',
+        outTradeNo: 'sub2_20260420abcd1234',
+      },
+      global: { stubs: { Icon: true } },
+    })
+
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+
+    expect(verifyOrder).toHaveBeenCalledWith('sub2_20260420abcd1234')
+    expect(wrapper.text()).toContain('payment.result.success')
+    expect(wrapper.text()).toContain('payment.orders.payAmount')
+    expect(wrapper.text()).toContain('payment.orders.cryptoPaid')
+    expect(wrapper.text()).toContain('payment.orders.cryptoNetwork')
+    expect(wrapper.text()).toContain('1.51 USDT')
+    expect(wrapper.text()).toContain('BSC')
+    expect(wrapper.emitted('success')).toHaveLength(1)
+  })
+
+  it('shows GM Pay cashier guidance, countdown and reopen button for a pending USDT order', async () => {
+    pollOrderStatus.mockResolvedValue(orderFactory('PENDING', { payment_type: 'usdt' }))
+    verifyOrder.mockResolvedValue({ data: orderFactory('PENDING', { payment_type: 'usdt' }) })
+    const opened = { opener: {} as Window | null, closed: false } as unknown as Window
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(opened)
+
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        amount: 10,
+        payAmount: 10,
+        qrCode: '',
+        payUrl: 'https://pay.example.com/cashier/trade-42',
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        paymentType: 'usdt',
+        orderType: 'balance',
+        outTradeNo: 'sub2_20260420abcd1234',
+      },
+      global: { stubs: { Icon: true } },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('payment.qr.usdtWaitingTitle')
+    expect(wrapper.text()).toContain('payment.qr.usdtWaitingHint')
+    expect(wrapper.text()).toContain('payment.qr.openPayWindow')
+    expect(wrapper.text()).toMatch(/\d{2}:\d{2}/)
+
+    await wrapper.get('[data-test="reopen-usdt-cashier"]').trigger('click')
+    expect(openSpy).toHaveBeenCalledWith('https://pay.example.com/cashier/trade-42', '_blank')
+    expect(opened.opener).toBeNull()
+
+    openSpy.mockRestore()
     wrapper.unmount()
   })
 

@@ -60,7 +60,7 @@
           <div class="min-w-0 flex-1">
             <ProviderCard
               :provider="p"
-              :enabled="isEnabled(p.provider_key)"
+              :enabled="isEnabled(p)"
               :available-types="getTypes(p.provider_key)"
               @toggle-field="(field) => emit('toggleField', p, field)"
               @toggle-type="(type) => emit('toggleType', p, type)"
@@ -99,16 +99,20 @@ import Icon from '@/components/icons/Icon.vue'
 import ProviderCard from './ProviderCard.vue'
 import type { ProviderInstance } from '@/types/payment'
 import type { TypeOption } from './providerConfig'
-import { getAvailableTypes } from './providerConfig'
+import { getAvailableTypes, isGMpayProvider, isProviderEnabledByTypes } from './providerConfig'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   providers: ProviderInstance[]
   loading: boolean
   canCreate: boolean
   enabledPaymentTypes: string[]
   allPaymentTypes: TypeOption[]
   redirectLabel: string
-}>()
+  /** Standalone USDT recharge switch; gates GM Pay because USDT is not in enabledPaymentTypes. */
+  usdtRechargeEnabled?: boolean
+}>(), {
+  usdtRechargeEnabled: false,
+})
 
 const emit = defineEmits<{
   refresh: []
@@ -136,11 +140,19 @@ function onDragEnd() {
   emit('reorder', updates)
 }
 
-function isEnabled(providerKey: string): boolean {
-  return props.enabledPaymentTypes.includes(providerKey)
+function isEnabled(provider: ProviderInstance): boolean {
+  // GM Pay powers the standalone USDT recharge page, so it is gated by the
+  // dedicated USDT recharge toggle instead of the regular payment type list.
+  if (isGMpayProvider(provider.provider_key)) {
+    return props.usdtRechargeEnabled
+  }
+  return isProviderEnabledByTypes(provider.provider_key, props.enabledPaymentTypes)
 }
 
 function getTypes(providerKey: string): TypeOption[] {
+  // GM Pay always serves the standalone USDT recharge feature; its USDT type
+  // is fixed and must not be toggleable from the provider card.
+  if (isGMpayProvider(providerKey)) return []
   return getAvailableTypes(providerKey, props.allPaymentTypes, props.redirectLabel)
     .map(opt => opt.label === opt.value
       ? { ...opt, label: t(`payment.methods.${opt.value}`, opt.value) }

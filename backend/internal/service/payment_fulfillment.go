@@ -46,7 +46,7 @@ func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payme
 	if err != nil {
 		// Fallback only for true legacy "sub2_N" DB-ID payloads when the
 		// current out_trade_no lookup genuinely did not find an order.
-		if oid, ok := parseLegacyPaymentOrderID(n.OrderID, err); ok {
+		if oid, ok := parseLegacyPaymentOrderID(n.OrderID, err); ok && pk != payment.TypeGMPay {
 			return s.confirmPayment(ctx, oid, n.TradeNo, n.Amount, pk, n.Metadata)
 		}
 		if dbent.IsNotFound(err) {
@@ -106,6 +106,9 @@ func parseLegacyPaymentOrderID(orderID string, lookupErr error) (int64, bool) {
 func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo string, paid float64, pk string, metadata map[string]string) error {
 	o, err := s.entClient.PaymentOrder.Get(ctx, oid)
 	if err != nil {
+		if pk == payment.TypeGMPay {
+			return fmt.Errorf("load GM Pay order: %w", err)
+		}
 		slog.Error("order not found", "orderID", oid)
 		return nil
 	}
@@ -129,6 +132,16 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return err
 	}
+	if pk == payment.TypeGMPay {
+		// GM Pay's transaction ID is case-sensitive and is assigned at creation.
+		// An early webhook must be retried after that binding is durable.
+		if tradeNo == "" || o.PaymentTradeNo != tradeNo {
+			return fmt.Errorf("gmpay trade_id does not match the original order")
+		}
+		if !strings.EqualFold(metadata["currency"], PaymentOrderCurrency(o)) {
+			return fmt.Errorf("gmpay currency does not match the original order")
+		}
+	}
 	if !isValidProviderAmount(paid) {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_INVALID_AMOUNT", pk, map[string]any{
 			"expected": o.PayAmount,
@@ -137,11 +150,17 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return fmt.Errorf("invalid paid amount from provider: %v", paid)
 	}
-	if math.Abs(paid-o.PayAmount) > paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+	tolerance := paymentAmountToleranceForCurrency(PaymentOrderCurrency(o))
+	if pk == payment.TypeGMPay {
+		// The fiat invoice has two decimal places. The on-chain amount may
+		// vary for a network switch and must never change the fiat amount.
+		tolerance = 1e-9
+	}
+	if math.Abs(paid-o.PayAmount) > tolerance {
 		s.writeAuditLog(ctx, o.ID, "PAYMENT_AMOUNT_MISMATCH", pk, map[string]any{"expected": o.PayAmount, "paid": paid, "tradeNo": tradeNo})
 		return fmt.Errorf("amount mismatch: expected %s, got %s", strconv.FormatFloat(o.PayAmount, 'f', -1, 64), strconv.FormatFloat(paid, 'f', -1, 64))
 	}
-	return s.toPaid(ctx, o, tradeNo, paid, pk)
+	return s.toPaid(ctx, o, tradeNo, paid, pk, metadata)
 }
 
 func paymentAmountToleranceForCurrency(currency string) float64 {
@@ -175,22 +194,37 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 	return strings.TrimSpace(orderPaymentType)
 }
 
-func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) error {
+func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string, metadata map[string]string) error {
 	previousStatus := o.Status
 	now := time.Now()
 	// A verified success notification means the money has already moved, so
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
+	update := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason()
+	if pk == payment.TypeGMPay {
+		update.Where(paymentorder.PaymentTradeNoEQ(tradeNo))
+		if snapshot := paymentCryptoSnapshot(o, metadata); snapshot != nil {
+			update.SetProviderSnapshot(snapshot)
+		}
+	}
+	c, err := update.Save(ctx)
 	if err != nil {
 		return fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
-		return s.alreadyProcessed(ctx, o)
+		if err := s.alreadyProcessed(ctx, o); err != nil {
+			return err
+		}
+		// A status poll can win the race with the signed callback. Only
+		// enrich a completed order, never touch a live fulfillment lease.
+		if pk == payment.TypeGMPay && metadata["crypto_tx_hash"] != "" {
+			return s.persistPaymentCryptoDetails(ctx, o, metadata)
+		}
+		return nil
 	}
 	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {
 		slog.Info("order recovered from webhook payment success",
