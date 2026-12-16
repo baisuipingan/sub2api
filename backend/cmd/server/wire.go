@@ -34,6 +34,7 @@ type Application struct {
 	PromptAudit   *securityaudit.PromptService
 	PluginManager *service.PluginManager
 	Rawdata       *service.RawdataControl
+	Rollout       *rolloutStatus
 	Cleanup       func()
 }
 
@@ -60,12 +61,13 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		provideServiceBuildInfo,
 		providePluginHostInfo,
 		provideRawdataControl,
+		newRolloutStatus,
 
 		// Cleanup function provider
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Rawdata", "Cleanup"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Rawdata", "Rollout", "Cleanup"),
 	)
 	return nil, nil
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/rollout"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/setup"
 	"github.com/Wei-Shaw/sub2api/internal/web"
@@ -64,6 +65,13 @@ func main() {
 	if *showVersion {
 		log.Printf("Sub2API %s (commit: %s, built: %s)\n", Version, Commit, Date)
 		return
+	}
+
+	if err := rollout.Current().Validate(); err != nil {
+		log.Fatal(err)
+	}
+	if rollout.Current() != rollout.Standalone && (*setupMode || setup.NeedsSetup()) {
+		log.Fatal("a rolling release requires an installed instance")
 	}
 
 	// CLI setup mode
@@ -140,6 +148,9 @@ func runMainServer() {
 		log.Fatalf("Failed to initialize logger: %v", err)
 	}
 	if cfg.RunMode == config.RunModeSimple {
+		if rollout.Current() != rollout.Standalone {
+			log.Fatal("rolling releases require standard mode")
+		}
 		log.Println("⚠️  WARNING: Running in SIMPLE mode - billing and quota checks are DISABLED")
 	}
 
@@ -168,9 +179,18 @@ func runMainServer() {
 			log.Printf("Prompt Audit started in degraded state: %v", err)
 		}
 	}
-	if app.Rawdata != nil {
+	// A temporary bridge deliberately skips both raw capture and the uploader.
+	// Usage accounting and settlement continue through their normal workers.
+	if app.Rawdata != nil && rollout.Current() != rollout.Bridge {
 		app.Rawdata.Start(context.Background())
 		defer app.Rawdata.Close()
+	}
+	if rollout.Current() != rollout.Standalone {
+		stop, err := app.Rollout.start(app.Server)
+		if err != nil {
+			log.Fatalf("Failed to start local rollout status: %v", err)
+		}
+		defer stop()
 	}
 
 	// 启动服务器
