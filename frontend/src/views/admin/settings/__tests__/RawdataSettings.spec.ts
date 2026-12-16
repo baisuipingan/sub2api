@@ -290,7 +290,8 @@ describe('RawdataSettings data tab', () => {
     expect(pending.find('[data-testid="rawdata-upload-pending"]').exists()).toBe(false)
 
     expect(models[1].text()).toContain('gemini-4-carbon')
-    expect(models[1].text()).toContain('No data today')
+    expect(models[1].text()).toContain('No open file')
+    expect(wrapper.text()).toContain('first upload start time in Beijing')
     expect(models[1].get('[data-testid="rawdata-upload-writing"]').attributes('disabled')).toBeDefined()
   })
 
@@ -334,7 +335,10 @@ describe('RawdataSettings data tab', () => {
     const nodePaused = mountSettings('data')
     await flushPromises()
     expect(nodePaused.get('[data-testid="rawdata-upload-writing"]').attributes('disabled')).toBeDefined()
-    expect(nodePaused.get('[data-testid="rawdata-paused-hint"]').text()).toContain('Uploads are paused')
+    const pausedHint = nodePaused.get('[data-testid="rawdata-paused-hint"]').text()
+    expect(pausedHint).toContain('Uploads are paused')
+    expect(pausedHint).toContain('across days')
+    expect(pausedHint).toContain('10.0 GB')
     expect(nodePaused.get('[data-testid="rawdata-state"]').text()).toBe('Uploads paused')
     expect(mocks.uploadFile).toHaveBeenCalledTimes(2)
   })
@@ -492,6 +496,20 @@ describe('RawdataSettings bucket files', () => {
 })
 
 describe('RawdataSettings config tab', () => {
+  it('describes size-only uploads and warns when separate model files could fill the shared disk', async () => {
+    const wrapper = mountSettings('config')
+    await flushPromises()
+    await wrapper.get('[data-testid="rawdata-limits-toggle"]').trigger('click')
+    expect(wrapper.get('#rawdata-seal-size-hint').text()).toContain('stay open overnight')
+    const hint = '[data-testid="rawdata-capacity-hint"]'
+    expect(wrapper.find(hint).exists()).toBe(false)
+    await wrapper.get('#rawdata-disk-limit').setValue(15)
+    expect(wrapper.get(hint).text()).toContain('2 models')
+    expect(wrapper.get('[data-testid="rawdata-save"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('#rawdata-seal-size').setValue(5)
+    expect(wrapper.find(hint).exists()).toBe(false)
+  })
+
   it('saves without pause_upload and leaves out the secret when it is blank', async () => {
     mocks.updateConfig.mockResolvedValue(makeConfig({ version: 4, memory_limit_gb: 8 }))
     const wrapper = mountSettings('config')

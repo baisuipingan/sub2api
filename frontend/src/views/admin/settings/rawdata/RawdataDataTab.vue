@@ -85,6 +85,7 @@
         <h3 id="rawdata-local-title" class="text-base font-semibold text-gray-900 dark:text-white">
           {{ t('admin.settings.rawdata.data.localFiles') }}
         </h3>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.rawdata.data.archiveHint') }}</p>
       </div>
       <p v-if="!overview" class="px-6 py-4 text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
       <p v-else-if="overview.models.length === 0" class="px-6 py-4 text-sm text-gray-500 dark:text-gray-400">
@@ -118,7 +119,7 @@
                 </td>
                 <td class="px-4 py-3"><span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium" :class="stateBadgeClass(group.writing.state)">{{ fileStateText(group.writing.state) }}</span></td>
               </template>
-              <td v-else colspan="3" class="px-4 py-3 text-gray-400 dark:text-gray-500">{{ t('admin.settings.rawdata.data.noDataToday') }}</td>
+              <td v-else colspan="3" class="px-4 py-3 text-gray-400 dark:text-gray-500">{{ t('admin.settings.rawdata.data.noOpenFile') }}</td>
               <td class="px-6 py-3 text-right">
                 <button
                   type="button"

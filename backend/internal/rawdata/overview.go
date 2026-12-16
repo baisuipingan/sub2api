@@ -1,6 +1,7 @@
 package rawdata
 
 import (
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -78,9 +79,13 @@ func (m *Manager) Overview() Overview {
 	if m.spool != nil {
 		open, sealed, used := m.spool.files()
 		out.DiskBytes = used
-		// The newest open file of a model is the one being written; an older one
-		// is a previous day's file about to be sealed.
-		slices.SortFunc(open, func(a, b openFile) int { return b.created.Compare(a.created) })
+		// Match the writer order when several older partials were recovered.
+		slices.SortFunc(open, func(a, b openFile) int {
+			if order := a.created.Compare(b.created); order != 0 {
+				return order
+			}
+			return strings.Compare(a.id, b.id)
+		})
 		for _, f := range open {
 			file := LocalFile{ID: f.id, Filename: f.filename, DataDate: f.day, CreatedAt: f.created,
 				Records: f.records, Bytes: f.bytes, State: "writing"}
@@ -98,11 +103,13 @@ func (m *Manager) Overview() Overview {
 		}
 		out.LastUploadError = m.lastUploadError
 		for _, b := range sealed {
-			day := b.DataDate
-			if day == "" {
+			day, name := b.DataDate, b.Filename
+			if !b.UploadAt.IsZero() {
+				day, name = captureDate(b.UploadAt), path.Base(b.RemoteName())
+			} else if day == "" {
 				day = captureDate(b.CreatedAt)
 			}
-			file := LocalFile{ID: b.ID, Filename: b.Filename, DataDate: day, CreatedAt: b.CreatedAt,
+			file := LocalFile{ID: b.ID, Filename: name, DataDate: day, CreatedAt: b.CreatedAt,
 				Records: b.Records, Bytes: b.Bytes, Error: m.uploadErrors[b.ID]}
 			file.State, file.NextRetryAt = m.pendingStateLocked(b.ID, cfg, now)
 			files := add(b.model())

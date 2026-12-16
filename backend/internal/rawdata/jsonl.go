@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -22,11 +21,6 @@ var archiveZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 func captureDate(t time.Time) string {
 	return t.In(archiveZone).Format(time.DateOnly)
 }
-
-// dayShift moves the current capture day forward; tests use it to cross midnight.
-var dayShift atomic.Int64
-
-func today() string { return captureDate(time.Now().Add(time.Duration(dayShift.Load()))) }
 
 func modelSegment(model string) string {
 	out := make([]byte, 0, len(model))
@@ -119,11 +113,9 @@ func validJSONLBatch(b Batch, id string) bool {
 	return false
 }
 
-// recoverJSONL cuts a partial JSONL file to its complete lines. A file of
-// today is returned so writing continues; a file of an earlier day is sealed
-// and left for loading. The private metadata is durably written before the
-// first record, and the sha256 state comes from the same single read.
-func (s *spool) recoverJSONL(id, today string) (*batchWriter, error) {
+// recoverJSONL recovers all complete lines, including files first opened
+// on previous days. Resume the digest without a second pass over the data.
+func (s *spool) recoverJSONL(id string) (*batchWriter, error) {
 	dir := filepath.Join(s.dir, id+".partial")
 	meta, err := os.Open(filepath.Join(dir, "partial.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -132,10 +124,10 @@ func (s *spool) recoverJSONL(id, today string) (*batchWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	var record manifest
+	var record Batch
 	err = json.NewDecoder(io.LimitReader(meta, 256<<10)).Decode(&record)
 	_ = meta.Close()
-	if err != nil || !validJSONLBatch(record.Batch, id) {
+	if err != nil || !validJSONLBatch(record, id) || !record.UploadAt.IsZero() {
 		return nil, errors.New("invalid partial JSONL manifest")
 	}
 	path := filepath.Join(dir, record.Filename)
@@ -169,28 +161,13 @@ func (s *spool) recoverJSONL(id, today string) (*batchWriter, error) {
 	model := record.model()
 	record.Records = lines
 	record.Models[model] = lines
-	if record.DataDate == today {
-		if _, err := file.Seek(0, io.SeekEnd); err != nil {
-			return nil, err
-		}
-		writer := &batchWriter{manifest: record, spool: s, model: model, dir: dir, file: file, size: complete, digest: digest}
-		writer.updateOpenUsage()
-		keep = true
-		return writer, nil
-	}
-	record.Bytes, record.Checksum, record.SealedAt = complete, hex.EncodeToString(digest.Sum(nil)), time.Now().UTC()
-	body, err := json.Marshal(record)
-	if err != nil {
+	if _, err := file.Seek(0, io.SeekEnd); err != nil {
 		return nil, err
 	}
-	// Replace any interrupted final manifest only after the recovered file is durable.
-	if err := replaceSynced(dir, "manifest.json", body); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(dir, filepath.Join(s.dir, id)); err != nil {
-		return nil, err
-	}
-	return nil, syncFolder(s.dir)
+	writer := &batchWriter{Batch: record, spool: s, model: model, dir: dir, file: file, size: complete, digest: digest}
+	writer.updateOpenUsage()
+	keep = true
+	return writer, nil
 }
 
 // hashCompleteLines reads r once and returns the length, line count and

@@ -357,9 +357,7 @@ func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
 	if batch.Status != "pending" {
 		return nil
 	}
-	progress := newUploadProgress(id, batch.Bytes, manual)
-	progressCtx := WithUploadResumed(WithUploadProgress(m.ctx, progress.set), progress.seed)
-	base, cancel := context.WithCancelCause(progressCtx)
+	base, cancel := context.WithCancelCause(m.ctx)
 	// Large multipart uploads need enough time on slower uplinks.
 	ctx, stop := context.WithTimeout(base, 6*time.Hour)
 	defer stop()
@@ -369,7 +367,7 @@ func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
 		cancel(nil)
 		return errUploadInterrupted
 	}
-	m.uploadCancel, m.uploadingBatch, m.uploadingManual, m.uploadProgress = cancel, id, manual, progress
+	m.uploadCancel, m.uploadingBatch, m.uploadingManual = cancel, id, manual
 	m.uploadMu.Unlock()
 	defer func() {
 		cancel(nil)
@@ -377,7 +375,26 @@ func (m *Manager) uploadFile(id string, cfg *snapshot, manual bool) error {
 		m.uploadCancel, m.uploadingBatch, m.uploadingManual, m.uploadProgress = nil, "", false, nil
 		m.uploadMu.Unlock()
 	}()
-	started := time.Now()
+	// Pin the key only once a first upload can actually start. Waits in
+	// the queue, including a pause over midnight, do not choose the date.
+	if batch.NameOnUpload && batch.UploadAt.IsZero() {
+		batch, err = m.spool.assignUploadTime(ctx, batch)
+		if err != nil {
+			if errors.Is(context.Cause(base), errUploadInterrupted) {
+				return errUploadInterrupted
+			}
+			if m.ctx.Err() == nil {
+				m.uploadFailed(id, "upload_name_failed", cfg.Version, false)
+			}
+			return err
+		}
+	}
+	progress := newUploadProgress(id, batch.Bytes, manual)
+	ctx = WithUploadResumed(WithUploadProgress(ctx, progress.set), progress.seed)
+	m.uploadMu.Lock()
+	m.uploadProgress = progress
+	m.uploadMu.Unlock()
+	started := progress.started
 	slog.Info("rawdata.upload_started", "file_id", id, "bytes", batch.Bytes, "manual", manual,
 		"sealed_age_ms", max(0, started.Sub(batch.SealedAt)).Milliseconds())
 	if err := m.upload(ctx, cfg.Destination, batch.RemoteName(), dataPath, batch.Checksum); err != nil {

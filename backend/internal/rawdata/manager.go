@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,8 +19,17 @@ type queuedRecord struct {
 	config Config
 }
 
-// openKey identifies the one open file of a model for a capture day.
-type openKey struct{ model, day string }
+// Each model normally has one writer. A crash on an older version can leave
+// several days' partial files. Fill them oldest first without forcing a seal.
+type openFiles map[string][]*batchWriter
+
+func (open openFiles) remove(model string, i int) {
+	if len(open[model]) == 1 {
+		delete(open, model)
+	} else {
+		open[model] = slices.Delete(open[model], i, i+1)
+	}
+}
 
 type sealRequest struct {
 	id    string
@@ -107,9 +117,8 @@ func (m *Manager) Enabled() bool {
 	return m.Ready() && !m.suspended.Load() && m.config.Load().valid()
 }
 
-// Configure installs a configuration. It never seals an open file: a scope,
-// limit, destination or pause change only affects what is captured and
-// uploaded from now on.
+// Configure leaves open files in place unless a new size threshold is
+// already met. A pause affects delivery, not collection.
 func (m *Manager) Configure(cfg Config) {
 	if m == nil || m.closed.Load() {
 		return
@@ -326,19 +335,13 @@ func signal(channel chan struct{}) {
 	}
 }
 
-// run owns every open file. A file is sealed only when it reaches the seal
-// size, when its day ends, or when an operator uploads it now.
+// run owns every writer. Only size and explicit requests trigger sealing.
 func (m *Manager) run() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	open := make(map[openKey]*batchWriter)
+	open := make(openFiles)
 	for _, writer := range m.spool.takeRecovered() {
-		key := openKey{model: writer.model, day: writer.DataDate}
-		if open[key] != nil {
-			m.finishBatch(writer)
-			continue
-		}
-		open[key] = writer
+		open[writer.model] = append(open[writer.model], writer)
 	}
 	defer func() {
 		for {
@@ -348,8 +351,10 @@ func (m *Manager) run() {
 			}
 			m.consume(open, &item)
 		}
-		for _, writer := range open {
-			writer.park()
+		for _, writers := range open {
+			for _, writer := range writers {
+				writer.park()
+			}
 		}
 	}()
 	m.sealDue(open)
@@ -372,32 +377,35 @@ func (m *Manager) run() {
 	}
 }
 
-// sealDue seals files whose day has ended or that reached a lowered seal size.
-func (m *Manager) sealDue(open map[openKey]*batchWriter) {
-	day := today()
+// sealDue also handles recovered files and a lowered size threshold.
+func (m *Manager) sealDue(open openFiles) {
 	_, _, sealAt := m.limits()
-	for key, writer := range open {
-		if key.day != day || writer.size >= sealAt {
-			m.finishBatch(writer)
-			delete(open, key)
+	for model, writers := range open {
+		for i := len(writers) - 1; i >= 0; i-- {
+			if writers[i].size >= sealAt {
+				m.finishBatch(writers[i])
+				open.remove(model, i)
+			}
 		}
 	}
 }
 
-func (m *Manager) sealByID(open map[openKey]*batchWriter, id string) error {
-	for key, writer := range open {
-		if writer.ID == id {
-			delete(open, key)
-			if !m.finishBatch(writer) {
-				return errSealFailed
+func (m *Manager) sealByID(open openFiles, id string) error {
+	for model, writers := range open {
+		for i, writer := range writers {
+			if writer.ID == id {
+				open.remove(model, i)
+				if !m.finishBatch(writer) {
+					return errSealFailed
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 	return os.ErrNotExist
 }
 
-func (m *Manager) consume(open map[openKey]*batchWriter, item *queuedRecord) {
+func (m *Manager) consume(open openFiles, item *queuedRecord) {
 	defer m.release(&item.record)
 	var encoded int64
 	defer func() { m.releaseMemory(encoded) }()
@@ -446,30 +454,28 @@ func (m *Manager) consume(open map[openKey]*batchWriter, item *queuedRecord) {
 		return
 	}
 	_, _, sealAt := m.limits()
-	key := openKey{model: attempt.batchModel, day: captureDate(entry.Started)}
-	writer := open[key]
-	if writer != nil && !writer.fits(line, sealAt) {
-		m.finishBatch(writer)
-		delete(open, key)
-		writer = nil
-	}
-	if writer == nil {
-		if writer, err = m.spool.create(m.current(), key.model, key.day); err != nil {
+	model := attempt.batchModel
+	if len(open[model]) == 0 {
+		writer, err := m.spool.create(m.current(), model, captureDate(entry.Started))
+		if err != nil {
 			m.drop("spool_write")
 			return
 		}
-		open[key] = writer
+		open[model] = []*batchWriter{writer}
 	}
+	// The threshold is a trigger. Keep the entire crossing record together
+	// and never auto-upload an underfilled file to make room for it.
+	writer := open[model][0]
 	if err := writer.append(delivery); err != nil {
 		// Earlier complete lines stay in the partial file and recover on restart.
 		m.drop("spool_write")
 		writer.preservePartial()
-		delete(open, key)
+		open.remove(model, 0)
 		return
 	}
-	if writer.size >= sealAt || key.day != today() {
+	if writer.size >= sealAt {
 		m.finishBatch(writer)
-		delete(open, key)
+		open.remove(model, 0)
 	}
 	// Count the record only after its file reached its final state for this
 	// write, so anyone who observes the count also observes the seal.

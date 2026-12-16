@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Capture limits use decimal gigabytes, the same unit as the JSONL file cap.
+// Capture limits and the JSONL upload threshold use decimal gigabytes.
 const BytesPerGB int64 = 1_000_000_000
 
 const (
@@ -43,7 +43,7 @@ type Config struct {
 	// either limit is dropped; the gateway request is unaffected.
 	MemoryLimitBytes int64
 	DiskLimitBytes   int64
-	// SealBytes is the JSONL size at which an open file is sealed.
+	// SealBytes triggers sealing after the full JSONL line that reaches it.
 	SealBytes int64
 }
 

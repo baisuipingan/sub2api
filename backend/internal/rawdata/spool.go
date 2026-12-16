@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// maxJSONLBytes is the largest seal size. A larger record gets its own file.
+	// maxJSONLBytes is the largest configured threshold. A complete line may cross it.
 	maxJSONLBytes  int64 = 10_000_000_000
 	deletedSuffix        = ".deleted"
 	uploadedMarker       = "uploaded"
@@ -29,23 +29,30 @@ const (
 
 var errBatchInUse = errors.New("rawdata file in use")
 
-// Batch is the metadata of one local file. Every new file is JSONL for one
-// model and one day; files of earlier versions may be JSON or ZIP archives.
+// Batch is the on-disk manifest. The original local filename never changes:
+// multipart checkpoints live next to it. Only the remote name uses UploadAt.
 type Batch struct {
-	ID        string         `json:"id"`
-	Filename  string         `json:"filename"`
-	DataDate  string         `json:"data_date,omitempty"`
-	ObjectKey string         `json:"object_key,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	SealedAt  time.Time      `json:"sealed_at,omitzero"`
-	Records   int            `json:"records"`
-	Bytes     int64          `json:"bytes"`
-	Models    map[string]int `json:"models"`
-	Status    string         `json:"status"`
-	Checksum  string         `json:"checksum"`
+	ID           string         `json:"id"`
+	Filename     string         `json:"filename"`
+	DataDate     string         `json:"data_date,omitempty"`
+	ObjectKey    string         `json:"object_key,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	SealedAt     time.Time      `json:"sealed_at,omitzero"`
+	Records      int            `json:"records"`
+	Bytes        int64          `json:"bytes"`
+	Models       map[string]int `json:"models"`
+	Status       string         `json:"status"`
+	Checksum     string         `json:"checksum"`
+	Version      int64          `json:"config_version"`
+	NameOnUpload bool           `json:"name_on_upload,omitempty"`
+	UploadAt     time.Time      `json:"upload_at,omitzero"`
 }
 
 func (b Batch) RemoteName() string {
+	if !b.UploadAt.IsZero() {
+		_, key := jsonlNames(b.model(), captureDate(b.UploadAt), b.UploadAt, b.ID)
+		return key
+	}
 	if b.ObjectKey != "" {
 		// 兼容升级前落盘的带 UUID 旧批次：恢复后上传对象存储时自动去掉 "-<uuid>" 后缀，统一交付无 UUID 路径。
 		if b.ID != "" {
@@ -70,13 +77,6 @@ func (b Batch) model() string {
 	return ""
 }
 
-// manifest is the stored form of a Batch. Fields written by earlier versions
-// (destination, expires_at) are ignored when read.
-type manifest struct {
-	Batch
-	Version int64 `json:"config_version"`
-}
-
 // openFile describes a file that is still being written.
 type openFile struct {
 	id, model, filename, day string
@@ -96,8 +96,8 @@ type spool struct {
 	bytes              int64 // sealed files and removals in progress
 	openSize           int64
 	open               map[string]openFile
-	lastCreated        map[string]time.Time // 按日期与模型记录最近一次创建时间戳（精确到秒），防止无 UUID 时同秒建包撞名
-	recovered          []*batchWriter       // same-day open files found at startup
+	lastUpload         map[string]time.Time // last reserved remote name per model, even after cleanup
+	recovered          []*batchWriter       // open files found at startup
 	fault              atomic.Bool
 }
 
@@ -123,14 +123,17 @@ func openSpool(dir string) (*spool, error) {
 	s := &spool{
 		dir: dir, lock: lock, items: make(map[string]Batch),
 		refs: make(map[string]int), tombstones: make(map[string]int64),
-		open: make(map[string]openFile), lastCreated: make(map[string]time.Time),
+		open: make(map[string]openFile), lastUpload: make(map[string]time.Time),
+	}
+	if err := s.loadUploadTimes(); err != nil {
+		_ = lock.Close()
+		return nil, err
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		_ = lock.Close()
 		return nil, err
 	}
-	day := today()
 	for _, file := range files {
 		name := file.Name()
 		if !file.IsDir() {
@@ -150,21 +153,14 @@ func openSpool(dir string) (*spool, error) {
 			continue
 		}
 		if partial {
-			writer, err := s.recoverJSONL(id, day)
+			writer, err := s.recoverJSONL(id)
 			if err != nil {
 				s.fault.Store(true)
 				continue
 			}
 			if writer != nil {
 				s.recovered = append(s.recovered, writer)
-				s.observeCreated(writer.DataDate, writer.model, writer.CreatedAt)
-				continue
 			}
-			if _, err := os.Stat(filepath.Join(dir, id)); errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-		}
-		if _, loaded := s.items[id]; loaded {
 			continue
 		}
 		entry, err := s.load(id)
@@ -176,9 +172,7 @@ func openSpool(dir string) (*spool, error) {
 		}
 		s.items[id] = entry
 		s.bytes += entry.Bytes
-		if model := entry.model(); model != "" && entry.DataDate != "" {
-			s.observeCreated(entry.DataDate, model, entry.CreatedAt)
-		}
+		s.observeUpload(entry)
 	}
 	s.cleanup()
 	return s, nil
@@ -198,11 +192,10 @@ func (s *spool) load(id string) (Batch, error) {
 		return Batch{}, err
 	}
 	defer func() { _ = file.Close() }()
-	var entry manifest
-	if err := json.NewDecoder(io.LimitReader(file, 256<<10)).Decode(&entry); err != nil {
+	var batch Batch
+	if err := json.NewDecoder(io.LimitReader(file, 256<<10)).Decode(&batch); err != nil {
 		return Batch{}, err
 	}
-	batch := entry.Batch
 	if batch.SealedAt.IsZero() {
 		if info, err := file.Stat(); err == nil {
 			batch.SealedAt = info.ModTime()
@@ -211,6 +204,7 @@ func (s *spool) load(id string) (Batch, error) {
 	hash, err := hex.DecodeString(batch.Checksum)
 	validName := batch.Filename == id+".json" || batch.Filename == id+".zip"
 	if batch.ID != id || (!validName && !validJSONLBatch(batch, id)) ||
+		(validName && batch.NameOnUpload) || (!batch.NameOnUpload && !batch.UploadAt.IsZero()) ||
 		batch.Bytes <= 0 || batch.Records <= 0 || err != nil || len(hash) != sha256.Size {
 		return Batch{}, errors.New("invalid Rawdata batch manifest")
 	}
@@ -298,6 +292,12 @@ func (s *spool) takeRecovered() []*batchWriter {
 	defer s.mu.Unlock()
 	recovered := s.recovered
 	s.recovered = nil
+	slices.SortFunc(recovered, func(a, b *batchWriter) int {
+		if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	return recovered
 }
 
@@ -404,7 +404,7 @@ func (s *spool) markUploaded(id string) error {
 }
 
 type batchWriter struct {
-	manifest
+	Batch
 	spool  *spool
 	model  string
 	dir    string
@@ -413,43 +413,12 @@ type batchWriter struct {
 	digest hash.Hash
 }
 
-func (b *batchWriter) fits(size, limit int64) bool {
-	return size <= limit-b.size
-}
-
-// observeCreated 记录恢复出的已有文件时间戳（按秒对齐），供新建无 UUID 文件时避开撞秒。
-func (s *spool) observeCreated(day, model string, created time.Time) {
-	if day == "" || model == "" || created.IsZero() {
-		return
-	}
-	key := day + "\x00" + modelSegment(model)
-	sec := created.UTC().Truncate(time.Second)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if prev, ok := s.lastCreated[key]; !ok || sec.After(prev) {
-		s.lastCreated[key] = sec
-	}
-}
-
-// nextCreatedTimestamp 为同日期同模型分配互不重叠（精确到秒）的创建时间，避免无 UUID 文件在同秒连续封存时覆盖远端对象。
-func (s *spool) nextCreatedTimestamp(model, day string) time.Time {
-	key := day + "\x00" + modelSegment(model)
-	now := time.Now().UTC().Truncate(time.Second)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if prev, ok := s.lastCreated[key]; ok && !now.After(prev) {
-		now = prev.Add(time.Second)
-	}
-	s.lastCreated[key] = now
-	return now
-}
-
 func (s *spool) create(cfg Config, model, day string) (*batchWriter, error) {
 	id := uuid.NewString()
-	now := s.nextCreatedTimestamp(model, day)
+	now := time.Now().UTC()
 	b := &batchWriter{spool: s, model: model, dir: filepath.Join(s.dir, id+".partial"), digest: sha256.New()}
-	b.manifest = manifest{Batch: Batch{ID: id, DataDate: day, CreatedAt: now,
-		Models: map[string]int{model: 0}, Status: "pending"}, Version: cfg.Version}
+	b.Batch = Batch{ID: id, DataDate: day, CreatedAt: now,
+		Models: map[string]int{model: 0}, Status: "pending", Version: cfg.Version}
 	b.Filename, b.ObjectKey = jsonlNames(model, day, now, id)
 	if err := os.Mkdir(b.dir, 0700); err != nil {
 		return nil, err
@@ -460,7 +429,7 @@ func (s *spool) create(cfg Config, model, day string) (*batchWriter, error) {
 		b.abort()
 		return nil, err
 	}
-	body, err := json.Marshal(b.manifest)
+	body, err := json.Marshal(b.Batch)
 	if err == nil {
 		err = writeSynced(filepath.Join(b.dir, "partial.json"), body)
 	}
@@ -527,7 +496,10 @@ func (b *batchWriter) prepare() error {
 	}
 	b.file = nil
 	b.SealedAt = time.Now().UTC()
-	body, err := json.Marshal(b.manifest)
+	// A sealed legacy manifest may already have remote parts. Only newly
+	// sealed files (including recovered partials) opt into deferred naming.
+	b.NameOnUpload = true
+	body, err := json.Marshal(b.Batch)
 	if err != nil {
 		return err
 	}
@@ -555,7 +527,7 @@ func (b *batchWriter) publish() error {
 }
 
 // park makes an open file durable without sealing it, so that writing
-// continues after a restart on the same day.
+// continues after a restart, even on a later day.
 func (b *batchWriter) park() {
 	if b.file != nil {
 		_ = b.file.Sync()

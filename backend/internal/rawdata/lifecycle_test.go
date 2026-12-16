@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -71,29 +72,62 @@ func TestOpenFileContinuesAcrossConfigChangeAndRestart(t *testing.T) {
 	}
 }
 
-func TestDayEndSealsOpenFile(t *testing.T) {
-	manager := testManager(t, t.TempDir(), nil)
-	manager.Configure(testConfig())
-	captureOne(manager, "openai", "gpt-6-astra")
-	waitWritten(t, manager, 1)
-	first := modelFiles(t, manager.Overview(), testModel).Writing
-	require.NotNil(t, first)
-
-	t.Cleanup(func() { dayShift.Store(0) })
-	dayShift.Store(int64(24 * time.Hour))
-	waitUntil(t, func() bool {
+func TestMidnightKeepsOneWriterUntilThreshold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Use a real local midnight in virtual time. A request started before
+		// midnight may also complete after the first request of the new day.
+		beforeMidnight(t)
+		store := newRecordingStore(nil)
+		manager := testManager(t, t.TempDir(), store.upload)
+		defer manager.Close()
+		cfg := testConfig()
+		cfg.Destination = "bucket-a"
+		manager.Configure(cfg)
+		captureOne(manager, "openai", "gpt-6-astra")
+		waitWritten(t, manager, 1)
+		first := modelFiles(t, manager.Overview(), testModel).Writing
+		require.NotNil(t, first)
+		long := manager.Begin(context.Background(), 12, 9)
+		sendAttempt(long, "openai", "gpt-6-astra", "{}", "{}")
+		time.Sleep(3 * time.Second)
+		require.NotEqual(t, first.DataDate, captureDate(time.Now()))
+		captureOne(manager, "openai", "gpt-6-astra")
+		waitWritten(t, manager, 2)
+		Finish(long)
+		waitWritten(t, manager, 3)
+		captureOne(manager, "gemini", "gemini-4-carbon")
+		waitWritten(t, manager, 4)
 		files := modelFiles(t, manager.Overview(), testModel)
-		return files.Writing == nil && len(files.Pending) == 1 && files.Pending[0].ID == first.ID
+		require.NotNil(t, files.Writing)
+		require.Equal(t, first.ID, files.Writing.ID)
+		require.Equal(t, 3, files.Writing.Records)
+		require.Empty(t, files.Pending)
+		require.Empty(t, store.snapshot())
+
+		// Lowering the limit to exactly the existing size seals the file.
+		cfg.Version, cfg.SealBytes = 2, files.Writing.Bytes
+		manager.Configure(cfg)
+		store.waitStarted(t)
+		got := store.snapshot()[0]
+		_, want := jsonlNames(testModel, captureDate(time.Now()), time.Now(), first.ID)
+		require.Equal(t, want, got.filename)
+		require.Equal(t, 3, strings.Count(got.body, "\n"))
+		var dates []string
+		for line := range strings.SplitSeq(strings.TrimSpace(got.body), "\n") {
+			var rec deliveryRecord
+			require.NoError(t, json.Unmarshal([]byte(line), &rec))
+			dates = append(dates, captureDate(rec.Timestamp))
+		}
+		// The object name changes, but each record keeps its request time.
+		require.Equal(t, []string{first.DataDate, captureDate(time.Now()), first.DataDate}, dates)
+		other := modelFiles(t, manager.Overview(), "gemini-4-carbon")
+		require.NotNil(t, other.Writing)
+		require.Equal(t, 1, other.Writing.Records)
+		require.Empty(t, other.Pending)
 	})
-	dayShift.Store(0)
-	captureOne(manager, "openai", "gpt-6-astra")
-	waitWritten(t, manager, 2)
-	next := modelFiles(t, manager.Overview(), testModel).Writing
-	require.NotNil(t, next)
-	require.NotEqual(t, first.ID, next.ID)
 }
 
-func TestEarlierDayFileIsSealedOnRestart(t *testing.T) {
+func TestEarlierDayFileContinuesOnRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "spool")
 	s, err := openSpool(dir)
 	require.NoError(t, err)
@@ -107,12 +141,19 @@ func TestEarlierDayFileIsSealedOnRestart(t *testing.T) {
 	manager := New(dir, nil)
 	t.Cleanup(manager.Close)
 	require.True(t, manager.Ready())
-	files := modelFiles(t, Overview{Models: manager.Overview().Models}, testModel)
-	require.Nil(t, files.Writing)
-	require.Len(t, files.Pending, 1)
-	require.Equal(t, writer.ID, files.Pending[0].ID)
-	require.Equal(t, yesterday, files.Pending[0].DataDate)
-	require.Equal(t, 1, files.Pending[0].Records)
+	files := modelFiles(t, manager.Overview(), testModel)
+	require.NotNil(t, files.Writing)
+	require.Empty(t, files.Pending)
+	require.Equal(t, writer.ID, files.Writing.ID)
+	require.Equal(t, yesterday, files.Writing.DataDate)
+	manager.Configure(testConfig())
+	captureOne(manager, "openai", "gpt-6-astra")
+	waitWritten(t, manager, 1)
+	files = modelFiles(t, manager.Overview(), testModel)
+	require.NotNil(t, files.Writing)
+	require.Equal(t, writer.ID, files.Writing.ID)
+	require.Equal(t, 2, files.Writing.Records)
+	require.Empty(t, files.Pending)
 }
 
 func TestSealSizeSealsFileAndNextRecordStartsNewFile(t *testing.T) {
@@ -121,13 +162,14 @@ func TestSealSizeSealsFileAndNextRecordStartsNewFile(t *testing.T) {
 	cfg := testConfig()
 	cfg.SealBytes = 2*line + line/2
 	manager.Configure(cfg)
-	for i := range 3 {
+	for i := range 4 {
 		captureOne(manager, "openai", "gpt-6-astra")
 		waitWritten(t, manager, uint64(i+1))
 	}
 	files := modelFiles(t, manager.Overview(), testModel)
 	require.Len(t, files.Pending, 1)
-	require.Equal(t, 2, files.Pending[0].Records)
+	require.Equal(t, 3, files.Pending[0].Records)
+	require.GreaterOrEqual(t, files.Pending[0].Bytes, cfg.SealBytes)
 	require.NotNil(t, files.Writing)
 	require.Equal(t, 1, files.Writing.Records)
 }
@@ -150,7 +192,7 @@ func TestUploadNowSealsOpenFileAndNextRecordStartsNewFile(t *testing.T) {
 	})
 	call := store.snapshot()[0]
 	require.Equal(t, "bucket-a", call.destination)
-	require.Equal(t, writing.DataDate+"/"+modelSegment(testModel)+"/"+writing.Filename, call.filename)
+	require.Contains(t, call.filename, "/"+modelSegment(testModel)+"/")
 	require.Equal(t, 1, strings.Count(call.body, "\n"))
 
 	captureOne(manager, "openai", "gpt-6-astra")
@@ -229,11 +271,11 @@ func TestPausedFilesAccumulateUntilDiskLimitAndResumeDrains(t *testing.T) {
 	cfg := testConfig()
 	cfg.Destination, cfg.PauseUpload = "bucket-a", true
 	cfg.SealBytes = line + line/2
-	cfg.DiskLimitBytes = 3*line + line/2
+	cfg.DiskLimitBytes = 5*line + line/2
 	manager.Configure(cfg)
 
 	// Crossing the seal size twice while paused: two pending files and one being written.
-	for i := range 3 {
+	for i := range 5 {
 		captureOne(manager, "openai", "gpt-6-astra")
 		waitWritten(t, manager, uint64(i+1))
 	}
@@ -255,7 +297,7 @@ func TestPausedFilesAccumulateUntilDiskLimitAndResumeDrains(t *testing.T) {
 	}
 	waitUntil(t, func() bool { return manager.Overview().Dropped["disk_limit"] == 2 })
 	overview = manager.Overview()
-	require.Equal(t, uint64(3), overview.Written)
+	require.Equal(t, uint64(5), overview.Written)
 	require.Equal(t, used, overview.DiskBytes)
 	require.Len(t, modelFiles(t, overview, testModel).Pending, 2)
 	require.Empty(t, store.snapshot())
@@ -269,15 +311,17 @@ func TestPausedFilesAccumulateUntilDiskLimitAndResumeDrains(t *testing.T) {
 	})
 	calls := store.snapshot()
 	require.Len(t, calls, 2)
+	require.NotEqual(t, calls[0].filename, calls[1].filename)
 	for i, file := range files.Pending {
-		require.True(t, strings.HasSuffix(calls[i].filename, "/"+file.Filename), "upload %d out of order", i)
+		require.Equal(t, file.Bytes, int64(len(calls[i].body)))
+		require.GreaterOrEqual(t, file.Bytes, cfg.SealBytes)
 	}
 
 	captureOne(manager, "openai", "gpt-6-astra")
-	waitWritten(t, manager, 4)
+	waitWritten(t, manager, 6)
 	overview = manager.Overview()
 	require.Equal(t, uint64(2), overview.Dropped["disk_limit"])
-	require.NotNil(t, modelFiles(t, overview, testModel).Writing)
+	require.Empty(t, overview.Dropped["spool_write"])
 }
 
 func TestLegacySpoolFilesRecoverAndUpload(t *testing.T) {
@@ -331,7 +375,7 @@ func TestLegacySpoolFilesRecoverAndUpload(t *testing.T) {
 	require.Zero(t, manager.Overview().DiskBytes)
 }
 
-// 验证同一秒连续封存同一模型的多个文件时，文件名中的秒数自动顺延，避免无 UUID 场景下相互覆盖。
+// Same-model uploads allocate distinct second-precision names without UUIDs.
 func TestSameSecondSealAllocatesUniqueTimestampedFilenames(t *testing.T) {
 	line := probeLineSize(t)
 	store := newRecordingStore(nil)
@@ -341,7 +385,7 @@ func TestSameSecondSealAllocatesUniqueTimestampedFilenames(t *testing.T) {
 	cfg.SealBytes = line + line/2
 	manager.Configure(cfg)
 
-	for range 3 {
+	for range 4 {
 		captureOne(manager, "openai", "gpt-6-astra")
 	}
 	waitUntil(t, func() bool { return len(store.snapshot()) == 2 })

@@ -202,6 +202,13 @@
             />
             <p :id="`rawdata-${field.id}-hint`" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t(field.hint) }}</p>
           </div>
+          <p
+            v-if="!limitError && draft.model_allowlist.length * draft.seal_size_gb >= draft.disk_limit_gb"
+            class="col-span-full text-xs text-amber-700 dark:text-amber-400"
+            data-testid="rawdata-capacity-hint"
+          >
+            {{ t('admin.settings.rawdata.config.diskCapacityHint', { count: draft.model_allowlist.length }) }}
+          </p>
         </div>
       </div>
 
