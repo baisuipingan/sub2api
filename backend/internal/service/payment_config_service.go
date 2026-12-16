@@ -374,9 +374,10 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 // key falls back to the corresponding regular value (legacy migration); once a
 // USDT key is present (including an explicit empty value for 0/unlimited), it
 // is authoritative and fully independent from regular payment settings.
-// Order timeout and default pending-order limits intentionally use independent
-// USDT defaults instead of inheriting regular values, matching GM Pay's
-// default cashier expiry (10 minutes).
+// The USDT order timeout intentionally uses an independent default (10 minutes,
+// matching GM Pay's default cashier expiry) instead of inheriting the regular
+// timeout; max pending orders falls back to the regular value when its USDT key
+// is absent.
 func parseUSDTRechargeConfig(cfg *PaymentConfig, vals map[string]string) {
 	cfg.USDTRechargeMinAmount = cfg.MinAmount
 	if raw, ok := vals[SettingUSDTRechargeMinAmount]; ok {
