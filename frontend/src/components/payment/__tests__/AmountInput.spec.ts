@@ -39,6 +39,13 @@ describe('recharge amount input', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([[null], [null], [0.5], [0.5], [null]])
     expect((input.element as HTMLInputElement).value).toBe('')
   })
+
+  it('shows the payment currency symbol in the custom amount input', () => {
+    const cny = mount(AmountInput, { props: { modelValue: null, currency: 'CNY' } })
+    expect(cny.get('[data-testid="custom-amount-symbol"]').text()).toBe('¥')
+    const usd = mount(AmountInput, { props: { modelValue: null, currency: 'USD' } })
+    expect(usd.get('[data-testid="custom-amount-symbol"]').text()).toBe('$')
+  })
 })
 
 describe('recharge bonus hints on quick amounts', () => {

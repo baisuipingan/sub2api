@@ -1,6 +1,6 @@
 # 支付系统配置指南
 
-Sub2API 内置支付系统，支持用户自助充值；常规支付菜单（EasyPay 易支付、支付宝、微信、Stripe、Airwallex 等渠道）无需部署独立支付服务。USDT 则通过自托管的 [GM Pay](GMPAY_USDT.md) 网关以**独立 USDT 充值页**形式提供：拥有独立侧边栏菜单（文案固定为「USDT充值」）、独立页面与专用接口，并支持按界面语言配置可见性；USDT **不属于常规支付方式菜单**。详见[独立 USDT 充值](#独立-usdt-充值)与 [GM Pay（USDT）接入与部署指南](GMPAY_USDT.md)。
+Sub2API 内置支付系统，支持用户自助充值；常规支付菜单（EasyPay 易支付、支付宝、微信、Stripe、Airwallex 等渠道）无需部署独立支付服务。USDT 则通过自托管的 [GM Pay](GMPAY_USDT.md) 网关以**独立 USDT 充值页**形式提供：拥有独立侧边栏菜单（中文「USDT充值」、英文「USDT Recharge」）、独立页面与专用接口，并支持按界面语言配置可见性；USDT **不属于常规支付方式菜单**。详见[独立 USDT 充值](#独立-usdt-充值)与 [GM Pay（USDT）接入与部署指南](GMPAY_USDT.md)。
 
 ---
 
@@ -44,7 +44,7 @@ Sub2API 内置支付系统，支持用户自助充值；常规支付菜单（Eas
 
 USDT 充值采用**独立、可按语言配置可见性的充值页**，而不是常规充值流程中的一种支付方式。
 
-- **入口**：侧边栏独立菜单 **「USDT充值」**（所有语言下文案均固定为「USDT充值」），路径 `/usdt-recharge`。不会出现在常规充值页、支付方式选择器或常规 `/api/v1/payment/limits` 中。
+- **入口**：侧边栏独立菜单（中文 **「USDT充值」**、英文 **USDT Recharge**），路径 `/usdt-recharge`。不会出现在常规充值页、支付方式选择器或常规 `/api/v1/payment/limits` 中。
 - **隔离**：`usdt` 被排除在常规启用的服务商/支付类型（`ENABLED_PAYMENT_TYPES`，后台「启用的服务商」）与 `/api/v1/payment/limits` 之外；常规 `POST /api/v1/payment/orders` 会以 `USDT_RECHARGE_REQUIRED` 拒绝 `usdt`。支付宝、微信、Stripe、Airwallex 等常规支付方式不受影响。
 - **服务商**：仅已启用且支持 `usdt` 的 **GM Pay（USDT）** 服务商实例（provider key `gmpay`）可承载；GM Pay 在服务商管理中配置，但绝不会进入常规支付方式列表。
 - **网关**：需要自托管 [GM Pay（原 EPUSDT）](https://github.com/GMWalletApp/epusdt) 网关。用户在 GM Pay 收银台选择网络（如 BSC、TRON、Solana）与 USDT，并按收银台显示的精确金额付款；Sub2API 按原法币订单（GM Pay 实例“支付币种”为 CNY 或 USD）和既有充值规则入账。
@@ -66,7 +66,7 @@ USDT 充值采用**独立、可按语言配置可见性的充值页**，而不�
 3. **禁用余额充值** 未开启；
 4. 当前界面语言已勾选。
 
-展开 `/usdt-recharge` 后，页面还会检查至少存在一个已启用且支持 USDT 的 GM Pay 服务商实例；缺少可用服务商时页面显示“USDT 充值暂不可用”，不显示下单表单。功能关闭、支付不可用、余额充值关闭或当前语言未勾选时，直接访问 `/usdt-recharge` 会被重定向到仪表盘。菜单文案在中文与英文界面下均固定为「USDT充值」。
+展开 `/usdt-recharge` 后，页面还会检查至少存在一个已启用且支持 USDT 的 GM Pay 服务商实例；缺少可用服务商时页面显示“USDT 充值暂不可用”，不显示下单表单。功能关闭、支付不可用、余额充值关闭或当前语言未勾选时，直接访问 `/usdt-recharge` 会被重定向到仪表盘。菜单文案：中文「USDT充值」，英文「USDT Recharge」。页面和收银台提醒面向用户只说明支付方式与精确金额，不展示 GM Pay 等实现细节。
 
 > 关闭 **启用 USDT 独立充值** 后，菜单/页面隐藏，新的 USDT 订单会被拒绝（`403 USDT_RECHARGE_DISABLED`），但系统**不会自动停用** GM Pay 服务商实例。管理后台中 GM Pay 服务商卡片会随该开关置灰/不可操作，实例的启用状态保持原样，重新开启后继续生效。
 
@@ -166,7 +166,7 @@ USDT 充值采用**独立、可按语言配置可见性的充值页**，而不�
 | 设置项 | 说明 | 默认值 |
 |--------|------|--------|
 | **启用 USDT 独立充值** | 独立充值功能开关（`USDT_RECHARGE_ENABLED` / 管理字段 `payment_usdt_recharge_enabled`）；关闭时不会自动停用 GM Pay 实例 | 关闭 |
-| **菜单显示语言** | 语言复选框（`USDT_RECHARGE_LOCALES` / 管理字段 `payment_usdt_recharge_locales`），允许 English（`en`）、中文（`zh`）；仅英文/中文界面支持，其他界面语言不会显示该入口。仅在所选界面语言显示菜单/页面。菜单文案在所有语言下固定为「USDT充值」 | `["en"]`（仅英文） |
+| **菜单显示语言** | 语言复选框（`USDT_RECHARGE_LOCALES` / 管理字段 `payment_usdt_recharge_locales`），允许 English（`en`）、中文（`zh`）；仅英文/中文界面支持，其他界面语言不会显示该入口。仅在所选界面语言显示菜单/页面。菜单文案：中文「USDT充值」，英文「USDT Recharge」 | `["en"]`（仅英文） |
 
 完整可见条件、服务商凭证、专用接口与用户流程见 [独立 USDT 充值](#独立-usdt-充值)。当前部署建议：开启独立充值，只勾选 English，中文保持隐藏。
 

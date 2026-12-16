@@ -1,6 +1,6 @@
 # GM Pay（USDT）接入与部署指南
 
-Sub2API 通过自托管的加密货币支付网关 **GM Pay**（原名 **EPUSDT**，仓库 [`GMWalletApp/epusdt`](https://github.com/GMWalletApp/epusdt)）提供**独立 USDT 充值**能力，对应服务商类型 **GM Pay（USDT）**（provider key：`gmpay`）。USDT **不属于常规支付方式菜单**：用户在侧边栏看到独立的 **「USDT充值」** 菜单（路径 `/usdt-recharge`，菜单文案在所有语言下固定为「USDT充值」），进入独立充值页选择金额并下单，再由 GM Pay 收银台自行选择网络与代币，并按收银台显示的**精确金额**付款；GM Pay 确认到账后通过签名回调通知 Sub2API，Sub2API 再按原法币订单（CNY 或 USD，由 GM Pay 实例“支付币种”决定）和既有充值规则为用户入账。常规充值页（支付宝、微信、Stripe、Airwallex 等）保持不变，不展示 USDT。
+Sub2API 通过自托管的加密货币支付网关 **GM Pay**（原名 **EPUSDT**，仓库 [`GMWalletApp/epusdt`](https://github.com/GMWalletApp/epusdt)）提供**独立 USDT 充值**能力，对应服务商类型 **GM Pay（USDT）**（provider key：`gmpay`）。USDT **不属于常规支付方式菜单**：用户在侧边栏看到独立的充值菜单（路径 `/usdt-recharge`，中文菜单为 **「USDT充值」**、英文菜单为 **USDT Recharge**），进入独立充值页选择金额并下单，再由 GM Pay 收银台自行选择网络与代币，并按收银台显示的**精确金额**付款；GM Pay 确认到账后通过签名回调通知 Sub2API，Sub2API 再按原法币订单（CNY 或 USD，由 GM Pay 实例“支付币种”决定）和既有充值规则为用户入账。常规充值页（支付宝、微信、Stripe、Airwallex 等）保持不变，不展示 USDT。
 
 > **版本提示**：本文按 GMPay v1 商户 API（`/payments/gmpay/v1/...`、HMAC-SHA256 签名）和 epusdt `v2.1.x` 的部署与后台编写，示例镜像版本为 **`v2.1.10`**（撰写时当前稳定版，请以 [Releases](https://github.com/GMWalletApp/epusdt/releases) 的实际最新稳定版为准）。GM Pay 迭代较快，后台菜单名称、配置项默认值、安装向导行为可能随版本变化；文中标注“视版本而定”的部分，请以你实际部署的版本和[官方文档](https://epusdt.com/zh/guide/intro)为准。生产环境建议固定版本并记录镜像 digest，不要直接使用 `latest`。
 >
@@ -60,7 +60,7 @@ Sub2API 通过自托管的加密货币支付网关 **GM Pay**（原名 **EPUSDT*
 | 服务商类型 | **GM Pay（USDT）**，配置键 `gmpay`（仅用于独立 USDT 充值） |
 | 用户入口 | 侧边栏独立菜单 **「USDT充值」**（`/usdt-recharge`）；不在常规充值页/支付方式列表中出现 |
 | 支付类型 | `usdt`（仅供独立充值流程；常规 `POST /api/v1/payment/orders` 会拒绝并返回 `USDT_RECHARGE_REQUIRED`） |
-| 可见语言 | 可配置为 `en`、`zh`（默认 `["en"]`，建议当前部署仅英文）；菜单文案固定为「USDT充值」 |
+| 可见语言 | 可配置为 `en`、`zh`（默认 `["en"]`，建议当前部署仅英文）；菜单文案：中文「USDT充值」，英文「USDT Recharge」 |
 | 专用接口 | `GET /api/v1/usdt-recharge/config`（页面配置与可用性）、`POST /api/v1/usdt-recharge/orders`（创建充值订单） |
 | 下单币种 | **CNY 或 USD**（由 GM Pay 服务商实例的“支付币种 / `currency`”配置决定，默认 `CNY`）；由 GM Pay 按自身汇率换算为 USDT 等代币展示。CNY 模式适合站内人民币计价（如 1 CNY 记 1 USD 余额）；USD 模式适合站内美元计价、1 USDT = 1 USD 的站点 |
 | 可选网络 | 由 GM Pay 收银台决定。常见：TRON（`tron`）、Solana（`solana`）、BNB Smart Chain（API 网络 ID 为 `binance`）；实际以收银台和 `/payments/gmpay/v1/config` 返回为准 |
@@ -434,7 +434,7 @@ curl -fsS https://pay.example.com/payments/gmpay/v1/config
 3. 在 **USDT 独立充值**（英文界面为 **Standalone USDT Recharge**）卡片中：
    - 开启 **启用 USDT 独立充值**：对应设置键 `USDT_RECHARGE_ENABLED`、管理接口字段 `payment_usdt_recharge_enabled`，默认关闭。
    - 在 **菜单显示语言** 中勾选可见语言：对应设置键 `USDT_RECHARGE_LOCALES`、管理接口字段 `payment_usdt_recharge_locales`；仅允许 `en`、`zh`，默认 `["en"]`，空列表会回退为 `["en"]`，非法语言会被拒绝（`INVALID_USDT_RECHARGE_LOCALES`）。仅英文与中文界面会显示该入口，其他界面语言（如日文）不会显示。**当前部署建议只勾选 English，中文保持隐藏**；需要中文入口时再勾选 中文。
-   - 菜单文案在所有语言下固定为 **「USDT充值」**。
+   - 菜单文案：中文界面 **「USDT充值」**，英文界面 **USDT Recharge**。
 4. 按需设置充值金额范围、订单超时时间、每日限额、帮助文本/帮助图片、余额充值倍率/手续费率/充值优惠阶梯等（通用说明见 [PAYMENT_CN.md](PAYMENT_CN.md)）；USDT 充值复用这些规则，用户实际支付的 USDT 数量由 GM Pay 按汇率换算。
 5. 在 **服务商管理** 中添加 GM Pay 服务商实例（见 [4.3](#43-添加-gm-pay-服务商实例)）。服务商管理在 **启用支付** 或 **启用 USDT 独立充值** 开启时显示；GM Pay 类型的可选支付方式为 **USDT**。
 6. 常规的 **启用的服务商**（Enabled Providers）中不包含 USDT（无需也无法在此勾选）；常规充值页的支付方式选择器不会出现 USDT。
@@ -484,7 +484,7 @@ curl -fsS https://pay.example.com/payments/gmpay/v1/config
 ### 4.4 用户端体验
 
 - **入口**：用户在侧边栏点击独立菜单 **「USDT充值」**（`/usdt-recharge`），而不是在常规充值页选择支付方式。未开启该功能、支付不可用、余额充值关闭或当前语言未勾选时，菜单不显示；直接访问 `/usdt-recharge` 会被重定向。
-- **独立充值页**：页面展示当前余额、金额输入、手续费/优惠/赠送与预计到账、帮助信息等；可用金额范围综合全局限制与已启用 GM Pay 实例限额，并明确提示本页通过 GM Pay 收银台使用 USDT 支付。
+- **独立充值页**：页面展示当前余额、金额输入、手续费/优惠/赠送与预计到账、帮助信息等；可用金额范围综合全局限制与已启用 GM Pay 实例限额。页面面向用户说明“支付方式：USDT”与“按页面显示金额转账”，不展示 GM Pay、GM Pay 收银台等实现细节；收银台提醒文案也建议只说明精确金额与少付/多付风险，不使用“矿工费”等术语。
 - **下单与收银台**：提交后 Sub2API 创建 `usdt` 余额订单并返回 GM Pay 收银台地址：
   - **桌面端**：在新标签页打开 GM Pay 收银台，并关闭新标签页的 `opener`；若浏览器拦截弹窗，则回退为当前页跳转。
   - **移动端**：直接在当前页跳转到 GM Pay 收银台。
@@ -689,7 +689,7 @@ curl -fsS https://old-pay.example.com/payments/gmpay/v1/config
 ### 7.2 Sub2API 侧
 
 - [ ] **启用支付**已开启，**禁用余额充值**未开启；**USDT 独立充值**开关已开启，菜单显示语言按预期勾选（推荐仅 English，中文隐藏）。
-- [ ] 侧边栏出现独立菜单 **「USDT充值」**（中文界面下菜单文案仍为「USDT充值」）；在未勾选的语言下菜单不显示，直达 `/usdt-recharge` 会被重定向到仪表盘。
+- [ ] 侧边栏出现独立菜单（英文界面 **USDT Recharge**、中文界面 **「USDT充值」**）；在未勾选的语言下菜单不显示，直达 `/usdt-recharge` 会被重定向到仪表盘。
 - [ ] 常规充值页（`/purchase`）与支付方式选择器不显示 USDT；常规 `POST /api/v1/payment/orders` 提交 `usdt` 会被拒绝（`USDT_RECHARGE_REQUIRED`）。
 - [ ] GM Pay 服务商实例已启用，类型为 GM Pay（USDT），支付方式为 USDT；API 基础地址、PID、密钥正确；收银台域名按需配置；管理后台 GM Pay 卡片状态随 **USDT 独立充值** 开关变化。
 - [ ] 停止 **USDT 独立充值** 时，GM Pay 服务商实例不会被自动停用；重新开启后无需重新创建实例即可恢复（如有需要请检查实例启用状态）。
@@ -703,7 +703,7 @@ curl -fsS https://old-pay.example.com/payments/gmpay/v1/config
 
 ### 7.3 端到端支付测试
 
-- [ ] **入口与可见性**：英文界面侧边栏出现「USDT充值」并能打开独立充值页；切到中文（未勾选中文时）菜单隐藏、直达 `/usdt-recharge` 被重定向；勾选中文后中文界面可见，菜单文案仍为「USDT充值」。
+- [ ] **入口与可见性**：英文界面侧边栏出现 **USDT Recharge** 并能打开独立充值页；切到中文（未勾选中文时）菜单隐藏、直达 `/usdt-recharge` 被重定向；勾选中文后中文界面显示「USDT充值」。
 - [ ] **常规菜单隔离**：常规充值页（`/purchase`）没有 USDT；用该页提交订单不涉及 USDT；直接调用常规 `POST /api/v1/payment/orders` 传 `usdt` 返回 `USDT_RECHARGE_REQUIRED`。
 - [ ] **小额成功单**：在独立充值页创建 `10 CNY` 订单 → 收银台选择网络（如 BSC）与 USDT → 核对 `actual_amount` 与钱包实际转账金额完全一致 → 支付 → GM Pay 订单变为 `2` → Sub2API 订单变为 `COMPLETED`，余额在数秒内到账。
 - [ ] **金额与展示**：确认结果页/订单显示 USDT 实付数量与网络标识（如 `TRON`、`SOLANA`、`BINANCE`），且 Sub2API 入账金额按原法币订单（CNY 或 USD）与倍率计算，与 USDT 数量无关。USD 计价站点（1 USDT = 1 USD）还需验证：支付币种选 USD、GM Pay 配置 `usd.usdt=1` 时，`$10` 订单在收银台显示 `10.00 USDT`，到账 `$10.00`（倍率 1.0）。
@@ -768,7 +768,7 @@ curl -fsS https://old-pay.example.com/payments/gmpay/v1/config
 | 现象 | 可能原因 | 处理 |
 |------|----------|------|
 | 侧边栏没有「USDT充值」 | **启用 USDT 独立充值**未开启 | 在 **设置 → 支付设置 → USDT 独立充值** 中开启并保存 |
-| 菜单只在该语言不显示 | 当前界面语言未在 **菜单显示语言** 中勾选（默认仅 `en`，中文默认隐藏） | 按需勾选 English / 中文；菜单文案始终为「USDT充值」 |
+| 菜单只在该语言不显示 | 当前界面语言未在 **菜单显示语言** 中勾选（默认仅 `en`，中文默认隐藏） | 按需勾选 English / 中文；中文菜单为「USDT充值」，英文菜单为 USDT Recharge |
 | 菜单不显示且支付总开关关闭 | **启用支付**未开启（菜单可见性要求支付可用） | 开启 **启用支付** 后保存 |
 | 菜单不显示且已关闭余额充值 | **禁用余额充值**已开启 | 如需 USDT 充值，请关闭该选项 |
 | 菜单可见但页面提示“USDT 充值暂不可用” | 没有已启用且支持 `usdt` 的 GM Pay 服务商实例 | 检查服务商管理中的 GM Pay 实例是否启用、支付方式是否勾选 USDT、凭证是否完整 |

@@ -1,6 +1,6 @@
 # Payment System Configuration Guide
 
-Sub2API has a built-in payment system that enables user self-service top-up. The regular payment menu (EasyPay, Alipay, WeChat Pay, Stripe, Airwallex, and other channels) needs no separate payment service. USDT is offered separately as a **standalone USDT recharge page** through a self-hosted [GM Pay](GMPAY_USDT.md) gateway: it has its own sidebar menu (literally `USDT充值`), its own page and APIs, and configurable language visibility, and it is **not** part of the regular payment method list. See [Standalone USDT Recharge](#standalone-usdt-recharge) and the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese).
+Sub2API has a built-in payment system that enables user self-service top-up. The regular payment menu (EasyPay, Alipay, WeChat Pay, Stripe, Airwallex, and other channels) needs no separate payment service. USDT is offered separately as a **standalone USDT recharge page** through a self-hosted [GM Pay](GMPAY_USDT.md) gateway: it has its own sidebar menu (`USDT Recharge` in English, `USDT充值` in Chinese), its own page and APIs, and configurable language visibility, and it is **not** part of the regular payment method list. See [Standalone USDT Recharge](#standalone-usdt-recharge) and the [GM Pay (USDT) deployment and setup guide](GMPAY_USDT.md) (Chinese).
 
 ---
 
@@ -44,7 +44,7 @@ Sub2API has a built-in payment system that enables user self-service top-up. The
 
 USDT top-ups are provided by a **standalone, configurable-locale recharge page** rather than as a payment method inside the regular recharge flow.
 
-- **Entry**: an independent sidebar menu item literally labeled **`USDT充值`** (the same label in every language) at `/usdt-recharge`. It is not shown in the regular recharge page, payment method selector, or regular `/api/v1/payment/limits`.
+- **Entry**: an independent sidebar menu item labeled **`USDT Recharge`** in English and **`USDT充值`** in Chinese at `/usdt-recharge`. It is not shown in the regular recharge page, payment method selector, or regular `/api/v1/payment/limits`.
 - **Isolation**: USDT is excluded from the regular enabled providers/payment types (`ENABLED_PAYMENT_TYPES`, admin **Enabled Providers**) and `/api/v1/payment/limits`; `POST /api/v1/payment/orders` rejects `usdt` with `USDT_RECHARGE_REQUIRED`. Alipay, WeChat Pay, Stripe, Airwallex, and other regular methods are unchanged.
 - **Provider**: only enabled **GM Pay (USDT)** provider instances (`gmpay`, payment type `usdt`) can serve it. GM Pay is managed in Provider Management but is never exposed in the regular method list.
 - **Gateway**: requires a self-hosted [GM Pay (formerly EPUSDT)](https://github.com/GMWalletApp/epusdt) gateway. Users choose a network (e.g. BSC, TRON, Solana) and USDT in the GM Pay cashier and pay the exact USDT amount shown there; Sub2API credits the original fiat order (CNY or USD) using the existing recharge rules.
@@ -66,7 +66,7 @@ The sidebar entry appears only when **all** of the following hold:
 3. **Disable Balance Recharge** is off.
 4. The current UI language is selected in **Menu visibility by language**.
 
-The page itself additionally requires at least one enabled GM Pay provider instance that supports USDT; if none is available, `/usdt-recharge` renders an "unavailable" state instead of the order form. Directly opening `/usdt-recharge` when the feature is off, payment is unavailable, balance recharge is disabled, or the current language is not selected redirects to the dashboard. The menu label is literally `USDT充值` in both English and Chinese.
+The page itself additionally requires at least one enabled GM Pay provider instance that supports USDT; if none is available, `/usdt-recharge` renders an "unavailable" state instead of the order form. Directly opening `/usdt-recharge` when the feature is off, payment is unavailable, balance recharge is disabled, or the current language is not selected redirects to the dashboard. The menu label is `USDT Recharge` in English and `USDT充值` in Chinese. User-facing page copy only describes the payment method and exact amount, without exposing GM Pay implementation details.
 
 > Turning **Enable Standalone USDT Recharge** off hides the menu/page and rejects new USDT orders (`403 USDT_RECHARGE_DISABLED`), but it does **not** automatically disable GM Pay provider instances. In the admin UI the GM Pay provider card is gated by this toggle (inactive while the feature is off); existing instances keep their enabled state and resume when the toggle is turned back on.
 
@@ -158,7 +158,7 @@ The current payment UX keeps the frontend method list unified and does not expos
 | Setting | Description | Default |
 |---------|-------------|---------|
 | **Enable Standalone USDT Recharge** | Opt-in toggle (`USDT_RECHARGE_ENABLED` / admin field `payment_usdt_recharge_enabled`). Does not auto-disable GM Pay instances when turned off | Off |
-| **Menu visibility by language** | Language checkboxes (`USDT_RECHARGE_LOCALES` / admin field `payment_usdt_recharge_locales`). Allowed: English (`en`), Chinese (`zh`); only selected UI languages show the menu/page. The menu label is literally `USDT充值` in every language | `["en"]` (English only) |
+| **Menu visibility by language** | Language checkboxes (`USDT_RECHARGE_LOCALES` / admin field `payment_usdt_recharge_locales`). Allowed: English (`en`), Chinese (`zh`); only selected UI languages show the menu/page. The menu label is `USDT Recharge` in English and `USDT充值` in Chinese | `["en"]` (English only) |
 
 See [Standalone USDT Recharge](#standalone-usdt-recharge) for the complete visibility conditions, provider credentials, APIs, and user flow. Recommended for the current deployment: enable the feature, keep **English** checked, and leave **Chinese** unchecked.
 

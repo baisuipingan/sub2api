@@ -89,17 +89,40 @@ describe('isUSDTRechargeVisible', () => {
 })
 
 describe('USDT recharge locale copy', () => {
-  it('uses the literal "USDT充值" menu label in both locales', () => {
-    expect(enCommon.nav.usdtRecharge).toBe('USDT充值')
+  it('uses localized menu labels', () => {
+    expect(enCommon.nav.usdtRecharge).toBe('USDT Recharge')
     expect(zhCommon.nav.usdtRecharge).toBe('USDT充值')
-    expect(enMisc.usdtRecharge.title).toBe('USDT充值')
+    expect(enMisc.usdtRecharge.title).toBe('USDT Recharge')
     expect(zhMisc.usdtRecharge.title).toBe('USDT充值')
   })
 
   it('explains the standalone USDT menu and locale visibility in the GM Pay provider guide', () => {
+    expect(enAdminSettings.settings.payment.gmpayGuideNote).toContain('USDT Recharge')
     expect(enAdminSettings.settings.payment.gmpayGuideNote).toContain('USDT充值')
     expect(enAdminSettings.settings.payment.gmpayGuideNote).toContain('selected languages')
     expect(zhAdminSettings.settings.payment.gmpayGuideNote).toContain('USDT充值')
     expect(zhAdminSettings.settings.payment.gmpayGuideNote).toContain('可见语言')
+  })
+
+  it('keeps user-facing USDT copy free of gateway and internal implementation details', () => {
+    const strings = (value: unknown): string[] => {
+      if (typeof value === 'string') return [value]
+      if (value && typeof value === 'object') return Object.values(value).flatMap(strings)
+      return []
+    }
+    const userCopy = [
+      ...strings(enMisc.usdtRecharge),
+      enMisc.payment.qr.usdtWaitingHint,
+      ...strings(zhMisc.usdtRecharge),
+      zhMisc.payment.qr.usdtWaitingHint,
+    ]
+    for (const copy of userCopy) {
+      expect(copy).not.toContain('GM Pay')
+      expect(copy).not.toContain('矿工费')
+      expect(copy).not.toContain('收银台')
+      expect(copy).not.toContain('cashier')
+      expect(copy).not.toContain('TRON')
+      expect(copy).not.toContain('Solana')
+    }
   })
 })

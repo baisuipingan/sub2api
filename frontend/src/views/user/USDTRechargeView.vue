@@ -49,9 +49,6 @@
         <p class="mx-auto max-w-lg text-sm text-gray-500 dark:text-gray-400" data-testid="usdt-recharge-unavailable-reason">
           {{ unavailableDescription }}
         </p>
-        <p class="mx-auto max-w-lg text-xs leading-relaxed text-gray-400 dark:text-gray-500">
-          {{ t('usdtRecharge.unavailable.requirements') }}
-        </p>
       </div>
       <div class="flex flex-wrap items-center justify-center gap-3">
         <button

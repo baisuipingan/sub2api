@@ -6,7 +6,8 @@
  * - Requires the payment system to be enabled and balance recharge not to be
  *   disabled (`payment_enabled`, `payment_balance_disabled`).
  * - Only visible in the configured locales (`usdt_recharge_locales`, default
- *   `["en"]`). The menu label is the literal "USDT充值" in every locale.
+ *   `["en"]`). The menu label is localized: "USDT Recharge" in English,
+ *   "USDT充值" in Chinese.
  */
 import type { PublicSettings } from '@/types'
 
