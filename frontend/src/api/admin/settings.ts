@@ -709,6 +709,19 @@ export interface SystemSettings {
   payment_usdt_recharge_enabled?: boolean;
   /** Locales where the standalone USDT recharge menu/page is visible (default ["en"]). */
   payment_usdt_recharge_locales?: string[];
+  /** Independent USDT recharge parameters (decoupled from regular payment settings). */
+  payment_usdt_recharge_min_amount?: number;
+  payment_usdt_recharge_max_amount?: number;
+  payment_usdt_recharge_daily_limit?: number;
+  payment_usdt_recharge_order_timeout_minutes?: number;
+  payment_usdt_recharge_max_pending_orders?: number;
+  payment_usdt_recharge_balance_multiplier?: number;
+  payment_usdt_recharge_fee_rate?: number;
+  payment_usdt_recharge_bonus_tiers?: RechargeBonusTier[];
+  payment_usdt_recharge_bonus_mode?: string;
+  payment_usdt_recharge_bonus_notice?: string;
+  payment_usdt_recharge_help_image_url?: string;
+  payment_usdt_recharge_help_text?: string;
   payment_recharge_bonus_tiers?: RechargeBonusTier[];
   payment_recharge_bonus_mode?: string;
   payment_recharge_bonus_notice?: string;
@@ -1041,6 +1054,18 @@ export interface UpdateSettingsRequest {
   payment_recharge_fee_rate?: number;
   payment_usdt_recharge_enabled?: boolean;
   payment_usdt_recharge_locales?: string[];
+  payment_usdt_recharge_min_amount?: number;
+  payment_usdt_recharge_max_amount?: number;
+  payment_usdt_recharge_daily_limit?: number;
+  payment_usdt_recharge_order_timeout_minutes?: number;
+  payment_usdt_recharge_max_pending_orders?: number;
+  payment_usdt_recharge_balance_multiplier?: number;
+  payment_usdt_recharge_fee_rate?: number;
+  payment_usdt_recharge_bonus_tiers?: RechargeBonusTier[];
+  payment_usdt_recharge_bonus_mode?: string;
+  payment_usdt_recharge_bonus_notice?: string;
+  payment_usdt_recharge_help_image_url?: string;
+  payment_usdt_recharge_help_text?: string;
   payment_recharge_bonus_tiers?: RechargeBonusTier[];
   payment_recharge_bonus_mode?: string;
   payment_recharge_bonus_notice?: string;

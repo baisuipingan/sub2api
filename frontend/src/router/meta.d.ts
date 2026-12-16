@@ -57,6 +57,13 @@ declare module 'vue-router' {
     requiresPayment?: boolean
 
     /**
+     * Whether this route requires either the regular payment system or the
+     * standalone USDT recharge feature to be available (e.g. order history).
+     * @default false
+     */
+    requiresPaymentOrUSDTRecharge?: boolean
+
+    /**
      * 是否要求风控中心功能开关已启用
      * @default false
      */
@@ -70,7 +77,7 @@ declare module 'vue-router' {
 
     /**
      * 是否要求独立 USDT 充值功能对当前语言可见
-     * （usdt_recharge_enabled + payment_enabled + 未禁用余额充值 + 语言在 usdt_recharge_locales 内）
+     * （usdt_recharge_enabled + 语言在 usdt_recharge_locales 内；与常规支付开关无关）
      * @default false
      */
     requiresUSDTRecharge?: boolean

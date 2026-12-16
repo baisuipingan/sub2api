@@ -30,53 +30,101 @@ func TestGetUSDTRechargeConfigDisabled(t *testing.T) {
 	require.Equal(t, "USDT_RECHARGE_DISABLED", infraerrors.Reason(err))
 }
 
-func TestGetUSDTRechargeConfigUnavailableStates(t *testing.T) {
-	tests := []struct {
-		name   string
-		values map[string]string
-	}{
-		{
-			name: "payment system disabled",
-			values: map[string]string{
-				SettingPaymentEnabled:      "false",
-				SettingUSDTRechargeEnabled: "true",
-			},
-		},
-		{
-			name: "balance recharge disabled",
-			values: map[string]string{
-				SettingPaymentEnabled:      "true",
-				SettingUSDTRechargeEnabled: "true",
-				SettingBalancePayDisabled:  "true",
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			client := newPaymentConfigServiceTestClient(t)
-			_, err := client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeGMPay).
-				SetName("GM Pay USDT").
-				SetConfig("{}").
-				SetSupportedTypes("usdt").
-				SetEnabled(true).
-				Save(ctx)
-			require.NoError(t, err)
+func TestGetUSDTRechargeConfigIgnoresRegularPaymentSwitches(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
 
-			svc := &PaymentConfigService{
-				entClient:   client,
-				settingRepo: &paymentConfigSettingRepoStub{values: tt.values},
-			}
-			cfg, err := svc.GetUSDTRechargeConfig(ctx)
-			require.NoError(t, err)
-			require.NotNil(t, cfg)
-			require.False(t, cfg.Enabled)
-			require.False(t, cfg.Available)
-			require.Equal(t, []string{"en"}, cfg.VisibleLocales)
-			require.Equal(t, payment.DefaultPaymentCurrency, cfg.Currency)
-		})
+	_, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeGMPay).
+		SetName("GM Pay USDT").
+		SetConfig("{}").
+		SetSupportedTypes("usdt").
+		SetEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentConfigService{
+		entClient: client,
+		settingRepo: &paymentConfigSettingRepoStub{values: map[string]string{
+			SettingPaymentEnabled:      "false",
+			SettingBalancePayDisabled:  "true",
+			SettingUSDTRechargeEnabled: "true",
+		}},
 	}
+
+	cfg, err := svc.GetUSDTRechargeConfig(ctx)
+	require.NoError(t, err)
+	require.True(t, cfg.Enabled)
+	require.True(t, cfg.Available)
+	require.Equal(t, []string{"en"}, cfg.VisibleLocales)
+	require.Equal(t, 1.0, cfg.MinAmount)
+	require.Equal(t, 0.0, cfg.MaxAmount)
+	require.Equal(t, defaultUSDTRechargeOrderTimeoutMin, cfg.OrderTimeoutMinutes)
+}
+
+func TestGetUSDTRechargeConfigUsesIndependentUSDTParameters(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	_, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeGMPay).
+		SetName("GM Pay USDT").
+		SetConfig("{}").
+		SetSupportedTypes("usdt").
+		SetLimits(`{"usdt":{"singleMin":10,"singleMax":500}}`).
+		SetEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentConfigService{
+		entClient: client,
+		settingRepo: &paymentConfigSettingRepoStub{values: map[string]string{
+			// Regular payment settings intentionally differ from USDT settings.
+			SettingPaymentEnabled:      "true",
+			SettingMinRechargeAmount:   "1.00",
+			SettingMaxRechargeAmount:   "1000.00",
+			SettingDailyRechargeLimit:  "2000.00",
+			SettingOrderTimeoutMinutes: "30",
+			SettingBalanceRechargeMult: "9.00",
+			SettingRechargeFeeRate:     "9.00",
+			SettingRechargeBonusTiers:  `[{"min_amount":1,"bonus_percent":50}]`,
+			SettingRechargeBonusMode:   "bonus",
+			SettingRechargeBonusNotice: "regular notice",
+			SettingHelpText:            "regular help",
+			// Independent USDT settings.
+			SettingUSDTRechargeEnabled:          "true",
+			SettingUSDTRechargeLocales:          "en",
+			SettingUSDTRechargeMinAmount:        "20.00",
+			SettingUSDTRechargeMaxAmount:        "800.00",
+			SettingUSDTRechargeDailyLimit:       "300.00",
+			SettingUSDTRechargeOrderTimeoutMin:  "12",
+			SettingUSDTRechargeMaxPendingOrders: "2",
+			SettingUSDTRechargeBalanceMult:      "2.00",
+			SettingUSDTRechargeFeeRate:          "1.50",
+			SettingUSDTRechargeBonusTiers:       `[{"min_amount":50,"bonus_percent":5}]`,
+			SettingUSDTRechargeBonusMode:        "discount",
+			SettingUSDTRechargeBonusNotice:      "USDT notice",
+			SettingUSDTRechargeHelpText:         "USDT help",
+			SettingUSDTRechargeHelpImageURL:     "https://example.com/usdt-help.png",
+		}},
+	}
+
+	cfg, err := svc.GetUSDTRechargeConfig(ctx)
+	require.NoError(t, err)
+	// Effective min/max combine USDT config with the GM Pay instance limits.
+	require.Equal(t, 20.0, cfg.MinAmount)
+	require.Equal(t, 500.0, cfg.MaxAmount)
+	require.Equal(t, 300.0, cfg.DailyLimit)
+	require.Equal(t, 12, cfg.OrderTimeoutMinutes)
+	require.Equal(t, 2.0, cfg.BalanceRechargeMultiplier)
+	require.Equal(t, 1.5, cfg.RechargeFeeRate)
+	require.Len(t, cfg.RechargeBonusTiers, 1)
+	require.Equal(t, 50.0, cfg.RechargeBonusTiers[0].MinAmount)
+	require.Equal(t, 5.0, cfg.RechargeBonusTiers[0].BonusPercent)
+	require.Equal(t, "discount", cfg.RechargeBonusMode)
+	require.Equal(t, "USDT notice", cfg.RechargeBonusNotice)
+	require.Equal(t, "USDT help", cfg.HelpText)
+	require.Equal(t, "https://example.com/usdt-help.png", cfg.HelpImageURL)
 }
 
 func TestGetUSDTRechargeConfigNoProviderReturnsUnavailable(t *testing.T) {
@@ -158,7 +206,7 @@ func TestGetUSDTRechargeConfigEnabledWithProviderAndEffectiveBounds(t *testing.T
 	require.Equal(t, 10.0, cfg.MinAmount)
 	require.Equal(t, 500.0, cfg.MaxAmount)
 	require.Equal(t, 2000.0, cfg.DailyLimit)
-	require.Equal(t, 15, cfg.OrderTimeoutMinutes)
+	require.Equal(t, defaultUSDTRechargeOrderTimeoutMin, cfg.OrderTimeoutMinutes)
 	require.Equal(t, 1.25, cfg.BalanceRechargeMultiplier)
 	require.Equal(t, 3.0, cfg.RechargeFeeRate)
 	require.Len(t, cfg.RechargeBonusTiers, 1)
@@ -345,52 +393,6 @@ func TestCreateUSDTRechargeOrderRejectsDisabledFeature(t *testing.T) {
 	}
 }
 
-func TestCreateUSDTRechargeOrderRequiresPaymentAndBalanceRecharge(t *testing.T) {
-	tests := []struct {
-		name   string
-		values map[string]string
-		status int
-		reason string
-	}{
-		{
-			name: "payment disabled",
-			values: map[string]string{
-				SettingPaymentEnabled:      "false",
-				SettingUSDTRechargeEnabled: "true",
-			},
-			status: http.StatusForbidden,
-			reason: "PAYMENT_DISABLED",
-		},
-		{
-			name: "balance recharge disabled",
-			values: map[string]string{
-				SettingPaymentEnabled:      "true",
-				SettingUSDTRechargeEnabled: "true",
-				SettingBalancePayDisabled:  "true",
-			},
-			status: http.StatusForbidden,
-			reason: "BALANCE_PAYMENT_DISABLED",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			svc := &PaymentService{
-				configService: &PaymentConfigService{
-					settingRepo: &paymentConfigSettingRepoStub{values: tt.values},
-				},
-			}
-			resp, err := svc.CreateUSDTRechargeOrder(context.Background(), CreateOrderRequest{
-				UserID: 1,
-				Amount: 100,
-			})
-			require.Nil(t, resp)
-			require.Error(t, err)
-			require.Equal(t, tt.status, infraerrors.Code(err))
-			require.Equal(t, tt.reason, infraerrors.Reason(err))
-		})
-	}
-}
-
 func TestCreateUSDTRechargeOrderCreatesBalanceUSDTOrder(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
@@ -467,12 +469,26 @@ func TestCreateUSDTRechargeOrderCreatesBalanceUSDTOrder(t *testing.T) {
 	configSvc := &PaymentConfigService{
 		entClient: client,
 		settingRepo: &paymentConfigSettingRepoStub{values: map[string]string{
-			SettingPaymentEnabled:      "true",
-			SettingUSDTRechargeEnabled: "true",
-			SettingMinRechargeAmount:   "1.00",
-			SettingMaxRechargeAmount:   "1000.00",
-			SettingBalanceRechargeMult: "1.5",
-			SettingRechargeFeeRate:     "2.00",
+			// Regular payment switches and parameters must not affect USDT orders.
+			SettingPaymentEnabled:      "false",
+			SettingBalancePayDisabled:  "true",
+			SettingMinRechargeAmount:   "500.00",
+			SettingMaxRechargeAmount:   "600.00",
+			SettingBalanceRechargeMult: "9",
+			SettingRechargeFeeRate:     "9.00",
+			SettingOrderTimeoutMinutes: "30",
+			SettingRechargeBonusTiers:  `[{"min_amount":1,"bonus_percent":50}]`,
+			// Independent USDT configuration.
+			SettingUSDTRechargeEnabled:          "true",
+			SettingUSDTRechargeMinAmount:        "1.00",
+			SettingUSDTRechargeMaxAmount:        "1000.00",
+			SettingUSDTRechargeBalanceMult:      "1.5",
+			SettingUSDTRechargeFeeRate:          "2.00",
+			SettingUSDTRechargeOrderTimeoutMin:  "10",
+			SettingUSDTRechargeMaxPendingOrders: "3",
+			SettingUSDTRechargeBonusTiers:       "",
+			SettingUSDTRechargeBonusMode:        "bonus",
+			SettingUSDTRechargeBonusNotice:      "",
 		}},
 	}
 	svc := NewPaymentService(

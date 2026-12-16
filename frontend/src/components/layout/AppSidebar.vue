@@ -377,7 +377,7 @@ import { formatUSD } from '@/utils/format'
 import { resolveRechargeTarget } from '@/utils/rechargeTarget'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
-import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
+import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
 import { isUSDTRechargeVisible } from '@/utils/usdtRecharge'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
@@ -637,7 +637,7 @@ const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPubli
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)
 
-// 独立 USDT 充值菜单：仅在后台启用、支付可用且当前语言在配置列表内时展示。
+// 独立 USDT 充值菜单：仅在后台启用且当前语言在配置列表内时展示（与常规支付开关无关）。
 function currentLocaleCode(): string {
   const raw = locale as unknown
   if (typeof raw === 'string') return raw
@@ -647,6 +647,8 @@ function currentLocaleCode(): string {
   return ''
 }
 const flagUSDTRecharge = () => isUSDTRechargeVisible(appStore.cachedPublicSettings, currentLocaleCode())
+// 订单历史：常规支付或独立 USDT 充值任一可用即可访问。
+const flagOrders = () => isFeatureFlagEnabled(FeatureFlags.payment) || flagUSDTRecharge()
 
 // 购买入口文案随站点计费模式切换：仅充值 → 「充值」，仅订阅 → 「订阅」，否则「充值/订阅」。
 const purchaseNavLabel = computed(() => {
@@ -694,7 +696,7 @@ function buildSelfNavItems(withDashboard: boolean, area: WorkspaceArea): NavItem
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/usdt-recharge', label: t('nav.usdtRecharge'), icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagUSDTRecharge },
-    { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
+    { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagOrders },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },

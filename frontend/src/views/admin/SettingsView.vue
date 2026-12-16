@@ -985,6 +985,19 @@ type SettingsForm = Omit<
   // 独立 USDT 充值的开关与语言可见性（默认仅英文可见）
   payment_usdt_recharge_enabled: boolean;
   payment_usdt_recharge_locales: string[];
+  // 独立 USDT 充值参数（与常规支付配置解耦）
+  payment_usdt_recharge_min_amount: number;
+  payment_usdt_recharge_max_amount: number;
+  payment_usdt_recharge_daily_limit: number;
+  payment_usdt_recharge_order_timeout_minutes: number;
+  payment_usdt_recharge_max_pending_orders: number;
+  payment_usdt_recharge_balance_multiplier: number;
+  payment_usdt_recharge_fee_rate: number;
+  payment_usdt_recharge_bonus_tiers: RechargeBonusTierDraft[];
+  payment_usdt_recharge_bonus_mode: RechargeBonusMode;
+  payment_usdt_recharge_bonus_notice: string;
+  payment_usdt_recharge_help_image_url: string;
+  payment_usdt_recharge_help_text: string;
   // 系统全局平台限额 map；form 内始终归一化为全部平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
   account_scheduling_thresholds: ReturnType<typeof normalizeAccountSchedulingThresholdsMap>;
@@ -1064,6 +1077,18 @@ const form = reactive<SettingsForm>({
   payment_recharge_bonus_notice: "",
   payment_usdt_recharge_enabled: false,
   payment_usdt_recharge_locales: ["en"],
+  payment_usdt_recharge_min_amount: 1,
+  payment_usdt_recharge_max_amount: 0,
+  payment_usdt_recharge_daily_limit: 0,
+  payment_usdt_recharge_order_timeout_minutes: 10,
+  payment_usdt_recharge_max_pending_orders: 3,
+  payment_usdt_recharge_balance_multiplier: 1,
+  payment_usdt_recharge_fee_rate: 0,
+  payment_usdt_recharge_bonus_tiers: [],
+  payment_usdt_recharge_bonus_mode: "bonus",
+  payment_usdt_recharge_bonus_notice: "",
+  payment_usdt_recharge_help_image_url: "",
+  payment_usdt_recharge_help_text: "",
   payment_enabled_types: [],
   payment_help_image_url: "",
   payment_help_text: "",
@@ -2540,6 +2565,28 @@ async function loadSettings() {
     form.payment_usdt_recharge_locales = normalizeUSDTRechargeLocales(
       settings.payment_usdt_recharge_locales,
     );
+    form.payment_usdt_recharge_min_amount = Number(settings.payment_usdt_recharge_min_amount) || 0;
+    form.payment_usdt_recharge_max_amount = Number(settings.payment_usdt_recharge_max_amount) || 0;
+    form.payment_usdt_recharge_daily_limit = Number(settings.payment_usdt_recharge_daily_limit) || 0;
+    form.payment_usdt_recharge_order_timeout_minutes =
+      Number(settings.payment_usdt_recharge_order_timeout_minutes) || 10;
+    form.payment_usdt_recharge_max_pending_orders =
+      Number(settings.payment_usdt_recharge_max_pending_orders) || 3;
+    form.payment_usdt_recharge_balance_multiplier =
+      Number(settings.payment_usdt_recharge_balance_multiplier) || 1;
+    form.payment_usdt_recharge_fee_rate = Number(settings.payment_usdt_recharge_fee_rate) || 0;
+    form.payment_usdt_recharge_bonus_tiers = normalizeRechargeBonusTiers(
+      settings.payment_usdt_recharge_bonus_tiers,
+    );
+    form.payment_usdt_recharge_bonus_mode = normalizeRechargeBonusMode(
+      settings.payment_usdt_recharge_bonus_mode,
+    );
+    form.payment_usdt_recharge_bonus_notice =
+      settings.payment_usdt_recharge_bonus_notice || "";
+    form.payment_usdt_recharge_help_image_url =
+      settings.payment_usdt_recharge_help_image_url || "";
+    form.payment_usdt_recharge_help_text =
+      settings.payment_usdt_recharge_help_text || "";
     form.default_platform_quotas = normalizePlatformQuotasMap(settings.default_platform_quotas);
     form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
       settings.account_scheduling_thresholds,
@@ -3187,6 +3234,29 @@ async function saveSettings() {
       payment_usdt_recharge_locales: normalizeUSDTRechargeLocales(
         form.payment_usdt_recharge_locales,
       ),
+      payment_usdt_recharge_min_amount:
+        Number(form.payment_usdt_recharge_min_amount) || 0,
+      payment_usdt_recharge_max_amount:
+        Number(form.payment_usdt_recharge_max_amount) || 0,
+      payment_usdt_recharge_daily_limit:
+        Number(form.payment_usdt_recharge_daily_limit) || 0,
+      payment_usdt_recharge_order_timeout_minutes:
+        Number(form.payment_usdt_recharge_order_timeout_minutes) || 10,
+      payment_usdt_recharge_max_pending_orders:
+        Number(form.payment_usdt_recharge_max_pending_orders) || 3,
+      payment_usdt_recharge_balance_multiplier:
+        Number(form.payment_usdt_recharge_balance_multiplier) || 1,
+      payment_usdt_recharge_fee_rate:
+        Number(form.payment_usdt_recharge_fee_rate) || 0,
+      payment_usdt_recharge_bonus_tiers: sanitizeRechargeBonusTiersForSubmit(
+        form.payment_usdt_recharge_bonus_tiers,
+      ),
+      payment_usdt_recharge_bonus_mode: form.payment_usdt_recharge_bonus_mode,
+      payment_usdt_recharge_bonus_notice:
+        form.payment_usdt_recharge_bonus_notice,
+      payment_usdt_recharge_help_image_url:
+        form.payment_usdt_recharge_help_image_url,
+      payment_usdt_recharge_help_text: form.payment_usdt_recharge_help_text,
       payment_load_balance_strategy: form.payment_load_balance_strategy,
       payment_product_name_prefix: form.payment_product_name_prefix,
       payment_product_name_suffix: form.payment_product_name_suffix,
@@ -3330,6 +3400,14 @@ async function saveSettings() {
     form.payment_usdt_recharge_locales = normalizeUSDTRechargeLocales(
       updated.payment_usdt_recharge_locales,
     );
+    form.payment_usdt_recharge_bonus_tiers = normalizeRechargeBonusTiers(
+      updated.payment_usdt_recharge_bonus_tiers,
+    );
+    form.payment_usdt_recharge_bonus_mode = normalizeRechargeBonusMode(
+      updated.payment_usdt_recharge_bonus_mode,
+    );
+    form.payment_usdt_recharge_bonus_notice =
+      updated.payment_usdt_recharge_bonus_notice || "";
     registrationEmailSuffixWhitelistTags.value =
       normalizeRegistrationEmailSuffixDomains(
         updated.registration_email_suffix_whitelist,

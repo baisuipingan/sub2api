@@ -327,19 +327,31 @@ type UpdateSettingsRequest struct {
 	AccountQuotaNotifyEmails        *[]dto.NotifyEmailEntry `json:"account_quota_notify_emails"`
 
 	// Payment configuration (integrated into settings, full replace)
-	PaymentEnabled                   *bool     `json:"payment_enabled"`
-	PaymentMinAmount                 *float64  `json:"payment_min_amount"`
-	PaymentMaxAmount                 *float64  `json:"payment_max_amount"`
-	PaymentDailyLimit                *float64  `json:"payment_daily_limit"`
-	PaymentOrderTimeoutMin           *int      `json:"payment_order_timeout_minutes"`
-	PaymentMaxPendingOrders          *int      `json:"payment_max_pending_orders"`
-	PaymentEnabledTypes              []string  `json:"payment_enabled_types"`
-	PaymentUSDTRechargeEnabled       *bool     `json:"payment_usdt_recharge_enabled"`
-	PaymentUSDTRechargeLocales       *[]string `json:"payment_usdt_recharge_locales"`
-	PaymentBalanceDisabled           *bool     `json:"payment_balance_disabled"`
-	PaymentBalanceRechargeMultiplier *float64  `json:"payment_balance_recharge_multiplier"`
-	PaymentSubscriptionUSDToCNYRate  *float64  `json:"payment_subscription_usd_to_cny_rate"`
-	PaymentRechargeFeeRate           *float64  `json:"payment_recharge_fee_rate"`
+	PaymentEnabled                      *bool                    `json:"payment_enabled"`
+	PaymentMinAmount                    *float64                 `json:"payment_min_amount"`
+	PaymentMaxAmount                    *float64                 `json:"payment_max_amount"`
+	PaymentDailyLimit                   *float64                 `json:"payment_daily_limit"`
+	PaymentOrderTimeoutMin              *int                     `json:"payment_order_timeout_minutes"`
+	PaymentMaxPendingOrders             *int                     `json:"payment_max_pending_orders"`
+	PaymentEnabledTypes                 []string                 `json:"payment_enabled_types"`
+	PaymentUSDTRechargeEnabled          *bool                    `json:"payment_usdt_recharge_enabled"`
+	PaymentUSDTRechargeLocales          *[]string                `json:"payment_usdt_recharge_locales"`
+	PaymentUSDTRechargeMinAmount        *float64                 `json:"payment_usdt_recharge_min_amount"`
+	PaymentUSDTRechargeMaxAmount        *float64                 `json:"payment_usdt_recharge_max_amount"`
+	PaymentUSDTRechargeDailyLimit       *float64                 `json:"payment_usdt_recharge_daily_limit"`
+	PaymentUSDTRechargeOrderTimeoutMin  *int                     `json:"payment_usdt_recharge_order_timeout_minutes"`
+	PaymentUSDTRechargeMaxPendingOrders *int                     `json:"payment_usdt_recharge_max_pending_orders"`
+	PaymentUSDTRechargeBalanceMult      *float64                 `json:"payment_usdt_recharge_balance_multiplier"`
+	PaymentUSDTRechargeFeeRate          *float64                 `json:"payment_usdt_recharge_fee_rate"`
+	PaymentUSDTRechargeBonusTiers       *[]dto.RechargeBonusTier `json:"payment_usdt_recharge_bonus_tiers"`
+	PaymentUSDTRechargeBonusMode        *string                  `json:"payment_usdt_recharge_bonus_mode"`
+	PaymentUSDTRechargeBonusNotice      *string                  `json:"payment_usdt_recharge_bonus_notice"`
+	PaymentUSDTRechargeHelpImageURL     *string                  `json:"payment_usdt_recharge_help_image_url"`
+	PaymentUSDTRechargeHelpText         *string                  `json:"payment_usdt_recharge_help_text"`
+	PaymentBalanceDisabled              *bool                    `json:"payment_balance_disabled"`
+	PaymentBalanceRechargeMultiplier    *float64                 `json:"payment_balance_recharge_multiplier"`
+	PaymentSubscriptionUSDToCNYRate     *float64                 `json:"payment_subscription_usd_to_cny_rate"`
+	PaymentRechargeFeeRate              *float64                 `json:"payment_recharge_fee_rate"`
 	// nil 表示不更新；空数组表示清空阶梯
 	PaymentRechargeBonusTiers  *[]dto.RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   *string                  `json:"payment_recharge_bonus_mode"`
@@ -2287,6 +2299,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			EnabledTypes:                  req.PaymentEnabledTypes,
 			USDTRechargeEnabled:           req.PaymentUSDTRechargeEnabled,
 			USDTRechargeLocales:           req.PaymentUSDTRechargeLocales,
+			USDTRechargeMinAmount:         req.PaymentUSDTRechargeMinAmount,
+			USDTRechargeMaxAmount:         req.PaymentUSDTRechargeMaxAmount,
+			USDTRechargeDailyLimit:        req.PaymentUSDTRechargeDailyLimit,
+			USDTRechargeOrderTimeoutMin:   req.PaymentUSDTRechargeOrderTimeoutMin,
+			USDTRechargeMaxPendingOrders:  req.PaymentUSDTRechargeMaxPendingOrders,
+			USDTRechargeBalanceMult:       req.PaymentUSDTRechargeBalanceMult,
+			USDTRechargeFeeRate:           req.PaymentUSDTRechargeFeeRate,
+			USDTRechargeBonusTiers:        rechargeBonusTiersFromDTO(req.PaymentUSDTRechargeBonusTiers),
+			USDTRechargeBonusMode:         req.PaymentUSDTRechargeBonusMode,
+			USDTRechargeBonusNotice:       req.PaymentUSDTRechargeBonusNotice,
+			USDTRechargeHelpImageURL:      req.PaymentUSDTRechargeHelpImageURL,
+			USDTRechargeHelpText:          req.PaymentUSDTRechargeHelpText,
 			BalanceDisabled:               req.PaymentBalanceDisabled,
 			BalanceRechargeMultiplier:     req.PaymentBalanceRechargeMultiplier,
 			SubscriptionUSDToCNYRate:      req.PaymentSubscriptionUSDToCNYRate,
@@ -2577,6 +2601,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentEnabledTypes:                                    updatedPaymentCfg.EnabledTypes,
 		PaymentUSDTRechargeEnabled:                             updatedPaymentCfg.USDTRechargeEnabled,
 		PaymentUSDTRechargeLocales:                             usdtRechargeLocalesOrDefault(updatedPaymentCfg.USDTRechargeLocales),
+		PaymentUSDTRechargeMinAmount:                           updatedPaymentCfg.USDTRechargeMinAmount,
+		PaymentUSDTRechargeMaxAmount:                           updatedPaymentCfg.USDTRechargeMaxAmount,
+		PaymentUSDTRechargeDailyLimit:                          updatedPaymentCfg.USDTRechargeDailyLimit,
+		PaymentUSDTRechargeOrderTimeoutMin:                     updatedPaymentCfg.USDTRechargeOrderTimeoutMin,
+		PaymentUSDTRechargeMaxPendingOrders:                    updatedPaymentCfg.USDTRechargeMaxPendingOrders,
+		PaymentUSDTRechargeBalanceMult:                         updatedPaymentCfg.USDTRechargeBalanceMult,
+		PaymentUSDTRechargeFeeRate:                             updatedPaymentCfg.USDTRechargeFeeRate,
+		PaymentUSDTRechargeBonusTiers:                          rechargeBonusTiersToDTO(updatedPaymentCfg.USDTRechargeBonusTiers),
+		PaymentUSDTRechargeBonusMode:                           rechargeBonusModeToDTO(updatedPaymentCfg.USDTRechargeBonusMode),
+		PaymentUSDTRechargeBonusNotice:                         updatedPaymentCfg.USDTRechargeBonusNotice,
+		PaymentUSDTRechargeHelpImageURL:                        updatedPaymentCfg.USDTRechargeHelpImageURL,
+		PaymentUSDTRechargeHelpText:                            updatedPaymentCfg.USDTRechargeHelpText,
 		PaymentBalanceDisabled:                                 updatedPaymentCfg.BalanceDisabled,
 		PaymentBalanceRechargeMultiplier:                       updatedPaymentCfg.BalanceRechargeMultiplier,
 		PaymentSubscriptionUSDToCNYRate:                        updatedPaymentCfg.SubscriptionUSDToCNYRate,
@@ -2658,7 +2694,14 @@ func hasPaymentFields(req UpdateSettingsRequest) bool {
 		req.PaymentMaxAmount != nil || req.PaymentDailyLimit != nil ||
 		req.PaymentOrderTimeoutMin != nil || req.PaymentMaxPendingOrders != nil ||
 		req.PaymentEnabledTypes != nil || req.PaymentUSDTRechargeEnabled != nil ||
-		req.PaymentUSDTRechargeLocales != nil || req.PaymentBalanceDisabled != nil ||
+		req.PaymentUSDTRechargeLocales != nil ||
+		req.PaymentUSDTRechargeMinAmount != nil || req.PaymentUSDTRechargeMaxAmount != nil ||
+		req.PaymentUSDTRechargeDailyLimit != nil || req.PaymentUSDTRechargeOrderTimeoutMin != nil ||
+		req.PaymentUSDTRechargeMaxPendingOrders != nil || req.PaymentUSDTRechargeBalanceMult != nil ||
+		req.PaymentUSDTRechargeFeeRate != nil || req.PaymentUSDTRechargeBonusTiers != nil ||
+		req.PaymentUSDTRechargeBonusMode != nil || req.PaymentUSDTRechargeBonusNotice != nil ||
+		req.PaymentUSDTRechargeHelpImageURL != nil || req.PaymentUSDTRechargeHelpText != nil ||
+		req.PaymentBalanceDisabled != nil ||
 		req.PaymentBalanceRechargeMultiplier != nil || req.PaymentSubscriptionUSDToCNYRate != nil ||
 		req.PaymentRechargeFeeRate != nil ||
 		req.PaymentRechargeBonusTiers != nil || req.PaymentRechargeBonusMode != nil || req.PaymentRechargeBonusNotice != nil ||

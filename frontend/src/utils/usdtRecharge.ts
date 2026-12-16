@@ -3,8 +3,9 @@
  *
  * USDT recharge is independent from the regular payment method menu:
  * - Opt-in via `usdt_recharge_enabled` (default false).
- * - Requires the payment system to be enabled and balance recharge not to be
- *   disabled (`payment_enabled`, `payment_balance_disabled`).
+ * - Independent from the regular payment switch and regular balance-recharge
+ *   switch; only the USDT switch, locale configuration and an enabled GM Pay
+ *   provider matter.
  * - Only visible in the configured locales (`usdt_recharge_locales`, default
  *   `["en"]`). The menu label is localized: "USDT Recharge" in English,
  *   "USDT充值" in Chinese.
@@ -19,7 +20,7 @@ const SUPPORTED_USDT_RECHARGE_LOCALES: readonly USDTRechargeLocale[] = ['en', 'z
 
 export type USDTRechargeSettings = Partial<Pick<
   PublicSettings,
-  'usdt_recharge_enabled' | 'usdt_recharge_locales' | 'payment_enabled' | 'payment_balance_disabled'
+  'usdt_recharge_enabled' | 'usdt_recharge_locales'
 >>
 
 /** Normalize any locale tag (en, en-US, zh-CN, ZH) to its base locale code. */
@@ -60,8 +61,6 @@ export function isUSDTRechargeVisible(
 ): boolean {
   if (!settings) return false
   if (settings.usdt_recharge_enabled !== true) return false
-  if (settings.payment_enabled !== true) return false
-  if (settings.payment_balance_disabled === true) return false
   const baseLocale = normalizeUSDTRechargeLocale(locale)
   if (!baseLocale) return false
   return normalizeUSDTRechargeLocales(settings.usdt_recharge_locales).includes(baseLocale)

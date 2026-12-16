@@ -671,8 +671,6 @@ export default {
     unavailable: {
       title: 'USDT Recharge Unavailable',
       featureDisabled: 'USDT recharge is currently unavailable. Please try again later.',
-      paymentDisabled: 'USDT recharge is currently unavailable. Please try again later.',
-      balanceDisabled: 'USDT recharge is currently unavailable. Please try again later.',
       providerMissing: 'USDT recharge is currently unavailable. Please try again later or contact support.',
       loadFailed: 'Could not load USDT recharge. Please try again.',
       backToDashboard: 'Back to Dashboard',

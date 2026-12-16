@@ -290,15 +290,29 @@ describe('workspace sidebar navigation', () => {
     expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(true)
   })
 
-  it('hides the standalone USDT recharge entry when the feature or payment is disabled', async () => {
+  it('shows USDT recharge and order history even when the regular payment switch is disabled', async () => {
+    app.cachedPublicSettings = {
+      custom_menu_items: [],
+      usdt_recharge_enabled: true,
+      payment_enabled: false,
+      payment_balance_disabled: true,
+      usdt_recharge_locales: ['en'],
+    }
+    const { sidebar } = await setup('/admin/dashboard')
+    expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(true)
+    expect(sidebar.find('a[href="/orders"]').exists()).toBe(true)
+  })
+
+  it('hides the standalone USDT recharge entry when the feature is disabled', async () => {
     app.cachedPublicSettings = {
       custom_menu_items: [],
       usdt_recharge_enabled: false,
-      payment_enabled: true,
+      payment_enabled: false,
       payment_balance_disabled: false,
       usdt_recharge_locales: ['en'],
     }
     const { sidebar } = await setup('/admin/dashboard')
     expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(false)
+    expect(sidebar.find('a[href="/orders"]').exists()).toBe(false)
   })
 })

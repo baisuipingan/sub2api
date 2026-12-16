@@ -616,8 +616,204 @@
                   {{ t("admin.settings.payment.usdtRecharge.bonusHint") }}
                 </p>
               </div>
+
+              <template v-if="form.payment_usdt_recharge_enabled">
+                <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
+                  <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
+                    {{ t("admin.settings.payment.usdtRecharge.paramsTitle") }}
+                  </h3>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.payment.usdtRecharge.paramsHint") }}
+                  </p>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label class="input-label">{{ t("admin.settings.payment.minAmount") }}</label>
+                    <input
+                      :value="form.payment_usdt_recharge_min_amount || ''"
+                      data-testid="usdt-recharge-min-amount"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      class="input"
+                      :placeholder="t('admin.settings.payment.noLimit')"
+                      @input="
+                        form.payment_usdt_recharge_min_amount =
+                          parseFloat(($event.target as HTMLInputElement).value) || 0
+                      "
+                    />
+                  </div>
+                  <div>
+                    <label class="input-label">{{ t("admin.settings.payment.maxAmount") }}</label>
+                    <input
+                      :value="form.payment_usdt_recharge_max_amount || ''"
+                      data-testid="usdt-recharge-max-amount"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      class="input"
+                      :placeholder="t('admin.settings.payment.noLimit')"
+                      @input="
+                        form.payment_usdt_recharge_max_amount =
+                          parseFloat(($event.target as HTMLInputElement).value) || 0
+                      "
+                    />
+                  </div>
+                  <div>
+                    <label class="input-label">{{ t("admin.settings.payment.dailyLimit") }}</label>
+                    <input
+                      :value="form.payment_usdt_recharge_daily_limit || ''"
+                      data-testid="usdt-recharge-daily-limit"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      class="input"
+                      :placeholder="t('admin.settings.payment.noLimit')"
+                      @input="
+                        form.payment_usdt_recharge_daily_limit =
+                          parseFloat(($event.target as HTMLInputElement).value) || 0
+                      "
+                    />
+                  </div>
+                  <div>
+                    <label class="input-label">{{
+                      t("admin.settings.payment.balanceRechargeMultiplier")
+                    }}</label>
+                    <input
+                      :value="form.payment_usdt_recharge_balance_multiplier || ''"
+                      data-testid="usdt-recharge-multiplier"
+                      type="number"
+                      step="0.000001"
+                      min="0.000001"
+                      class="input"
+                      @input="
+                        form.payment_usdt_recharge_balance_multiplier =
+                          parseFloat(($event.target as HTMLInputElement).value) || 1
+                      "
+                    />
+                    <p class="mt-0.5 text-xs text-gray-400">
+                      {{ t("admin.settings.payment.balanceRechargeMultiplierHint") }}
+                    </p>
+                    <p class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400">
+                      {{
+                        t("admin.settings.payment.balanceRechargePreview", {
+                          usd: formatBalanceRechargeMultiplier(
+                            Number(form.payment_usdt_recharge_balance_multiplier) || 1,
+                          ),
+                        })
+                      }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="input-label">{{
+                      t("admin.settings.payment.rechargeFeeRate")
+                    }}</label>
+                    <div class="relative">
+                      <input
+                        :value="form.payment_usdt_recharge_fee_rate ?? ''"
+                        data-testid="usdt-recharge-fee-rate"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        class="input pr-8"
+                        @input="
+                          form.payment_usdt_recharge_fee_rate = Math.min(
+                            100,
+                            Math.max(
+                              0,
+                              Math.round(
+                                parseFloat(($event.target as HTMLInputElement).value || '0') * 100,
+                              ) / 100,
+                            ),
+                          )
+                        "
+                      />
+                      <span
+                        class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400"
+                        >%</span
+                      >
+                    </div>
+                    <p class="mt-0.5 text-xs text-gray-400">
+                      {{ t("admin.settings.payment.rechargeFeeRateHint") }}
+                    </p>
+                    <p
+                      v-if="(Number(form.payment_usdt_recharge_fee_rate) || 0) > 0"
+                      class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400"
+                    >
+                      {{
+                        t("admin.settings.payment.rechargeFeePreview", {
+                          fee: (Number(form.payment_usdt_recharge_fee_rate) || 0).toFixed(2),
+                        })
+                      }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="input-label"
+                      >{{ t("admin.settings.payment.orderTimeout") }}
+                      <span class="text-red-500">*</span></label
+                    >
+                    <input
+                      v-model.number="form.payment_usdt_recharge_order_timeout_minutes"
+                      data-testid="usdt-recharge-order-timeout"
+                      type="number"
+                      min="1"
+                      class="input"
+                      required
+                    />
+                    <p class="mt-0.5 text-xs text-gray-400">
+                      {{ t("admin.settings.payment.usdtRecharge.orderTimeoutHint") }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="input-label">{{
+                      t("admin.settings.payment.maxPendingOrders")
+                    }}</label>
+                    <input
+                      v-model.number="form.payment_usdt_recharge_max_pending_orders"
+                      data-testid="usdt-recharge-max-pending"
+                      type="number"
+                      min="1"
+                      class="input"
+                    />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label class="input-label">{{ t("admin.settings.payment.helpImage") }}</label>
+                    <ImageUpload
+                      v-model="form.payment_usdt_recharge_help_image_url"
+                      :upload-label="t('admin.settings.site.uploadImage')"
+                      :remove-label="t('admin.settings.site.remove')"
+                      :placeholder="t('admin.settings.payment.helpImagePlaceholder')"
+                    />
+                  </div>
+                  <div>
+                    <label class="input-label">{{ t("admin.settings.payment.helpText") }}</label>
+                    <textarea
+                      v-model="form.payment_usdt_recharge_help_text"
+                      data-testid="usdt-recharge-help-text"
+                      rows="3"
+                      class="input"
+                      :placeholder="t('admin.settings.payment.helpTextPlaceholder')"
+                    ></textarea>
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
+
+          <!-- USDT 充值优惠阶梯（仅作用于独立 USDT 充值） -->
+          <RechargeBonusTierEditor
+            v-if="form.payment_usdt_recharge_enabled"
+            v-model="form.payment_usdt_recharge_bonus_tiers"
+            v-model:mode="form.payment_usdt_recharge_bonus_mode"
+            v-model:notice="form.payment_usdt_recharge_bonus_notice"
+            :title="t('admin.settings.payment.usdtRecharge.bonusTitle')"
+            :hint="t('admin.settings.payment.usdtRecharge.bonusEditorHint')"
+          />
 
           <!-- Provider Management -->
           <PaymentProviderList

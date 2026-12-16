@@ -50,8 +50,6 @@ describe('normalizeUSDTRechargeLocales', () => {
 describe('isUSDTRechargeVisible', () => {
   const baseSettings = {
     usdt_recharge_enabled: true,
-    payment_enabled: true,
-    payment_balance_disabled: false,
     usdt_recharge_locales: ['en'],
   }
 
@@ -78,11 +76,10 @@ describe('isUSDTRechargeVisible', () => {
     expect(isUSDTRechargeVisible({ ...baseSettings, usdt_recharge_locales: ['fr'] }, 'en')).toBe(true)
   })
 
-  it('requires the feature switch, payment enabled, and balance recharge not disabled', () => {
+  it('requires the feature switch and is independent from regular payment settings', () => {
     expect(isUSDTRechargeVisible({ ...baseSettings, usdt_recharge_enabled: false }, 'en')).toBe(false)
     expect(isUSDTRechargeVisible({ ...baseSettings, usdt_recharge_enabled: undefined }, 'en')).toBe(false)
-    expect(isUSDTRechargeVisible({ ...baseSettings, payment_enabled: false }, 'en')).toBe(false)
-    expect(isUSDTRechargeVisible({ ...baseSettings, payment_balance_disabled: true }, 'en')).toBe(false)
+    expect(isUSDTRechargeVisible({ ...baseSettings, payment_enabled: false, payment_balance_disabled: true } as never, 'en')).toBe(true)
     expect(isUSDTRechargeVisible(null, 'en')).toBe(false)
     expect(isUSDTRechargeVisible(undefined, 'en')).toBe(false)
   })

@@ -217,8 +217,9 @@ describe('subscription route guard (opt-out flag)', () => {
 
 describe('USDT recharge route guard (opt-in, locale-scoped)', () => {
   const visibleSettings = {
-    payment_enabled: true,
-    payment_balance_disabled: false,
+    // USDT recharge is independent from regular payment switches.
+    payment_enabled: false,
+    payment_balance_disabled: true,
     usdt_recharge_enabled: true,
     usdt_recharge_locales: ['en'],
   }
@@ -278,8 +279,6 @@ describe('USDT recharge route guard (opt-in, locale-scoped)', () => {
 
   it.each([
     ['feature disabled', { ...visibleSettings, usdt_recharge_enabled: false }, 'en'],
-    ['payment disabled', { ...visibleSettings, payment_enabled: false }, 'en'],
-    ['balance recharge disabled', { ...visibleSettings, payment_balance_disabled: true }, 'en'],
     ['current locale not configured', visibleSettings, 'zh'],
     ['missing locale configuration (defaults to English only)', { ...visibleSettings, usdt_recharge_locales: undefined }, 'zh'],
   ])('redirects to /dashboard when %s', async (_name, settings, locale) => {
@@ -288,6 +287,28 @@ describe('USDT recharge route guard (opt-in, locale-scoped)', () => {
     appStore.publicSettingsLoaded = true
 
     const { navigation, next } = runGuard({ requiresUSDTRecharge: true }, '/usdt-recharge')
+    await navigation
+
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith('/dashboard')
+  })
+
+  it('allows /orders when the regular payment switch is off but USDT recharge is visible', async () => {
+    appStore.cachedPublicSettings = visibleSettings
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard({ requiresPaymentOrUSDTRecharge: true }, '/orders')
+    await navigation
+
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('redirects /orders when neither regular payment nor USDT recharge is visible', async () => {
+    appStore.cachedPublicSettings = { ...visibleSettings, usdt_recharge_enabled: false }
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard({ requiresPaymentOrUSDTRecharge: true }, '/orders')
     await navigation
 
     expect(next).toHaveBeenCalledOnce()

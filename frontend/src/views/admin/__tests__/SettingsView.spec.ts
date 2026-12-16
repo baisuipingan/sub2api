@@ -1946,6 +1946,55 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(capturedListProps.usdtRechargeEnabled).toBe(true);
     expect(capturedListProps.canCreate).toBe(true);
   });
+
+  it("edits and saves USDT recharge parameters independently from regular payment settings", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled: false,
+      payment_min_amount: 6.75,
+      payment_order_timeout_minutes: 30,
+      payment_usdt_recharge_enabled: true,
+      payment_usdt_recharge_locales: ["en"],
+      payment_usdt_recharge_min_amount: 0,
+      payment_usdt_recharge_max_amount: 0,
+      payment_usdt_recharge_daily_limit: 0,
+      payment_usdt_recharge_order_timeout_minutes: 10,
+      payment_usdt_recharge_max_pending_orders: 3,
+      payment_usdt_recharge_balance_multiplier: 1,
+      payment_usdt_recharge_fee_rate: 0,
+      payment_usdt_recharge_bonus_tiers: [],
+      payment_usdt_recharge_bonus_mode: "bonus",
+      payment_usdt_recharge_bonus_notice: "",
+      payment_usdt_recharge_help_image_url: "",
+      payment_usdt_recharge_help_text: "",
+    });
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    const minInput = wrapper.get('[data-testid="usdt-recharge-min-amount"]');
+    expect((minInput.element as HTMLInputElement).value).toBe("");
+    expect(
+      (wrapper.get('[data-testid="usdt-recharge-order-timeout"]').element as HTMLInputElement)
+        .value,
+    ).toBe("10");
+    await minInput.setValue("5");
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment_enabled: false,
+        payment_min_amount: 6.75,
+        payment_order_timeout_minutes: 30,
+        payment_usdt_recharge_enabled: true,
+        payment_usdt_recharge_min_amount: 5,
+        payment_usdt_recharge_order_timeout_minutes: 10,
+      }),
+    );
+  });
 });
 
 describe("admin SettingsView wechat connect controls", () => {

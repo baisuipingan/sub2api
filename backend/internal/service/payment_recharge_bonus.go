@@ -170,36 +170,46 @@ func validateRechargeBonusNotice(notice string) error {
 // resolveRechargeBonusUpdate 校验并归一化阶梯/模式更新。任一字段缺省时读取现值做交叉校验
 // （折扣模式下所有档位百分比必须 < 100）。返回值仅在对应请求字段非 nil 时有意义。
 func (s *PaymentConfigService) resolveRechargeBonusUpdate(ctx context.Context, req UpdatePaymentConfigRequest) (tiersValue string, modeValue string, err error) {
-	if req.RechargeBonusTiers == nil && req.RechargeBonusMode == nil {
+	return s.resolveRechargeBonusUpdateFor(ctx, req.RechargeBonusTiers, req.RechargeBonusMode, SettingRechargeBonusTiers, SettingRechargeBonusMode)
+}
+
+// resolveUSDTRechargeBonusUpdate validates standalone USDT bonus updates
+// against the independent USDT bonus settings keys.
+func (s *PaymentConfigService) resolveUSDTRechargeBonusUpdate(ctx context.Context, req UpdatePaymentConfigRequest) (tiersValue string, modeValue string, err error) {
+	return s.resolveRechargeBonusUpdateFor(ctx, req.USDTRechargeBonusTiers, req.USDTRechargeBonusMode, SettingUSDTRechargeBonusTiers, SettingUSDTRechargeBonusMode)
+}
+
+func (s *PaymentConfigService) resolveRechargeBonusUpdateFor(ctx context.Context, tiersReq *[]RechargeBonusTier, modeReq *string, tiersKey, modeKey string) (tiersValue string, modeValue string, err error) {
+	if tiersReq == nil && modeReq == nil {
 		return "", "", nil
 	}
 	stored := map[string]string{}
-	if (req.RechargeBonusTiers == nil || req.RechargeBonusMode == nil) && s != nil && s.settingRepo != nil {
-		stored, err = s.settingRepo.GetMultiple(ctx, []string{SettingRechargeBonusTiers, SettingRechargeBonusMode})
+	if (tiersReq == nil || modeReq == nil) && s != nil && s.settingRepo != nil {
+		stored, err = s.settingRepo.GetMultiple(ctx, []string{tiersKey, modeKey})
 		if err != nil {
 			return "", "", fmt.Errorf("get recharge bonus settings: %w", err)
 		}
 	}
 
 	var tiers []RechargeBonusTier
-	if req.RechargeBonusTiers != nil {
-		tiers, err = NormalizeRechargeBonusTiers(*req.RechargeBonusTiers)
+	if tiersReq != nil {
+		tiers, err = NormalizeRechargeBonusTiers(*tiersReq)
 		if err != nil {
 			return "", "", infraerrors.BadRequest("INVALID_RECHARGE_BONUS_TIERS", err.Error())
 		}
 	} else {
-		tiers = parseRechargeBonusTiers(stored[SettingRechargeBonusTiers])
+		tiers = parseRechargeBonusTiers(stored[tiersKey])
 	}
 
 	var mode string
-	if req.RechargeBonusMode != nil {
-		normalized, ok := NormalizeRechargeBonusMode(*req.RechargeBonusMode)
+	if modeReq != nil {
+		normalized, ok := NormalizeRechargeBonusMode(*modeReq)
 		if !ok {
 			return "", "", infraerrors.BadRequest("INVALID_RECHARGE_BONUS_MODE", "recharge bonus mode must be bonus or discount")
 		}
 		mode = normalized
 	} else {
-		mode, _ = NormalizeRechargeBonusMode(stored[SettingRechargeBonusMode])
+		mode, _ = NormalizeRechargeBonusMode(stored[modeKey])
 	}
 
 	if err := ValidateRechargeBonusTiersForMode(mode, tiers); err != nil {

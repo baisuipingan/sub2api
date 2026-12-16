@@ -62,6 +62,11 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 	if opts.usdtRecharge && !cfg.USDTRechargeEnabled {
 		return nil, infraerrors.Forbidden("USDT_RECHARGE_DISABLED", "USDT recharge is disabled")
 	}
+	if opts.usdtRecharge {
+		// The shared engine runs USDT orders with the independent USDT
+		// configuration profile; regular payment switches/limits do not apply.
+		cfg = cfg.usdtRechargeOrderConfig()
+	}
 	if !cfg.Enabled {
 		return nil, infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
 	}

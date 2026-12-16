@@ -46,6 +46,20 @@ const (
 	SettingUSDTRechargeEnabled = "USDT_RECHARGE_ENABLED"
 	// SettingUSDTRechargeLocales 控制展示 USDT 充值入口的语言（CSV，允许 en/zh，默认 en）。
 	SettingUSDTRechargeLocales = "USDT_RECHARGE_LOCALES"
+	// 以下为独立 USDT 充值专属参数，与常规支付配置完全分离；未配置时仅做旧数据迁移
+	// 回退（读取常规支付对应值），一旦保存 USDT 配置即使用以下独立键。
+	SettingUSDTRechargeMinAmount        = "USDT_RECHARGE_MIN_AMOUNT"
+	SettingUSDTRechargeMaxAmount        = "USDT_RECHARGE_MAX_AMOUNT"
+	SettingUSDTRechargeDailyLimit       = "USDT_RECHARGE_DAILY_LIMIT"
+	SettingUSDTRechargeOrderTimeoutMin  = "USDT_RECHARGE_ORDER_TIMEOUT_MINUTES"
+	SettingUSDTRechargeMaxPendingOrders = "USDT_RECHARGE_MAX_PENDING_ORDERS"
+	SettingUSDTRechargeBalanceMult      = "USDT_RECHARGE_BALANCE_MULTIPLIER"
+	SettingUSDTRechargeFeeRate          = "USDT_RECHARGE_FEE_RATE"
+	SettingUSDTRechargeBonusTiers       = "USDT_RECHARGE_BONUS_TIERS"
+	SettingUSDTRechargeBonusMode        = "USDT_RECHARGE_BONUS_MODE"
+	SettingUSDTRechargeBonusNotice      = "USDT_RECHARGE_BONUS_NOTICE"
+	SettingUSDTRechargeHelpImageURL     = "USDT_RECHARGE_HELP_IMAGE_URL"
+	SettingUSDTRechargeHelpText         = "USDT_RECHARGE_HELP_TEXT"
 )
 
 // Default values for payment configuration settings.
@@ -53,21 +67,41 @@ const (
 	defaultOrderTimeoutMin    = 30
 	defaultMaxPendingOrders   = 3
 	defaultUSDTRechargeLocale = "en"
+	// USDT 独立充值的默认参数（无历史常规配置可继承时使用）。
+	defaultUSDTRechargeOrderTimeoutMin  = 10
+	defaultUSDTRechargeMaxPendingOrders = 3
+	defaultUSDTRechargeMinAmount        = 0
+	defaultUSDTRechargeMaxAmount        = 0
+	defaultUSDTRechargeDailyLimit       = 0
+	defaultUSDTRechargeFeeRate          = 0
 )
 
 // PaymentConfig holds the payment system configuration.
 type PaymentConfig struct {
-	Enabled                   bool     `json:"enabled"`
-	MinAmount                 float64  `json:"min_amount"`
-	MaxAmount                 float64  `json:"max_amount"`
-	DailyLimit                float64  `json:"daily_limit"`
-	OrderTimeoutMin           int      `json:"order_timeout_minutes"`
-	MaxPendingOrders          int      `json:"max_pending_orders"`
-	EnabledTypes              []string `json:"enabled_payment_types"`
-	USDTRechargeEnabled       bool     `json:"usdt_recharge_enabled"`
-	USDTRechargeLocales       []string `json:"usdt_recharge_locales"`
-	BalanceDisabled           bool     `json:"balance_disabled"`
-	BalanceRechargeMultiplier float64  `json:"balance_recharge_multiplier"`
+	Enabled             bool     `json:"enabled"`
+	MinAmount           float64  `json:"min_amount"`
+	MaxAmount           float64  `json:"max_amount"`
+	DailyLimit          float64  `json:"daily_limit"`
+	OrderTimeoutMin     int      `json:"order_timeout_minutes"`
+	MaxPendingOrders    int      `json:"max_pending_orders"`
+	EnabledTypes        []string `json:"enabled_payment_types"`
+	USDTRechargeEnabled bool     `json:"usdt_recharge_enabled"`
+	USDTRechargeLocales []string `json:"usdt_recharge_locales"`
+	// 独立 USDT 充值配置（与常规支付参数解耦）。
+	USDTRechargeMinAmount        float64             `json:"usdt_recharge_min_amount"`
+	USDTRechargeMaxAmount        float64             `json:"usdt_recharge_max_amount"`
+	USDTRechargeDailyLimit       float64             `json:"usdt_recharge_daily_limit"`
+	USDTRechargeOrderTimeoutMin  int                 `json:"usdt_recharge_order_timeout_minutes"`
+	USDTRechargeMaxPendingOrders int                 `json:"usdt_recharge_max_pending_orders"`
+	USDTRechargeBalanceMult      float64             `json:"usdt_recharge_balance_multiplier"`
+	USDTRechargeFeeRate          float64             `json:"usdt_recharge_fee_rate"`
+	USDTRechargeBonusTiers       []RechargeBonusTier `json:"usdt_recharge_bonus_tiers"`
+	USDTRechargeBonusMode        string              `json:"usdt_recharge_bonus_mode"`
+	USDTRechargeBonusNotice      string              `json:"usdt_recharge_bonus_notice"`
+	USDTRechargeHelpImageURL     string              `json:"usdt_recharge_help_image_url"`
+	USDTRechargeHelpText         string              `json:"usdt_recharge_help_text"`
+	BalanceDisabled              bool                `json:"balance_disabled"`
+	BalanceRechargeMultiplier    float64             `json:"balance_recharge_multiplier"`
 	// SubscriptionUSDToCNYRate 为 0 时订阅换算关闭（兼容存量行为）。
 	SubscriptionUSDToCNYRate float64 `json:"subscription_usd_to_cny_rate"`
 	RechargeFeeRate          float64 `json:"recharge_fee_rate"`
@@ -99,19 +133,31 @@ type PaymentConfig struct {
 
 // UpdatePaymentConfigRequest contains fields to update payment configuration.
 type UpdatePaymentConfigRequest struct {
-	Enabled                   *bool     `json:"enabled"`
-	MinAmount                 *float64  `json:"min_amount"`
-	MaxAmount                 *float64  `json:"max_amount"`
-	DailyLimit                *float64  `json:"daily_limit"`
-	OrderTimeoutMin           *int      `json:"order_timeout_minutes"`
-	MaxPendingOrders          *int      `json:"max_pending_orders"`
-	EnabledTypes              []string  `json:"enabled_payment_types"`
-	USDTRechargeEnabled       *bool     `json:"usdt_recharge_enabled"`
-	USDTRechargeLocales       *[]string `json:"usdt_recharge_locales"`
-	BalanceDisabled           *bool     `json:"balance_disabled"`
-	BalanceRechargeMultiplier *float64  `json:"balance_recharge_multiplier"`
-	SubscriptionUSDToCNYRate  *float64  `json:"subscription_usd_to_cny_rate"`
-	RechargeFeeRate           *float64  `json:"recharge_fee_rate"`
+	Enabled                      *bool                `json:"enabled"`
+	MinAmount                    *float64             `json:"min_amount"`
+	MaxAmount                    *float64             `json:"max_amount"`
+	DailyLimit                   *float64             `json:"daily_limit"`
+	OrderTimeoutMin              *int                 `json:"order_timeout_minutes"`
+	MaxPendingOrders             *int                 `json:"max_pending_orders"`
+	EnabledTypes                 []string             `json:"enabled_payment_types"`
+	USDTRechargeEnabled          *bool                `json:"usdt_recharge_enabled"`
+	USDTRechargeLocales          *[]string            `json:"usdt_recharge_locales"`
+	USDTRechargeMinAmount        *float64             `json:"usdt_recharge_min_amount"`
+	USDTRechargeMaxAmount        *float64             `json:"usdt_recharge_max_amount"`
+	USDTRechargeDailyLimit       *float64             `json:"usdt_recharge_daily_limit"`
+	USDTRechargeOrderTimeoutMin  *int                 `json:"usdt_recharge_order_timeout_minutes"`
+	USDTRechargeMaxPendingOrders *int                 `json:"usdt_recharge_max_pending_orders"`
+	USDTRechargeBalanceMult      *float64             `json:"usdt_recharge_balance_multiplier"`
+	USDTRechargeFeeRate          *float64             `json:"usdt_recharge_fee_rate"`
+	USDTRechargeBonusTiers       *[]RechargeBonusTier `json:"usdt_recharge_bonus_tiers"`
+	USDTRechargeBonusMode        *string              `json:"usdt_recharge_bonus_mode"`
+	USDTRechargeBonusNotice      *string              `json:"usdt_recharge_bonus_notice"`
+	USDTRechargeHelpImageURL     *string              `json:"usdt_recharge_help_image_url"`
+	USDTRechargeHelpText         *string              `json:"usdt_recharge_help_text"`
+	BalanceDisabled              *bool                `json:"balance_disabled"`
+	BalanceRechargeMultiplier    *float64             `json:"balance_recharge_multiplier"`
+	SubscriptionUSDToCNYRate     *float64             `json:"subscription_usd_to_cny_rate"`
+	RechargeFeeRate              *float64             `json:"recharge_fee_rate"`
 	// RechargeBonusTiers nil 表示不更新；空切片表示清空阶梯。
 	RechargeBonusTiers  *[]RechargeBonusTier `json:"recharge_bonus_tiers"`
 	RechargeBonusMode   *string              `json:"recharge_bonus_mode"`
@@ -244,6 +290,11 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 		SettingDailyRechargeLimit, SettingOrderTimeoutMinutes, SettingMaxPendingOrders,
 		SettingEnabledPaymentTypes, SettingBalancePayDisabled, SettingBalanceRechargeMult, SettingSubscriptionUSDToCNYRate, SettingRechargeFeeRate, SettingLoadBalanceStrategy,
 		SettingUSDTRechargeEnabled, SettingUSDTRechargeLocales,
+		SettingUSDTRechargeMinAmount, SettingUSDTRechargeMaxAmount, SettingUSDTRechargeDailyLimit,
+		SettingUSDTRechargeOrderTimeoutMin, SettingUSDTRechargeMaxPendingOrders,
+		SettingUSDTRechargeBalanceMult, SettingUSDTRechargeFeeRate,
+		SettingUSDTRechargeBonusTiers, SettingUSDTRechargeBonusMode, SettingUSDTRechargeBonusNotice,
+		SettingUSDTRechargeHelpImageURL, SettingUSDTRechargeHelpText,
 		SettingRechargeBonusTiers, SettingRechargeBonusMode, SettingRechargeBonusNotice,
 		SettingProductNamePrefix, SettingProductNameSuffix,
 		SettingHelpImageURL, SettingHelpText,
@@ -312,7 +363,72 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 		}
 		cfg.EnabledTypes = filterRegularEnabledPaymentTypes(NormalizeVisibleMethods(types))
 	}
+	parseUSDTRechargeConfig(cfg, vals)
 	return cfg
+}
+
+// parseUSDTRechargeConfig fills standalone USDT recharge parameters.
+//
+// USDT recharge used to share regular payment settings. To keep existing
+// deployments working without touching their configuration, a missing USDT
+// key falls back to the corresponding regular value (legacy migration); once a
+// USDT key is present (including an explicit empty value for 0/unlimited), it
+// is authoritative and fully independent from regular payment settings.
+// Order timeout and default pending-order limits intentionally use independent
+// USDT defaults instead of inheriting regular values, matching GM Pay's
+// default cashier expiry (10 minutes).
+func parseUSDTRechargeConfig(cfg *PaymentConfig, vals map[string]string) {
+	cfg.USDTRechargeMinAmount = cfg.MinAmount
+	if raw, ok := vals[SettingUSDTRechargeMinAmount]; ok {
+		cfg.USDTRechargeMinAmount = pcParseFloat(raw, defaultUSDTRechargeMinAmount)
+	}
+	cfg.USDTRechargeMaxAmount = cfg.MaxAmount
+	if raw, ok := vals[SettingUSDTRechargeMaxAmount]; ok {
+		cfg.USDTRechargeMaxAmount = pcParseFloat(raw, defaultUSDTRechargeMaxAmount)
+	}
+	cfg.USDTRechargeDailyLimit = cfg.DailyLimit
+	if raw, ok := vals[SettingUSDTRechargeDailyLimit]; ok {
+		cfg.USDTRechargeDailyLimit = pcParseFloat(raw, defaultUSDTRechargeDailyLimit)
+	}
+	cfg.USDTRechargeBalanceMult = cfg.BalanceRechargeMultiplier
+	if raw, ok := vals[SettingUSDTRechargeBalanceMult]; ok {
+		cfg.USDTRechargeBalanceMult = normalizeBalanceRechargeMultiplier(pcParseFloat(raw, defaultBalanceRechargeMultiplier))
+	}
+	cfg.USDTRechargeFeeRate = cfg.RechargeFeeRate
+	if raw, ok := vals[SettingUSDTRechargeFeeRate]; ok {
+		cfg.USDTRechargeFeeRate = pcParseFloat(raw, defaultUSDTRechargeFeeRate)
+	}
+	cfg.USDTRechargeOrderTimeoutMin = defaultUSDTRechargeOrderTimeoutMin
+	if raw, ok := vals[SettingUSDTRechargeOrderTimeoutMin]; ok {
+		cfg.USDTRechargeOrderTimeoutMin = pcParseInt(raw, defaultUSDTRechargeOrderTimeoutMin)
+	}
+	cfg.USDTRechargeMaxPendingOrders = cfg.MaxPendingOrders
+	if cfg.USDTRechargeMaxPendingOrders <= 0 {
+		cfg.USDTRechargeMaxPendingOrders = defaultUSDTRechargeMaxPendingOrders
+	}
+	if raw, ok := vals[SettingUSDTRechargeMaxPendingOrders]; ok {
+		cfg.USDTRechargeMaxPendingOrders = pcParseInt(raw, defaultUSDTRechargeMaxPendingOrders)
+	}
+	cfg.USDTRechargeBonusTiers = cfg.RechargeBonusTiers
+	if raw, ok := vals[SettingUSDTRechargeBonusTiers]; ok {
+		cfg.USDTRechargeBonusTiers = parseRechargeBonusTiers(raw)
+	}
+	cfg.USDTRechargeBonusMode = cfg.RechargeBonusMode
+	if raw, ok := vals[SettingUSDTRechargeBonusMode]; ok {
+		cfg.USDTRechargeBonusMode, _ = NormalizeRechargeBonusMode(raw)
+	}
+	cfg.USDTRechargeBonusNotice = cfg.RechargeBonusNotice
+	if raw, ok := vals[SettingUSDTRechargeBonusNotice]; ok {
+		cfg.USDTRechargeBonusNotice = raw
+	}
+	cfg.USDTRechargeHelpImageURL = cfg.HelpImageURL
+	if raw, ok := vals[SettingUSDTRechargeHelpImageURL]; ok {
+		cfg.USDTRechargeHelpImageURL = raw
+	}
+	cfg.USDTRechargeHelpText = cfg.HelpText
+	if raw, ok := vals[SettingUSDTRechargeHelpText]; ok {
+		cfg.USDTRechargeHelpText = raw
+	}
 }
 
 func pcEnvBoolOverride(key string, fallback bool) bool {
@@ -379,6 +495,24 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
 		}
 	}
+	if req.USDTRechargeBalanceMult != nil {
+		v := *req.USDTRechargeBalanceMult
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_BALANCE_MULTIPLIER", "USDT recharge multiplier must be greater than 0")
+		}
+		if balanceRechargeMultiplierHasExcessPrecision(v) {
+			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_BALANCE_MULTIPLIER", "USDT recharge multiplier allows at most 6 decimal places")
+		}
+	}
+	if req.USDTRechargeFeeRate != nil {
+		v := *req.USDTRechargeFeeRate
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_FEE_RATE", "USDT recharge fee rate must be between 0 and 100")
+		}
+		if math.Round(v*100) != v*100 {
+			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_FEE_RATE", "USDT recharge fee rate allows at most 2 decimal places")
+		}
+	}
 	usdtRechargeLocalesValue := ""
 	if req.USDTRechargeLocales != nil {
 		normalized, err := NormalizeUSDTRechargeLocales(*req.USDTRechargeLocales)
@@ -391,9 +525,18 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 	if err != nil {
 		return err
 	}
+	usdtBonusTiersValue, usdtBonusModeValue, err := s.resolveUSDTRechargeBonusUpdate(ctx, req)
+	if err != nil {
+		return err
+	}
 	if req.RechargeBonusNotice != nil {
 		if err := validateRechargeBonusNotice(*req.RechargeBonusNotice); err != nil {
 			return infraerrors.BadRequest("INVALID_RECHARGE_BONUS_NOTICE", err.Error())
+		}
+	}
+	if req.USDTRechargeBonusNotice != nil {
+		if err := validateRechargeBonusNotice(*req.USDTRechargeBonusNotice); err != nil {
+			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_BONUS_NOTICE", err.Error())
 		}
 	}
 	m := make(map[string]string)
@@ -423,6 +566,42 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 	}
 	if req.USDTRechargeLocales != nil {
 		m[SettingUSDTRechargeLocales] = usdtRechargeLocalesValue
+	}
+	if req.USDTRechargeMinAmount != nil {
+		m[SettingUSDTRechargeMinAmount] = formatPositiveFloat(req.USDTRechargeMinAmount)
+	}
+	if req.USDTRechargeMaxAmount != nil {
+		m[SettingUSDTRechargeMaxAmount] = formatPositiveFloat(req.USDTRechargeMaxAmount)
+	}
+	if req.USDTRechargeDailyLimit != nil {
+		m[SettingUSDTRechargeDailyLimit] = formatPositiveFloat(req.USDTRechargeDailyLimit)
+	}
+	if req.USDTRechargeOrderTimeoutMin != nil {
+		m[SettingUSDTRechargeOrderTimeoutMin] = formatPositiveInt(req.USDTRechargeOrderTimeoutMin)
+	}
+	if req.USDTRechargeMaxPendingOrders != nil {
+		m[SettingUSDTRechargeMaxPendingOrders] = formatPositiveInt(req.USDTRechargeMaxPendingOrders)
+	}
+	if req.USDTRechargeBalanceMult != nil {
+		m[SettingUSDTRechargeBalanceMult] = formatBalanceRechargeMultiplier(req.USDTRechargeBalanceMult)
+	}
+	if req.USDTRechargeFeeRate != nil {
+		m[SettingUSDTRechargeFeeRate] = formatNonNegativeFloat(req.USDTRechargeFeeRate)
+	}
+	if req.USDTRechargeBonusTiers != nil {
+		m[SettingUSDTRechargeBonusTiers] = usdtBonusTiersValue
+	}
+	if req.USDTRechargeBonusMode != nil {
+		m[SettingUSDTRechargeBonusMode] = usdtBonusModeValue
+	}
+	if req.USDTRechargeBonusNotice != nil {
+		m[SettingUSDTRechargeBonusNotice] = strings.TrimSpace(*req.USDTRechargeBonusNotice)
+	}
+	if req.USDTRechargeHelpImageURL != nil {
+		m[SettingUSDTRechargeHelpImageURL] = derefStr(req.USDTRechargeHelpImageURL)
+	}
+	if req.USDTRechargeHelpText != nil {
+		m[SettingUSDTRechargeHelpText] = derefStr(req.USDTRechargeHelpText)
 	}
 	if req.BalanceDisabled != nil {
 		m[SettingBalancePayDisabled] = formatBoolOrEmpty(req.BalanceDisabled)

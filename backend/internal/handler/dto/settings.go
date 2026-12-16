@@ -286,19 +286,31 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEffectiveWeightSessionSticky    string   `json:"openai_advanced_scheduler_effective_weight_session_sticky"`
 
 	// Payment configuration
-	PaymentEnabled                   bool     `json:"payment_enabled"`
-	PaymentMinAmount                 float64  `json:"payment_min_amount"`
-	PaymentMaxAmount                 float64  `json:"payment_max_amount"`
-	PaymentDailyLimit                float64  `json:"payment_daily_limit"`
-	PaymentOrderTimeoutMin           int      `json:"payment_order_timeout_minutes"`
-	PaymentMaxPendingOrders          int      `json:"payment_max_pending_orders"`
-	PaymentEnabledTypes              []string `json:"payment_enabled_types"`
-	PaymentUSDTRechargeEnabled       bool     `json:"payment_usdt_recharge_enabled"`
-	PaymentUSDTRechargeLocales       []string `json:"payment_usdt_recharge_locales"`
-	PaymentBalanceDisabled           bool     `json:"payment_balance_disabled"`
-	PaymentBalanceRechargeMultiplier float64  `json:"payment_balance_recharge_multiplier"`
-	PaymentSubscriptionUSDToCNYRate  float64  `json:"payment_subscription_usd_to_cny_rate"`
-	PaymentRechargeFeeRate           float64  `json:"payment_recharge_fee_rate"`
+	PaymentEnabled                      bool                `json:"payment_enabled"`
+	PaymentMinAmount                    float64             `json:"payment_min_amount"`
+	PaymentMaxAmount                    float64             `json:"payment_max_amount"`
+	PaymentDailyLimit                   float64             `json:"payment_daily_limit"`
+	PaymentOrderTimeoutMin              int                 `json:"payment_order_timeout_minutes"`
+	PaymentMaxPendingOrders             int                 `json:"payment_max_pending_orders"`
+	PaymentEnabledTypes                 []string            `json:"payment_enabled_types"`
+	PaymentUSDTRechargeEnabled          bool                `json:"payment_usdt_recharge_enabled"`
+	PaymentUSDTRechargeLocales          []string            `json:"payment_usdt_recharge_locales"`
+	PaymentUSDTRechargeMinAmount        float64             `json:"payment_usdt_recharge_min_amount"`
+	PaymentUSDTRechargeMaxAmount        float64             `json:"payment_usdt_recharge_max_amount"`
+	PaymentUSDTRechargeDailyLimit       float64             `json:"payment_usdt_recharge_daily_limit"`
+	PaymentUSDTRechargeOrderTimeoutMin  int                 `json:"payment_usdt_recharge_order_timeout_minutes"`
+	PaymentUSDTRechargeMaxPendingOrders int                 `json:"payment_usdt_recharge_max_pending_orders"`
+	PaymentUSDTRechargeBalanceMult      float64             `json:"payment_usdt_recharge_balance_multiplier"`
+	PaymentUSDTRechargeFeeRate          float64             `json:"payment_usdt_recharge_fee_rate"`
+	PaymentUSDTRechargeBonusTiers       []RechargeBonusTier `json:"payment_usdt_recharge_bonus_tiers"`
+	PaymentUSDTRechargeBonusMode        string              `json:"payment_usdt_recharge_bonus_mode"`
+	PaymentUSDTRechargeBonusNotice      string              `json:"payment_usdt_recharge_bonus_notice"`
+	PaymentUSDTRechargeHelpImageURL     string              `json:"payment_usdt_recharge_help_image_url"`
+	PaymentUSDTRechargeHelpText         string              `json:"payment_usdt_recharge_help_text"`
+	PaymentBalanceDisabled              bool                `json:"payment_balance_disabled"`
+	PaymentBalanceRechargeMultiplier    float64             `json:"payment_balance_recharge_multiplier"`
+	PaymentSubscriptionUSDToCNYRate     float64             `json:"payment_subscription_usd_to_cny_rate"`
+	PaymentRechargeFeeRate              float64             `json:"payment_recharge_fee_rate"`
 	// 充值赠送阶梯与活动文案
 	PaymentRechargeBonusTiers  []RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   string              `json:"payment_recharge_bonus_mode"`

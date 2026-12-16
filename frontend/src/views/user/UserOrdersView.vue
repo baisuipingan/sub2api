@@ -9,7 +9,7 @@
             <button @click="fetchOrders" :disabled="loading" class="btn btn-secondary" :title="t('common.refresh')">
               <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
             </button>
-            <button class="btn btn-primary" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</button>
+            <button class="btn btn-primary" @click="router.push(rechargePath)">{{ t('payment.result.backToRecharge') }}</button>
           </div>
         </div>
       </div>
@@ -93,8 +93,9 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
+import { isUSDTRechargeVisible } from '@/utils/usdtRecharge'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 
@@ -107,6 +108,16 @@ const cancelTargetId = ref<number | null>(null)
 const refundTarget = ref<PaymentOrder | null>(null)
 const refundReason = ref('')
 const pagination = reactive({ page: 1, page_size: 20, total: 0 })
+
+// With the regular payment switch off, USDT-only sites should send users to the
+// standalone USDT recharge page instead of the hidden regular recharge page.
+const rechargePath = computed(() => {
+  const settings = appStore.cachedPublicSettings
+  if (settings?.payment_enabled === true) return '/purchase'
+  return isUSDTRechargeVisible(settings, typeof locale.value === 'string' ? locale.value : '')
+    ? '/usdt-recharge'
+    : '/purchase'
+})
 
 const statusFilters = computed(() => [
   { value: '', label: t('common.all') },

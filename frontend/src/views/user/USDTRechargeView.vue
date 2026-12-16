@@ -243,8 +243,6 @@ const QUICK_AMOUNTS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 type UnavailableReason =
   | ''
   | 'feature_disabled'
-  | 'payment_disabled'
-  | 'balance_disabled'
   | 'provider_missing'
   | 'load_failed'
 
@@ -348,10 +346,6 @@ const unavailableDescription = computed(() => {
   switch (unavailableReason.value) {
     case 'feature_disabled':
       return t('usdtRecharge.unavailable.featureDisabled')
-    case 'payment_disabled':
-      return t('usdtRecharge.unavailable.paymentDisabled')
-    case 'balance_disabled':
-      return t('usdtRecharge.unavailable.balanceDisabled')
     case 'provider_missing':
       return t('usdtRecharge.unavailable.providerMissing')
     case 'load_failed':
@@ -411,12 +405,7 @@ function emptyPaymentState(): PaymentRecoverySnapshot {
 }
 
 function resolveConfigUnavailableReason(nextConfig: USDTRechargeConfig): UnavailableReason {
-  if (!nextConfig.enabled) {
-    const settings = appStore.cachedPublicSettings
-    if (settings?.payment_enabled === false) return 'payment_disabled'
-    if (settings?.payment_balance_disabled === true) return 'balance_disabled'
-    return 'feature_disabled'
-  }
+  if (!nextConfig.enabled) return 'feature_disabled'
   if (!nextConfig.available) return 'provider_missing'
   return ''
 }

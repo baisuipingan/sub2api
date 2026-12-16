@@ -695,8 +695,6 @@ export default {
     unavailable: {
       title: 'USDT 充值暂不可用',
       featureDisabled: 'USDT 充值暂不可用，请稍后重试。',
-      paymentDisabled: 'USDT 充值暂不可用，请稍后重试。',
-      balanceDisabled: 'USDT 充值暂不可用，请稍后重试。',
       providerMissing: 'USDT 充值暂不可用，请稍后重试或联系客服。',
       loadFailed: '加载失败，请稍后重试。',
       backToDashboard: '返回仪表盘',

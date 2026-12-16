@@ -125,8 +125,9 @@ export const FeatureFlags = {
     label: 'Payment',
   }),
   // Standalone USDT recharge is an opt-in feature. Sidebar/route visibility
-  // additionally checks payment enablement and the configured locale list via
-  // utils/usdtRecharge.ts; this registry entry mirrors the raw switch.
+  // additionally checks the configured locale list via utils/usdtRecharge.ts;
+  // this registry entry mirrors the raw switch. It is independent from the
+  // regular payment switch.
   usdtRecharge: defineFlag({
     key: 'usdt_recharge_enabled',
     mode: 'opt-in',

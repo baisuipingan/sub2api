@@ -47,8 +47,9 @@ USDT top-ups are provided by a **standalone, configurable-locale recharge page**
 - **Entry**: an independent sidebar menu item labeled **`USDT Recharge`** in English and **`USDT充值`** in Chinese at `/usdt-recharge`. It is not shown in the regular recharge page, payment method selector, or regular `/api/v1/payment/limits`.
 - **Isolation**: USDT is excluded from the regular enabled providers/payment types (`ENABLED_PAYMENT_TYPES`, admin **Enabled Providers**) and `/api/v1/payment/limits`; `POST /api/v1/payment/orders` rejects `usdt` with `USDT_RECHARGE_REQUIRED`. Alipay, WeChat Pay, Stripe, Airwallex, and other regular methods are unchanged.
 - **Provider**: only enabled **GM Pay (USDT)** provider instances (`gmpay`, payment type `usdt`) can serve it. GM Pay is managed in Provider Management but is never exposed in the regular method list.
-- **Gateway**: requires a self-hosted [GM Pay (formerly EPUSDT)](https://github.com/GMWalletApp/epusdt) gateway. Users choose a network (e.g. BSC, TRON, Solana) and USDT in the GM Pay cashier and pay the exact USDT amount shown there; Sub2API credits the original fiat order (CNY or USD) using the existing recharge rules.
+- **Gateway**: requires a self-hosted [GM Pay (formerly EPUSDT)](https://github.com/GMWalletApp/epusdt) gateway. Users choose a network (e.g. BSC, TRON, Solana) and USDT in the GM Pay cashier and pay the exact USDT amount shown there; Sub2API credits the original fiat order (CNY or USD) using the **independent USDT recharge settings** (amount range, multiplier, fee, bonus, order timeout).
 - **Currency modes**: the GM Pay instance's **Currency** field selects `CNY` (e.g. CNY-denominated sites that credit 1 CNY as 1 USD, with `cny.usdt` configured in GM Pay) or `USD` (USD-denominated sites, e.g. 1 USDT = 1 USD with `usd.usdt = 1`). Sub2API submits the fiat amount as-is; fiat-to-USDT conversion happens in GM Pay. The USDT recharge page shows `¥` or `$` according to this setting.
+- **Config isolation**: USDT recharge owns its own amount range, daily limit, multiplier, fee rate, order timeout, max pending orders, bonus tiers/notice and help content (`USDT_RECHARGE_*` settings / `payment_usdt_recharge_*` admin fields). It neither reads nor changes regular payment/recharge settings and does not depend on the regular **Enable Payment** or **Disable Balance Recharge** switches. Only the shared order/fulfillment engine and the GM Pay cashier/webhook/query capabilities are reused.
 
 ### Visibility and Locale Settings
 
@@ -58,15 +59,20 @@ Configure in Admin **Settings → Payment Settings → Standalone USDT Recharge*
 |---------|-------------|-------------|---------|-------|
 | **Enable Standalone USDT Recharge** | `USDT_RECHARGE_ENABLED` | `payment_usdt_recharge_enabled` | Off | Opt-in feature switch. Turning it off does not automatically disable existing GM Pay provider instances. |
 | **Menu visibility by language** | `USDT_RECHARGE_LOCALES` | `payment_usdt_recharge_locales` | `["en"]` | Allowed values: `en`, `zh` (normalized in `en`/`zh` order); only English and Chinese UI locales are supported, other UI languages hide the entry. Only the selected languages show the menu/page. Recommended for the current deployment: English only, Chinese hidden. |
+| **Min / max amount** | `USDT_RECHARGE_MIN_AMOUNT` / `USDT_RECHARGE_MAX_AMOUNT` | `payment_usdt_recharge_min_amount` / `payment_usdt_recharge_max_amount` | `0` / `0` (unlimited; legacy fallback to regular values on first read) | Amounts use the GM Pay provider currency; effective range is combined with provider instance limits. |
+| **Daily limit** | `USDT_RECHARGE_DAILY_LIMIT` | `payment_usdt_recharge_daily_limit` | `0` (unlimited) | Per-user daily USDT recharge limit. |
+| **Recharge multiplier** | `USDT_RECHARGE_BALANCE_MULTIPLIER` | `payment_usdt_recharge_balance_multiplier` | `1` | Credited USD balance per 1 unit of payment currency. |
+| **Fee rate** | `USDT_RECHARGE_FEE_RATE` | `payment_usdt_recharge_fee_rate` | `0` (0%) | Applies to USDT orders only. |
+| **Order timeout** | `USDT_RECHARGE_ORDER_TIMEOUT_MINUTES` | `payment_usdt_recharge_order_timeout_minutes` | `10` | Actual expiry follows GM Pay's returned expiration and is aligned locally. |
+| **Max pending orders** | `USDT_RECHARGE_MAX_PENDING_ORDERS` | `payment_usdt_recharge_max_pending_orders` | `3` | Per-user pending USDT order limit. |
+| **Bonus / notice / help** | `USDT_RECHARGE_BONUS_*` / `USDT_RECHARGE_HELP_*` | `payment_usdt_recharge_bonus_*` / `payment_usdt_recharge_help_*` | Empty | Apply only to the standalone USDT recharge page. |
 
 The sidebar entry appears only when **all** of the following hold:
 
 1. Standalone USDT Recharge is enabled.
-2. **Enable Payment** is on.
-3. **Disable Balance Recharge** is off.
-4. The current UI language is selected in **Menu visibility by language**.
+2. The current UI language is selected in **Menu visibility by language**.
 
-The page itself additionally requires at least one enabled GM Pay provider instance that supports USDT; if none is available, `/usdt-recharge` renders an "unavailable" state instead of the order form. Directly opening `/usdt-recharge` when the feature is off, payment is unavailable, balance recharge is disabled, or the current language is not selected redirects to the dashboard. The menu label is `USDT Recharge` in English and `USDT充值` in Chinese. User-facing page copy only describes the payment method and exact amount, without exposing GM Pay implementation details.
+The page itself additionally requires at least one enabled GM Pay provider instance that supports USDT; if none is available, `/usdt-recharge` renders an "unavailable" state instead of the order form. Directly opening `/usdt-recharge` when the feature is off or the current language is not selected redirects to the dashboard. The menu label is `USDT Recharge` in English and `USDT充值` in Chinese. User-facing page copy only describes the payment method and exact amount, without exposing GM Pay implementation details. **Enable Payment** and **Disable Balance Recharge** are regular-payment switches and do not affect USDT recharge; turning the regular payment switch off hides the regular Recharge menu but standalone USDT recharge and **My Orders** remain available.
 
 > Turning **Enable Standalone USDT Recharge** off hides the menu/page and rejects new USDT orders (`403 USDT_RECHARGE_DISABLED`), but it does **not** automatically disable GM Pay provider instances. In the admin UI the GM Pay provider card is gated by this toggle (inactive while the feature is off); existing instances keep their enabled state and resume when the toggle is turned back on.
 
@@ -96,7 +102,7 @@ Add a **GM Pay (USDT)** provider in **Provider Management → Add Provider** (pr
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/v1/usdt-recharge/config` | Page configuration: `enabled`, `available`, `visible_locales`, effective amount bounds, multiplier/fee/bonus/help settings. Authenticated. Returns `403 USDT_RECHARGE_DISABLED` when the feature switch is off; otherwise returns HTTP 200: `enabled` is false when payment or balance recharge is disabled, and `available` is false when no enabled GM Pay provider is available. |
+| `GET /api/v1/usdt-recharge/config` | Page configuration: `enabled`, `available`, `visible_locales`, effective amount bounds, and independent USDT multiplier/fee/bonus/help settings. Authenticated. Returns `403 USDT_RECHARGE_DISABLED` when the feature switch is off; otherwise returns HTTP 200: `enabled` is true for the enabled USDT feature (independent from regular payment/balance switches), and `available` is false when no enabled GM Pay provider (or a consistent provider currency) is available. |
 | `POST /api/v1/usdt-recharge/orders` | Creates a balance recharge order (`payment_type=usdt`, `order_type=balance`); body `{ "amount": 100, "return_url": "...", "is_mobile": false }`. Returns the same order payload shape as regular orders. |
 | Generic order APIs | `GET /api/v1/payment/orders/:id`, `POST /api/v1/payment/orders/verify`, `POST /api/v1/payment/orders/:id/cancel`, and `GET /api/v1/payment/orders/my` are reused for USDT orders. |
 | `/payment/result` | Shared result/return page used by GM Pay's `redirect_url` and resumed payments. |
@@ -159,8 +165,9 @@ The current payment UX keeps the frontend method list unified and does not expos
 |---------|-------------|---------|
 | **Enable Standalone USDT Recharge** | Opt-in toggle (`USDT_RECHARGE_ENABLED` / admin field `payment_usdt_recharge_enabled`). Does not auto-disable GM Pay instances when turned off | Off |
 | **Menu visibility by language** | Language checkboxes (`USDT_RECHARGE_LOCALES` / admin field `payment_usdt_recharge_locales`). Allowed: English (`en`), Chinese (`zh`); only selected UI languages show the menu/page. The menu label is `USDT Recharge` in English and `USDT充值` in Chinese | `["en"]` (English only) |
+| **USDT recharge parameters** | Independent amount range, daily limit, multiplier, fee rate, order timeout, max pending orders, bonus tiers/notice and help image/text (`USDT_RECHARGE_*` / `payment_usdt_recharge_*`); independent from regular recharge settings | 0/0/0/1/0/10/3, others empty |
 
-See [Standalone USDT Recharge](#standalone-usdt-recharge) for the complete visibility conditions, provider credentials, APIs, and user flow. Recommended for the current deployment: enable the feature, keep **English** checked, and leave **Chinese** unchecked.
+See [Standalone USDT Recharge](#standalone-usdt-recharge) for the complete visibility conditions, provider credentials, APIs, and user flow. Recommended for the current deployment: enable the feature, configure the independent USDT parameters as needed, keep **English** checked, and leave **Chinese** unchecked; the regular payment switch can stay off.
 
 ### Load Balance Strategies
 
@@ -351,7 +358,7 @@ User opens the sidebar "USDT充值" menu (/usdt-recharge)
        │
        ▼
   GET /api/v1/usdt-recharge/config
-  ├─ Feature enabled, payment enabled, balance recharge not disabled
+  ├─ Standalone USDT recharge enabled (independent from regular payment switches)
   ├─ Current UI language selected in Standalone USDT Recharge settings
   └─ At least one enabled GM Pay (USDT) provider available (else page shows "unavailable")
        │

@@ -5,10 +5,10 @@
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">
           <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-            {{ t('admin.settings.payment.rechargeBonus.label') }}
+            {{ title || t('admin.settings.payment.rechargeBonus.label') }}
           </h2>
           <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('admin.settings.payment.rechargeBonus.hint') }}
+            {{ hint || t('admin.settings.payment.rechargeBonus.hint') }}
           </p>
         </div>
         <button
@@ -201,6 +201,8 @@ const props = defineProps<{
   modelValue?: RechargeBonusTierDraft[] | null
   mode?: RechargeBonusMode | string | null
   notice?: string | null
+  title?: string
+  hint?: string
 }>()
 
 const emit = defineEmits<{

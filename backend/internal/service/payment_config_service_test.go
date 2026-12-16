@@ -422,7 +422,9 @@ func (s *paymentConfigSettingRepoStub) Set(context.Context, string, string) erro
 func (s *paymentConfigSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
 	out := make(map[string]string, len(keys))
 	for _, key := range keys {
-		out[key] = s.values[key]
+		if v, ok := s.values[key]; ok {
+			out[key] = v
+		}
 	}
 	return out, nil
 }
@@ -737,4 +739,77 @@ func TestUpdatePaymentConfigPreservesOmittedUSDTRechargeSettings(t *testing.T) {
 	require.NotContains(t, repo.updates, SettingUSDTRechargeLocales)
 	require.Equal(t, "true", repo.values[SettingUSDTRechargeEnabled])
 	require.Equal(t, "en,zh", repo.values[SettingUSDTRechargeLocales])
+}
+
+func TestUpdatePaymentConfigPersistsIndependentUSDTRechargeParameters(t *testing.T) {
+	ctx := context.Background()
+	repo := &paymentConfigSettingRepoStub{values: map[string]string{
+		SettingMinRechargeAmount:   "6.75",
+		SettingOrderTimeoutMinutes: "15",
+	}}
+	svc := &PaymentConfigService{settingRepo: repo}
+
+	minAmount := 0.0
+	maxAmount := 800.0
+	dailyLimit := 300.0
+	timeout := 10
+	maxPending := 2
+	multiplier := 1.0
+	feeRate := 1.5
+	tiers := []RechargeBonusTier{{MinAmount: 50, BonusPercent: 5}}
+	mode := "discount"
+	notice := "USDT notice"
+	helpText := "USDT help"
+	helpImage := "https://example.com/usdt-help.png"
+	err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{
+		USDTRechargeMinAmount:        &minAmount,
+		USDTRechargeMaxAmount:        &maxAmount,
+		USDTRechargeDailyLimit:       &dailyLimit,
+		USDTRechargeOrderTimeoutMin:  &timeout,
+		USDTRechargeMaxPendingOrders: &maxPending,
+		USDTRechargeBalanceMult:      &multiplier,
+		USDTRechargeFeeRate:          &feeRate,
+		USDTRechargeBonusTiers:       &tiers,
+		USDTRechargeBonusMode:        &mode,
+		USDTRechargeBonusNotice:      &notice,
+		USDTRechargeHelpText:         &helpText,
+		USDTRechargeHelpImageURL:     &helpImage,
+	})
+	require.NoError(t, err)
+
+	// Dedicated USDT keys are written; regular keys remain untouched.
+	require.Contains(t, repo.values, SettingUSDTRechargeMinAmount)
+	require.Equal(t, "", repo.values[SettingUSDTRechargeMinAmount])
+	require.Equal(t, "800.00", repo.values[SettingUSDTRechargeMaxAmount])
+	require.Equal(t, "300.00", repo.values[SettingUSDTRechargeDailyLimit])
+	require.Equal(t, "10", repo.values[SettingUSDTRechargeOrderTimeoutMin])
+	require.Equal(t, "2", repo.values[SettingUSDTRechargeMaxPendingOrders])
+	require.Equal(t, "1", repo.values[SettingUSDTRechargeBalanceMult])
+	require.Equal(t, "1.50", repo.values[SettingUSDTRechargeFeeRate])
+	require.JSONEq(t, `[{"min_amount":50,"bonus_percent":5}]`, repo.values[SettingUSDTRechargeBonusTiers])
+	require.Equal(t, "discount", repo.values[SettingUSDTRechargeBonusMode])
+	require.Equal(t, "USDT notice", repo.values[SettingUSDTRechargeBonusNotice])
+	require.Equal(t, "USDT help", repo.values[SettingUSDTRechargeHelpText])
+	require.Equal(t, "https://example.com/usdt-help.png", repo.values[SettingUSDTRechargeHelpImageURL])
+	require.Equal(t, "6.75", repo.values[SettingMinRechargeAmount])
+	require.Equal(t, "15", repo.values[SettingOrderTimeoutMinutes])
+	require.NotContains(t, repo.values, SettingMaxRechargeAmount)
+}
+
+func TestUpdatePaymentConfigRejectsInvalidIndependentUSDTParameters(t *testing.T) {
+	ctx := context.Background()
+	repo := &paymentConfigSettingRepoStub{}
+	svc := &PaymentConfigService{settingRepo: repo}
+
+	badMultiplier := 0.0
+	err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{USDTRechargeBalanceMult: &badMultiplier})
+	require.Error(t, err)
+	require.Equal(t, "INVALID_USDT_RECHARGE_BALANCE_MULTIPLIER", infraerrors.Reason(err))
+	require.Empty(t, repo.updates)
+
+	badFee := 1.234
+	err = svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{USDTRechargeFeeRate: &badFee})
+	require.Error(t, err)
+	require.Equal(t, "INVALID_USDT_RECHARGE_FEE_RATE", infraerrors.Reason(err))
+	require.Empty(t, repo.updates)
 }

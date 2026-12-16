@@ -401,18 +401,6 @@ describe('USDTRechargeView', () => {
       'usdtRecharge.unavailable.featureDisabled',
     ],
     [
-      'payment disabled',
-      { enabled: false, available: false },
-      { payment_enabled: false, payment_balance_disabled: false },
-      'usdtRecharge.unavailable.paymentDisabled',
-    ],
-    [
-      'balance recharge disabled',
-      { enabled: false, available: false },
-      { payment_enabled: true, payment_balance_disabled: true },
-      'usdtRecharge.unavailable.balanceDisabled',
-    ],
-    [
       'GM Pay provider missing',
       { enabled: true, available: false },
       { payment_enabled: true, payment_balance_disabled: false },

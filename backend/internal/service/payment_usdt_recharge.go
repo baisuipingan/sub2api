@@ -35,10 +35,11 @@ type USDTRechargeConfig struct {
 // GetUSDTRechargeConfig returns the standalone USDT recharge page configuration.
 //
 // When the USDT recharge feature switch is off, callers receive a Forbidden
-// USDT_RECHARGE_DISABLED error. Once the feature is enabled, a disabled payment
-// system, disabled balance recharge, or missing USDT provider is reported via
-// enabled/available=false with HTTP 200 so the page can render an unavailable
-// state instead of an error.
+// USDT_RECHARGE_DISABLED error. Once the feature is enabled, a missing USDT
+// provider is reported via available=false with HTTP 200 so the page can render
+// an unavailable state instead of an error. Standalone USDT recharge is fully
+// independent from the regular payment switch, regular balance-recharge switch
+// and regular recharge parameters.
 func (s *PaymentConfigService) GetUSDTRechargeConfig(ctx context.Context) (*USDTRechargeConfig, error) {
 	cfg, err := s.GetPaymentConfig(ctx)
 	if err != nil {
@@ -53,20 +54,20 @@ func (s *PaymentConfigService) GetUSDTRechargeConfig(ctx context.Context) (*USDT
 		locales = DefaultUSDTRechargeLocales()
 	}
 	resp := &USDTRechargeConfig{
-		Enabled:                   cfg.Enabled && !cfg.BalanceDisabled,
+		Enabled:                   true,
 		Available:                 false,
 		VisibleLocales:            locales,
-		MinAmount:                 cfg.MinAmount,
-		MaxAmount:                 cfg.MaxAmount,
-		DailyLimit:                cfg.DailyLimit,
-		OrderTimeoutMinutes:       cfg.OrderTimeoutMin,
-		BalanceRechargeMultiplier: cfg.BalanceRechargeMultiplier,
-		RechargeFeeRate:           cfg.RechargeFeeRate,
-		RechargeBonusTiers:        cfg.RechargeBonusTiers,
-		RechargeBonusMode:         cfg.RechargeBonusMode,
-		RechargeBonusNotice:       cfg.RechargeBonusNotice,
-		HelpText:                  cfg.HelpText,
-		HelpImageURL:              cfg.HelpImageURL,
+		MinAmount:                 cfg.USDTRechargeMinAmount,
+		MaxAmount:                 cfg.USDTRechargeMaxAmount,
+		DailyLimit:                cfg.USDTRechargeDailyLimit,
+		OrderTimeoutMinutes:       cfg.USDTRechargeOrderTimeoutMin,
+		BalanceRechargeMultiplier: cfg.USDTRechargeBalanceMult,
+		RechargeFeeRate:           cfg.USDTRechargeFeeRate,
+		RechargeBonusTiers:        cfg.USDTRechargeBonusTiers,
+		RechargeBonusMode:         cfg.USDTRechargeBonusMode,
+		RechargeBonusNotice:       cfg.USDTRechargeBonusNotice,
+		HelpText:                  cfg.USDTRechargeHelpText,
+		HelpImageURL:              cfg.USDTRechargeHelpImageURL,
 		Currency:                  payment.DefaultPaymentCurrency,
 	}
 	if resp.RechargeBonusTiers == nil {
@@ -91,13 +92,47 @@ func (s *PaymentConfigService) GetUSDTRechargeConfig(ctx context.Context) (*USDT
 			if currency := strings.TrimSpace(limits[0].Currency); currency != "" {
 				resp.Currency = currency
 			}
-			resp.MinAmount, resp.MaxAmount = effectiveUSDTRechargeBounds(cfg.MinAmount, cfg.MaxAmount, limits[0])
+			resp.MinAmount, resp.MaxAmount = effectiveUSDTRechargeBounds(cfg.USDTRechargeMinAmount, cfg.USDTRechargeMaxAmount, limits[0])
 			if resp.MaxAmount > 0 && resp.MinAmount > resp.MaxAmount {
 				resp.Available = false
 			}
 		}
 	}
 	return resp, nil
+}
+
+// usdtRechargeOrderConfig builds the effective order-creation configuration for
+// a standalone USDT recharge order. The shared payment engine still executes the
+// order, but every amount/limit/bonus/timeout/branding parameter comes from the
+// independent USDT settings; regular switches and regular-only capabilities are
+// not inherited.
+func (cfg *PaymentConfig) usdtRechargeOrderConfig() *PaymentConfig {
+	if cfg == nil {
+		return nil
+	}
+	clone := *cfg
+	clone.Enabled = true
+	clone.BalanceDisabled = false
+	clone.USDTRechargeEnabled = true
+	clone.MinAmount = cfg.USDTRechargeMinAmount
+	clone.MaxAmount = cfg.USDTRechargeMaxAmount
+	clone.DailyLimit = cfg.USDTRechargeDailyLimit
+	clone.OrderTimeoutMin = cfg.USDTRechargeOrderTimeoutMin
+	clone.MaxPendingOrders = cfg.USDTRechargeMaxPendingOrders
+	clone.BalanceRechargeMultiplier = cfg.USDTRechargeBalanceMult
+	clone.RechargeFeeRate = cfg.USDTRechargeFeeRate
+	clone.RechargeBonusTiers = cfg.USDTRechargeBonusTiers
+	clone.RechargeBonusMode = cfg.USDTRechargeBonusMode
+	clone.RechargeBonusNotice = cfg.USDTRechargeBonusNotice
+	clone.HelpText = cfg.USDTRechargeHelpText
+	clone.HelpImageURL = cfg.USDTRechargeHelpImageURL
+	// Regular-only behavior is disabled for USDT recharge.
+	clone.CancelRateLimitEnabled = false
+	clone.LoadBalanceStrategy = string(payment.StrategyRoundRobin)
+	clone.SubscriptionUSDToCNYRate = 0
+	clone.ProductNamePrefix = "USDT Recharge"
+	clone.ProductNameSuffix = ""
+	return &clone
 }
 
 func (s *PaymentConfigService) hasEnabledUSDTProvider(ctx context.Context) (bool, error) {
