@@ -23,7 +23,7 @@ const app = reactive({
 })
 const auth = reactive({ isAdmin: true, isSimpleMode: false, user: { id: 7, role: 'admin', username: 'Tester', email: 'test@example.test' } })
 const ticketCounts = reactive({ userUnreadCount: 0, adminUnreadCount: 0 })
-const adminSettings = { customMenuItems: [], fetch: vi.fn() }
+const adminSettings = { customMenuItems: [], fetch: vi.fn(), paymentEnabled: false, paymentManagementEnabled: false }
 const localeRef = ref('en')
 let wrapper: VueWrapper | undefined
 let desktopQuery: EventTarget & { matches: boolean }
@@ -101,6 +101,8 @@ describe('workspace sidebar navigation', () => {
     localeRef.value = 'en'
     auth.isAdmin = true
     auth.isSimpleMode = false
+    adminSettings.paymentEnabled = false
+    adminSettings.paymentManagementEnabled = false
     ticketCounts.userUnreadCount = 0
     ticketCounts.adminUnreadCount = 0
     getStatus.mockReset().mockResolvedValue({ browser_native_enabled: true, files_enabled: true })
@@ -303,6 +305,34 @@ describe('workspace sidebar navigation', () => {
     expect(sidebar.find('a[href="/orders"]').exists()).toBe(true)
   })
 
+  it('keeps order history available even when the current locale hides USDT recharge', async () => {
+    app.cachedPublicSettings = {
+      custom_menu_items: [],
+      usdt_recharge_enabled: true,
+      payment_enabled: false,
+      payment_balance_disabled: true,
+      usdt_recharge_locales: ['zh'],
+    }
+    const { sidebar } = await setup('/admin/dashboard')
+    expect(sidebar.find('a[href="/orders"]').exists()).toBe(true)
+    expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(false)
+  })
+
+  it('shows admin order management when only USDT recharge is enabled', async () => {
+    adminSettings.paymentManagementEnabled = true
+    app.cachedPublicSettings = {
+      custom_menu_items: [],
+      usdt_recharge_enabled: true,
+      payment_enabled: false,
+      usdt_recharge_locales: ['en'],
+    }
+    const { sidebar } = await setup('/admin/orders')
+    expect(sidebar.find('a[href="/admin/orders"]').exists()).toBe(true)
+    expect(sidebar.find('a[href="/admin/orders/dashboard"]').exists()).toBe(true)
+    // Subscription plans remain gated by the regular payment switch.
+    expect(sidebar.find('a[href="/admin/orders/plans"]').exists()).toBe(false)
+  })
+
   it('hides the standalone USDT recharge entry when the feature is disabled', async () => {
     app.cachedPublicSettings = {
       custom_menu_items: [],
@@ -313,6 +343,7 @@ describe('workspace sidebar navigation', () => {
     }
     const { sidebar } = await setup('/admin/dashboard')
     expect(sidebar.find('a[href="/usdt-recharge"]').exists()).toBe(false)
-    expect(sidebar.find('a[href="/orders"]').exists()).toBe(false)
+    // Order history is always reachable for authenticated users.
+    expect(sidebar.find('a[href="/orders"]').exists()).toBe(true)
   })
 })

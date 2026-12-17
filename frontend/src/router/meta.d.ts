@@ -57,11 +57,13 @@ declare module 'vue-router' {
     requiresPayment?: boolean
 
     /**
-     * Whether this route requires either the regular payment system or the
-     * standalone USDT recharge feature to be available (e.g. order history).
+     * Whether this route requires at least one payment channel to be enabled
+     * (regular payment switch or the standalone USDT recharge switch). Used by
+     * order history and admin order management; unlike requiresUSDTRecharge it
+     * does not depend on the current UI locale.
      * @default false
      */
-    requiresPaymentOrUSDTRecharge?: boolean
+    requiresPaymentOrUSDTEnabled?: boolean
 
     /**
      * 是否要求风控中心功能开关已启用

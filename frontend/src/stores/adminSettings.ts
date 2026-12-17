@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import settingsAPI from '@/api/admin/settings'
 import adminPaymentAPI from '@/api/admin/payment'
 import type { CustomMenuItem } from '@/types'
@@ -50,6 +50,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
   const opsRealtimeMonitoringEnabled = ref(readCachedBool('ops_realtime_monitoring_enabled_cached', true))
   const opsQueryModeDefault = ref(readCachedString('ops_query_mode_default_cached', 'auto'))
   const paymentEnabled = ref(readCachedBool('payment_enabled_cached', false))
+  const usdtRechargeEnabled = ref(readCachedBool('usdt_recharge_enabled_cached', false))
+  const paymentManagementEnabled = computed(() => paymentEnabled.value || usdtRechargeEnabled.value)
   const customMenuItems = ref<CustomMenuItem[]>([])
 
   async function fetch(force = false): Promise<void> {
@@ -75,6 +77,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
       paymentEnabled.value = paymentConfigResp.data?.enabled ?? false
       writeCachedBool('payment_enabled_cached', paymentEnabled.value)
+      usdtRechargeEnabled.value = settings.payment_usdt_recharge_enabled === true
+      writeCachedBool('usdt_recharge_enabled_cached', usdtRechargeEnabled.value)
 
       loaded.value = true
     } catch (err) {
@@ -140,6 +144,8 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     opsRealtimeMonitoringEnabled,
     opsQueryModeDefault,
     paymentEnabled,
+    usdtRechargeEnabled,
+    paymentManagementEnabled,
     customMenuItems,
     fetch,
     setOpsMonitoringEnabledLocal,

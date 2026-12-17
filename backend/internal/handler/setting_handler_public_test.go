@@ -42,7 +42,15 @@ func (s *settingHandlerPublicRepoStub) GetMultiple(ctx context.Context, keys []s
 }
 
 func (s *settingHandlerPublicRepoStub) SetMultiple(ctx context.Context, settings map[string]string) error {
-	panic("unexpected SetMultiple call")
+	// PaymentConfigService.GetPaymentConfig performs the one-time USDT config
+	// migration on first read, so allow writes here.
+	if s.values == nil {
+		s.values = make(map[string]string, len(settings))
+	}
+	for key, value := range settings {
+		s.values[key] = value
+	}
+	return nil
 }
 
 func (s *settingHandlerPublicRepoStub) GetAll(ctx context.Context) (map[string]string, error) {

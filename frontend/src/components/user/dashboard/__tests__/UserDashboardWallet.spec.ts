@@ -17,7 +17,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-i18n')>(),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: (key: string) => key, locale: 'en' }),
 }))
 
 vi.mock('@/stores', () => ({
@@ -93,6 +93,22 @@ describe('wallet recharge navigation', () => {
     expect(redeem.text()).toBe('dashboard.walletRedeem')
     await redeem.trigger('click')
     expect(push.mock.calls).toEqual([['/redeem']])
+    wrapper.unmount()
+  })
+
+  it('routes the quick recharge action to standalone USDT recharge when only USDT is enabled', async () => {
+    appStore.cachedPublicSettings = {
+      payment_enabled: false,
+      payment_balance_disabled: true,
+      usdt_recharge_enabled: true,
+      usdt_recharge_locales: ['en'],
+    }
+    const wrapper = shallowMount(UserDashboardWallet)
+
+    const [recharge] = wrapper.findAll('.action')
+    expect(recharge.text()).toBe('nav.recharge')
+    await recharge.trigger('click')
+    expect(push.mock.calls).toEqual([['/usdt-recharge']])
     wrapper.unmount()
   })
 

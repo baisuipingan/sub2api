@@ -668,6 +668,8 @@ export default {
     methodTitle: 'Payment method: USDT',
     methodHint: 'After confirming the amount, the payment page will open. Choose a network and send USDT.',
     cashierAmountNotice: 'Send the exact amount shown on the payment page. Your balance will be credited automatically once the payment is confirmed.',
+    channelAmountTooLow: 'The final payable amount after discount and fee is below the channel minimum of {min}.',
+    channelAmountTooHigh: 'The final payable amount after discount and fee is above the channel maximum of {max}.',
     unavailable: {
       title: 'USDT Recharge Unavailable',
       featureDisabled: 'USDT recharge is currently unavailable. Please try again later.',

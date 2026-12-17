@@ -293,26 +293,51 @@ describe('USDT recharge route guard (opt-in, locale-scoped)', () => {
     expect(next).toHaveBeenCalledWith('/dashboard')
   })
 
-  it('allows /orders when the regular payment switch is off but USDT recharge is visible', async () => {
-    appStore.cachedPublicSettings = visibleSettings
+  it('always allows order history, even when both payment channels are off or the locale hides USDT', async () => {
+    // Locale selection controls only the new-recharge entry point. Historical
+    // orders stay reachable after a channel is paused.
+    appStore.cachedPublicSettings = {
+      payment_enabled: false,
+      usdt_recharge_enabled: false,
+      usdt_recharge_locales: ['zh'],
+    }
     appStore.publicSettingsLoaded = true
 
-    const { navigation, next } = runGuard({ requiresPaymentOrUSDTRecharge: true }, '/orders')
+    const { navigation, next } = runGuard({}, '/orders')
     await navigation
 
     expect(next).toHaveBeenCalledOnce()
     expect(next).toHaveBeenCalledWith()
   })
 
-  it('redirects /orders when neither regular payment nor USDT recharge is visible', async () => {
-    appStore.cachedPublicSettings = { ...visibleSettings, usdt_recharge_enabled: false }
+  it('allows admins to manage orders when only USDT recharge is enabled, regardless of locale', async () => {
+    authStore.isAdmin = true
+    appStore.cachedPublicSettings = { ...visibleSettings, usdt_recharge_locales: ['zh'] }
     appStore.publicSettingsLoaded = true
 
-    const { navigation, next } = runGuard({ requiresPaymentOrUSDTRecharge: true }, '/orders')
+    const { navigation, next } = runGuard(
+      { requiresAdmin: true, requiresPaymentOrUSDTEnabled: true },
+      '/admin/orders',
+    )
     await navigation
 
     expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith('/dashboard')
+    expect(next).toHaveBeenCalledWith()
+  })
+
+  it('sends admins to the admin dashboard when neither payment channel is enabled', async () => {
+    authStore.isAdmin = true
+    appStore.cachedPublicSettings = { ...visibleSettings, usdt_recharge_enabled: false }
+    appStore.publicSettingsLoaded = true
+
+    const { navigation, next } = runGuard(
+      { requiresAdmin: true, requiresPaymentOrUSDTEnabled: true },
+      '/admin/orders/dashboard',
+    )
+    await navigation
+
+    expect(next).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith('/admin/dashboard')
   })
 
   it('sends admins to the admin dashboard when USDT recharge is not visible', async () => {

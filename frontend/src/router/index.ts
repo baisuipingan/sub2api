@@ -376,8 +376,7 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       title: 'My Orders',
-      titleKey: 'nav.myOrders',
-      requiresPaymentOrUSDTRecharge: true
+      titleKey: 'nav.myOrders'
     }
   },
   {
@@ -765,7 +764,7 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Payment Dashboard',
       titleKey: 'nav.paymentDashboard',
-      requiresPayment: true
+      requiresPaymentOrUSDTEnabled: true
     }
   },
   {
@@ -777,7 +776,7 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Order Management',
       titleKey: 'nav.orderManagement',
-      requiresPayment: true
+      requiresPaymentOrUSDTEnabled: true
     }
   },
   {
@@ -999,7 +998,7 @@ router.beforeEach(async (to, _from, next) => {
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
   if (
-    (to.meta.requiresPayment || to.meta.requiresPaymentOrUSDTRecharge || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresUSDTRecharge) &&
+    (to.meta.requiresPayment || to.meta.requiresPaymentOrUSDTEnabled || to.meta.requiresRiskControl || to.meta.requiresSubscription || to.meta.requiresUSDTRecharge) &&
     !appStore.publicSettingsLoaded
   ) {
     try {
@@ -1020,13 +1019,15 @@ router.beforeEach(async (to, _from, next) => {
     return
   }
 
-  // Order history is available whenever either regular payment or standalone
-  // USDT recharge is available, even if the regular payment switch is off.
+  // Order history and admin order management are available whenever either
+  // payment channel is enabled, even if the regular payment switch is off.
+  // Recharge locale selection only controls the new-recharge entry points, not
+  // access to historical orders.
   if (
-    to.meta.requiresPaymentOrUSDTRecharge &&
+    to.meta.requiresPaymentOrUSDTEnabled &&
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.payment_enabled !== true &&
-    !isUSDTRechargeVisible(appStore.cachedPublicSettings, getLocale())
+    appStore.cachedPublicSettings?.usdt_recharge_enabled !== true
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

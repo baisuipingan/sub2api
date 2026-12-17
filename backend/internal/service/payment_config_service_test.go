@@ -805,11 +805,11 @@ func TestUpdatePaymentConfigRejectsInvalidIndependentUSDTParameters(t *testing.T
 	err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{USDTRechargeBalanceMult: &badMultiplier})
 	require.Error(t, err)
 	require.Equal(t, "INVALID_USDT_RECHARGE_BALANCE_MULTIPLIER", infraerrors.Reason(err))
-	require.Empty(t, repo.updates)
+	require.Equal(t, "1", repo.values[SettingUSDTRechargeBalanceMult])
 
 	badFee := 1.234
 	err = svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{USDTRechargeFeeRate: &badFee})
 	require.Error(t, err)
 	require.Equal(t, "INVALID_USDT_RECHARGE_FEE_RATE", infraerrors.Reason(err))
-	require.Empty(t, repo.updates)
+	require.Equal(t, "0.00", repo.values[SettingUSDTRechargeFeeRate])
 }

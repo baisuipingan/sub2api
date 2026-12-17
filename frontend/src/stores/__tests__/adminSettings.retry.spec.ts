@@ -50,4 +50,28 @@ describe('admin settings fetch retry', () => {
     expect(mocks.getSettings).toHaveBeenCalledTimes(1)
     expect(mocks.getConfig).toHaveBeenCalledTimes(1)
   })
+  it('enables payment management when only standalone USDT recharge is on', async () => {
+    mocks.getSettings.mockResolvedValue({
+      ops_monitoring_enabled: true,
+      custom_menu_items: [],
+      payment_usdt_recharge_enabled: true,
+    })
+    mocks.getConfig.mockResolvedValue({ data: { enabled: false } })
+    const store = useAdminSettingsStore()
+    await store.fetch()
+    expect(store.paymentEnabled).toBe(false)
+    expect(store.usdtRechargeEnabled).toBe(true)
+    expect(store.paymentManagementEnabled).toBe(true)
+  })
+
+  it('keeps payment management available from cached USDT state when the fetch fails', async () => {
+    localStorage.setItem('usdt_recharge_enabled_cached', 'true')
+    mocks.getSettings.mockRejectedValueOnce(new Error('Offline'))
+    const store = useAdminSettingsStore()
+    await store.fetch()
+    expect(store.paymentEnabled).toBe(false)
+    expect(store.usdtRechargeEnabled).toBe(true)
+    expect(store.paymentManagementEnabled).toBe(true)
+  })
+
 })

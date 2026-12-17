@@ -139,7 +139,7 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 	if oauthResp != nil {
 		return oauthResp, nil
 	}
-	order, err := s.createOrderInTx(ctx, req, user, plan, cfg, orderAmount, limitAmount, feeRate, payAmount, bonusAmount, sel)
+	order, err := s.createOrderInTx(ctx, req, user, plan, cfg, orderAmount, feeRate, payAmount, bonusAmount, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -193,16 +193,24 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	return plan, nil
 }
 
-func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount, bonusAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
+func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, feeRate, payAmount, bonusAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
+	if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders, req.PaymentType); err != nil {
 		return nil, err
 	}
-	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
+	// Daily recharge limits use the final payable amount (fee included) in the
+	// order currency and only count balance-recharge orders of the same channel
+	// family (USDT vs regular), so the two recharges never consume each other's
+	// quota.
+	dailyCurrency := payment.DefaultPaymentCurrency
+	if sel != nil {
+		dailyCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
+	}
+	if err := s.checkDailyLimit(ctx, tx, req.UserID, req.OrderType, req.PaymentType, dailyCurrency, payAmount, cfg.DailyLimit); err != nil {
 		return nil, err
 	}
 	tm := cfg.OrderTimeoutMin
@@ -284,11 +292,17 @@ func (s *PaymentService) allocateOutTradeNo(ctx context.Context, tx *dbent.Tx) (
 	return "", fmt.Errorf("generate unique out_trade_no: exhausted %d attempts", maxAttempts)
 }
 
-func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, userID int64, max int) error {
+func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, userID int64, max int, paymentType string) error {
 	if max <= 0 {
 		max = defaultMaxPendingOrders
 	}
-	c, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusEQ(OrderStatusPending)).Count(ctx)
+	q := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusEQ(OrderStatusPending))
+	if isUSDTRechargePaymentType(paymentType) {
+		q = q.Where(paymentorder.PaymentTypeEQ(payment.TypeUSDT))
+	} else {
+		q = q.Where(paymentorder.PaymentTypeNEQ(payment.TypeUSDT))
+	}
+	c, err := q.Count(ctx)
 	if err != nil {
 		return fmt.Errorf("count pending orders: %w", err)
 	}
@@ -373,24 +387,36 @@ func paymentOrderSnapshotWxpayAppID(sel *payment.InstanceSelection, req CreateOr
 	return strings.TrimSpace(sel.Config["appId"])
 }
 
-func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID int64, amount, limit float64) error {
-	if limit <= 0 {
+func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, userID int64, orderType, paymentType, currency string, chargeAmount, limit float64) error {
+	if limit <= 0 || orderType != payment.OrderTypeBalance {
 		return nil
 	}
 	ts := psStartOfDayUTC(time.Now())
-	orders, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted), paymentorder.PaidAtGTE(ts)).All(ctx)
+	q := tx.PaymentOrder.Query().Where(
+		paymentorder.UserIDEQ(userID),
+		paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted),
+		paymentorder.PaidAtGTE(ts),
+		paymentorder.OrderTypeEQ(payment.OrderTypeBalance),
+	)
+	if isUSDTRechargePaymentType(paymentType) {
+		q = q.Where(paymentorder.PaymentTypeEQ(payment.TypeUSDT))
+	} else {
+		q = q.Where(paymentorder.PaymentTypeNEQ(payment.TypeUSDT))
+	}
+	orders, err := q.All(ctx)
 	if err != nil {
 		return fmt.Errorf("query daily usage: %w", err)
 	}
 	var used float64
 	for _, o := range orders {
-		if o.OrderType == payment.OrderTypeBalance {
-			used += o.PayAmount
+		// Only compare usage in the same settlement currency; mixed currencies
+		// cannot be meaningfully summed against one limit.
+		if PaymentOrderCurrency(o) != currency {
 			continue
 		}
-		used += o.Amount
+		used += o.PayAmount
 	}
-	if used+amount > limit {
+	if used+chargeAmount > limit+1e-9 {
 		return infraerrors.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily_limit_exceeded").
 			WithMetadata(map[string]string{"remaining": fmt.Sprintf("%.2f", math.Max(0, limit-used))})
 	}

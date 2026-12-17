@@ -98,15 +98,21 @@ export interface CheckoutInfoResponse {
  * cashier and the credited CNY balance follows the balance recharge rules.
  */
 export interface USDTRechargeConfig {
-  /** Feature switch + payment enabled + balance recharge not disabled. */
+  /** Standalone USDT recharge switch is on. */
   enabled: boolean
-  /** `enabled` and at least one enabled provider instance supporting USDT. */
+  /** `enabled` and at least one enabled GM Pay provider instance supporting USDT. */
   available: boolean
   visible_locales: string[]
-  /** Effective minimum amount (combines global and USDT provider limits); 0 = no minimum. */
+  /** Effective display range (USDT settings combined with provider limits); 0 = no limit. */
   min_amount: number
-  /** Effective maximum amount (combines global and USDT provider limits); 0 = no maximum. */
+  /** Effective display range (USDT settings combined with provider limits); 0 = no limit. */
   max_amount: number
+  /** Admin-configured USDT input bounds; 0 = no limit. */
+  site_min_amount?: number
+  site_max_amount?: number
+  /** GM Pay instance limits applied to the final payable amount; 0 = no limit. */
+  channel_min_amount?: number
+  channel_max_amount?: number
   daily_limit: number
   order_timeout_minutes: number
   balance_recharge_multiplier: number

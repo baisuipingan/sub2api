@@ -15,11 +15,18 @@ import (
 // this feature when USDT_RECHARGE_ENABLED is on and the configured locale is
 // visible.
 type USDTRechargeConfig struct {
-	Enabled                   bool                `json:"enabled"`
-	Available                 bool                `json:"available"`
-	VisibleLocales            []string            `json:"visible_locales"`
+	Enabled        bool     `json:"enabled"`
+	Available      bool     `json:"available"`
+	VisibleLocales []string `json:"visible_locales"`
+	// MinAmount/MaxAmount are the effective display range (USDT settings combined
+	// with enabled GM Pay instance limits). Site* are the admin-configured USDT
+	// input bounds; Channel* are the provider instance payable bounds.
 	MinAmount                 float64             `json:"min_amount"`
 	MaxAmount                 float64             `json:"max_amount"`
+	SiteMinAmount             float64             `json:"site_min_amount"`
+	SiteMaxAmount             float64             `json:"site_max_amount"`
+	ChannelMinAmount          float64             `json:"channel_min_amount"`
+	ChannelMaxAmount          float64             `json:"channel_max_amount"`
 	DailyLimit                float64             `json:"daily_limit"`
 	OrderTimeoutMinutes       int                 `json:"order_timeout_minutes"`
 	BalanceRechargeMultiplier float64             `json:"balance_recharge_multiplier"`
@@ -59,6 +66,8 @@ func (s *PaymentConfigService) GetUSDTRechargeConfig(ctx context.Context) (*USDT
 		VisibleLocales:            locales,
 		MinAmount:                 cfg.USDTRechargeMinAmount,
 		MaxAmount:                 cfg.USDTRechargeMaxAmount,
+		SiteMinAmount:             cfg.USDTRechargeMinAmount,
+		SiteMaxAmount:             cfg.USDTRechargeMaxAmount,
 		DailyLimit:                cfg.USDTRechargeDailyLimit,
 		OrderTimeoutMinutes:       cfg.USDTRechargeOrderTimeoutMin,
 		BalanceRechargeMultiplier: cfg.USDTRechargeBalanceMult,
@@ -92,6 +101,8 @@ func (s *PaymentConfigService) GetUSDTRechargeConfig(ctx context.Context) (*USDT
 			if currency := strings.TrimSpace(limits[0].Currency); currency != "" {
 				resp.Currency = currency
 			}
+			resp.ChannelMinAmount = limits[0].SingleMin
+			resp.ChannelMaxAmount = limits[0].SingleMax
 			resp.MinAmount, resp.MaxAmount = effectiveUSDTRechargeBounds(cfg.USDTRechargeMinAmount, cfg.USDTRechargeMaxAmount, limits[0])
 			if resp.MaxAmount > 0 && resp.MinAmount > resp.MaxAmount {
 				resp.Available = false

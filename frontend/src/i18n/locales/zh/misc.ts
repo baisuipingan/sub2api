@@ -692,6 +692,8 @@ export default {
     methodTitle: '支付方式：USDT',
     methodHint: '确认金额后会打开支付页面，选择网络并转账 USDT 即可。',
     cashierAmountNotice: '请按页面显示的精确金额转账，支付完成后余额会自动到账。',
+    channelAmountTooLow: '折后实付金额（含手续费）不能低于渠道最低限额 {min}',
+    channelAmountTooHigh: '折后实付金额（含手续费）不能高于渠道最高限额 {max}',
     unavailable: {
       title: 'USDT 充值暂不可用',
       featureDisabled: 'USDT 充值暂不可用，请稍后重试。',

@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -60,7 +61,12 @@ const (
 	SettingUSDTRechargeBonusNotice      = "USDT_RECHARGE_BONUS_NOTICE"
 	SettingUSDTRechargeHelpImageURL     = "USDT_RECHARGE_HELP_IMAGE_URL"
 	SettingUSDTRechargeHelpText         = "USDT_RECHARGE_HELP_TEXT"
+	// SettingUSDTRechargeConfigVersion marks that old-site regular payment values
+	// were snapshotted into the dedicated USDT keys (one-time migration).
+	SettingUSDTRechargeConfigVersion = "USDT_RECHARGE_CONFIG_VERSION"
 )
+
+const usdtRechargeConfigVersionCurrent = "1"
 
 // Default values for payment configuration settings.
 const (
@@ -295,6 +301,7 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 		SettingUSDTRechargeBalanceMult, SettingUSDTRechargeFeeRate,
 		SettingUSDTRechargeBonusTiers, SettingUSDTRechargeBonusMode, SettingUSDTRechargeBonusNotice,
 		SettingUSDTRechargeHelpImageURL, SettingUSDTRechargeHelpText,
+		SettingUSDTRechargeConfigVersion,
 		SettingRechargeBonusTiers, SettingRechargeBonusMode, SettingRechargeBonusNotice,
 		SettingProductNamePrefix, SettingProductNameSuffix,
 		SettingHelpImageURL, SettingHelpText,
@@ -309,6 +316,23 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 		return nil, fmt.Errorf("get payment config settings: %w", err)
 	}
 	cfg := s.parsePaymentConfig(vals)
+	if vals[SettingUSDTRechargeConfigVersion] != usdtRechargeConfigVersionCurrent {
+		// One-time migration: snapshot the currently effective USDT values into
+		// dedicated keys so later regular-payment edits cannot change them. Old
+		// sites (USDT switch already present) keep their effective values; brand
+		// new sites start from independent USDT defaults.
+		materialized, err := usdtRechargeConfigMaterialization(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.settingRepo.SetMultiple(ctx, materialized); err != nil {
+			return nil, fmt.Errorf("initialize standalone USDT recharge config: %w", err)
+		}
+		for key, value := range materialized {
+			vals[key] = value
+		}
+		cfg = s.parsePaymentConfig(vals)
+	}
 	// Load Stripe publishable key from the first enabled Stripe provider instance
 	cfg.StripePublishableKey = s.getStripePublishableKey(ctx)
 	return cfg, nil
@@ -369,67 +393,128 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 
 // parseUSDTRechargeConfig fills standalone USDT recharge parameters.
 //
-// USDT recharge used to share regular payment settings. To keep existing
-// deployments working without touching their configuration, a missing USDT
-// key falls back to the corresponding regular value (legacy migration); once a
-// USDT key is present (including an explicit empty value for 0/unlimited), it
-// is authoritative and fully independent from regular payment settings.
-// The USDT order timeout intentionally uses an independent default (10 minutes,
-// matching GM Pay's default cashier expiry) instead of inheriting the regular
-// timeout; max pending orders falls back to the regular value when its USDT key
-// is absent.
+// Once SettingUSDTRechargeConfigVersion is set (migration completed), missing
+// USDT keys use independent USDT defaults and never read regular settings.
+// Before the marker is set, an existing USDT site (USDT_RECHARGE_ENABLED key
+// present) falls back to the corresponding regular value so it keeps the same
+// quote; a brand-new site uses independent defaults. GetPaymentConfig then
+// snapshots that effective configuration into dedicated keys once.
 func parseUSDTRechargeConfig(cfg *PaymentConfig, vals map[string]string) {
-	cfg.USDTRechargeMinAmount = cfg.MinAmount
+	_, hasUSDTFeatureKey := vals[SettingUSDTRechargeEnabled]
+	legacySite := vals[SettingUSDTRechargeConfigVersion] != usdtRechargeConfigVersionCurrent && hasUSDTFeatureKey
+	if !legacySite {
+		cfg.USDTRechargeMinAmount = defaultUSDTRechargeMinAmount
+		cfg.USDTRechargeMaxAmount = defaultUSDTRechargeMaxAmount
+		cfg.USDTRechargeDailyLimit = defaultUSDTRechargeDailyLimit
+		cfg.USDTRechargeBalanceMult = normalizeBalanceRechargeMultiplier(defaultBalanceRechargeMultiplier)
+		cfg.USDTRechargeFeeRate = defaultUSDTRechargeFeeRate
+		cfg.USDTRechargeOrderTimeoutMin = defaultUSDTRechargeOrderTimeoutMin
+		cfg.USDTRechargeMaxPendingOrders = defaultUSDTRechargeMaxPendingOrders
+		cfg.USDTRechargeBonusTiers = []RechargeBonusTier{}
+		cfg.USDTRechargeBonusMode = RechargeBonusModeBonus
+		cfg.USDTRechargeBonusNotice = ""
+		cfg.USDTRechargeHelpImageURL = ""
+		cfg.USDTRechargeHelpText = ""
+	} else {
+		cfg.USDTRechargeMinAmount = cfg.MinAmount
+		cfg.USDTRechargeMaxAmount = cfg.MaxAmount
+		cfg.USDTRechargeDailyLimit = cfg.DailyLimit
+		cfg.USDTRechargeBalanceMult = cfg.BalanceRechargeMultiplier
+		cfg.USDTRechargeFeeRate = cfg.RechargeFeeRate
+		// USDT timeout is intentionally independent (GM Pay's default cashier
+		// expiry is 10 minutes); max pending orders falls back to regular.
+		cfg.USDTRechargeOrderTimeoutMin = defaultUSDTRechargeOrderTimeoutMin
+		cfg.USDTRechargeMaxPendingOrders = cfg.MaxPendingOrders
+		if cfg.USDTRechargeMaxPendingOrders <= 0 {
+			cfg.USDTRechargeMaxPendingOrders = defaultUSDTRechargeMaxPendingOrders
+		}
+		cfg.USDTRechargeBonusTiers = cfg.RechargeBonusTiers
+		cfg.USDTRechargeBonusMode = cfg.RechargeBonusMode
+		cfg.USDTRechargeBonusNotice = cfg.RechargeBonusNotice
+		cfg.USDTRechargeHelpImageURL = cfg.HelpImageURL
+		cfg.USDTRechargeHelpText = cfg.HelpText
+	}
+
 	if raw, ok := vals[SettingUSDTRechargeMinAmount]; ok {
 		cfg.USDTRechargeMinAmount = pcParseFloat(raw, defaultUSDTRechargeMinAmount)
 	}
-	cfg.USDTRechargeMaxAmount = cfg.MaxAmount
 	if raw, ok := vals[SettingUSDTRechargeMaxAmount]; ok {
 		cfg.USDTRechargeMaxAmount = pcParseFloat(raw, defaultUSDTRechargeMaxAmount)
 	}
-	cfg.USDTRechargeDailyLimit = cfg.DailyLimit
 	if raw, ok := vals[SettingUSDTRechargeDailyLimit]; ok {
 		cfg.USDTRechargeDailyLimit = pcParseFloat(raw, defaultUSDTRechargeDailyLimit)
 	}
-	cfg.USDTRechargeBalanceMult = cfg.BalanceRechargeMultiplier
 	if raw, ok := vals[SettingUSDTRechargeBalanceMult]; ok {
 		cfg.USDTRechargeBalanceMult = normalizeBalanceRechargeMultiplier(pcParseFloat(raw, defaultBalanceRechargeMultiplier))
 	}
-	cfg.USDTRechargeFeeRate = cfg.RechargeFeeRate
 	if raw, ok := vals[SettingUSDTRechargeFeeRate]; ok {
 		cfg.USDTRechargeFeeRate = pcParseFloat(raw, defaultUSDTRechargeFeeRate)
 	}
-	cfg.USDTRechargeOrderTimeoutMin = defaultUSDTRechargeOrderTimeoutMin
 	if raw, ok := vals[SettingUSDTRechargeOrderTimeoutMin]; ok {
 		cfg.USDTRechargeOrderTimeoutMin = pcParseInt(raw, defaultUSDTRechargeOrderTimeoutMin)
-	}
-	cfg.USDTRechargeMaxPendingOrders = cfg.MaxPendingOrders
-	if cfg.USDTRechargeMaxPendingOrders <= 0 {
-		cfg.USDTRechargeMaxPendingOrders = defaultUSDTRechargeMaxPendingOrders
 	}
 	if raw, ok := vals[SettingUSDTRechargeMaxPendingOrders]; ok {
 		cfg.USDTRechargeMaxPendingOrders = pcParseInt(raw, defaultUSDTRechargeMaxPendingOrders)
 	}
-	cfg.USDTRechargeBonusTiers = cfg.RechargeBonusTiers
 	if raw, ok := vals[SettingUSDTRechargeBonusTiers]; ok {
 		cfg.USDTRechargeBonusTiers = parseRechargeBonusTiers(raw)
 	}
-	cfg.USDTRechargeBonusMode = cfg.RechargeBonusMode
 	if raw, ok := vals[SettingUSDTRechargeBonusMode]; ok {
 		cfg.USDTRechargeBonusMode, _ = NormalizeRechargeBonusMode(raw)
 	}
-	cfg.USDTRechargeBonusNotice = cfg.RechargeBonusNotice
 	if raw, ok := vals[SettingUSDTRechargeBonusNotice]; ok {
 		cfg.USDTRechargeBonusNotice = raw
 	}
-	cfg.USDTRechargeHelpImageURL = cfg.HelpImageURL
 	if raw, ok := vals[SettingUSDTRechargeHelpImageURL]; ok {
 		cfg.USDTRechargeHelpImageURL = raw
 	}
-	cfg.USDTRechargeHelpText = cfg.HelpText
 	if raw, ok := vals[SettingUSDTRechargeHelpText]; ok {
 		cfg.USDTRechargeHelpText = raw
 	}
+}
+
+// usdtRechargeConfigMaterialization returns the complete set of dedicated USDT
+// settings for the currently effective configuration, plus the migration marker.
+// Empty strings are intentional: the key being present (even with an empty
+// value) means "explicitly 0/unlimited/empty" after migration.
+func usdtRechargeConfigMaterialization(cfg *PaymentConfig) (map[string]string, error) {
+	tiers, err := encodeRechargeBonusTiers(cfg.USDTRechargeBonusTiers)
+	if err != nil {
+		return nil, err
+	}
+	mode := cfg.USDTRechargeBonusMode
+	if normalized, ok := NormalizeRechargeBonusMode(mode); ok {
+		mode = normalized
+	} else {
+		mode = RechargeBonusModeBonus
+	}
+	timeout := cfg.USDTRechargeOrderTimeoutMin
+	if timeout <= 0 {
+		timeout = defaultUSDTRechargeOrderTimeoutMin
+	}
+	maxPending := cfg.USDTRechargeMaxPendingOrders
+	if maxPending <= 0 {
+		maxPending = defaultUSDTRechargeMaxPendingOrders
+	}
+	multiplier := cfg.USDTRechargeBalanceMult
+	if multiplier <= 0 {
+		multiplier = defaultBalanceRechargeMultiplier
+	}
+	return map[string]string{
+		SettingUSDTRechargeConfigVersion:    usdtRechargeConfigVersionCurrent,
+		SettingUSDTRechargeMinAmount:        strconv.FormatFloat(cfg.USDTRechargeMinAmount, 'f', 2, 64),
+		SettingUSDTRechargeMaxAmount:        strconv.FormatFloat(cfg.USDTRechargeMaxAmount, 'f', 2, 64),
+		SettingUSDTRechargeDailyLimit:       strconv.FormatFloat(cfg.USDTRechargeDailyLimit, 'f', 2, 64),
+		SettingUSDTRechargeOrderTimeoutMin:  strconv.Itoa(timeout),
+		SettingUSDTRechargeMaxPendingOrders: strconv.Itoa(maxPending),
+		SettingUSDTRechargeBalanceMult:      strconv.FormatFloat(multiplier, 'f', -1, 64),
+		SettingUSDTRechargeFeeRate:          strconv.FormatFloat(cfg.USDTRechargeFeeRate, 'f', 2, 64),
+		SettingUSDTRechargeBonusTiers:       tiers,
+		SettingUSDTRechargeBonusMode:        mode,
+		SettingUSDTRechargeBonusNotice:      cfg.USDTRechargeBonusNotice,
+		SettingUSDTRechargeHelpImageURL:     cfg.USDTRechargeHelpImageURL,
+		SettingUSDTRechargeHelpText:         cfg.USDTRechargeHelpText,
+	}, nil
 }
 
 func pcEnvBoolOverride(key string, fallback bool) bool {
@@ -469,6 +554,15 @@ func (s *PaymentConfigService) getStripePublishableKey(ctx context.Context) stri
 // nil-check before serialisation — this is inherent to patch-style update patterns
 // and cannot be meaningfully decomposed without introducing unnecessary abstraction.
 func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req UpdatePaymentConfigRequest) error {
+	// Materialize the one-time USDT migration before validating a partial update,
+	// so bonus cross-field checks always use the effective final configuration.
+	current, err := s.GetPaymentConfig(ctx)
+	if err != nil {
+		return err
+	}
+	if err := validateRechargeLimitUpdate(req, current); err != nil {
+		return err
+	}
 	if req.BalanceRechargeMultiplier != nil {
 		v := *req.BalanceRechargeMultiplier
 		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
@@ -491,8 +585,7 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate must be between 0 and 100")
 		}
-		// Enforce max 2 decimal places
-		if math.Round(v*100) != v*100 {
+		if rechargeFeeRateHasExcessPrecision(v) {
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
 		}
 	}
@@ -510,7 +603,7 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
 			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_FEE_RATE", "USDT recharge fee rate must be between 0 and 100")
 		}
-		if math.Round(v*100) != v*100 {
+		if rechargeFeeRateHasExcessPrecision(v) {
 			return infraerrors.BadRequest("INVALID_USDT_RECHARGE_FEE_RATE", "USDT recharge fee rate allows at most 2 decimal places")
 		}
 	}
@@ -674,6 +767,75 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 		m[SettingPaymentVisibleMethodWxpayEnabled] = formatBoolOrEmpty(req.VisibleMethodWxpayEnabled)
 	}
 	return s.settingRepo.SetMultiple(ctx, m)
+}
+
+// rechargeFeeRateHasExcessPrecision reports whether a percent value has more
+// than two decimal places. Use decimal parsing (not v*100 float comparison) so
+// valid values such as 0.29%, 1.10%, 1.15% and 2.30% are accepted.
+func rechargeFeeRateHasExcessPrecision(v float64) bool {
+	d := decimal.NewFromFloat(v)
+	return !d.Equal(d.Round(2))
+}
+
+// validateRechargeLimitUpdate rejects negative limits and impossible ranges
+// before any settings are written. Both regular and standalone USDT limits are
+// checked independently; a zero max means unlimited.
+func validateRechargeLimitUpdate(req UpdatePaymentConfigRequest, current *PaymentConfig) error {
+	checkLimit := func(v *float64, reason, message string) error {
+		if v == nil {
+			return nil
+		}
+		if math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 {
+			return infraerrors.BadRequest(reason, message)
+		}
+		return nil
+	}
+	if err := checkLimit(req.MinAmount, "INVALID_RECHARGE_MIN_AMOUNT", "recharge min amount must be a non-negative number"); err != nil {
+		return err
+	}
+	if err := checkLimit(req.MaxAmount, "INVALID_RECHARGE_MAX_AMOUNT", "recharge max amount must be a non-negative number"); err != nil {
+		return err
+	}
+	if err := checkLimit(req.DailyLimit, "INVALID_RECHARGE_DAILY_LIMIT", "recharge daily limit must be a non-negative number"); err != nil {
+		return err
+	}
+	if err := checkLimit(req.USDTRechargeMinAmount, "INVALID_USDT_RECHARGE_MIN_AMOUNT", "USDT recharge min amount must be a non-negative number"); err != nil {
+		return err
+	}
+	if err := checkLimit(req.USDTRechargeMaxAmount, "INVALID_USDT_RECHARGE_MAX_AMOUNT", "USDT recharge max amount must be a non-negative number"); err != nil {
+		return err
+	}
+	if err := checkLimit(req.USDTRechargeDailyLimit, "INVALID_USDT_RECHARGE_DAILY_LIMIT", "USDT recharge daily limit must be a non-negative number"); err != nil {
+		return err
+	}
+	if req.USDTRechargeOrderTimeoutMin != nil && *req.USDTRechargeOrderTimeoutMin <= 0 {
+		return infraerrors.BadRequest("INVALID_USDT_RECHARGE_ORDER_TIMEOUT", "USDT recharge order timeout must be greater than 0 minutes")
+	}
+	if req.USDTRechargeMaxPendingOrders != nil && *req.USDTRechargeMaxPendingOrders <= 0 {
+		return infraerrors.BadRequest("INVALID_USDT_RECHARGE_MAX_PENDING_ORDERS", "USDT recharge max pending orders must be greater than 0")
+	}
+
+	regularMin, regularMax := current.MinAmount, current.MaxAmount
+	if req.MinAmount != nil {
+		regularMin = *req.MinAmount
+	}
+	if req.MaxAmount != nil {
+		regularMax = *req.MaxAmount
+	}
+	if regularMax > 0 && regularMax < regularMin {
+		return infraerrors.BadRequest("INVALID_RECHARGE_AMOUNT_RANGE", "recharge max amount must be 0 (unlimited) or greater than or equal to min amount")
+	}
+	usdtMin, usdtMax := current.USDTRechargeMinAmount, current.USDTRechargeMaxAmount
+	if req.USDTRechargeMinAmount != nil {
+		usdtMin = *req.USDTRechargeMinAmount
+	}
+	if req.USDTRechargeMaxAmount != nil {
+		usdtMax = *req.USDTRechargeMaxAmount
+	}
+	if usdtMax > 0 && usdtMax < usdtMin {
+		return infraerrors.BadRequest("INVALID_USDT_RECHARGE_AMOUNT_RANGE", "USDT recharge max amount must be 0 (unlimited) or greater than or equal to min amount")
+	}
+	return nil
 }
 
 func formatBoolOrEmpty(v *bool) string {

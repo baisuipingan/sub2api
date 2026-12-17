@@ -214,7 +214,8 @@ func TestUpdatePaymentConfigRechargeBonus(t *testing.T) {
 		bad := []RechargeBonusTier{{MinAmount: 100, BonusPercent: 20}, {MinAmount: 100, BonusPercent: 30}}
 		err := svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{RechargeBonusTiers: &bad})
 		require.Error(t, err)
-		require.Nil(t, repo.updates)
+		require.NotContains(t, repo.updates, SettingRechargeBonusTiers)
+		require.NotContains(t, repo.updates, SettingRechargeBonusMode)
 	})
 }
 
@@ -323,7 +324,7 @@ func TestUpdatePaymentConfigRechargeBonusMode(t *testing.T) {
 		svc := &PaymentConfigService{settingRepo: repo}
 		mode := "cashback"
 		require.Error(t, svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{RechargeBonusMode: &mode}))
-		require.Nil(t, repo.updates)
+		require.NotContains(t, repo.updates, SettingRechargeBonusMode)
 	})
 
 	t.Run("switching to discount with stored tiers at 100 percent is rejected", func(t *testing.T) {
@@ -333,7 +334,7 @@ func TestUpdatePaymentConfigRechargeBonusMode(t *testing.T) {
 		svc := &PaymentConfigService{settingRepo: repo}
 		mode := "discount"
 		require.Error(t, svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{RechargeBonusMode: &mode}))
-		require.Nil(t, repo.updates)
+		require.NotContains(t, repo.updates, SettingRechargeBonusMode)
 	})
 
 	t.Run("saving tiers at 100 percent while stored mode is discount is rejected", func(t *testing.T) {
@@ -341,7 +342,7 @@ func TestUpdatePaymentConfigRechargeBonusMode(t *testing.T) {
 		svc := &PaymentConfigService{settingRepo: repo}
 		tiers := []RechargeBonusTier{{MinAmount: 100, BonusPercent: 100}}
 		require.Error(t, svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{RechargeBonusTiers: &tiers}))
-		require.Nil(t, repo.updates)
+		require.NotContains(t, repo.updates, SettingRechargeBonusTiers)
 		// 同样的档位在赠金模式下合法
 		repo.values[SettingRechargeBonusMode] = "bonus"
 		require.NoError(t, svc.UpdatePaymentConfig(ctx, UpdatePaymentConfigRequest{RechargeBonusTiers: &tiers}))

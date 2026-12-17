@@ -99,12 +99,18 @@ const PaymentStatusPanelStub = defineComponent({
 })
 
 function configFixture(overrides: Partial<USDTRechargeConfig> = {}): USDTRechargeConfig {
+  const min = overrides.min_amount ?? 10
+  const max = overrides.max_amount ?? 5000
   return {
     enabled: true,
     available: true,
     visible_locales: ['en'],
-    min_amount: 10,
-    max_amount: 5000,
+    min_amount: min,
+    max_amount: max,
+    site_min_amount: overrides.site_min_amount ?? min,
+    site_max_amount: overrides.site_max_amount ?? max,
+    channel_min_amount: overrides.channel_min_amount ?? 0,
+    channel_max_amount: overrides.channel_max_amount ?? 0,
     daily_limit: 50000,
     order_timeout_minutes: 30,
     balance_recharge_multiplier: 7.2,
@@ -296,10 +302,11 @@ describe('USDTRechargeView', () => {
     })
   })
 
-  it('applies discount tiers to the payable base and validates against configured limits', async () => {
+  it('validates raw input against site limits and the discounted payable amount against channel limits', async () => {
     getUSDTRechargeConfig.mockResolvedValue({
       data: configFixture({
         min_amount: 60,
+        max_amount: 100,
         balance_recharge_multiplier: 7,
         recharge_bonus_tiers: [{ min_amount: 100, bonus_percent: 50 }],
         recharge_bonus_mode: 'discount',
@@ -307,13 +314,60 @@ describe('USDTRechargeView', () => {
     })
     const wrapper = await mountView()
 
-    // 100 CNY with 50% off -> pay base 50, below the 60 minimum.
+    // Input 100 is within the site range 60-100 even though the discounted
+    // payable amount is 50. With no channel limit it must be submittable.
     await setAmount(wrapper, 100)
     expect(wrapper.get('[data-testid="usdt-recharge-discount-row"]').text()).toContain(formatPaymentAmount(50, 'CNY', 'en'))
-    expect(translate).toHaveBeenCalledWith('payment.amountTooLow', {
+    expect(wrapper.find('[data-testid="usdt-recharge-amount-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="usdt-recharge-submit"]').attributes('disabled')).toBeUndefined()
+
+    // Input 120 exceeds the site maximum -> the page blocks it before submit,
+    // matching backend input validation.
+    await setAmount(wrapper, 120)
+    expect(translate).toHaveBeenCalledWith('payment.amountTooHigh', {
+      max: formatPaymentAmount(100, 'CNY', 'en'),
+    })
+    expect(wrapper.get('[data-testid="usdt-recharge-submit"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('validates the final payable amount against channel limits separately', async () => {
+    getUSDTRechargeConfig.mockResolvedValue({
+      data: configFixture({
+        min_amount: 60,
+        channel_min_amount: 60,
+        channel_max_amount: 200,
+        balance_recharge_multiplier: 7,
+        recharge_bonus_tiers: [{ min_amount: 100, bonus_percent: 50 }],
+        recharge_bonus_mode: 'discount',
+      }),
+    })
+    const wrapper = await mountView()
+
+    // Site input 100 is valid; final payable 50 is below channel min 60.
+    await setAmount(wrapper, 100)
+    expect(translate).toHaveBeenCalledWith('usdtRecharge.channelAmountTooLow', {
       min: formatPaymentAmount(60, 'CNY', 'en'),
     })
     expect(wrapper.get('[data-testid="usdt-recharge-submit"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('rounds the fee up in minor units exactly like the backend quote (11 USD at 5% = 11.55)', async () => {
+    getUSDTRechargeConfig.mockResolvedValue({
+      data: configFixture({
+        currency: 'USD',
+        balance_recharge_multiplier: 1,
+        recharge_fee_rate: 5,
+      }),
+    })
+    const wrapper = await mountView()
+    await setAmount(wrapper, 11)
+
+    expect(wrapper.get('[data-testid="usdt-recharge-fee-row"]').text()).toContain(
+      formatPaymentAmount(0.55, 'USD', 'en'),
+    )
+    expect(wrapper.get('[data-testid="usdt-recharge-actual-pay-row"]').text()).toContain(
+      formatPaymentAmount(11.55, 'USD', 'en'),
+    )
   })
 
   it('creates a dedicated USDT order, opens the GM Pay cashier and tracks it with PaymentStatusPanel', async () => {

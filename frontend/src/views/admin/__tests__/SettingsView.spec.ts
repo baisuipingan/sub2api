@@ -272,6 +272,8 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.defaults.platformQuotaNotice": "月限额为 30 天滚动窗口，非自然月",
     "admin.settings.authSourceDefaults.platformQuotasOverride": "平台限额覆盖",
     "admin.settings.authSourceDefaults.platformQuotasOverrideHint": "留空的字段继承「系统默认平台限额」；填 0 表示禁止该窗口使用。",
+    "admin.settings.payment.usdtRecharge.multiplierPreview": "预览：1 {currency} = {usd} USD",
+    "admin.settings.payment.usdtRecharge.multiplierPreviewGeneric": "预览：1 单位订单币种 = {usd} USD",
   };
   return {
     ...actual,
@@ -1994,6 +1996,74 @@ describe("admin SettingsView payment visible method controls", () => {
         payment_usdt_recharge_order_timeout_minutes: 10,
       }),
     );
+  });
+
+  it("blocks negative or inverted payment limits before submitting", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled: true,
+      payment_usdt_recharge_enabled: true,
+      payment_usdt_recharge_min_amount: 50,
+      payment_usdt_recharge_max_amount: 10,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.payment.limitRangeInvalid");
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    showError.mockReset();
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled: false,
+      payment_usdt_recharge_enabled: true,
+      payment_usdt_recharge_daily_limit: -1,
+    });
+    const negativeWrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(negativeWrapper);
+    await negativeWrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.payment.limitNegative");
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the actual GM Pay currency in the USDT multiplier hint and preview", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_enabled: false,
+      payment_usdt_recharge_enabled: true,
+      payment_usdt_recharge_locales: ["en"],
+      payment_usdt_recharge_balance_multiplier: 1,
+    });
+    getProviders.mockResolvedValue({
+      data: [
+        {
+          id: 7,
+          provider_key: "gmpay",
+          name: "GM Pay USD",
+          config: { currency: "USD" },
+          supported_types: ["usdt"],
+          enabled: true,
+          payment_mode: "",
+          refund_enabled: false,
+          allow_user_refund: false,
+          limits: "",
+          sort_order: 0,
+        },
+      ],
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("预览：1 USD = 1.00 USD");
+    expect(text).not.toContain("预览：1 CNY = 1.00 USD");
   });
 });
 

@@ -1077,7 +1077,7 @@ const form = reactive<SettingsForm>({
   payment_recharge_bonus_notice: "",
   payment_usdt_recharge_enabled: false,
   payment_usdt_recharge_locales: ["en"],
-  payment_usdt_recharge_min_amount: 1,
+  payment_usdt_recharge_min_amount: 0,
   payment_usdt_recharge_max_amount: 0,
   payment_usdt_recharge_daily_limit: 0,
   payment_usdt_recharge_order_timeout_minutes: 10,
@@ -2793,12 +2793,51 @@ const siteBillingModeHint = computed(() =>
   t(`admin.settings.features.siteBillingMode.hints.${SITE_BILLING_MODE_I18N_KEYS[siteBillingMode.value]}`),
 );
 
+function validatePaymentLimitsForSave(): string {
+  const sets = [
+    {
+      min: Number(form.payment_min_amount) || 0,
+      max: Number(form.payment_max_amount) || 0,
+      daily: Number(form.payment_daily_limit) || 0,
+      timeout: Number(form.payment_order_timeout_minutes),
+      pending: Number(form.payment_max_pending_orders),
+    },
+    {
+      min: Number(form.payment_usdt_recharge_min_amount) || 0,
+      max: Number(form.payment_usdt_recharge_max_amount) || 0,
+      daily: Number(form.payment_usdt_recharge_daily_limit) || 0,
+      timeout: Number(form.payment_usdt_recharge_order_timeout_minutes),
+      pending: Number(form.payment_usdt_recharge_max_pending_orders),
+    },
+  ];
+  for (const item of sets) {
+    if (item.min < 0 || item.max < 0 || item.daily < 0) {
+      return t("admin.settings.payment.limitNegative");
+    }
+    if (item.max > 0 && item.max < item.min) {
+      return t("admin.settings.payment.limitRangeInvalid");
+    }
+    if (!Number.isInteger(item.timeout) || item.timeout <= 0) {
+      return t("admin.settings.payment.orderTimeoutInvalid");
+    }
+    if (!Number.isInteger(item.pending) || item.pending <= 0) {
+      return t("admin.settings.payment.maxPendingInvalid");
+    }
+  }
+  return "";
+}
+
 async function saveSettings() {
   saving.value = true;
   try {
     const rechargeURL = form.recharge_custom_url?.trim() || "";
     if ((form.recharge_link_mode === "custom" || rechargeURL) && !parseRechargeTarget(rechargeURL)) {
       appStore.showError(t("admin.settings.site.rechargeCustomUrlInvalid"));
+      return;
+    }
+    const paymentLimitsError = validatePaymentLimitsForSave();
+    if (paymentLimitsError) {
+      appStore.showError(paymentLimitsError);
       return;
     }
 

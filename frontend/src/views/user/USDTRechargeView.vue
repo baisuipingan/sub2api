@@ -221,6 +221,7 @@ import {
 } from '@/utils/rechargeBonus'
 import {
   DEFAULT_PAYMENT_CURRENCY,
+  calculateRechargePayAmount,
   formatPaymentAmount,
   normalizePaymentCurrency,
 } from '@/components/payment/currency'
@@ -273,8 +274,19 @@ const localeCode = computed(() => {
 
 const selectedCurrency = computed(() => normalizePaymentCurrency(config.value?.currency || DEFAULT_PAYMENT_CURRENCY))
 const validAmount = computed(() => amount.value ?? 0)
+// Effective display range is used for quick amounts/placeholders.
 const minAmount = computed(() => normalizeNonNegative(config.value?.min_amount))
 const maxAmount = computed(() => normalizeNonNegative(config.value?.max_amount))
+// Site input bounds validate the entered amount; channel bounds validate the
+// final payable amount (after discount + fee), matching the backend checks.
+const siteMinAmount = computed(() =>
+  normalizeNonNegative(config.value?.site_min_amount ?? config.value?.min_amount),
+)
+const siteMaxAmount = computed(() =>
+  normalizeNonNegative(config.value?.site_max_amount ?? config.value?.max_amount),
+)
+const channelMinAmount = computed(() => normalizeNonNegative(config.value?.channel_min_amount))
+const channelMaxAmount = computed(() => normalizeNonNegative(config.value?.channel_max_amount))
 const balanceRechargeMultiplier = computed(() => {
   const multiplier = Number(config.value?.balance_recharge_multiplier ?? 1)
   return Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1
@@ -309,26 +321,34 @@ const discountAmount = computed(() => roundPaymentAmount(validAmount.value - pay
 const creditedAmount = computed(() => bonusQuote.value.credited)
 const showBonusRow = computed(() => bonusQuote.value.mode !== 'discount' && bonusQuote.value.bonus > 0)
 const showCreditedBalance = computed(() => balanceRechargeMultiplier.value !== 1 || bonusQuote.value.percent > 0)
-const feeAmount = computed(() =>
-  feeRate.value > 0 && payBaseAmount.value > 0
-    ? Math.ceil(((payBaseAmount.value * feeRate.value) / 100) * 100) / 100
-    : 0,
+const payAmountQuote = computed(() =>
+  calculateRechargePayAmount(payBaseAmount.value, feeRate.value, selectedCurrency.value),
 )
-const totalAmount = computed(() =>
-  feeRate.value > 0 && payBaseAmount.value > 0
-    ? Math.round((payBaseAmount.value + feeAmount.value) * 100) / 100
-    : payBaseAmount.value,
-)
+const feeAmount = computed(() => payAmountQuote.value.feeAmount)
+const totalAmount = computed(() => payAmountQuote.value.totalAmount)
 const showActualPay = computed(() => feeRate.value > 0 || discountAmount.value > 0)
 
 const amountError = computed(() => {
   if (validAmount.value <= 0) return ''
   if (payBaseAmount.value <= 0) return t('payment.amountNoMethod')
-  if (minAmount.value > 0 && payBaseAmount.value < minAmount.value) {
-    return t('payment.amountTooLow', { min: formatSelectedPaymentAmount(minAmount.value) })
+  // 1) Site input amount bounds (raw amount entered by the user).
+  if (siteMinAmount.value > 0 && validAmount.value < siteMinAmount.value) {
+    return t('payment.amountTooLow', { min: formatSelectedPaymentAmount(siteMinAmount.value) })
   }
-  if (maxAmount.value > 0 && payBaseAmount.value > maxAmount.value) {
-    return t('payment.amountTooHigh', { max: formatSelectedPaymentAmount(maxAmount.value) })
+  if (siteMaxAmount.value > 0 && validAmount.value > siteMaxAmount.value) {
+    return t('payment.amountTooHigh', { max: formatSelectedPaymentAmount(siteMaxAmount.value) })
+  }
+  // 2) GM Pay channel limits apply to the final payable amount (after discount
+  //    and fee), matching the backend load-balancer filter.
+  if (channelMinAmount.value > 0 && totalAmount.value < channelMinAmount.value) {
+    return t('usdtRecharge.channelAmountTooLow', {
+      min: formatSelectedPaymentAmount(channelMinAmount.value),
+    })
+  }
+  if (channelMaxAmount.value > 0 && totalAmount.value > channelMaxAmount.value) {
+    return t('usdtRecharge.channelAmountTooHigh', {
+      max: formatSelectedPaymentAmount(channelMaxAmount.value),
+    })
   }
   return ''
 })

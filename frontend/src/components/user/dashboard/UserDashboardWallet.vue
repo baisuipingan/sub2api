@@ -93,11 +93,19 @@ const props = withDefaults(defineProps<{
   previewMode: false,
 })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPublicSettings))
+function currentLocaleCode(): string {
+  const raw = locale as unknown
+  if (typeof raw === 'string') return raw
+  if (raw && typeof raw === 'object' && 'value' in raw) {
+    return String((raw as { value?: string }).value || '')
+  }
+  return ''
+}
+const rechargeTarget = computed(() => resolveRechargeTarget(appStore.cachedPublicSettings, currentLocaleCode()))
 const canUseWorkbench = inject(personalWorkbenchAccessKey, ref(false))
 
 const flipped = ref(false)

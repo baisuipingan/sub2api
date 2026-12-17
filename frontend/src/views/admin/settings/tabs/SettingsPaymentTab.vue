@@ -625,6 +625,9 @@
                   <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
                     {{ t("admin.settings.payment.usdtRecharge.paramsHint") }}
                   </p>
+                  <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">
+                    {{ t("admin.settings.payment.usdtRecharge.limitsScopeHint") }}
+                  </p>
                 </div>
 
                 <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -693,15 +696,28 @@
                       "
                     />
                     <p class="mt-0.5 text-xs text-gray-400">
-                      {{ t("admin.settings.payment.balanceRechargeMultiplierHint") }}
+                      {{
+                        usdtRechargeCurrency
+                          ? t("admin.settings.payment.usdtRecharge.multiplierHint", {
+                              currency: usdtRechargeCurrency,
+                            })
+                          : t("admin.settings.payment.usdtRecharge.multiplierHintGeneric")
+                      }}
                     </p>
                     <p class="mt-1 text-xs font-medium text-primary-600 dark:text-primary-400">
                       {{
-                        t("admin.settings.payment.balanceRechargePreview", {
-                          usd: formatBalanceRechargeMultiplier(
-                            Number(form.payment_usdt_recharge_balance_multiplier) || 1,
-                          ),
-                        })
+                        usdtRechargeCurrency
+                          ? t("admin.settings.payment.usdtRecharge.multiplierPreview", {
+                              currency: usdtRechargeCurrency,
+                              usd: formatBalanceRechargeMultiplier(
+                                Number(form.payment_usdt_recharge_balance_multiplier) || 1,
+                              ),
+                            })
+                          : t("admin.settings.payment.usdtRecharge.multiplierPreviewGeneric", {
+                              usd: formatBalanceRechargeMultiplier(
+                                Number(form.payment_usdt_recharge_balance_multiplier) || 1,
+                              ),
+                            })
                       }}
                     </p>
                   </div>
@@ -839,12 +855,15 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import Toggle from "@/components/common/Toggle.vue";
 import Select from "@/components/common/Select.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import RechargeBonusTierEditor from "@/components/admin/settings/RechargeBonusTierEditor.vue";
+import { normalizePaymentCurrency } from "@/components/payment/currency";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
+import type { ProviderInstance } from "@/types/payment";
 import { useSettingsContext } from "../settingsContext";
 
 const {
@@ -874,4 +893,20 @@ const {
   usdtRechargeLocaleOptions,
   usdtRechargeLocales,
 } = useSettingsContext();
+
+// Display the multiplier unit in the actual enabled GM Pay provider currency
+// (USD or CNY). If there is no single unambiguous enabled GM Pay currency,
+// fall back to a generic "unit of the order currency" wording.
+const usdtRechargeCurrency = computed(() => {
+  const enabled = ((providers.value || []) as ProviderInstance[]).filter((p: ProviderInstance) => {
+    if (p.provider_key !== "gmpay" || !p.enabled) return false;
+    const supported = Array.isArray(p.supported_types) ? p.supported_types : [];
+    return supported.some((type: string) => String(type).trim().toLowerCase() === "usdt");
+  });
+  if (enabled.length === 0) return "";
+  const currencies = new Set(
+    enabled.map((p: ProviderInstance) => normalizePaymentCurrency(p.config?.currency || "CNY")),
+  );
+  return currencies.size === 1 ? Array.from(currencies)[0] : "";
+});
 </script>
