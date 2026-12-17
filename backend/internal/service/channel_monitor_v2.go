@@ -11,7 +11,7 @@ import (
 
 const (
 	ChannelMonitorV2OtherModel      = "__other__"
-	ChannelMonitorV2TaxonomyVersion = 1
+	ChannelMonitorV2TaxonomyVersion = 2
 )
 
 var (
@@ -37,6 +37,7 @@ type ChannelMonitorV2PlatformConfig struct {
 }
 
 type ChannelMonitorV2Config struct {
+	Incidents              *IncidentPolicy                  `json:"incident_policy,omitempty"`
 	Version                int                              `json:"version"`
 	Enabled                bool                             `json:"enabled"`
 	RefreshIntervalSeconds int                              `json:"refresh_interval_seconds"`
@@ -61,6 +62,8 @@ var ChannelMonitorV2ErrorCategories = []string{
 	"model_unsupported",
 	"group_access",
 	"quota_or_balance",
+	"upstream_balance",
+	"upstream_auth",
 	"account_pool_unavailable",
 	"rate_or_capacity",
 	"timeout",
@@ -377,6 +380,9 @@ func ChannelMonitorV2BootstrapProgress(now, coveredFrom time.Time, hasData bool)
 }
 
 type ChannelMonitorV2Service struct {
+	worker   *incidentWorker
+	keys     incidentKeyStore
+	ops      *OpsService
 	repo     ChannelMonitorV2Repository
 	settings channelMonitorRuntimeReader
 	now      func() time.Time
@@ -435,6 +441,9 @@ func (s *ChannelMonitorV2Service) getEnabledConfig(ctx context.Context) (*Channe
 
 func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelMonitorV2Config, expectedVersion int, actorID int64) (*ChannelMonitorV2Config, error) {
 	if err := normalizeChannelMonitorV2Config(&cfg); err != nil {
+		return nil, err
+	}
+	if err := s.validateBindings(ctx, cfg, actorID); err != nil {
 		return nil, err
 	}
 	cfg.UpdatedBy = &actorID
@@ -633,6 +642,7 @@ func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
 		return
 	}
 	cfg.GroupIDs = nil
+	cfg.Incidents = nil
 	cfg.IgnoredErrorCategories = nil
 	cfg.UpdatedBy = nil
 	for i := range cfg.Platforms {
@@ -758,8 +768,11 @@ func channelMonitorV2TopUsersWithSelf(items []ChannelMonitorV2UserRow, selfIndex
 }
 
 func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
+	if err := cfg.Incidents.normalize(); err != nil {
+		return err
+	}
 	if cfg.RefreshIntervalSeconds == 0 {
-		cfg.RefreshIntervalSeconds = 300
+		cfg.RefreshIntervalSeconds = 60
 	}
 	if cfg.RefreshIntervalSeconds != 60 && cfg.RefreshIntervalSeconds != 300 {
 		return fmt.Errorf("%w: refresh_interval_seconds must be 60 or 300", ErrChannelMonitorV2InvalidConfig)

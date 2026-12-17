@@ -100,6 +100,7 @@ export interface MonitorCoverage {
 }
 
 export interface MonitorConfig {
+  incident_policy?: IncidentPolicy
   version: number
   enabled: boolean
   refresh_interval_seconds: 60 | 300
@@ -131,6 +132,8 @@ export const MONITOR_ERROR_CATEGORIES = [
   'model_unsupported',
   'group_access',
   'quota_or_balance',
+  'upstream_balance',
+  'upstream_auth',
   'account_pool_unavailable',
   'rate_or_capacity',
   'timeout',
@@ -269,4 +272,69 @@ export async function getConfig() {
 export async function updateConfig(config: MonitorConfig) {
   const { data } = await apiClient.put<MonitorConfig>('/admin/channel-monitor-v2/config', config)
   return data
+}
+
+export type IncidentStatus = 'clear' | 'degraded' | 'partial' | 'down' | 'pending' | 'recovering' | 'recovered' | 'stale'
+export interface IncidentPolicy {
+  email: boolean
+  recovery_email: boolean
+  reminder_minutes: number
+  auto_probe: boolean
+  daily_limit: number
+  bindings: Array<{ group_id: number; key_id: number; models: string[] }>
+}
+export interface ProbeOptions {
+  keys: Array<{ id: number; name: string; group_id: number; group_name: string }>
+  ops_enabled: boolean
+  recipient_count: number
+  recovery_enabled: boolean
+}
+export interface IncidentDiagnostics {
+  probe_key_id?: number
+  ok: number
+  failed: number
+  excluded: number
+  uncertain: number
+  incident_id?: number
+  started_at?: string
+  failed_at?: string
+  last_success?: string
+  resolved_at?: string
+  cause?: string
+  last_probe?: string
+  probe_result?: string
+  probe_count: number
+  last_mail?: string
+}
+export interface IncidentRow {
+  platform: string
+  group_id: number
+  group_name: string
+  model: string
+  inherited?: boolean
+  status: IncidentStatus
+  slots: IncidentStatus[]
+  diagnostics?: IncidentDiagnostics
+}
+export interface IncidentReport {
+  data_through: string | null
+  delayed: boolean
+  start: string
+  bucket_seconds: number
+  refresh_interval_seconds: number
+  items: IncidentRow[]
+}
+export async function getAvailability(filter: MonitorFilter, admin = false, signal?: AbortSignal) {
+  const { data } = await apiClient.get<IncidentReport>(`${base(admin)}/status`, requestConfig(filter, signal))
+  return data
+}
+export async function getProbeOptions(signal?: AbortSignal) {
+  const { data } = await apiClient.get<ProbeOptions>(`${base(true)}/probe-keys`, { signal })
+  return data
+}
+export async function verifyIncident(id: number, keyId: number) {
+  const { data } = await apiClient.post<{ result: string }>(
+    `${base(true)}/incidents/${id}/verify`, { key_id: keyId }, { timeout: 40000 },
+  )
+  return data.result
 }

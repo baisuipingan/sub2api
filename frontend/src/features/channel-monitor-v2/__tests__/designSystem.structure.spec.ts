@@ -50,11 +50,13 @@ describe('channel-monitor-v2 design system structure', () => {
     expect(src).not.toContain('bar-quiet')
     expect(src).not.toContain('krill-bar-tooltip')
     expect(src).not.toContain(':global(.dark)')
-    expect(src).toContain('bar-healthy')
-    expect(src).toContain('bar-warning')
-    expect(src).toContain('bar-critical')
     expect(src).toContain('ProviderIcon')
-    expect(src).toContain("'platform_group_model'")
+    expect(src).toContain('getAvailability')
+    expect(src).not.toContain('fallbackMatrix1w')
+    const history = read('features/channel-monitor-v2/IncidentHistory.vue')
+    for (const state of ['clear', 'degraded', 'down', 'stale', 'pending', 'recovering']) {
+      expect(history).toContain(`data-state='${state}'`)
+    }
   })
 
   it('monitor & layout views do not use :global(.dark) in scoped styles', () => {

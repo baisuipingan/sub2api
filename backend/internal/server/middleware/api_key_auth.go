@@ -122,6 +122,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 
+		if service.MonitorProbeBindingChanged(c.Request.Context(), apiKey) {
+			AbortWithError(c, http.StatusConflict, "MONITOR_ROUTE_CHANGED", "Monitoring group changed")
+			return
+		}
 		if workbenchAPIKeyOutsideBridge(c, apiKey) {
 			recordInvalidAuthFailure(c, apiKeyService)
 			MarkIngressRejected(c, IngressRejectInvalidAPIKey)

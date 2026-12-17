@@ -904,6 +904,7 @@ func registerChannelMonitorV2Routes(admin *gin.RouterGroup, h *handler.Handlers,
 		config.Use(featureGuard)
 		{
 			config.GET("/config", h.ChannelMonitorV2.GetConfig)
+			config.GET("/probe-keys", h.ChannelMonitorV2.ProbeOptions)
 			config.PUT("/config", h.ChannelMonitorV2.UpdateConfig)
 		}
 		reads := monitor.Group("")
@@ -913,6 +914,8 @@ func registerChannelMonitorV2Routes(admin *gin.RouterGroup, h *handler.Handlers,
 			reads.GET("/snapshot", h.ChannelMonitorV2.AdminSnapshot)
 			reads.GET("/models", h.ChannelMonitorV2.AdminModels)
 			reads.GET("/matrix", h.ChannelMonitorV2.AdminMatrix)
+			reads.GET("/status", h.ChannelMonitorV2.AdminAvailability)
+			reads.POST("/incidents/:id/verify", h.ChannelMonitorV2.VerifyIncident)
 			reads.GET("/errors", h.ChannelMonitorV2.Errors)
 			reads.GET("/users", h.ChannelMonitorV2.AdminUsers)
 		}

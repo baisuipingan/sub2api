@@ -42,6 +42,7 @@ type channelMonitorRuntimeSubscriber interface {
 }
 
 type ChannelMonitorV2Aggregator struct {
+	worker     *incidentWorker
 	repo       ChannelMonitorV2Repository
 	db         *sql.DB
 	settings   channelMonitorRuntimeReader
@@ -251,6 +252,7 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 			return
 		}
 		s.recordBackfillSuccess(start, time.Since(started), now)
+		s.evaluateIncidents(ctx, parent, now)
 		return
 	}
 
@@ -260,6 +262,11 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 		return
 	}
 
+	s.evaluateIncidents(ctx, parent, now)
+	// Healing a hole in recent observations takes priority over deep history.
+	if !cursor.After(now.Add(-7 * 24 * time.Hour)) {
+		s.fillIncidentGap(ctx, now)
+	}
 	// Phase 2: walk history backward at most one chunk per tick until retention max (90d).
 	// Product UI (30d) fills first; remaining 30–90d continues silently.
 	retentionCutoff := now.Add(-channelMonitorV2RetentionMax)
