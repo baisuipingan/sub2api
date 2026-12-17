@@ -119,6 +119,9 @@ const (
 	// The browser workbench needs the native DeepSeek Responses wire and cannot
 	// dispatch to an account configured for another upstream protocol.
 	OpenAIEndpointCapabilityWorkbenchDeepSeekResponses OpenAIEndpointCapability = "workbench_deepseek_responses"
+	// OpenAIEndpointCapabilityCodexVideoRead 要求直连 OpenAI OAuth 凭据（具备 chatgpt_account_id，
+	// 排除 API Key / PAT / Agent Identity / 透传 / 影子账号）用于服务端 video_read 桥接。
+	OpenAIEndpointCapabilityCodexVideoRead OpenAIEndpointCapability = "codex_video_read"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -2131,6 +2134,20 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 			a.Type == AccountTypeOAuth &&
 			!a.IsOpenAIPersonalAccessToken() &&
 			!a.IsOpenAIAgentIdentity()
+	case OpenAIEndpointCapabilityCodexVideoRead:
+		if a.Platform != PlatformOpenAI ||
+			a.Type != AccountTypeOAuth ||
+			a.IsOpenAIPersonalAccessToken() ||
+			a.IsOpenAIAgentIdentity() ||
+			a.IsOpenAIPassthroughEnabled() ||
+			a.IsShadow() ||
+			strings.TrimSpace(a.GetChatGPTAccountID()) == "" {
+			return false
+		}
+		if override := a.CodexVideoReadBridgeOverride(); override != nil && !*override {
+			return false
+		}
+		capability = OpenAIEndpointCapabilityChatCompletions
 	case OpenAIEndpointCapabilityResponses:
 		// Responses 支持状态由 accounts.extra 的自动探测标记决定，而非
 		// credentials 能力集。已探测确认不支持 /v1/responses 的 APIKey 上游

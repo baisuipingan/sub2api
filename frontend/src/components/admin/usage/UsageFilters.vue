@@ -80,13 +80,13 @@
         <!-- 3. 分组（最高频） -->
         <div class="min-w-0">
           <label class="input-label">{{ t('admin.usage.group') }}</label>
-          <Select v-model="filters.group_id" :options="groupOptions" searchable @change="emitChange" />
+          <Select v-model="filters.group_id" :aria-label="t('admin.usage.group')" :options="groupOptions" searchable @change="emitChange" />
         </div>
 
         <!-- 4. 模型（高频） -->
         <div class="min-w-0">
           <label class="input-label">{{ t('usage.model') }}</label>
-          <Select v-model="filters.model" :options="modelOptions" searchable @change="emitChange" />
+          <Select v-model="filters.model" :aria-label="t('usage.model')" :options="modelOptions" searchable @change="emitChange" />
         </div>
       </div>
 
@@ -174,7 +174,7 @@
         </div>
 
         <!-- Native compaction is independent of the transport request type. -->
-        <div v-if="mode !== 'errors'" class="min-w-0">
+        <div v-if="mode === 'usage' || mode === 'ranking'" class="min-w-0">
           <label class="input-label">{{ t('usage.compactionFilter') }}</label>
           <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="emitChange" />
         </div>
@@ -240,8 +240,9 @@ interface Props {
   /**
    * errors 模式:隐藏用量专属字段/按钮,显示错误类型+状态码(错误请求 tab 用)
    * ranking 模式:同 usage 但隐藏计费模式筛选与清理/导出按钮(用户排行 tab 用)
+   * cleanup 模式:只显示清理接口支持的筛选项(清理弹窗用)
    */
-  mode?: 'usage' | 'errors' | 'ranking'
+  mode?: 'usage' | 'errors' | 'ranking' | 'cleanup'
   /** 嵌入统一卡片内使用：去掉自身卡片外观 */
   flat?: boolean
 }
@@ -273,7 +274,7 @@ const activeAdvancedCount = computed(() => {
     if (f.status_code) count++
   } else {
     if (f.request_type != null && f.request_type !== '') count++
-    if (f.native_compaction_v2 === true) count++
+    if ((props.mode === 'usage' || props.mode === 'ranking') && f.native_compaction_v2 === true) count++
     if (f.billing_type != null && f.billing_type !== '') count++
     if (props.mode === 'usage') {
       if (f.billing_mode) count++
