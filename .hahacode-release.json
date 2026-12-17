@@ -1,5 +1,5 @@
 {
-  "upstream_version": "0.2.29",
+  "upstream_version": "0.2.30",
   "schema_epoch": 10,
   "database_rollback": "image-only"
 }
