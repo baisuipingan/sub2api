@@ -695,8 +695,19 @@ const feeAmount = computed(() => payAmountQuote.value.feeAmount)
 const totalAmount = computed(() => payAmountQuote.value.totalAmount)
 const showActualPay = computed(() => feeRate.value > 0 || discountAmount.value > 0)
 
+const configMinAmount = computed(() => Math.max(0, Number(checkout.value?.config_min_amount ?? 0) || 0))
+const configMaxAmount = computed(() => Math.max(0, Number(checkout.value?.config_max_amount ?? 0) || 0))
+
 const amountError = computed(() => {
   if (validAmount.value <= 0) return ''
+  // Admin-configured input bounds validate the raw amount entered, matching
+  // backend validateOrderInput (which checks the request amount, not payBase).
+  if (configMinAmount.value > 0 && validAmount.value < configMinAmount.value) {
+    return t('payment.amountTooLow', { min: formatSelectedPaymentAmount(configMinAmount.value) })
+  }
+  if (configMaxAmount.value > 0 && validAmount.value > configMaxAmount.value) {
+    return t('payment.amountTooHigh', { max: formatSelectedPaymentAmount(configMaxAmount.value) })
+  }
   // No method can handle this amount
   // Channel limits apply to the final payable amount (after discount and fee),
   // matching the backend load-balancer filter.

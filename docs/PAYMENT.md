@@ -142,11 +142,13 @@ Configure the following in Admin Dashboard **Settings → Payment Settings**:
 | **Product Name Suffix** | Suffix (e.g., "Credits") | - |
 | **Minimum Amount** | Minimum single top-up amount | 1 |
 | **Maximum Amount** | Maximum single top-up amount (empty = unlimited) | - |
-| **Daily Limit** | Per-user daily cumulative limit (empty = unlimited) | - |
+| **Daily Limit** | Per-user daily cumulative limit (empty = unlimited). Counts paid **balance-recharge** orders only, in the same order currency, using the final payable amount (fee included); subscription orders are excluded and USDT has its own separate quota | - |
 | **Order Timeout** | Order timeout in minutes (minimum 1) | 30 |
-| **Max Pending Orders** | Maximum concurrent pending orders per user | 3 |
+| **Max Pending Orders** | Maximum concurrent pending **regular** orders per user; USDT pending orders are counted separately and do not consume this quota | 3 |
 | **Load Balance Strategy** | Strategy for selecting provider instances | Round Robin |
-| **Disable Balance Recharge** | Close balance top-up. The standalone USDT recharge page also becomes inactive when this is on | Off |
+| **Disable Balance Recharge** | Close **regular** balance top-up. It does not affect the standalone USDT recharge page or existing orders | Off |
+
+> Amount validation: the admin **Minimum/Maximum Amount** checks the raw amount entered by the user, while each provider instance's single min/max applies to the **final payable amount (after discount and fee)**. The page shows the same check before submit, matching backend `validateOrderInput` and load-balancer limits. Negative limits and a non-zero max below the min are rejected by both backend and admin UI.
 
 ### Frontend Visible Method Routing
 

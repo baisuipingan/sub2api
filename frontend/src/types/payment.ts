@@ -71,6 +71,9 @@ export interface CheckoutInfoResponse {
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
+  /** Admin-configured regular recharge input bounds; 0 = no limit. */
+  config_min_amount?: number
+  config_max_amount?: number
   plans: SubscriptionPlan[]
   balance_disabled: boolean
   balance_recharge_multiplier: number

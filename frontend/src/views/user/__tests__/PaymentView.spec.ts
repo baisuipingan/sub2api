@@ -971,6 +971,81 @@ describe('PaymentView regular payment menu USDT exclusion', () => {
     wrapper.unmount()
   })
 
+  it('validates raw input against admin-configured bounds and fee-inclusive payable against channel limits', async () => {
+    getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({
+      config_min_amount: 60,
+      config_max_amount: 100,
+      methods: {
+        wxpay: {
+          daily_limit: 0,
+          daily_used: 0,
+          daily_remaining: 0,
+          single_min: 0,
+          single_max: 500,
+          fee_rate: 0,
+          available: true,
+        },
+      },
+    }))
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+    await flushPromises()
+    const amountInput = wrapper.getComponent(AmountInput)
+
+    // Raw input 50 is below admin min 60 (even though channel allows it).
+    amountInput.vm.$emit('update:modelValue', 50)
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.amountTooLow')
+
+    // Raw input 120 is above admin max 100 (even though channel allows it).
+    amountInput.vm.$emit('update:modelValue', 120)
+    await flushPromises()
+    expect(wrapper.text()).toContain('payment.amountTooHigh')
+
+    wrapper.unmount()
+  })
+
+  it('uses the fee-inclusive payable amount for channel limits', async () => {
+    getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({
+      recharge_fee_rate: 5,
+      methods: {
+        wxpay: {
+          daily_limit: 0,
+          daily_used: 0,
+          daily_remaining: 0,
+          single_min: 0,
+          single_max: 100,
+          fee_rate: 5,
+          available: true,
+        },
+      },
+    }))
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+    await flushPromises()
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 100)
+    await flushPromises()
+    // 100 + 5% = 105 payable, above channel max 100 -> no method fits, blocked before submit.
+    expect(wrapper.text()).toContain('payment.amountNoMethod')
+    wrapper.unmount()
+  })
+
   it('shows the unavailable state when only USDT limits are returned', async () => {
     getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture({
       methods: {
