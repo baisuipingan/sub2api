@@ -22,12 +22,12 @@ permissions:
   contents: read
 
 env:
-  APP_IMAGE: ghcr.io/baisuipingan/hahacode-sub2api
+  APP_IMAGE: ghcr.io/${{ github.repository }}
   OFFICE_IMAGE: ghcr.io/baisuipingan/hahacode-office-tools
 
 jobs:
   metadata:
-    if: github.repository == 'baisuipingan/hahacode-sub2api'
+    if: github.repository == 'baisuipingan/hahacode-sub2api' || github.repository == 'baisuipingan/sub2api'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -126,7 +126,7 @@ jobs:
             NPM_CONFIG_REGISTRY=https://registry.npmjs.org
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.title=HaHaCode Sub2API
+            org.opencontainers.image.title=${{ github.repository == 'baisuipingan/sub2api' && 'MiloRouter' || 'HaHaCode Sub2API' }}
             org.opencontainers.image.version=${{ needs.metadata.outputs.version }}
             org.opencontainers.image.revision=${{ needs.metadata.outputs.source_commit }}
             io.hahacode.build.type=fork
@@ -171,7 +171,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   office-tools:
-    if: inputs.office_tools
+    if: inputs.office_tools && github.repository == 'baisuipingan/hahacode-sub2api'
     needs: metadata
     runs-on: ubuntu-latest
     timeout-minutes: 30
