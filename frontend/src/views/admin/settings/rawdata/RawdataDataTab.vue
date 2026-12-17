@@ -53,7 +53,7 @@
           </template>
         </div>
         <div class="flex shrink-0 items-center gap-2">
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="refreshNow">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="refreshAll">
             {{ loading ? t('common.loading') : t('common.refresh') }}
           </button>
           <button
@@ -182,9 +182,9 @@
     </section>
 
     <RawdataBucketFiles
+      ref="bucketFiles"
       :config="config"
-      :active="active"
-      :capabilities="overview?.s3_capabilities ?? null"
+      :active="pollingEnabled"
       :step-up="stepUp"
       :locked="locked"
       @conflict="emit('conflict')"
@@ -231,6 +231,7 @@ const reportActionError = createErrorReporter({
   onConflict: () => emit('conflict'),
 })
 
+const bucketFiles = ref<InstanceType<typeof RawdataBucketFiles> | null>(null)
 const overview = ref<RawdataOverview | null>(null)
 const loading = ref(false)
 const loadError = ref('')
@@ -473,5 +474,11 @@ async function requestUpload(file: RawdataLocalFile) {
   }
 }
 
-defineExpose({ refresh: refreshNow })
+// The periodic overview must not trigger a full bucket listing.
+async function refreshAll() {
+  bucketFiles.value?.refresh()
+  await refreshNow()
+}
+
+defineExpose({ refresh: refreshAll })
 </script>

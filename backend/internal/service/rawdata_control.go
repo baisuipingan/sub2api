@@ -35,6 +35,7 @@ var (
 	errRawdataConflict         = infraerrors.Conflict("RAWDATA_CONFIG_CONFLICT", "Rawdata 配置已经更新，请重新加载")
 	errRawdataS3Invalid        = infraerrors.BadRequest("RAWDATA_S3_INVALID", "S3 配置无效，请检查目标及凭据")
 	errRawdataS3Required       = infraerrors.BadRequest("RAWDATA_S3_REQUIRED", "开启采集前请先配置 S3 存储桶")
+	errRawdataS3ListFailed     = infraerrors.ServiceUnavailable("RAWDATA_S3_LIST_UNAVAILABLE", "暂时无法列出存储桶文件，请重试")
 	errRawdataS3Test           = infraerrors.BadRequest("RAWDATA_S3_TEST_FAILED", "S3 测试失败，请检查网络和目标前缀的写入权限")
 	ErrRawdataS3Forbidden      = errors.New("rawdata s3 permission denied")
 	ErrRawdataS3ObjectNotFound = errors.New("rawdata s3 object not found")
@@ -107,6 +108,7 @@ type RawdataTestS3Request struct {
 
 // RawdataS3Capabilities 描述当前 S3 凭据的写入、列举与删除能力，用于控制前端远端列表与删除按钮可用态。
 type RawdataS3Capabilities struct {
+	// Checked is false when the list probe was inconclusive. CanWrite remains independent.
 	Checked   bool `json:"checked"`
 	CanWrite  bool `json:"can_write"`
 	CanList   bool `json:"can_list"`
@@ -313,7 +315,7 @@ func (s *RawdataControl) UploadFile(id string) error {
 	}
 }
 
-// ensureS3Capabilities 按当前生效配置版本缓存探测 S3 的列举与删除权限（不写入任何对象）。
+// Cache conclusive probes for the active target only. An interrupted request must not affect later readers.
 func (s *RawdataControl) ensureS3Capabilities(ctx context.Context) *RawdataS3Capabilities {
 	s.mu.RLock()
 	store := s.store
@@ -341,26 +343,39 @@ func (s *RawdataControl) ensureS3Capabilities(ctx context.Context) *RawdataS3Cap
 	if caps.Checked && capsVersion == version {
 		return &caps
 	}
+	if ctx.Err() != nil {
+		return &RawdataS3Capabilities{}
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	probed := store.ProbeCapabilities(probeCtx)
 	s.mu.Lock()
-	if s.appliedVersion == version && s.store == store {
-		probed.CanWrite = s.s3CanWrite
-		s.s3Caps = probed
-		s.s3CapsVersion = version
+	defer s.mu.Unlock()
+	if s.appliedVersion != version || s.store != store || version < s.expectedVersion {
+		return nil
 	}
-	s.mu.Unlock()
+	// A successful connection test may have completed while this probe was running.
+	if s.s3Caps.Checked && s.s3CapsVersion == version {
+		fresh := s.s3Caps
+		return &fresh
+	}
+	probed.CanWrite = s.s3CanWrite
+	if probeCtx.Err() != nil {
+		probed.Checked = false
+	}
+	if probed.Checked {
+		s.s3Caps, s.s3CapsVersion = probed, version
+	}
 	return &probed
 }
 
-// rememberS3Capabilities keeps the result of the write test Save ran for the
-// configuration it applied.
-func (s *RawdataControl) rememberS3Capabilities(version int64, caps RawdataS3Capabilities) {
+// A test of an unsaved target or replacement secret must never confer
+// permissions on the active store, even when the bucket name is unchanged.
+func (s *RawdataControl) rememberS3Capabilities(cfg rawdataStoredConfig, caps RawdataS3Capabilities) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.appliedVersion == version && s.store != nil {
-		s.s3Caps, s.s3CapsVersion, s.s3CanWrite = caps, version, caps.CanWrite
+	if s.appliedVersion == cfg.Version && cfg.Version >= s.expectedVersion && s.store != nil && s.destination == cfg.uploadTarget() {
+		s.s3Caps, s.s3CapsVersion, s.s3CanWrite = caps, cfg.Version, caps.CanWrite
 	}
 }
 
@@ -386,10 +401,8 @@ func (s *RawdataControl) ListS3Objects(ctx context.Context, date, model string, 
 	if caps == nil {
 		return RawdataS3ListResult{}, errRawdataS3NotEnabled
 	}
-	res := RawdataS3ListResult{Objects: []RawdataS3Object{}, S3Capabilities: *caps}
-	if !caps.CanList {
-		return res, nil
-	}
+	// A probe is only a hint. A real request can succeed after IAM changes or
+	// for a date prefix even when the bucket root is not listable.
 	under := ""
 	var keep func(string) bool
 	switch {
@@ -402,16 +415,36 @@ func (s *RawdataControl) ListS3Objects(ctx context.Context, date, model string, 
 			return day != "" && strings.HasPrefix(rel, rawdata.ObjectPrefix(day, model))
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return RawdataS3ListResult{}, err
+	}
 	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	items, truncated, err := store.List(listCtx, under, limit, keep)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store != store || s.appliedVersion != version || version < s.expectedVersion {
+		return RawdataS3ListResult{}, errRawdataConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return RawdataS3ListResult{}, err
+	}
+	if listCtx.Err() != nil || (err != nil && !errors.Is(err, ErrRawdataS3Forbidden)) {
+		return RawdataS3ListResult{}, errRawdataS3ListFailed
+	}
+	// Update the root probe only for the same prefix and only when the
+	// snapshot still matches. Keep the latest independent delete decision.
+	current := *caps
+	if s.s3CapsVersion == version {
+		current = s.s3Caps
+	}
+	if under == "" && s.s3CapsVersion == version && s.s3Caps == *caps && caps.Checked {
+		s.s3Caps.CanList = err == nil
+	}
+	current.Checked, current.CanList = true, err == nil
+	res := RawdataS3ListResult{Objects: []RawdataS3Object{}, S3Capabilities: current}
 	if err != nil {
-		if errors.Is(err, ErrRawdataS3Forbidden) {
-			s.markS3ListForbidden(version, store)
-			res.S3Capabilities.CanList = false
-			return res, nil
-		}
-		return RawdataS3ListResult{}, errRawdataUnavailable
+		return res, nil
 	}
 	if items != nil {
 		res.Objects = items
@@ -461,6 +494,9 @@ func (s *RawdataControl) DeleteS3Objects(ctx context.Context, filenames []string
 		return RawdataS3DeleteResult{}, errRawdataS3NotEnabled
 	}
 	if !caps.CanDelete {
+		if !caps.Checked {
+			return RawdataS3DeleteResult{}, errRawdataUnavailable
+		}
 		return RawdataS3DeleteResult{Deleted: []string{}, S3Capabilities: *caps}, errRawdataS3DeleteDenied
 	}
 	res := RawdataS3DeleteResult{
@@ -501,18 +537,7 @@ func (s *RawdataControl) DeleteS3Objects(ctx context.Context, filenames []string
 func (s *RawdataControl) markS3DeleteForbidden(version int64, store RawdataObjectStore) {
 	s.mu.Lock()
 	if s.appliedVersion == version && s.store == store {
-		s.s3Caps.Checked = true
 		s.s3Caps.CanDelete = false
-		s.s3CapsVersion = version
-	}
-	s.mu.Unlock()
-}
-
-func (s *RawdataControl) markS3ListForbidden(version int64, store RawdataObjectStore) {
-	s.mu.Lock()
-	if s.appliedVersion == version && s.store == store {
-		s.s3Caps.Checked = true
-		s.s3Caps.CanList = false
 		s.s3CapsVersion = version
 	}
 	s.mu.Unlock()
@@ -592,7 +617,7 @@ func (s *RawdataControl) Save(ctx context.Context, req RawdataUpdateRequest) (Ra
 		return RawdataConfigView{}, err
 	}
 	if tested != nil {
-		s.rememberS3Capabilities(saved.Version, *tested)
+		s.rememberS3Capabilities(saved, *tested)
 	}
 	return saved.public(), nil
 }
@@ -821,7 +846,12 @@ func (s *RawdataControl) TestS3(ctx context.Context, req RawdataTestS3Request) (
 	if err != nil {
 		return RawdataS3Capabilities{}, err
 	}
-	return s.testS3(ctx, cfg, ciphertext)
+	caps, err := s.testS3(ctx, cfg, ciphertext)
+	// prepareS3 only reuses a saved secret for an exact target and key match.
+	if err == nil && ctx.Err() == nil && req.S3.SecretAccessKey == "" {
+		s.rememberS3Capabilities(stored, caps)
+	}
+	return caps, err
 }
 
 // testS3 writes and removes a probe object. Passing it proves write access.
@@ -837,7 +867,7 @@ func (s *RawdataControl) testS3(ctx context.Context, cfg RawdataS3Config, cipher
 	if err != nil {
 		return RawdataS3Capabilities{}, errRawdataS3Test
 	}
-	caps.Checked, caps.CanWrite = true, true
+	caps.CanWrite = true
 	return caps, nil
 }
 

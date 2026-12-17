@@ -4,7 +4,7 @@
       <h3 id="rawdata-bucket-title" class="text-base font-semibold text-gray-900 dark:text-white">
         {{ t('admin.settings.rawdata.bucket.title') }}
       </h3>
-      <div v-if="listable" class="flex flex-wrap items-center gap-2">
+      <div v-if="configured" class="flex flex-wrap items-center gap-2">
         <input
           id="rawdata-bucket-date"
           v-model="date"
@@ -20,7 +20,7 @@
             :aria-label="t('admin.settings.rawdata.bucket.model')"
           />
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="load">
+        <button type="button" class="btn btn-secondary btn-sm" data-testid="rawdata-bucket-refresh" :disabled="loading || working" @click="refresh">
           {{ loading ? t('common.loading') : t('common.refresh') }}
         </button>
         <button
@@ -39,7 +39,7 @@
     <p v-if="!configured" class="px-6 py-8 text-center text-sm text-gray-500 dark:text-gray-400" data-testid="rawdata-bucket-empty-state">
       {{ t('admin.settings.rawdata.bucket.notConfigured') }}
     </p>
-    <p v-else-if="!listable" class="px-6 py-8 text-center text-sm text-gray-500 dark:text-gray-400" data-testid="rawdata-bucket-empty-state">
+    <p v-else-if="denied && !loading && !error" class="px-6 py-8 text-center text-sm text-gray-500 dark:text-gray-400" data-testid="rawdata-bucket-empty-state">
       {{ t('admin.settings.rawdata.bucket.noListPermission') }}
     </p>
     <div v-else>
@@ -50,10 +50,10 @@
         </p>
       </div>
       <p v-if="loading && objects.length === 0" class="px-6 py-6 text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</p>
-      <p v-else-if="objects.length === 0" class="px-6 py-6 text-sm text-gray-500 dark:text-gray-400">
+      <p v-else-if="objects.length === 0 && !error" class="px-6 py-6 text-sm text-gray-500 dark:text-gray-400">
         {{ t('admin.settings.rawdata.bucket.empty') }}
       </p>
-      <div v-else class="overflow-x-auto">
+      <div v-else-if="objects.length" class="overflow-x-auto">
         <table class="min-w-full text-sm">
           <thead class="bg-gray-50/70 dark:bg-dark-900/40">
             <tr class="text-left text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -129,7 +129,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onDeactivated, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as rawdataAPI from '@/api/admin/rawdata'
 import type { RawdataConfig, RawdataS3Capabilities, RawdataS3Object } from '@/api/admin/rawdata'
@@ -144,7 +144,6 @@ import { beijingToday, createErrorReporter, formatSize } from './shared'
 const props = defineProps<{
   config: RawdataConfig
   active: boolean
-  capabilities: RawdataS3Capabilities | null
   stepUp: StepUpController
   locked: boolean
 }>()
@@ -169,13 +168,14 @@ const deleteTargets = ref<string[]>([])
 const working = ref(false)
 const downloading = ref(false)
 const listedCapabilities = ref<RawdataS3Capabilities | null>(null)
-const loadedOnce = ref(false)
 let revision = 0
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+const retryDelays = [3000, 10000]
 
-const capabilities = computed(() => listedCapabilities.value ?? props.capabilities)
+// The overview probes the root. The selected date or model can have different permissions.
 const configured = computed(() => Boolean(props.config.s3?.bucket))
-const listable = computed(() => configured.value && !(capabilities.value?.checked && !capabilities.value.can_list))
-const canDelete = computed(() => capabilities.value?.can_delete === true)
+const denied = computed(() => listedCapabilities.value?.checked && !listedCapabilities.value.can_list)
+const canDelete = computed(() => !denied.value && listedCapabilities.value?.can_delete === true)
 const allSelected = computed(() => objects.value.length > 0 && objects.value.every(obj => selected.value.includes(obj.filename)))
 const modelOptions = computed(() => [
   { value: '', label: t('admin.settings.rawdata.bucket.allModels') },
@@ -191,26 +191,60 @@ function basename(filename: string) {
   return filename.split('/').pop() || filename
 }
 
-async function load() {
-  if (!listable.value) return
-  const current = ++revision
+function invalidate() {
+  revision++
+  clearTimeout(retryTimer)
+  loading.value = false
+}
+
+function refresh() {
+  if (!loading.value && !working.value) void load()
+}
+
+async function load(attempt = 0) {
+  if (!props.active || !configured.value) return
+  invalidate()
+  const current = revision
   loading.value = true
   error.value = ''
   try {
     const res = await rawdataAPI.listS3Objects({ date: date.value || undefined, model: model.value || undefined })
     if (current !== revision) return
-    listedCapabilities.value = res.s3_capabilities ?? null
-    objects.value = res.objects ?? []
-    truncated.value = Boolean(res.truncated)
+    listedCapabilities.value = res.s3_capabilities
+    objects.value = denied.value ? [] : res.objects ?? []
+    truncated.value = !denied.value && Boolean(res.truncated)
     const names = new Set(objects.value.map(obj => obj.filename))
     selected.value = canDelete.value ? selected.value.filter(name => names.has(name)) : []
-    loadedOnce.value = true
+    if (!canDelete.value) deleteTargets.value = []
   } catch (err) {
-    if (current === revision) error.value = extractApiErrorMessage(err, t('admin.settings.rawdata.bucket.loadFailed'))
+    if (current !== revision) return
+    const code = extractApiErrorCode(err)
+    if (code === 'RAWDATA_CONFIG_CONFLICT') {
+      objects.value = []
+      selected.value = []
+      deleteTargets.value = []
+      listedCapabilities.value = null
+      error.value = t('admin.settings.rawdata.conflict')
+      emit('conflict')
+      return
+    }
+    const retryable = ['RAWDATA_S3_LIST_UNAVAILABLE', 'ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(code ?? '')
+    if (retryable && attempt < retryDelays.length) {
+      error.value = t('admin.settings.rawdata.bucket.retrying')
+      retryTimer = setTimeout(() => {
+        if (current === revision) void load(attempt + 1)
+      }, retryDelays[attempt])
+    } else {
+      error.value = retryable
+        ? t('admin.settings.rawdata.bucket.retryFailed')
+        : extractApiErrorMessage(err, t('admin.settings.rawdata.bucket.loadFailed'))
+    }
   } finally {
     if (current === revision) loading.value = false
   }
 }
+
+defineExpose({ refresh })
 
 function toggleOne(filename: string) {
   selected.value = selected.value.includes(filename)
@@ -246,12 +280,15 @@ async function download(object: RawdataS3Object) {
 
 async function confirmDelete() {
   const targets = [...deleteTargets.value]
+  const current = revision
   deleteTargets.value = []
   if (!targets.length || working.value || !canDelete.value) return
   working.value = true
   try {
     const res = await props.stepUp.run(() => rawdataAPI.deleteS3Objects(targets))
-    listedCapabilities.value = res.s3_capabilities
+    if (current !== revision) return
+    // A delete result describes the bucket root, not the selected list prefix.
+    if (listedCapabilities.value) listedCapabilities.value.can_delete = res.s3_capabilities.can_delete
     const deleted = new Set(res.deleted)
     objects.value = objects.value.filter(obj => !deleted.has(obj.filename))
     selected.value = selected.value.filter(name => !deleted.has(name))
@@ -264,8 +301,9 @@ async function confirmDelete() {
       appStore.showSuccess(t('admin.settings.rawdata.bucket.deleted', { count: res.deleted.length }))
     }
   } catch (err) {
+    if (current !== revision) return
     if (extractApiErrorCode(err) === 'RAWDATA_S3_DELETE_FORBIDDEN') {
-      listedCapabilities.value = { ...(capabilities.value ?? { checked: true, can_write: true, can_list: true }), checked: true, can_delete: false }
+      if (listedCapabilities.value) listedCapabilities.value.can_delete = false
       selected.value = []
     }
     reportActionError(err, 'admin.settings.rawdata.bucket.deleteFailed')
@@ -274,30 +312,6 @@ async function confirmDelete() {
   }
 }
 
-// 首次切到数据 Tab 时加载；筛选变化时重新加载
-watch(
-  () => props.active && listable.value,
-  ready => {
-    if (ready && !loadedOnce.value) void load()
-  },
-  { immediate: true },
-)
-watch([date, model], () => {
-  if (props.active) void load()
-  else loadedOnce.value = false
-})
-// 存储桶变更后旧列表和权限都失效
-watch(
-  () => [props.config.s3?.endpoint, props.config.s3?.bucket, props.config.s3?.prefix].join('\n'),
-  () => {
-    listedCapabilities.value = null
-    objects.value = []
-    selected.value = []
-    truncated.value = false
-    loadedOnce.value = false
-    if (props.active) void load()
-  },
-)
 watch(
   () => props.config.model_allowlist,
   list => {
@@ -305,7 +319,20 @@ watch(
   },
 )
 
-onDeactivated(() => {
-  deleteTargets.value = []
-})
+// Returning from the test tab also rechecks the saved bucket without a config save.
+watch(
+  [() => props.active, () => props.config.version, configured, date, model],
+  () => {
+    invalidate()
+    listedCapabilities.value = null
+    objects.value = []
+    selected.value = []
+    deleteTargets.value = []
+    truncated.value = false
+    error.value = ''
+    if (props.active && configured.value) void load()
+  },
+  { immediate: true },
+)
+onBeforeUnmount(invalidate)
 </script>
