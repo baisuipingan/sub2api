@@ -184,7 +184,7 @@ func TestChannelMonitorV2ConfigValidation(t *testing.T) {
 		GroupIDs: []int64{3, 1, 3},
 	}
 	require.NoError(t, normalizeChannelMonitorV2Config(&cfg))
-	require.Equal(t, 300, cfg.RefreshIntervalSeconds)
+	require.Equal(t, 60, cfg.RefreshIntervalSeconds)
 	// 保留管理员自定义的平台、模型与分组展示顺序（仅去重不重排）
 	require.Equal(t, "openai", cfg.Platforms[0].Platform)
 	require.Equal(t, "anthropic", cfg.Platforms[1].Platform)

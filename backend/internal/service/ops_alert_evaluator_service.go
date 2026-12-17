@@ -676,6 +676,19 @@ func buildOpsAlertDescription(rule *OpsAlertRule, value float64, windowMinutes i
 }
 
 func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) bool {
+	if event == nil {
+		return false
+	}
+	sent := s.deliverAlertEmail(ctx, runtimeCfg, rule, event, "ops_alert", fmt.Sprintf("%d", event.ID))
+	if sent {
+		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
+	}
+	return sent
+}
+
+// Reuse Ops recipients, mute windows, template and shared hourly limit. A
+// channel event has its own ledger and must never update an ops_alert_events ID.
+func (s *OpsAlertEvaluatorService) deliverAlertEmail(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent, sourceType, sourceID string) bool {
 	if s == nil || s.emailService == nil || s.opsService == nil || event == nil || rule == nil {
 		return false
 	}
@@ -691,7 +704,7 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		return false
 	}
 
-	if len(emailCfg.Alert.Recipients) == 0 {
+	if len(emailCfg.Alert.Recipients) == 0 || (sourceType == "channel_incident" && event.Status == "resolved" && !emailCfg.Alert.IncludeResolvedAlerts) {
 		return false
 	}
 	if !shouldSendOpsAlertEmailByMinSeverity(strings.TrimSpace(emailCfg.Alert.MinSeverity), strings.TrimSpace(rule.Severity)) {
@@ -724,8 +737,8 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 				Event:          NotificationEmailEventOpsAlert,
 				RecipientEmail: addr,
 				RecipientName:  emailRecipientName(addr),
-				SourceType:     "ops_alert",
-				SourceID:       fmt.Sprintf("%d", event.ID),
+				SourceType:     sourceType,
+				SourceID:       sourceID,
 				Variables:      opsAlertEmailVariables(rule, event),
 			}); err == nil {
 				anySent = true
@@ -741,9 +754,6 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		anySent = true
 	}
 
-	if anySent {
-		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
-	}
 	return anySent
 }
 

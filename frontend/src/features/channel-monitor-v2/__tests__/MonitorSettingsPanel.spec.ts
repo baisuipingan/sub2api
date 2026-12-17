@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/api/channelMonitorV2', () => ({
   getConfig: mocks.getConfig,
+  getProbeOptions: async () => ({ keys: [], ops_enabled: true, recipient_count: 0, recovery_enabled: false }),
   updateConfig: mocks.updateConfig,
   MONITOR_ERROR_CATEGORIES: ['authentication', 'network'],
 }))
@@ -96,6 +97,9 @@ describe('MonitorSettingsPanel platform configuration', () => {
 
     expect(mocks.updateConfig).toHaveBeenCalledWith({
       ...original,
+      incident_policy: {
+        email: false, recovery_email: false, reminder_minutes: 30, auto_probe: false, daily_limit: 12, bindings: [],
+      },
       platforms: [...original.platforms, {
         platform: 'deepseek', enabled: true, models: ['deepseek-chat', 'deepseek-reasoner'],
       }],

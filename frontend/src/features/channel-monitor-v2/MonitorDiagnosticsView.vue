@@ -192,6 +192,7 @@
           </div>
         </div>
       </section>
+      <IncidentDiagnostics v-if="isAdmin" :report="incidentReport" :failed="incidentFailed" @verified="reloadMetricsOnly()" />
 
       <!-- Overview KPI: success · TTFT · tokens/s(optional) · cache · (+ RPM when throughput visible) -->
       <section
@@ -464,6 +465,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Select from '@/components/common/Select.vue'
+import IncidentDiagnostics from './IncidentDiagnostics.vue'
 import FilterMultiSelect from '@/features/channel-monitor-v2/FilterMultiSelect.vue'
 import MetricCell from '@/features/channel-monitor-v2/MetricCell.vue'
 import MonitorRankBadge from '@/features/channel-monitor-v2/MonitorRankBadge.vue'
@@ -555,6 +557,8 @@ const matrixGroupBy = ref<MonitorMatrixGroupBy>(parseMatrixGroupBy(route.query.g
 const healthMode = ref<HealthMode>(parseHealthMode(route.query.health_mode))
 const trendView = ref<TrendView>(parseTrendView(route.query.trend_view))
 const dimensions = ref<MonitorDimensions>({ platforms: [], groups: [], models: [] })
+const incidentReport = ref<api.IncidentReport | null>(null)
+const incidentFailed = ref(false)
 const snapshot = ref<MonitorSnapshot | null>(null)
 const matrix = ref<MonitorMatrixResponse | null>(null)
 const modelRows = ref<MonitorModelRow[]>([])
@@ -715,12 +719,26 @@ async function loadDimensions(signal?: AbortSignal, id = sequence) {
   dimensions.value = next
 }
 
+async function loadAvailability(signal?: AbortSignal) {
+  try {
+    const scope = { ...filter.value }
+    if (scope.range === '30d') scope.range = '1w'
+    return await api.getAvailability(scope, true, signal)
+  } catch {
+    // A delayed incident projection must not blank the independent diagnostic charts.
+    return null
+  }
+}
+
 async function loadMetrics(signal?: AbortSignal, id = sequence) {
-  const [nextSnapshot, nextMatrix] = await Promise.all([
+  const [nextSnapshot, nextMatrix, availability] = await Promise.all([
     api.getSnapshot(filter.value, isAdmin.value, signal),
     api.getMatrix(filter.value, matrixGroupBy.value, isAdmin.value, signal),
+    isAdmin.value ? loadAvailability(signal) : null,
   ])
   if (id !== sequence) return
+  incidentFailed.value = isAdmin.value && !availability
+  if (availability) incidentReport.value = availability
   snapshot.value = nextSnapshot
   matrix.value = nextMatrix
   scheduleAutoRefresh()

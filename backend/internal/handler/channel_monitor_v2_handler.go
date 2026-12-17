@@ -254,3 +254,59 @@ func parseChannelMonitorV2GroupIDs(values []string) ([]int64, error) {
 	}
 	return result, nil
 }
+
+func (h *ChannelMonitorV2Handler) ProbeOptions(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 || !channelMonitorV2IsAdmin(c) {
+		response.Error(c, http.StatusForbidden, "administrator required")
+		return
+	}
+	options, err := h.service.ProbeOptions(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, options)
+}
+
+func (h *ChannelMonitorV2Handler) Availability(c *gin.Context)      { h.availability(c, false) }
+func (h *ChannelMonitorV2Handler) AdminAvailability(c *gin.Context) { h.availability(c, true) }
+func (h *ChannelMonitorV2Handler) availability(c *gin.Context, admin bool) {
+	filter, ok := h.parseFilter(c)
+	if !ok {
+		return
+	}
+	if !h.scopeFilter(c, &filter, admin) {
+		return
+	}
+	result, err := h.service.Availability(c.Request.Context(), filter, admin)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, result)
+}
+
+func (h *ChannelMonitorV2Handler) VerifyIncident(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 || !channelMonitorV2IsAdmin(c) {
+		response.Error(c, http.StatusForbidden, "administrator required")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	var input struct {
+		KeyID int64 `json:"key_id"`
+	}
+	if err != nil || id <= 0 || c.ShouldBindJSON(&input) != nil || input.KeyID <= 0 {
+		response.BadRequest(c, "invalid verification request")
+		return
+	}
+	result, err := h.service.VerifyIncident(c.Request.Context(), subject.UserID, id, input.KeyID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"result": result})
+}

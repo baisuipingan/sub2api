@@ -240,6 +240,13 @@
         </div>
       </div>
 
+      <IncidentSettings
+        v-if="draft.incident_policy"
+        v-model="draft.incident_policy"
+        :group-ids="draft.group_ids"
+        :disabled="saving"
+      />
+
       <div class="card overflow-hidden !rounded-3xl !border-0 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700">
         <div class="card-header !py-3">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('channelMonitorV2.settings.errorsTitle') }}</h3>
@@ -348,6 +355,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
+import IncidentSettings from './IncidentSettings.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
@@ -530,6 +538,13 @@ function normalizeConfig(value: MonitorConfig): MonitorConfig {
   const ignored = value.ignored_error_categories
   return {
     ...value,
+    incident_policy: {
+      email: false, recovery_email: false, reminder_minutes: 30, auto_probe: false, daily_limit: 12,
+      ...value.incident_policy,
+      bindings: (value.incident_policy?.bindings ?? []).map(({ group_id, key_id, models }) => ({
+        group_id, key_id, models: [...models],
+      })),
+    },
     health_thresholds: { ...defaultThresholds, ...(value.health_thresholds || {}) },
     // Preserve explicit empty arrays from the server (operator cleared all).
     ignored_error_categories: [

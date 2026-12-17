@@ -18,6 +18,19 @@ func ClassifyChannelMonitorV2Error(input ChannelMonitorV2ErrorInput) string {
 	owner := strings.ToLower(strings.TrimSpace(input.ErrorOwner))
 	text := strings.ToLower(strings.Join([]string{input.ErrorType, input.ErrorSource, input.Message}, " "))
 
+	if input.StatusCode == 499 || channelMonitorV2ContainsAny(text, "client cancelled", "client canceled") {
+		return "client_cancelled"
+	}
+	upstream := hasMonitorUpstream(input)
+	if channelMonitorV2ContainsAny(text, "insufficient account balance", "insufficient credit", "credit balance is too low", "insufficient funds", "not enough credits", "insufficient balance", "insufficient_balance", "insufficient quota", "insufficient_quota", "run out of credits", "quota exceeded", "billing hard limit", "余额不足", "额度不足", "欠费") {
+		if upstream {
+			return "upstream_balance"
+		}
+		return "quota_or_balance"
+	}
+	if upstream && (input.UpstreamStatusCode == 401 || channelMonitorV2ContainsAny(text, "invalid api key", "invalid_api_key", "expired api key")) {
+		return "upstream_auth"
+	}
 	if errorType == "cyber_policy" || channelMonitorV2ContainsAny(text, "content policy", "content_policy", "safety policy", "moderation", "blocked keyword") {
 		return "content_policy"
 	}
@@ -36,7 +49,7 @@ func ClassifyChannelMonitorV2Error(input ChannelMonitorV2ErrorInput) string {
 	if channelMonitorV2ContainsAny(text, "group not allowed", "group_not_allowed", "group access") {
 		return "group_access"
 	}
-	if channelMonitorV2ContainsAny(text, "run out of credits", "insufficient balance", "insufficient quota", "subscription", "quota exceeded", "billing hard limit") {
+	if strings.Contains(text, "subscription") {
 		return "quota_or_balance"
 	}
 	if channelMonitorV2ContainsAny(text, "no available accounts", "no healthy account", "no healthy upstream account", "failover budget exhausted", "account pool") {
@@ -76,4 +89,10 @@ func channelMonitorV2ContainsAny(value string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// Provider responsibility needs a positive source, not the public HTTP code.
+// A client rejection can include a prior successful upstream status.
+func hasMonitorUpstream(in ChannelMonitorV2ErrorInput) bool {
+	return strings.EqualFold(in.ErrorOwner, "provider") || strings.EqualFold(in.ErrorSource, "upstream_http") || (in.UpstreamStatusCode >= 400 && !strings.EqualFold(in.ErrorOwner, "client"))
 }
