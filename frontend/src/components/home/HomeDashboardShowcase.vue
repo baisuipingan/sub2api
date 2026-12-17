@@ -15,9 +15,7 @@
           <div>
             <!-- 站点标识（对齐普通用户侧真实侧边栏，不显示版本号） -->
             <div class="flex items-center gap-2.5 px-1.5 py-1.5">
-              <div class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--oxa-card)] p-1 shadow-sm ring-1 ring-black/5 dark:ring-white/10">
-                <img :src="siteLogo || '/logo.svg'" alt="" class="h-full w-full object-contain" />
-              </div>
+              <HomeLogo :src="siteLogo" alt="" class="h-9 w-9" />
               <div class="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[#121537] dark:text-white">
                 {{ siteName }}
               </div>
@@ -157,6 +155,7 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import HomeLogo from './HomeLogo.vue'
 import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'
 import UserDashboardCharts from '@/components/user/dashboard/UserDashboardCharts.vue'
 import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'

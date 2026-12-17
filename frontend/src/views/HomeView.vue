@@ -23,11 +23,7 @@
     <header class="border-b border-[#e5eaf2] px-4 py-4 sm:px-6 dark:border-white/10">
       <nav class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div class="flex min-w-0 flex-1 items-center gap-3">
-          <img
-            :src="siteLogo || '/logo.svg'"
-            alt="Logo"
-            class="h-9 w-9 shrink-0 rounded-xl object-contain"
-          />
+          <HomeLogo :src="siteLogo" class="h-9 w-9" />
           <span class="min-w-0 truncate text-base font-semibold tracking-tight">{{ siteName }}</span>
         </div>
         <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
@@ -72,11 +68,7 @@
 
     <main class="flex min-w-0 flex-1 items-center justify-center px-4 py-16 sm:px-6">
       <div class="min-w-0 max-w-2xl text-center">
-        <img
-          :src="siteLogo || '/logo.svg'"
-          alt="Logo"
-          class="mx-auto mb-6 h-20 w-20 rounded-2xl object-contain"
-        />
+        <HomeLogo :src="siteLogo" class="mx-auto mb-6 h-20 w-20" />
         <h1 class="[overflow-wrap:anywhere] text-3xl font-bold md:text-4xl">{{ siteName }}</h1>
         <p class="mt-4 whitespace-pre-wrap [overflow-wrap:anywhere] text-base text-[#5c6478] dark:text-[#9aa2bc]">{{ siteSubtitle }}</p>
         <router-link
@@ -111,9 +103,7 @@
       <header class="relative z-20 mx-auto flex h-24 max-w-[1440px] items-center justify-between px-5 sm:px-8">
         <!-- 左侧品牌标识 -->
         <div class="flex min-w-0 flex-1 basis-0 items-center gap-3">
-          <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/90 p-1 shadow-sm ring-1 ring-black/5 dark:bg-[#161825] dark:ring-white/15">
-            <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
-          </div>
+          <HomeLogo :src="siteLogo" class="h-10 w-10" />
           <span class="truncate text-lg font-bold tracking-tight text-[#121537] dark:text-white">
             {{ siteName }}
           </span>
@@ -777,7 +767,7 @@
         <div class="grid gap-10 sm:grid-cols-2 lg:grid-cols-12">
           <div class="lg:col-span-5">
             <div class="flex items-center gap-3">
-              <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-8 w-8 rounded-lg object-contain" />
+              <HomeLogo :src="siteLogo" class="h-8 w-8" />
               <span class="text-lg font-bold tracking-tight text-[#121537] dark:text-white">{{ siteName }}</span>
             </div>
             <p class="mt-4 max-w-sm text-sm leading-relaxed text-[#5C6478] dark:text-[#9aa2bc]">
@@ -878,6 +868,7 @@ import GroupBadge from '@/components/common/GroupBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
 import HomeDashboardShowcase from '@/components/home/HomeDashboardShowcase.vue'
+import HomeLogo from '@/components/home/HomeLogo.vue'
 import ScrollRevealText from '@/components/home/ScrollRevealText.vue'
 import type { GroupPlatform } from '@/types'
 import { sanitizeUrl } from '@/utils/url'
