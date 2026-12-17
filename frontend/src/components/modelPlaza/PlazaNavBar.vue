@@ -10,11 +10,7 @@
             to="/home"
             class="flex min-w-0 items-center gap-3 transition-opacity hover:opacity-85"
           >
-            <span
-              class="flex h-9 w-9 flex-shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--oxa-border)] bg-[var(--oxa-card)] p-1 shadow-sm"
-            >
-              <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
-            </span>
+            <SiteLogo :src="siteLogo" class="h-9 w-9" />
             <span class="truncate text-base font-bold tracking-tight text-[#121537] dark:text-white">
               {{ siteName }}
             </span>
@@ -77,6 +73,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import SiteLogo from '@/components/common/SiteLogo.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'

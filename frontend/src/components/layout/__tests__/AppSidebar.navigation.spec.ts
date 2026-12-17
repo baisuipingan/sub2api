@@ -94,6 +94,7 @@ async function setup(path: string) {
 describe('workspace sidebar navigation', () => {
   beforeEach(() => {
     sessionStorage.clear()
+    app.siteLogo = ''
     app.sidebarCollapsed = false
     app.mobileOpen = false
     app.backendModeEnabled = false
@@ -115,6 +116,26 @@ describe('workspace sidebar navigation', () => {
     wrapper = undefined
     resetSharedNativeWorkspacesForTesting()
     vi.unstubAllGlobals()
+  })
+
+  it.each(['/admin/usage', '/usage', '/workbench/native'])('自定义站点 Logo 在 %s 侧栏随深色主题变白', async path => {
+    auth.isAdmin = path.startsWith('/admin/')
+    app.siteLogo = '/api/v1/settings/public/logo/example.png'
+    const { sidebar } = await setup(path)
+    for (const collapsed of [false, true]) {
+      app.sidebarCollapsed = collapsed
+      await flushPromises()
+      const logo = sidebar.get('.sidebar-logo img')
+      expect(logo.attributes('src')).toBe(app.siteLogo)
+      expect(logo.classes()).toEqual(expect.arrayContaining(['dark:brightness-0', 'dark:invert']))
+    }
+  })
+
+  it('默认 Logo 保留原图', async () => {
+    const { sidebar } = await setup('/dashboard')
+    const logo = sidebar.get('.sidebar-logo img')
+    expect(logo.attributes('src')).toBe('/logo.svg')
+    expect(logo.classes()).not.toContain('dark:invert')
   })
 
   it('将工作台管理收拢为顶部可折叠分组，并在个人对话页默认折叠', async () => {

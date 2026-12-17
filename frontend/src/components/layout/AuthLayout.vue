@@ -3,9 +3,7 @@
     <main class="auth-form">
       <div class="auth-form-inner">
         <div v-if="settingsLoaded" class="mb-8 text-center">
-          <div class="mb-4 inline-flex h-12 w-12 items-center justify-center overflow-hidden rounded-[14px] bg-white">
-            <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
-          </div>
+          <SiteLogo :src="siteLogo" class="mx-auto mb-4 block h-12 w-12" />
           <p class="text-sm font-semibold tracking-[0.18em] text-[#121537] dark:text-white">{{ siteName }}</p>
         </div>
 
@@ -29,6 +27,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import SiteLogo from '@/components/common/SiteLogo.vue'
 import { useAppStore } from '@/stores'
 import { sanitizeUrl } from '@/utils/url'
 import { useIsDark } from '@/composables/useIsDark'

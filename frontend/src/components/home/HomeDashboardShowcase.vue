@@ -15,7 +15,7 @@
           <div>
             <!-- 站点标识（对齐普通用户侧真实侧边栏，不显示版本号） -->
             <div class="flex items-center gap-2.5 px-1.5 py-1.5">
-              <HomeLogo :src="siteLogo" alt="" class="h-9 w-9" />
+              <SiteLogo :src="siteLogo" alt="" class="h-9 w-9" />
               <div class="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[#121537] dark:text-white">
                 {{ siteName }}
               </div>
@@ -155,7 +155,7 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import HomeLogo from './HomeLogo.vue'
+import SiteLogo from '@/components/common/SiteLogo.vue'
 import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'
 import UserDashboardCharts from '@/components/user/dashboard/UserDashboardCharts.vue'
 import UserDashboardRecentUsage from '@/components/user/dashboard/UserDashboardRecentUsage.vue'
