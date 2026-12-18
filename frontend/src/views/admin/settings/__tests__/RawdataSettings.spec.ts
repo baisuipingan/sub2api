@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, KeepAlive } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { createPinia } from 'pinia'
 import type {
   RawdataConfig,
   RawdataLocalFile,
@@ -193,7 +194,7 @@ function globalOptions() {
     missingWarn: false,
     fallbackWarn: false,
   })
-  return { plugins: [i18n], stubs }
+  return { plugins: [i18n, createPinia()], stubs }
 }
 
 function mountSettings(section: 'data' | 'config' = 'data') {
@@ -772,5 +773,115 @@ describe('RawdataSettings user picker', () => {
     await flushPromises()
     expect(mocks.updateConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateConfig.mock.calls[0][0].upload_concurrency).toBe(4)
+  })
+})
+
+describe('RawdataSettings bucket listing recovery', () => {
+  const denied = { objects: [], truncated: false, s3_capabilities: { ...caps, can_list: false, can_delete: false } }
+  const listed = { objects: [s3Object('visible.jsonl')], truncated: false, s3_capabilities: { ...caps, can_delete: false } }
+
+  it('refreshes the selected prefix after testing the saved bucket without saving or reopening the page', async () => {
+    mocks.getOverview.mockResolvedValue(makeOverview({ s3_capabilities: denied.s3_capabilities }))
+    mocks.listS3Objects.mockResolvedValueOnce(denied).mockResolvedValue(listed)
+    mocks.testStorage.mockResolvedValue({ ok: true, s3_capabilities: listed.s3_capabilities })
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="rawdata-bucket-empty-state"]').text()).toContain('denied')
+    expect(wrapper.get('[data-testid="rawdata-bucket-refresh"]').attributes('disabled')).toBeUndefined()
+    await wrapper.setProps({ section: 'config' })
+    await wrapper.get('[data-testid="rawdata-test-storage"]').trigger('click')
+    await flushPromises()
+    expect(mocks.testStorage).toHaveBeenCalledTimes(1)
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
+    await wrapper.setProps({ section: 'data' })
+    await flushPromises()
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="rawdata-bucket-row"]').text()).toContain('visible.jsonl')
+    expect(wrapper.find('[data-testid="rawdata-bucket-delete"]').exists()).toBe(false)
+  })
+
+  it('keeps refresh and filters available on a real denial and accepts a subsequent success', async () => {
+    vi.useFakeTimers()
+    mocks.listS3Objects.mockResolvedValueOnce(denied).mockResolvedValue(listed)
+    const wrapper = mountSettings()
+    await flushPromises()
+    await advance(30000)
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('#rawdata-bucket-date').exists()).toBe(true)
+    await wrapper.get('[data-testid="rawdata-bucket-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="rawdata-bucket-row"]')).toHaveLength(1)
+    expect(mocks.testStorage).not.toHaveBeenCalled()
+    expect(mocks.uploadFile).not.toHaveBeenCalled()
+    expect(mocks.deleteS3Objects).not.toHaveBeenCalled()
+  })
+
+  it('retries a transient list failure without showing an empty list or permission denial', async () => {
+    vi.useFakeTimers()
+    mocks.listS3Objects.mockRejectedValueOnce({ status: 503, reason: 'RAWDATA_S3_LIST_UNAVAILABLE' }).mockResolvedValue(listed)
+    const wrapper = mountSettings()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Retrying shortly')
+    expect(wrapper.find('[data-testid="rawdata-bucket-empty-state"]').exists()).toBe(false)
+    await advance(3000)
+    expect(wrapper.findAll('[data-testid="rawdata-bucket-row"]')).toHaveLength(1)
+    await advance(12000)
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes both panels on a manual overview refresh without listing on each poll', async () => {
+    vi.useFakeTimers()
+    mocks.listS3Objects.mockResolvedValueOnce(denied).mockResolvedValue(listed)
+    const wrapper = mountSettings()
+    await flushPromises()
+    await advance(20000)
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(1)
+    await wrapper.get('[aria-labelledby="rawdata-state"] button.btn-secondary').trigger('click')
+    await flushPromises()
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="rawdata-bucket-row"]').text()).toContain('visible.jsonl')
+  })
+
+  it('bounds automatic retries and stops them while away from the tab', async () => {
+    vi.useFakeTimers()
+    mocks.listS3Objects.mockRejectedValue({ status: 0, code: 'ERR_NETWORK' })
+    const wrapper = mountSettings()
+    await flushPromises()
+    await advance(40000)
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('Please refresh to try again')
+    await wrapper.get('[data-testid="rawdata-bucket-refresh"]').trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ section: 'config' })
+    await advance(30000)
+    expect(mocks.listS3Objects).toHaveBeenCalledTimes(4)
+    expect(mocks.testStorage).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late denial from a previous date after a successful filtered list', async () => {
+    let resolvePreviousDate!: () => void
+    mocks.listS3Objects
+      .mockReturnValueOnce(new Promise(resolve => { resolvePreviousDate = () => resolve(denied) }))
+      .mockResolvedValue(listed)
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.get('#rawdata-bucket-date').setValue('2026-12-10')
+    await flushPromises()
+    resolvePreviousDate()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="rawdata-bucket-row"]').text()).toContain('visible.jsonl')
+    expect(wrapper.find('[data-testid="rawdata-bucket-empty-state"]').exists()).toBe(false)
+  })
+
+  it('marks an inconclusive permission check separately from write success', async () => {
+    mocks.testStorage.mockResolvedValue({ ok: true, s3_capabilities: { ...caps, checked: false, can_list: false, can_delete: false } })
+    const wrapper = mountSettings('config')
+    await flushPromises()
+    await wrapper.get('[data-testid="rawdata-test-storage"]').trigger('click')
+    await flushPromises()
+    const badges = wrapper.findAll('[data-testid="rawdata-capability"]')
+    expect(badges[0].attributes('data-ok')).toBe('true')
+    expect(badges[1].text()).toBe('List unconfirmed')
+    expect(badges[1].classes()).not.toContain('line-through')
   })
 })

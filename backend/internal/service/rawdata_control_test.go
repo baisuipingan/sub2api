@@ -414,6 +414,10 @@ func TestRawdataS3ValidatesEndpointAndPrefix(t *testing.T) {
 }
 
 type fakeRawdataStore struct {
+	probe       func(context.Context) RawdataS3Capabilities
+	lists       int
+	listErr     error
+	onList      func()
 	caps        RawdataS3Capabilities
 	testErr     error
 	tests       int
@@ -429,10 +433,20 @@ func (f *fakeRawdataStore) Test(context.Context) (RawdataS3Capabilities, error) 
 	f.tests++
 	return f.caps, f.testErr
 }
-func (f *fakeRawdataStore) ProbeCapabilities(context.Context) RawdataS3Capabilities {
+func (f *fakeRawdataStore) ProbeCapabilities(ctx context.Context) RawdataS3Capabilities {
+	if f.probe != nil {
+		return f.probe(ctx)
+	}
 	return f.caps
 }
 func (f *fakeRawdataStore) List(_ context.Context, under string, _ int, keep func(string) bool) ([]RawdataS3Object, bool, error) {
+	f.lists++
+	if f.onList != nil {
+		f.onList()
+	}
+	if f.listErr != nil {
+		return nil, false, f.listErr
+	}
 	if !f.caps.CanList {
 		return nil, false, ErrRawdataS3Forbidden
 	}
@@ -563,4 +577,189 @@ func TestRawdataUploadConcurrencyPassesToStoreWithoutReTest(t *testing.T) {
 	require.Equal(t, 0, store.tests, "仅调整上传并发数不应触发重新测试 S3")
 	require.Equal(t, 1, factoryCalls, "保存后应仅通过 apply 重建一次对象存储客户端")
 	require.Equal(t, 5, seenConcurrency)
+}
+
+// Uses the same saved target for the data tab and the test-connection form,
+// but a separate client per test, like the production store factory.
+func savedRawdataS3(t *testing.T, active, test *fakeRawdataStore) (*RawdataControl, sqlmock.Sqlmock, RawdataTestS3Request, string) {
+	t.Helper()
+	control, mock := newRawdataTestControl(t, active)
+	c := rawdataStoredConfig{Version: 32, Enabled: true, GroupIDs: []int64{1}, ModelAllowlist: []string{"example"}, SecretCiphertext: "encrypted:stored",
+		S3: RawdataS3Config{Endpoint: "https://bucket.example", Region: "auto", Bucket: "bucket", AccessKeyID: "test"}}
+	c.applyLimitDefaults()
+	control.apply(t.Context(), c)
+	require.Same(t, active, control.store)
+	control.factory = func(context.Context, RawdataS3Config) (RawdataObjectStore, error) { return test, nil }
+	body, err := encodeRawdataConfig(c)
+	require.NoError(t, err)
+	return control, mock, RawdataTestS3Request{ExpectedVersion: c.Version, S3: c.S3}, string(body)
+}
+
+func TestRawdataS3InterruptedOverviewDoesNotPoisonListing(t *testing.T) {
+	for _, tc := range []string{"cancelled", "timeout", "cancelled during probe"} {
+		t.Run(tc, func(t *testing.T) {
+			active := &fakeRawdataStore{objects: []RawdataS3Object{{Key: "archive.zip"}}}
+			control, _ := newRawdataTestControl(t, active)
+			control.store = active
+			control.appliedVersion = 32
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc == "cancelled" {
+				cancel()
+			}
+			if tc == "cancelled during probe" {
+				active.probe = func(context.Context) RawdataS3Capabilities { cancel(); return RawdataS3Capabilities{Checked: true} }
+			}
+			first := control.Overview(ctx)
+			require.NotNil(t, first.S3Capabilities)
+			require.False(t, first.S3Capabilities.Checked)
+			require.Zero(t, control.s3CapsVersion)
+			active.probe = nil
+			active.caps = RawdataS3Capabilities{Checked: true, CanList: true}
+			page, err := control.ListS3Objects(t.Context(), "", "", 20)
+			require.NoError(t, err)
+			require.Len(t, page.Objects, 1)
+			require.True(t, page.S3Capabilities.CanList)
+			require.Equal(t, 1, active.lists)
+			require.True(t, control.Overview(t.Context()).S3Capabilities.CanList)
+		})
+	}
+}
+
+func TestRawdataTestS3UpdatesOnlyCurrentSavedTarget(t *testing.T) {
+	for _, mode := range []string{"saved", "draft bucket", "draft secret", "invalid version", "new active version", "test failed", "inconclusive"} {
+		t.Run(mode, func(t *testing.T) {
+			active := &fakeRawdataStore{caps: RawdataS3Capabilities{Checked: true}}
+			tested := &fakeRawdataStore{caps: RawdataS3Capabilities{Checked: true, CanList: true}}
+			control, mock, req, body := savedRawdataS3(t, active, tested)
+			require.False(t, control.Overview(t.Context()).S3Capabilities.CanList)
+			switch mode {
+			case "draft bucket":
+				req.S3.Bucket = "draft-bucket"
+				req.S3.SecretAccessKey = "temporary"
+			case "draft secret":
+				req.S3.SecretAccessKey = "temporary"
+			case "invalid version":
+				req.ExpectedVersion--
+			case "new active version":
+				control.appliedVersion++
+			case "test failed":
+				tested.testErr = errors.New("put denied")
+			case "inconclusive":
+				tested.caps = RawdataS3Capabilities{}
+			}
+			expectRawdataRead(mock, body)
+			result, err := control.TestS3(t.Context(), req)
+			require.NoError(t, mock.ExpectationsWereMet())
+			switch mode {
+			case "invalid version":
+				require.ErrorIs(t, err, errRawdataConflict)
+			case "test failed":
+				require.ErrorIs(t, err, errRawdataS3Test)
+			default:
+				require.NoError(t, err)
+				require.True(t, result.CanWrite)
+				require.Equal(t, mode != "inconclusive", result.Checked)
+			}
+			require.Equal(t, mode == "saved", control.s3Caps.CanList)
+			require.Equal(t, mode == "saved", control.Overview(t.Context()).S3Capabilities.CanList)
+			require.False(t, control.s3Caps.CanDelete)
+		})
+	}
+}
+
+func TestRawdataS3PermissionChangeAndPrefixIsolation(t *testing.T) {
+	active := &fakeRawdataStore{caps: RawdataS3Capabilities{Checked: true}, objects: []RawdataS3Object{{Key: "2026-12-17/model/archive.jsonl"}}}
+	control, _, _, _ := savedRawdataS3(t, active, nil)
+	page, err := control.ListS3Objects(t.Context(), "", "", 20)
+	require.NoError(t, err)
+	require.False(t, page.S3Capabilities.CanList)
+	active.caps.CanList = true
+	page, err = control.ListS3Objects(t.Context(), "2026-12-17", "", 20)
+	require.NoError(t, err)
+	require.True(t, page.S3Capabilities.CanList)
+	require.Len(t, page.Objects, 1)
+	require.False(t, control.Overview(t.Context()).S3Capabilities.CanList, "scoped access does not grant root access")
+	page, err = control.ListS3Objects(t.Context(), "", "", 20)
+	require.NoError(t, err)
+	require.Len(t, page.Objects, 1)
+	require.True(t, control.Overview(t.Context()).S3Capabilities.CanList)
+	active.caps.CanList = false
+	page, err = control.ListS3Objects(t.Context(), "2026-12-17", "", 20)
+	require.NoError(t, err)
+	require.False(t, page.S3Capabilities.CanList)
+	require.True(t, control.Overview(t.Context()).S3Capabilities.CanList, "a denied prefix must not disable all prefixes")
+	active.listErr = context.DeadlineExceeded
+	_, err = control.ListS3Objects(t.Context(), "", "", 20)
+	require.Equal(t, "RAWDATA_S3_LIST_UNAVAILABLE", infraerrors.Reason(err))
+	require.True(t, control.Overview(t.Context()).S3Capabilities.CanList)
+	active.listErr = nil
+	page, err = control.ListS3Objects(t.Context(), "", "", 20)
+	require.NoError(t, err)
+	require.False(t, page.S3Capabilities.CanList)
+	require.False(t, control.Overview(t.Context()).S3Capabilities.CanList)
+	require.Equal(t, 6, active.lists)
+	require.Zero(t, active.tests, "listing must not run a test upload")
+	require.Empty(t, active.deleted)
+}
+
+func TestRawdataS3TestWinsOverOlderProbe(t *testing.T) {
+	active := &fakeRawdataStore{}
+	tested := &fakeRawdataStore{caps: RawdataS3Capabilities{Checked: true, CanList: true}}
+	control, mock, req, body := savedRawdataS3(t, active, tested)
+	started, finish := make(chan struct{}), make(chan struct{})
+	active.probe = func(context.Context) RawdataS3Capabilities {
+		close(started)
+		<-finish
+		return RawdataS3Capabilities{Checked: true}
+	}
+	result := make(chan *RawdataS3Capabilities, 1)
+	go func() { result <- control.ensureS3Capabilities(t.Context()) }()
+	<-started
+	expectRawdataRead(mock, body)
+	_, err := control.TestS3(t.Context(), req)
+	close(finish)
+	require.NoError(t, err)
+	require.True(t, (<-result).CanList)
+	require.True(t, control.Overview(t.Context()).S3Capabilities.CanList)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRawdataS3ListDiscardsPreviousTargetAndCancelledReplies(t *testing.T) {
+	for _, change := range []string{"configuration", "pending config", "client cancelled", "delete downgraded"} {
+		t.Run(change, func(t *testing.T) {
+			active := &fakeRawdataStore{caps: RawdataS3Capabilities{Checked: true, CanList: true, CanDelete: true}, objects: []RawdataS3Object{{Key: "previous-bucket.zip"}}}
+			control, _, _, _ := savedRawdataS3(t, active, nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			active.onList = func() {
+				switch change {
+				case "configuration":
+					control.mu.Lock()
+					control.appliedVersion++
+					control.store = &fakeRawdataStore{}
+					control.mu.Unlock()
+				case "pending config":
+					control.observeVersion(33)
+				case "client cancelled":
+					cancel()
+				case "delete downgraded":
+					control.markS3DeleteForbidden(control.appliedVersion, active)
+				}
+			}
+			page, err := control.ListS3Objects(ctx, "", "", 20)
+			if change == "delete downgraded" {
+				require.NoError(t, err)
+				require.False(t, page.S3Capabilities.CanDelete)
+				require.Len(t, page.Objects, 1)
+				return
+			}
+			if change == "client cancelled" {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.ErrorIs(t, err, errRawdataConflict)
+			}
+			require.Empty(t, page.Objects)
+		})
+	}
 }

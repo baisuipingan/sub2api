@@ -686,3 +686,52 @@ func TestRawdataS3MultipartCheckpointFallbacks(t *testing.T) {
 	require.Equal(t, "up-new-1", lastUploadID)
 	mu.Unlock()
 }
+
+func TestRawdataS3ProbeDistinguishesListFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		denied bool
+	}{
+		{http.StatusForbidden, "AccessDenied", true},
+		{http.StatusForbidden, "SignatureDoesNotMatch", false},
+		{http.StatusForbidden, "InvalidAccessKeyId", false},
+		{http.StatusBadRequest, "ExpiredToken", false},
+		{http.StatusNotFound, "NoSuchBucket", false},
+		{http.StatusRequestTimeout, "RequestTimeout", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, "<Error><Code>%s</Code><Message>Not available</Message></Error>", tc.code)
+			}))
+			defer server.Close()
+			client, err := newS3Client(t.Context(), s3ClientParams{Endpoint: server.URL, Region: "us-east-1", AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true, HTTPClient: server.Client()})
+			require.NoError(t, err)
+			store := &rawdataS3Store{client: client, bucket: "test-bucket", prefix: "raw"}
+			caps := store.ProbeCapabilities(t.Context())
+			require.False(t, caps.CanList)
+			require.Equal(t, tc.denied, caps.Checked)
+			_, _, err = store.List(t.Context(), "", 5, nil)
+			require.Error(t, err)
+			if tc.denied {
+				require.ErrorIs(t, err, service.ErrRawdataS3Forbidden)
+			} else {
+				require.NotErrorIs(t, err, service.ErrRawdataS3Forbidden)
+			}
+			caps, err = store.Test(t.Context())
+			require.NoError(t, err)
+			require.True(t, caps.CanWrite)
+			require.False(t, caps.CanList)
+			require.Equal(t, tc.denied, caps.Checked)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			require.False(t, store.ProbeCapabilities(ctx).Checked)
+		})
+	}
+}

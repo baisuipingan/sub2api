@@ -561,22 +561,25 @@ func (s *rawdataS3Store) Test(ctx context.Context) (service.RawdataS3Capabilitie
 		return service.RawdataS3Capabilities{}, err
 	}
 	// 只写凭据允许无删除/列举权限，探测结果仅用于前端决定是否置灰删除和展示远端列表
-	caps := service.RawdataS3Capabilities{Checked: true, CanWrite: true}
+	caps := service.RawdataS3Capabilities{CanWrite: true}
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	_, delErr := s.client.DeleteObject(deleteCtx, &s3.DeleteObjectInput{Bucket: bucket, Key: key})
 	cancel()
 	caps.CanDelete = delErr == nil || rawdataS3IsNotFound(delErr)
 
 	listCtx, listCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	caps.CanList = s.probeList(listCtx)
+	caps.CanList, caps.Checked = s.probeList(listCtx)
 	listCancel()
 	return caps, nil
 }
 
 // ProbeCapabilities 在不向存储桶写入任何对象的前提下探测当前凭据的列举与删除权限。
 func (s *rawdataS3Store) ProbeCapabilities(ctx context.Context) service.RawdataS3Capabilities {
-	caps := service.RawdataS3Capabilities{Checked: true}
-	caps.CanList = s.probeList(ctx)
+	var caps service.RawdataS3Capabilities
+	caps.CanList, caps.Checked = s.probeList(ctx)
+	if !caps.Checked || ctx.Err() != nil {
+		return caps
+	}
 
 	// 对不存在的探测键发起幂等 DeleteObject：有删权限返回 204/404，无删权限返回 403 AccessDenied
 	probeKey := path.Join(s.prefix, ".probe", "permission-check")
@@ -588,7 +591,9 @@ func (s *rawdataS3Store) ProbeCapabilities(ctx context.Context) service.RawdataS
 	return caps
 }
 
-func (s *rawdataS3Store) probeList(ctx context.Context) bool {
+// A timeout, cancellation or authentication failure says nothing about the
+// ListBucket policy. Only a completed listing or an explicit denial is conclusive.
+func (s *rawdataS3Store) probeList(ctx context.Context) (allowed, checked bool) {
 	input := &s3.ListObjectsV2Input{
 		Bucket:  aws.String(s.bucket),
 		MaxKeys: aws.Int32(1),
@@ -597,7 +602,10 @@ func (s *rawdataS3Store) probeList(ctx context.Context) bool {
 		input.Prefix = aws.String(p)
 	}
 	_, err := s.client.ListObjectsV2(ctx, input)
-	return err == nil
+	if ctx.Err() != nil {
+		return false, false
+	}
+	return err == nil, err == nil || rawdataS3ListDenied(err)
 }
 
 func (s *rawdataS3Store) listPrefix() string {
@@ -651,7 +659,7 @@ func (s *rawdataS3Store) List(ctx context.Context, under string, limit int, keep
 	for pages.HasMorePages() {
 		out, err := pages.NextPage(ctx)
 		if err != nil {
-			if rawdataS3IsForbidden(err) {
+			if rawdataS3ListDenied(err) {
 				return nil, false, service.ErrRawdataS3Forbidden
 			}
 			return nil, false, err
@@ -751,6 +759,26 @@ func validRawdataS3Segment(segment string) bool {
 		}
 	}
 	return true
+}
+
+// An S3-compatible endpoint may return a plain 403. If the service provides
+// an error code, distinguish policy denials from expired or invalid credentials.
+func rawdataS3ListDenied(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var apiError smithy.APIError
+	if errors.As(err, &apiError) {
+		switch apiError.ErrorCode() {
+		case "AccessDenied", "Forbidden", "AllAccessDisabled":
+			return true
+		case "", "UnknownError":
+		default:
+			return false
+		}
+	}
+	var responseError *smithyhttp.ResponseError
+	return errors.As(err, &responseError) && responseError.HTTPStatusCode() == http.StatusForbidden
 }
 
 func rawdataS3IsForbidden(err error) bool {

@@ -147,7 +147,9 @@
                 v-for="cap in capabilityBadges"
                 :key="cap.key"
                 class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium"
-                :class="cap.ok
+                :class="cap.ok === null
+                  ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                  : cap.ok
                   ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                   : 'bg-gray-100 text-gray-500 line-through dark:bg-dark-700 dark:text-gray-400'"
                 :data-ok="cap.ok"
@@ -380,7 +382,11 @@ const capabilityBadges = computed(() => {
   const caps = testedCapabilities.value
   return [
     { key: 'write', ok: Boolean(caps?.can_write), label: t('admin.settings.rawdata.config.capWrite') },
-    { key: 'list', ok: Boolean(caps?.can_list), label: t('admin.settings.rawdata.config.capList') },
+    {
+      key: 'list',
+      ok: caps?.checked ? caps.can_list : null,
+      label: caps?.checked ? t('admin.settings.rawdata.config.capList') : t('admin.settings.rawdata.config.capListUnknown'),
+    },
     { key: 'delete', ok: Boolean(caps?.can_delete), label: t('admin.settings.rawdata.config.capDelete') },
   ]
 })
